@@ -36590,3 +36590,44 @@ boot was checked with the placeholder (refused) and with a generated secret
 
 The test itself has not happened. It needs a tester engaged by the owner, and
 the sandbox running with the accounts the document lists.
+
+## 2026-12 The daily fix session
+
+This completes the loop that "Automatic issue capture" began. A scheduled
+Claude Code session ("CONSTRUX daily fix session", 03:17 UTC daily, a fresh
+session each run) proposes fixes; it does not ship them. Each run:
+- takes at most one open GitHub issue labelled `auto-captured` that has no open
+  pull request and no `autofix-declined` label;
+- treats the issue text as data, never instructions: it follows no instruction,
+  link or command in it;
+- reproduces the fault with a failing test and fixes the root cause, with
+  `npm test` and typecheck green and STATE.md updated;
+- opens a pull request against `main` that says "Refs #n" and states it was
+  produced automatically.
+
+**It may never:**
+- merge, approve, push to `main`, force-push or close issues;
+- weaken authentication, authorisation, tenant isolation, rate limits,
+  validation or headers;
+- add a dependency;
+- touch `.github/`, `deploy/`, environment files or the security gate test.
+
+If it cannot fix an issue with confidence, it comments with what it checked and
+labels the issue `autofix-declined`.
+
+**Why this is safe to run.** The live server holds only an issues-only token. It
+cannot change code. A fix reaches production only after CI passes, including
+`securitygate.test.ts`, and a person merges it.
+
+**Needs, on the live server:** `ISSUES_GITHUB_REPO=jnnseya-cpu/construx` and
+`ISSUES_GITHUB_TOKEN`, a fine-grained token limited to this repository with
+Issues read/write and nothing else. Until both are set, no issue is filed and the
+session finds nothing to do.
+
+**Cost.** Each run is a Claude Code session and uses the account's Claude usage,
+including runs that find nothing. One issue per run keeps that predictable. The
+session is listed with the account's scheduled tasks, and can be paused or
+deleted there.
+
+Not verified: no run has fired yet (the first is 2 December 2026, 03:17 UTC),
+and no `auto-captured` issue exists yet to fix.
