@@ -36572,3 +36572,21 @@ trusted to make by eye, so each one fails the build:
 **Verified.** `npm test` passes 8,879 tests, typecheck is clean, and production
 boot was checked with the placeholder (refused) and with a generated secret
 (served).
+
+## 2026-12 External penetration test: scope prepared
+
+`docs/PENTEST_SCOPE.md` is the brief for an independent tester. It sets out:
+- **Target:** the sandbox deployment only. The live deployment is out of scope
+  because it holds customer data.
+- **Accounts:** two companies, a guest, and narrow and wide API keys, with no
+  operator account.
+- **Priorities:** nine, in order of consequence: tenant isolation,
+  authentication, authority, money, uploads, AI as an attack path, server-side
+  requests, the public surface, and the browser.
+- **Rules of engagement:** the testing window, request rate, stop conditions and
+  correlation ids.
+- **Reporting:** each finding is fixed with a regression test and retested.
+- **Known limits:** listed so they are not reported as findings.
+
+The test itself has not happened. It needs a tester engaged by the owner, and
+the sandbox running with the accounts the document lists.
