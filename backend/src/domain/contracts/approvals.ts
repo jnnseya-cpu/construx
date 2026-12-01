@@ -56,6 +56,7 @@ export function legalReview(draft: ContractDraft): string[] {
   const values = valuesOf(draft);
   const reasons: string[] = [];
   if (values.z_clauses_reference) reasons.push('The NEC form is amended by Z clauses.');
+  if (values.amendments_reference) reasons.push('The standard form is amended by a schedule of amendments.');
   if (values.special_provisions_reference) reasons.push('The FIDIC general conditions are amended by particular conditions.');
   if (values.governing_law && scheduleOf(draft).fields.find((field) => field.key === 'governing_law')?.type === 'CHOICE' && !UK_LAW.has(values.governing_law)) {
     reasons.push('The law of the contract is not one of the UK’s.');
@@ -115,6 +116,11 @@ export function approveDraft(ctx: EngineContext, id: string, input: { scope: App
   if (input.scope !== 'COMMERCIAL' && input.scope !== 'LEGAL') throw new DomainError('CONTRACT_APPROVAL_SCOPE', 'An approval is commercial or legal.', 422);
   if (input.scope === 'LEGAL' && !review.legalRequired) throw new DomainError('CONTRACT_LEGAL_NOT_REQUIRED', `${draft.reference} does not need a legal approval: nothing in it is amended, foreign or a consumer’s.`, 409);
   if (ctx.auth.actorId === review.submittedBy) throw new DomainError('CONTRACT_APPROVAL_SAME_PERSON', 'The person who put the draft up for review does not approve it.', 403);
+  // Nor does anybody who wrote its terms: otherwise the author approves their own
+  // particulars and a colleague's only part is pressing "put up for review".
+  if (Object.values(draft.fields).some((entry) => entry.setBy === ctx.auth.actorId)) {
+    throw new DomainError('CONTRACT_APPROVAL_SAME_PERSON', 'You entered particulars in this revision, so somebody else approves it.', 403);
+  }
   if (review.approvals.some((approval) => approval.scope === input.scope)) throw new DomainError('CONTRACT_APPROVAL_DONE', `The ${input.scope.toLowerCase()} approval is already given.`, 409);
   if (review.approvals.some((approval) => approval.by === ctx.auth.actorId)) {
     throw new DomainError('CONTRACT_APPROVAL_SAME_PERSON', 'The commercial and legal approvals are given by two different people.', 403);
@@ -239,7 +245,9 @@ export function recordExecution(
   if (!/^(sha256:)?[a-f0-9]{64}$/i.test(String(input.signedDocumentHash ?? ''))) {
     throw new DomainError('CONTRACT_SIGNED_DOCUMENT', 'Attach the signed contract; it is recorded by its SHA-256.', 422, [{ field: 'signedDocumentHash', message: 'the signed document' }]);
   }
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.executedOn ?? '') || input.executedOn > new Date().toISOString().slice(0, 10)) {
+  const signed = /^(\d{4})-(\d{2})-(\d{2})$/.exec(input.executedOn ?? '');
+  const real = signed !== null && new Date(`${input.executedOn}T00:00:00Z`).toISOString().slice(0, 10) === input.executedOn;
+  if (!real || input.executedOn > new Date().toISOString().slice(0, 10)) {
     throw new DomainError('CONTRACT_EXECUTED_ON', 'The date the parties signed, not in the future.', 422, [{ field: 'executedOn', message: 'a past date' }]);
   }
   const method = noteOf(input.signatureMethod, 3, 'Say how it was signed — wet ink, deed, electronic signature.');

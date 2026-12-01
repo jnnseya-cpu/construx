@@ -1,4 +1,5 @@
 import { DomainError, ForbiddenError, NotFoundError } from '../core/errors.ts';
+import { governs } from '../identity/auth.ts';
 import { ulid } from '../core/ids.ts';
 import type { AuthContext } from '../identity/auth.ts';
 import type { Platform } from '../platform.ts';
@@ -98,8 +99,8 @@ export function closeSupportAccess(platform: Platform, actor: AuthContext, tenan
   if (!grantIsOpen(grant)) throw new DomainError('SUPPORT_ACCESS_CLOSED', 'That support access is already closed', 409);
   // The operator who opened it, or the company's own administrator: the
   // company can end the window early, which is the point of it being visible.
-  const operator = actor.roles.includes('PLATFORM_ADMIN');
-  const company = actor.tenantId === tenantId && (actor.roles.includes('ENTERPRISE_ADMIN') || actor.roles.includes('OWNER'));
+  const operator = governs(actor, 'PLATFORM_ADMIN');
+  const company = actor.tenantId === tenantId && governs(actor, 'ENTERPRISE_ADMIN', 'OWNER');
   if (!operator && !company) throw new ForbiddenError('Only the operator or the company administrator closes support access', 'SUPPORT_ACCESS_NOT_YOURS');
   const closed: SupportAccessGrant = { ...grant, closedAt: new Date().toISOString(), closedBy: actor.actorId };
   platform.ledger.commit({

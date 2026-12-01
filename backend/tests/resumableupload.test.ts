@@ -516,6 +516,32 @@ describe('resumable upload over HTTP', () => {
     assert.equal(position.orphans.some((orphan) => orphan.hash === pendingHash), false);
   });
 
+  it('refuses a whole file streamed without its size, which the plan cannot check', async () => {
+    // Audit, December 2026: sent with chunked transfer encoding, a whole file had
+    // no declared length and was checked against the plan as zero bytes.
+    const bytes = Buffer.alloc(900, 7);
+    const hash = hashBytes(bytes);
+    const ctx = platform.context(seed.users.pm!.auth, seed.projectId, { correlationId: 'resumable-length' });
+    const { registerEvidence } = await import('../src/engines/context.ts');
+    registerEvidence(ctx, { type: 'SITE_PHOTOGRAPH', hash, description: 'Sent with no length declared.' });
+    const response = await fetch(`${base}/v1/evidence/${encodeURIComponent(hash)}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'image/jpeg' },
+      body: new ReadableStream({ start(controller) { controller.enqueue(bytes); controller.close(); } }),
+      duplex: 'half',
+    } as RequestInit);
+    const body = (await response.json()) as { title?: string };
+    assert.equal(response.status, 411, JSON.stringify(body));
+    assert.equal(body.title, 'LENGTH_REQUIRED');
+    // With its length, the same file is stored.
+    const sized = await fetch(`${base}/v1/evidence/${encodeURIComponent(hash)}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'image/jpeg' },
+      body: bytes,
+    });
+    assert.equal(sized.status, 201, await sized.text());
+  });
+
   it('leaves no part files behind once an upload completes', () => {
     // A stray part directory is a leak that no register would ever show, and
     // this is the cheapest place to notice one.

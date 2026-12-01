@@ -38,6 +38,13 @@ export type AuthContext = {
   tokenId: string;
   mfaSatisfied: boolean;
   /**
+   * Set when the caller is an API key rather than a person signed in. A key
+   * carries its issuer's roles so the permission matrix and its scopes can be
+   * applied together; it must never carry the *governing* authority those roles
+   * confer by name — see `governs`.
+   */
+  apiKey?: true;
+  /**
    * The device this session was minted for, where it was minted for one.
    *
    * Absent on a session created before the person enrolled anything, which is
@@ -547,4 +554,22 @@ export function decoyMfaResponse(): Record<string, unknown> {
     attempts: 0,
   };
   return { ...shapeMfaResponse(decoy), actorId: ulid() };
+}
+
+/**
+ * Whether this caller may act with the authority one of these roles confers by
+ * name — an owner deciding what an AI provider may receive, an administrator
+ * creating people, changing roles, erasing an identity, setting the security
+ * policy.
+ *
+ * Those acts are checked against the role itself rather than through the
+ * permission matrix, so the scopes an API key is narrowed to never reach them.
+ * A key resolves to its issuer's roles, and so a key minted for a build board
+ * with `projects:read` could switch off the company's second factor. The rule is
+ * that governing is something a person signed in does: a key never governs,
+ * whoever issued it and whatever it may read.
+ */
+export function governs(auth: Pick<AuthContext, 'roles' | 'apiKey'>, ...roles: Role[]): boolean {
+  if (auth.apiKey) return false;
+  return roles.some((role) => auth.roles.includes(role));
 }

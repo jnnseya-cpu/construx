@@ -36417,3 +36417,106 @@ minutes files anything a failed call left.
 
 Not built: filing anywhere but GitHub; capture of failures outside a request
 (background timers report through their own watch rules, as before).
+
+## 2026-12 Adversarial audit of the new modules, and what it changed
+
+The owner asked for the platform to be "impenetrable to hackers". That is not a
+claim this platform makes, and no platform can honestly make it. What can be
+said is: **these controls are built and tested.** Three independent reviewers
+attacked IMS, Contracts Studio, Planning, the upload path, API keys and the new
+issue capture, each told to find a way in rather than confirm a design. Every
+finding below is fixed and held shut by a test named beside it.
+
+**High**
+- **An API key could govern.** A key carries its issuer's roles, and about a
+  dozen governance checks looked at roles directly rather than through
+  `authorise`, so they never saw the key's scopes. A key with
+  `projects:read` from an owner could clear an AI provider, turn the second
+  factor off, create an administrator, delete a project, found or change a
+  group, or issue invitations above the issuer's roles. The fix is one
+  function, `governs()` in `identity/auth.ts`: a key never governs, whatever
+  roles it carries. Every direct check now goes through it, in `routes.ts`,
+  `aiclearance.ts`, `structure.ts`, `invitation.ts` and `group/support.ts`,
+  `onboarding.ts` and `issuance.ts`. Keys are marked `apiKey: true` where they
+  resolve. Covered by `securityhardening.test.ts`.
+
+**Medium**
+- **The storage plan could be bypassed.** A whole file streamed with chunked
+  encoding had no length and was checked as zero bytes. Now:
+  - a streamed whole file without `Content-Length` is refused with 411;
+  - parts not yet assembled count against the plan;
+  - every part is checked on its real size.
+
+  The 411 is covered by `resumableupload.test.ts`. The staged-bytes sum is
+  verified by inspection only: proving it end to end means filling a plan, which
+  is tens of gigabytes.
+- **A pre-fill value was not tied to its quote.** Any quote long enough passed,
+  so "Invitation to Tender" could stand as the source of a £9,999,999 sum.
+  `quoteStates` now requires the quoted passage to state the value itself (money,
+  dates, percentages and durations parsed the ways a document writes them;
+  choices by their short label; text verbatim). Anything else is dropped as "the
+  passage quoted does not state this value". Covered by
+  `contractprefill.test.ts`.
+- **An author could approve their own particulars.** Somebody who entered any
+  particular of a contract revision no longer approves it. Covered by
+  `contractapprovals.test.ts`.
+- **A planning guest could change the company's rules.** The rule-version routes
+  look project-shaped but act on the whole company's rules, so a guest holding a
+  planning role could prepare, publish, return or read them. All four now refuse
+  guests, and the planning overview shows a guest only each version and its
+  status. Covered by `guests.test.ts`.
+- **An IMS redraft could bring itself into force.**
+  - A second person's redraft made them sole author, so the first author could
+    approve. Every contributor is now recorded, and none of them approves.
+  - A redraft of a document in force changed its title, owner, clauses and
+    distribution immediately. Those changes now wait as `pending` and come into
+    force on approval.
+
+  Covered by `imsdocuments.test.ts` and `imsagents.test.ts`.
+- **A missed RIDDOR deadline could be hidden.** It could be pushed out of sight
+  by a diagnosis date in the future, or by reclassifying after the deadline had
+  passed. Now:
+  - a diagnosis date must fall between the incident and today;
+  - once a due date has passed, a reclassification may not move it later
+    (`RIDDOR_DEADLINE_PASSED`).
+
+  Covered by `imsmonitoring.test.ts`.
+
+**Low**
+- **Impossible dates rolled into the next month** (30 February became 2 March).
+  The new `isCalendarDate` in `domain/dates.ts` is used by IMS, RIDDOR, planning
+  applications, consents and monitoring. Contract execution applies the same
+  check.
+- **A huge planning statutory period overflowed the date arithmetic.** It is now
+  bounded to 104 weeks.
+- **An amended JCT or general contract did not trigger legal review.** The
+  general and JCT design-and-build schedules gain an optional
+  `amendments_reference`, and stating one triggers legal review.
+- **Evidence downloads skipped the second factor.** The route is public for
+  signed links, so the gateway's MFA gate skipped it. A session reaching it is
+  now held to the company's second-factor rule. Covered by
+  `securityhardening.test.ts`.
+- **`/v1/routes` had no rate limit.** It is answered above the route table, so
+  it was a third of a megabyte anybody could request without limit. It is now
+  rate-limited like the landing page.
+
+**Also fixed (found in the audit; it predates these modules).** Subscription
+charges were labelled with the tenancy's working currency, although their
+amounts are pence. A KWD tenancy's charge would have gone to the collector as
+that many fils. Charges are now labelled `BILLING_CURRENCY` (GBP), which is what
+the checkout and the Stripe webhooks already enforce. Covered by
+`modulebilling.test.ts`.
+
+**Not fixed, and why**
+- **The signed contract's hash is not checked against stored bytes at
+  execution.** The bytes are uploaded after the hash is recorded, which is the
+  platform's ordering for all evidence. The hash binds the record to whichever
+  file later arrives under it, and the upload route refuses a file whose hash
+  differs.
+- **The publisher notice is a heuristic.** Pre-fill withholds a document that
+  reads as a publisher's copyright form, judged by its wording. A document
+  disguised well enough would be read. What protects the result is that every
+  value still needs a person to accept it, and now needs a quote that states it.
+
+**Verified.** `npm test` passes 8,871 tests, and typecheck is clean. Each fix
+above has a regression test, except the staged-bytes sum.

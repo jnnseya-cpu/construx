@@ -6,7 +6,7 @@ import * as stripe from '../billing/stripe.ts';
 import * as koda from '../billing/koda.ts';
 import * as signup from '../identity/signup.ts';
 import * as erasure from '../identity/erasure.ts';
-import { issueTokens } from '../identity/auth.ts';
+import { issueTokens, governs } from '../identity/auth.ts';
 import { DEVICE_PLATFORMS, enrolDevice, publicView as devicePublicView, revokeDevice, type DevicePlatform } from '../identity/devices.ts';
 import { beginAuthentication, beginRegistration, completeRegistration, publicView as passkeyPublicView, revokePasskey, verifyAssertion } from '../identity/passkeys.ts';
 import { recordStepUp } from '../identity/risk.ts';
@@ -789,7 +789,7 @@ const CONTRACT_SELECTION_SCHEMA: Schema = {
 /** The platform operator, or a refusal: the same check the module and tenancy routes make inline. */
 function requireOperator(ctx: RequestContext): ReturnType<typeof auth> {
   const actor = auth(ctx);
-  if (!actor.roles.includes('PLATFORM_ADMIN')) throw new ForbiddenError('Only the platform operator may do this', 'PLATFORM_ADMIN_REQUIRED');
+  if (!governs(actor, 'PLATFORM_ADMIN')) throw new ForbiddenError('Only the platform operator may do this', 'PLATFORM_ADMIN_REQUIRED');
   return actor;
 }
 
@@ -1603,7 +1603,7 @@ function requireTenantAdministrator(ctx: RequestContext, act: string): AuthConte
   if (actor.roles.includes('PLATFORM_ADMIN')) {
     throw new ForbiddenError('Platform operators are barred from customer delivery data', 'ACCOUNT_LAYER_SEPARATION');
   }
-  if (!actor.roles.includes('ENTERPRISE_ADMIN') && !actor.roles.includes('OWNER')) {
+  if (!governs(actor, 'ENTERPRISE_ADMIN', 'OWNER')) {
     throw new ForbiddenError(`Only an enterprise admin may ${act}`, 'ENTERPRISE_ADMIN_REQUIRED');
   }
   return actor;
@@ -6775,7 +6775,7 @@ export const ROUTES: Route[] = [
     },
     handler: async (platform, ctx) => {
       const actor = auth(ctx);
-      if (!actor.roles.includes('ENTERPRISE_ADMIN') && !actor.roles.includes('OWNER')) {
+      if (!governs(actor, 'ENTERPRISE_ADMIN', 'OWNER')) {
         throw new ForbiddenError('Only an enterprise admin may create users', 'ENTERPRISE_ADMIN_REQUIRED');
       }
       const input = body<{ name: string; email: string; roles: string[]; partyId?: string }>(ctx);
@@ -7187,7 +7187,7 @@ export const ROUTES: Route[] = [
     },
     handler: (platform, ctx) => {
       const actor = auth(ctx);
-      if (!actor.roles.includes('ENTERPRISE_ADMIN') && !actor.roles.includes('OWNER')) {
+      if (!governs(actor, 'ENTERPRISE_ADMIN', 'OWNER')) {
         throw new ForbiddenError('Only an enterprise admin may change roles', 'ENTERPRISE_ADMIN_REQUIRED');
       }
       const input = body<{ roles: string[]; reason: string }>(ctx);
@@ -8159,7 +8159,7 @@ export const ROUTES: Route[] = [
     },
     handler: async (platform, ctx) => {
       const actor = auth(ctx);
-      if (!actor.roles.includes('ENTERPRISE_ADMIN') && !actor.roles.includes('OWNER')) {
+      if (!governs(actor, 'ENTERPRISE_ADMIN', 'OWNER')) {
         throw new ForbiddenError('Only an enterprise admin may request erasure of another identity', 'ENTERPRISE_ADMIN_REQUIRED');
       }
       const userId = ctx.params.userId as string;
@@ -8195,7 +8195,7 @@ export const ROUTES: Route[] = [
     schema: { type: 'object', properties: {}, additionalProperties: false },
     handler: (platform, ctx) => {
       const actor = auth(ctx);
-      if (!actor.roles.includes('ENTERPRISE_ADMIN') && !actor.roles.includes('OWNER')) {
+      if (!governs(actor, 'ENTERPRISE_ADMIN', 'OWNER')) {
         throw new ForbiddenError('Only an enterprise admin may cancel erasure of another identity', 'ENTERPRISE_ADMIN_REQUIRED');
       }
       return platform.cancelErasure(actor, { userId: ctx.params.userId as string, reason: 'Cancelled by an administrator' });
@@ -8213,7 +8213,7 @@ export const ROUTES: Route[] = [
     },
     handler: (platform, ctx) => {
       const actor = auth(ctx);
-      if (!actor.roles.includes('ENTERPRISE_ADMIN') && !actor.roles.includes('OWNER')) {
+      if (!governs(actor, 'ENTERPRISE_ADMIN', 'OWNER')) {
         throw new ForbiddenError('Only an enterprise admin may deactivate an identity', 'ENTERPRISE_ADMIN_REQUIRED');
       }
       return platform.deactivateUser(actor, { userId: ctx.params.userId as string, reason: body<{ reason: string }>(ctx).reason });
@@ -8231,7 +8231,7 @@ export const ROUTES: Route[] = [
     },
     handler: (platform, ctx) => {
       const actor = auth(ctx);
-      if (!actor.roles.includes('ENTERPRISE_ADMIN') && !actor.roles.includes('OWNER')) {
+      if (!governs(actor, 'ENTERPRISE_ADMIN', 'OWNER')) {
         throw new ForbiddenError('Only an enterprise admin may reactivate an identity', 'ENTERPRISE_ADMIN_REQUIRED');
       }
       return platform.reactivateUser(actor, { userId: ctx.params.userId as string, reason: body<{ reason: string }>(ctx).reason });
@@ -28773,7 +28773,12 @@ export const ROUTES: Route[] = [
     pattern: '/v1/projects/:projectId/planning',
     readOnly: true,
     description: 'The planning overview: the red line, the site facts, each scenario with its latest evaluation and whether it is stale, what is blocking, fee quotes, costs with liabilities apart, and the rule versions',
-    handler: (platform, ctx) => planningconsent.planningOverview(projectContext(platform, ctx)),
+    handler: (platform, ctx) => {
+      const overview = planningconsent.planningOverview(projectContext(platform, ctx));
+      // A guest sees which rule versions are in force, not who checked them or what they wrote.
+      if (!platform.externalScope(auth(ctx))) return overview;
+      return { ...overview, rules: overview.rules.map(({ version, status }) => ({ version, status })) };
+    },
   },
   {
     method: 'POST',
@@ -28942,22 +28947,31 @@ export const ROUTES: Route[] = [
     pattern: '/v1/projects/:projectId/planning/rule-versions/:version/prepare',
     description: 'Record that a rule version — the evaluation rules or a fee schedule — was checked against its published sources, ready for a second person to publish',
     schema: { type: 'object', required: ['checkNote'], properties: { checkNote: { type: 'string', minLength: 1, maxLength: 4000 } }, additionalProperties: false },
-    handler: (platform, ctx) =>
-      planningconsent.prepareRuleVersion(projectContext(platform, ctx), { version: ctx.params.version as string, checkNote: body<{ checkNote: string }>(ctx).checkNote }),
+    // The company's rules, not one project's: a guest on a project never prepares, publishes, returns or reads them.
+    handler: (platform, ctx) => {
+      externalsRefused(platform, auth(ctx), 'the company’s planning rules');
+      return planningconsent.prepareRuleVersion(projectContext(platform, ctx), { version: ctx.params.version as string, checkNote: body<{ checkNote: string }>(ctx).checkNote });
+    },
   },
   {
     method: 'POST',
     pattern: '/v1/projects/:projectId/planning/rule-versions/:version/publish',
     description: 'Publish a prepared rule version for the company — by a different person from the one who prepared it',
     schema: { type: 'object', required: ['note'], properties: { note: { type: 'string', minLength: 1, maxLength: 2000 } }, additionalProperties: false },
-    handler: (platform, ctx) => planningconsent.publishRuleVersion(projectContext(platform, ctx), { version: ctx.params.version as string, note: body<{ note: string }>(ctx).note }),
+    handler: (platform, ctx) => {
+      externalsRefused(platform, auth(ctx), 'the company’s planning rules');
+      return planningconsent.publishRuleVersion(projectContext(platform, ctx), { version: ctx.params.version as string, note: body<{ note: string }>(ctx).note });
+    },
   },
   {
     method: 'POST',
     pattern: '/v1/projects/:projectId/planning/rule-versions/:version/return',
     description: 'Return a prepared rule version to its editor with what is wrong',
     schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 1, maxLength: 2000 } }, additionalProperties: false },
-    handler: (platform, ctx) => planningconsent.returnRuleVersion(projectContext(platform, ctx), { version: ctx.params.version as string, reason: body<{ reason: string }>(ctx).reason }),
+    handler: (platform, ctx) => {
+      externalsRefused(platform, auth(ctx), 'the company’s planning rules');
+      return planningconsent.returnRuleVersion(projectContext(platform, ctx), { version: ctx.params.version as string, reason: body<{ reason: string }>(ctx).reason });
+    },
   },
   {
     method: 'GET',
@@ -28971,7 +28985,11 @@ export const ROUTES: Route[] = [
     pattern: '/v1/projects/:projectId/planning/rule-versions/:version',
     readOnly: true,
     description: 'A rule version: its differences from the previous version and from the content as checked, and its impact on the company’s planning records',
-    handler: (platform, ctx) => planningconsent.ruleVersionDetail(projectContext(platform, ctx), ctx.params.version as string),
+    handler: (platform, ctx) => {
+      // Its impact is counted across the whole company's planning records.
+      externalsRefused(platform, auth(ctx), 'the company’s planning rules');
+      return planningconsent.ruleVersionDetail(projectContext(platform, ctx), ctx.params.version as string);
+    },
   },
   {
     method: 'POST',
@@ -30536,10 +30554,18 @@ export const ROUTES: Route[] = [
        */
       const chunked = Number(ctx.query.get('chunks') ?? 0) > 0;
       const incoming = ctx.rawBody ?? Buffer.alloc(0);
-      storage.assertCapacity(
-        storagePositionFor(platform, actor.tenantId),
-        ctx.bodyStream && !chunked ? (ctx.declaredBytes ?? 0) : incoming.length,
-      );
+      /*
+       * A whole file streamed with no declared length was checked as zero bytes:
+       * sent with chunked transfer encoding it passed the plan at any size. A
+       * declared Content-Length is the true size — the HTTP parser never reads
+       * a byte past it — so it is required, and checked.
+       */
+      if (ctx.bodyStream && !chunked && ctx.declaredBytes === undefined) {
+        throw new DomainError('LENGTH_REQUIRED', 'Send the file with its size (Content-Length), so it can be checked against the plan before it is stored.', 411);
+      }
+      // Parts waiting to be assembled are on the volume too, and count against the plan.
+      const staged = () => platform.evidence.unfinishedUploads(actor.tenantId).reduce((sum, upload) => sum + upload.bytes, 0);
+      if (!chunked) storage.assertCapacity(storagePositionFor(platform, actor.tenantId), (ctx.bodyStream ? ctx.declaredBytes ?? 0 : incoming.length) + staged());
 
       // Resumable when the device asks for it, whole-file when it does not.
       //
@@ -30575,6 +30601,8 @@ export const ROUTES: Route[] = [
             pieces.push(piece);
           }
           const part = Buffer.concat(pieces);
+          // Checked on the part's real size, with every part already waiting, before it is written.
+          storage.assertCapacity(storagePositionFor(platform, actor.tenantId), part.length + staged());
           const partHash = ctx.query.get('partHash') ?? undefined;
           const state = await platform.evidence.writeChunk(
             actor.tenantId,
@@ -30598,6 +30626,7 @@ export const ROUTES: Route[] = [
         // until the assembled file fails its hash, at which point the *whole*
         // upload is discarded and a phone on a site gate's signal re-sends
         // everything to lose it the same way again.
+        storage.assertCapacity(storagePositionFor(platform, actor.tenantId), incoming.length + staged());
         const partHash = ctx.query.get('partHash') ?? undefined;
         const state = await platform.evidence.writeChunk(
           actor.tenantId,
@@ -32176,6 +32205,14 @@ function sessionTenant(platform: Platform, ctx: RequestContext, hash: string): s
   const actor = auth(ctx);
   if (actor.roles.includes('PLATFORM_ADMIN')) {
     throw new ForbiddenError('Platform operators are barred from customer delivery data', 'ACCOUNT_LAYER_SEPARATION');
+  }
+  // The route is public for signed links, so the gateway's second-factor gate
+  // skips it. A session reaching it is held to that gate here: a person whose
+  // company requires a second factor, signed in on the emailed code alone, does
+  // not download evidence before enrolling. A key is not a person and is exempt,
+  // as it is at the gateway.
+  if (!actor.mfaSatisfied && !actor.apiKey && platform.secondFactorRequiredFor(actor.actorId)) {
+    throw new ForbiddenError('Your organisation requires a second factor. Set up an authenticator app on Security before continuing.', 'MFA_ENROLMENT_REQUIRED');
   }
 
   const record = evidence.findByHash(platform.ledger, actor.tenantId, hash);

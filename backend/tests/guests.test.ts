@@ -207,3 +207,47 @@ describe('a guest from another organisation', () => {
     assert.equal((await asGuest(`/v1/projects/${guestProjectId}/programme`)).status, 200);
   });
 });
+
+describe('a guest and the company’s planning rules', () => {
+  // Audit, December 2026: the rule-version routes are project-shaped but act on
+  // the whole company's rules, so a guest holding a planning role on one project
+  // could prepare, publish or return them.
+  it('is refused every rule-version action, even holding a planning role on the project', async () => {
+    const pmCtx = platform.context(seed.users.pm!.auth, seed.projectId, { source: 'WEB' });
+    const sent = invitation.inviteToProject(platform, pmCtx, {
+      name: 'Ade Planner',
+      email: 'ade@planningconsultants.example',
+      roles: ['PM'],
+      external: true,
+      organisation: 'Planning Consultants Ltd',
+      because: 'Planning consultant preparing the application for the works.',
+    });
+    const userId = invitation.acceptInvitation(platform, pmCtx, { invitationId: sent.invitationId }).userId;
+    const guest = authOf(platform, userId);
+    const token = issueTokens({ actorId: guest.actorId, tenantId: guest.tenantId, partyId: guest.partyId, roles: guest.roles, mfaSatisfied: true }).accessToken;
+    const call = async (method: string, path: string, payload?: unknown) => {
+      const response = await fetch(`${base}/v1/projects/${seed.projectId}/planning/rule-versions/${path}`, {
+        method,
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        ...(payload ? { body: JSON.stringify(payload) } : {}),
+      });
+      return { status: response.status, body: (await response.json()) as { title?: string } };
+    };
+    for (const attempt of [
+      await call('POST', 'rules-2/prepare', { checkNote: 'Checked against the published sources' }),
+      await call('POST', 'rules-2/publish', { note: 'Published' }),
+      await call('POST', 'rules-2/return', { reason: 'Wrong' }),
+      await call('GET', 'rules-2'),
+    ]) {
+      assert.equal(attempt.status, 403, JSON.stringify(attempt.body));
+      assert.equal(attempt.body.title, 'EXTERNAL_MEMBER_SCOPE');
+    }
+    // The overview still says which versions are in force, and nothing about who checked them or what they wrote.
+    platform.setModuleGrant({ moduleId: 'PLANNING', tenantId: seed.tenantId, status: 'ACTIVE', reason: 'Planning for the guest test', decidedBy: seed.users.operator!.id });
+    const overview = await fetch(`${base}/v1/projects/${seed.projectId}/planning`, { headers: { Authorization: `Bearer ${token}` } });
+    const rules = ((await overview.json()) as { rules: Array<Record<string, unknown>> }).rules;
+    assert.equal(overview.status, 200);
+    assert.ok(rules.length > 0);
+    for (const rule of rules) assert.deepEqual(Object.keys(rule).sort(), ['status', 'version']);
+  });
+});

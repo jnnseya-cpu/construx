@@ -359,7 +359,7 @@ export function approveDocument(platform: Platform, actor: AuthContext, document
 function assertMayDecide(platform: Platform, actor: AuthContext, documentType: string, signatoryNamed: boolean): void {
   if (signatoryNamed) return;
   const user = platform.user(actor.actorId);
-  if (!user.roles.includes('ENTERPRISE_ADMIN') && !user.roles.includes('OWNER')) {
+  if (actor.apiKey || (!user.roles.includes('ENTERPRISE_ADMIN') && !user.roles.includes('OWNER'))) {
     throw new ForbiddenError(`No signatory is named for a ${documentType}, so a company administrator approves or sends it back`, 'SIGNATORY_REQUIRED');
   }
 }

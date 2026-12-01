@@ -1,4 +1,5 @@
 import { DomainError } from '../../core/errors.ts';
+import { isCalendarDate } from '../dates.ts';
 import { ulid } from '../../core/ids.ts';
 import { write, type EngineContext } from '../../engines/context.ts';
 import { isRole } from '../../identity/roles.ts';
@@ -152,7 +153,7 @@ export function recordHolding(ctx: EngineContext, people: readonly Person[], inp
   const issuedOn = String(input.issuedOn ?? '');
   const expiresOn = String(input.expiresOn ?? '');
   for (const [field, value] of [['issuedOn', issuedOn], ['expiresOn', expiresOn]] as const) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new DomainError('IMS_DATE', 'A date, YYYY-MM-DD.', 422, [{ field, message: 'YYYY-MM-DD' }]);
+    if (!isCalendarDate(value)) throw new DomainError('IMS_DATE', 'A real date, YYYY-MM-DD.', 422, [{ field, message: 'YYYY-MM-DD' }]);
   }
   if (expiresOn <= issuedOn) throw new DomainError('IMS_DATE', 'It expires after it was issued.', 422, [{ field: 'expiresOn', message: 'after the issue date' }]);
   return { competencyId: recordCompetency(ctx, { operativeId: person.id, qualification: competence, issuedAt: issuedOn, expiresAt: expiresOn, certificateHash: input.certificateHash }) };

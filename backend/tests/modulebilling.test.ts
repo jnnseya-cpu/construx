@@ -16,13 +16,13 @@ import { Platform } from '../src/platform.ts';
 
 const DAY = 24 * 60 * 60 * 1000;
 
-function company(options: { exempt?: boolean } = {}) {
+function company(options: { exempt?: boolean; currency?: string } = {}) {
   const platform = new Platform();
   const operator = platform.createOperator({ name: 'Ruth', email: 'ops@construx.example' });
   const { tenant } = platform.createTenant({
     legalName: 'Billed Ltd',
     jurisdiction: 'GB',
-    defaultCurrency: 'GBP',
+    defaultCurrency: options.currency ?? 'GBP',
     tier: 'TEAM',
     package: 'CORE_PROJECT',
     enterpriseName: 'Billed',
@@ -79,6 +79,16 @@ describe('a module on the monthly subscription', () => {
     const raised = collection.raiseCharge(platform, tenantId, new Date(Date.parse(subscription.renewsAt) + DAY));
     assert.ok(raised && !raised.alreadyRaised);
     assert.equal(raised!.charge.amountMinor, PACKAGES.CORE_PROJECT.monthlyPriceMinor + 40_000);
+  });
+
+  it('is charged in the platform’s billing currency whatever currency the company works in', () => {
+    // Audit, December 2026: the charge was labelled with the tenancy's own
+    // currency while its amount was in pence, so a collector would have taken
+    // the same number of fils, cents or halalas.
+    const { platform, tenantId } = company({ currency: 'KWD' });
+    const subscription = platform.subscription(tenantId);
+    const raised = collection.raiseCharge(platform, tenantId, new Date(Date.parse(subscription.renewsAt) + DAY));
+    assert.equal(raised!.charge.currency, 'GBP');
   });
 
   it('never bills ETABLIX or Bid-On, which are exclusive to the owner’s own companies', () => {

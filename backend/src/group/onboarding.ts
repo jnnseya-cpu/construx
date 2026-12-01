@@ -1,4 +1,5 @@
 import { DomainError, ValidationError } from '../core/errors.ts';
+import { governs } from '../identity/auth.ts';
 import { CURRENCIES, JURISDICTIONS } from '../domain/locale.ts';
 import { GROUP_LICENCE, PACKAGES, type PackageTier } from '../billing/seats.ts';
 import type { SubscriptionTier } from '../billing/subscription.ts';
@@ -32,7 +33,7 @@ export function foundGroup(
   actor: AuthContext,
   input: { displayName?: string } = {},
 ): { group: Group; company: { tenantId: string; name: string; code: string }; maxCompanies: number } {
-  if (!actor.roles.includes('ENTERPRISE_ADMIN') && !actor.roles.includes('OWNER')) {
+  if (!governs(actor, 'ENTERPRISE_ADMIN', 'OWNER')) {
     throw new DomainError('ADMINISTRATOR_REQUIRED', 'Only the company’s administrator may found a group from it.', 403);
   }
   if (actor.tenantId === PLATFORM_TENANT_ID) {

@@ -1,4 +1,5 @@
 import { DomainError } from '../core/errors.ts';
+import { isCalendarDate } from './dates.ts';
 import { authorise, write, type EngineContext } from '../engines/context.ts';
 
 /**
@@ -52,7 +53,8 @@ export type RiddorRecord = {
 
 const dateOnly = (value: unknown): string => String(value ?? '').slice(0, 10);
 const addDays = (date: string, days: number): string => new Date(Date.parse(`${date}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
-const isDate = (value: unknown): value is string => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`));
+// A real calendar date: Date.parse alone reads 2026-02-31 as 3 March.
+const isDate = isCalendarDate;
 
 /** When the report is due, for a classification of an incident that occurred on `occurredOn`. */
 export function riddorDueOn(kind: RiddorKind, occurredOn: string, diagnosedOn?: string): string {
@@ -77,6 +79,23 @@ export function classifyRiddor(ctx: EngineContext, incidentId: string, input: { 
   const occurredOn = dateOnly(state.occurredAt);
   if (kind === 'OCCUPATIONAL_DISEASE' && !isDate(input.diagnosedOn)) {
     throw new DomainError('RIDDOR_DIAGNOSIS_DATE', 'A disease is reported from the date the diagnosis is received: give that date.', 422, [{ field: 'diagnosedOn', message: 'YYYY-MM-DD' }]);
+  }
+  // A diagnosis is received after the incident and not in the future: a date
+  // outside those bounds is how a missed deadline would be moved out of sight.
+  if (kind === 'OCCUPATIONAL_DISEASE' && (input.diagnosedOn! < occurredOn || input.diagnosedOn! > new Date().toISOString().slice(0, 10))) {
+    throw new DomainError('RIDDOR_DIAGNOSIS_DATE', 'The diagnosis date falls between the incident and today.', 422, [{ field: 'diagnosedOn', message: 'between the incident and today' }]);
+  }
+  // Once a deadline has passed, a reclassification may not move it later: the
+  // report was due then, and a new category does not make it on time.
+  const previous = state.riddor as RiddorRecord | undefined;
+  const today = new Date().toISOString().slice(0, 10);
+  const proposedDue = riddorDueOn(kind, occurredOn, input.diagnosedOn);
+  if (previous && previous.dueOn < today && proposedDue > previous.dueOn) {
+    throw new DomainError(
+      'RIDDOR_DEADLINE_PASSED',
+      `The report was due on ${previous.dueOn} under the earlier classification, and that date has passed. A reclassification cannot move it later; report it now, with the reason it is late.`,
+      409,
+    );
   }
   const note = String(input.note ?? '').trim();
   if (note.length < 10) throw new DomainError('RIDDOR_BASIS', 'Say why it falls in this category — the injury, the absence, the occurrence — as the competent person judged it.', 422, [{ field: 'note', message: 'the basis' }]);

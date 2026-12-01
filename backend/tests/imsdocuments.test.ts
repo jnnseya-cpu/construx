@@ -141,6 +141,26 @@ describe('a procedure from draft to withdrawal', () => {
   });
 });
 
+describe('a redraft cannot carry itself into force', () => {
+  // Audit, December 2026: a second person's redraft made them the only author,
+  // so the first could approve a revision they had written most of; and a
+  // redraft of a document in force changed its title, owner and clauses at once.
+  it('is approved by nobody who wrote any of it, and changes the document in force only when approved', () => {
+    const drafted = docs.draftDocument(company('qaqc'), { type: 'PROCEDURE', title: 'Calibration of equipment', standards: ['ISO9001'], ownerId: seed.users.qaqc!.id, content: PROCEDURE });
+    docs.redraftDocument(company('safety'), drafted.id, { changeSummary: 'Calibration intervals added', content: `${PROCEDURE} Instruments are calibrated every twelve months.` });
+    refused(() => docs.approveDocument(company('qaqc'), drafted.id, { note: 'Checked the intervals' }), 'IMS_APPROVAL_SAME_PERSON');
+    refused(() => docs.approveDocument(company('safety'), drafted.id, { note: 'Checked the intervals' }), 'IMS_APPROVAL_SAME_PERSON');
+    docs.approveDocument(company('owner'), drafted.id, { note: 'Checked the intervals against 7.1.5' });
+
+    const redraft = docs.redraftDocument(company('qaqc'), drafted.id, { changeSummary: 'Renamed and handed over', title: 'Calibration — retired', ownerId: seed.users.pm!.id });
+    assert.equal(redraft.title, 'Calibration of equipment', 'the document in force keeps its title until the change is approved');
+    assert.equal(redraft.ownerId, seed.users.qaqc!.id);
+    const approved = docs.approveDocument(company('safety'), drafted.id, { note: 'Handover agreed with the PM' });
+    assert.equal(approved.title, 'Calibration — retired');
+    assert.equal(approved.ownerId, seed.users.pm!.id);
+  });
+});
+
 describe('settings, the watch and the routes', () => {
   it('lets an approver of the system change a setting, with a reason, within its limits', () => {
     refused(() => ims.setSettings(company('pm'), { documentReviewMonths: 24, note: 'Biennial' }), 'ACCESS_DENIED');

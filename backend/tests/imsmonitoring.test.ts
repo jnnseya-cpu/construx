@@ -97,6 +97,28 @@ describe('the RIDDOR clock', () => {
   });
 });
 
+describe('the RIDDOR clock cannot be moved out of sight', () => {
+  // Audit, December 2026: a missed deadline could be moved later by a diagnosis
+  // date in the future or by reclassifying after the date had passed.
+  it('refuses a diagnosis date before the incident, in the future, or that does not exist', () => {
+    const disease = incident(5, 'RIDDOR_REPORTABLE', 'Operative diagnosed with occupational dermatitis');
+    const classify = (diagnosedOn: string) => riddor.classifyRiddor(onProject('safety'), disease.incidentId, { kind: 'OCCUPATIONAL_DISEASE', diagnosedOn, note: 'Dermatitis diagnosed by the occupational physician' });
+    refused(() => classify(ims.addDays(ims.today(), 30)), 'RIDDOR_DIAGNOSIS_DATE');
+    refused(() => classify(daysAgo(10)), 'RIDDOR_DIAGNOSIS_DATE');
+    refused(() => classify('2026-02-30'), 'RIDDOR_DIAGNOSIS_DATE');
+    assert.equal(classify(daysAgo(1)).dueOn, daysAgo(1));
+  });
+
+  it('keeps a passed deadline: a reclassification does not move it later', () => {
+    const injury = incident(20, 'RIDDOR_REPORTABLE', 'Operative fractured an ankle stepping off the scaffold');
+    const first = riddor.classifyRiddor(onProject('safety'), injury.incidentId, { kind: 'SPECIFIED_INJURY', note: 'Fracture of the ankle — a specified injury' });
+    assert.equal(first.dueOn, daysAgo(10));
+    refused(() => riddor.classifyRiddor(onProject('safety'), injury.incidentId, { kind: 'OVER_SEVEN_DAY', note: 'Reconsidered as an over-seven-day absence instead' }), 'RIDDOR_DEADLINE_PASSED');
+    // The same date is allowed: it hides nothing.
+    assert.equal(riddor.classifyRiddor(onProject('safety'), injury.incidentId, { kind: 'DEATH', note: 'The operative died of complications' }).dueOn, daysAgo(10));
+  });
+});
+
 describe('supplier performance', () => {
   it('evaluates an approved supplier on five headings, and puts it to review below the company’s score', () => {
     const suppliers = monitoring.supplierPerformance(company('pm'), people());

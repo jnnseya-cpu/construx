@@ -42,6 +42,20 @@ export type Revision = {
   returns?: Array<{ by: string; at: string; reason: string }>;
   /** Drafted by an agent and accepted by a person, where it was. */
   draftedByAgent?: boolean;
+  /**
+   * Everybody who wrote into this revision while it was a draft. None of them
+   * approves it: the person whose text it is stays a contributor after somebody
+   * else redrafts around it, so a second hand on the draft cannot launder the
+   * first author's text into "approved by somebody else".
+   */
+  contributors?: string[];
+  /**
+   * Changes to the document itself — title, owner, distribution, standards,
+   * clauses — made while a revision is in force. They take effect when this
+   * revision is approved, never before: who must read the document in force,
+   * and who owns it, is part of what is approved.
+   */
+  pending?: { title: string; purpose?: string; standards: Standard[]; clauses: string[]; ownerId: string; distribution: string[] };
 };
 
 export type ImsDocument = {
@@ -205,6 +219,16 @@ export function redraftDocument(
   // A new file replaces the old one; new text with no file drops it; neither keeps what the base had.
   const keptFile = file ?? (input.content === undefined ? base?.file : undefined);
   const content = input.content === undefined ? contentOf(base?.content ?? '', Boolean(keptFile)) : contentOf(input.content, Boolean(keptFile));
+  const inForce = document.effectiveRevision !== null;
+  const current = open?.pending ?? { title: document.title, ...(document.purpose !== undefined ? { purpose: document.purpose } : {}), standards: document.standards, clauses: document.clauses, ownerId: document.ownerId, distribution: document.distribution };
+  const proposed = {
+    title,
+    ...(input.purpose !== undefined ? { purpose: optionalText(input.purpose) } : current.purpose !== undefined ? { purpose: current.purpose } : {}),
+    standards: mapping.standards,
+    clauses: mapping.clauses,
+    ownerId: input.ownerId === undefined ? current.ownerId : text(input.ownerId, 'ownerId', 1, 'Name the owner.', 200),
+    distribution: input.distribution === undefined ? current.distribution : checkedDistribution(input.distribution),
+  } as NonNullable<Revision['pending']>;
   const draft: Revision = {
     revision: open ? open.revision : Math.max(...document.revisions.map((revision) => revision.revision)) + 1,
     content,
@@ -214,15 +238,13 @@ export function redraftDocument(
     draftedAt: new Date().toISOString(),
     status: 'DRAFT',
     ...(open?.returns ? { returns: open.returns } : {}),
+    contributors: [...new Set([...(open?.contributors ?? (open ? [open.author] : [])), ctx.auth.actorId])],
+    ...(inForce ? { pending: proposed } : {}),
   };
   const next: ImsDocument = {
     ...document,
-    title,
-    ...(input.purpose !== undefined ? { purpose: optionalText(input.purpose) } : {}),
-    standards: mapping.standards,
-    clauses: mapping.clauses,
-    ownerId: input.ownerId === undefined ? document.ownerId : text(input.ownerId, 'ownerId', 1, 'Name the owner.', 200),
-    distribution: input.distribution === undefined ? document.distribution : checkedDistribution(input.distribution),
+    // A document never yet in force has nothing to protect: its details change now.
+    ...(inForce ? {} : proposed),
     revisions: [...document.revisions.filter((revision) => revision.status !== 'DRAFT'), draft],
   };
   delete (next as { version?: number }).version;
@@ -247,13 +269,15 @@ export function approveDocument(ctx: EngineContext, id: string, input: { note: s
   guard(ctx, 'A');
   const document = documentOf(ctx, id);
   const draft = openDraft(document);
-  if (draft.author === ctx.auth.actorId) {
-    throw new DomainError('IMS_APPROVAL_SAME_PERSON', 'A document is approved by somebody other than the person who drafted it.', 403);
+  if (draft.author === ctx.auth.actorId || (draft.contributors ?? []).includes(ctx.auth.actorId)) {
+    throw new DomainError('IMS_APPROVAL_SAME_PERSON', 'A document is approved by somebody other than the people who drafted it.', 403);
   }
   const note = text(input.note, 'note', 5, 'Say what was checked before approving it.', 1000);
   const now = new Date().toISOString();
   const next: ImsDocument = {
     ...document,
+    // The document's own details proposed with this revision come into force with it.
+    ...(draft.pending ?? {}),
     revisions: document.revisions.map((revision) =>
       revision.revision === draft.revision
         ? { ...revision, status: 'EFFECTIVE', approvedBy: ctx.auth.actorId, approvedAt: now, approvalNote: note }

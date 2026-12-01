@@ -1,4 +1,5 @@
 import { DomainError, ForbiddenError } from '../core/errors.ts';
+import { governs } from '../identity/auth.ts';
 import type { GoldenThreadLedger } from '../goldenthread/ledger.ts';
 import { clearanceFor, SENSITIVITY_ORDER } from '../ai/sensitivity.ts';
 import type { DataSensitivity } from '../identity/abac.ts';
@@ -54,7 +55,7 @@ export function grantedClearance(ledger: GoldenThreadLedger, tenantId: string, p
 }
 
 function requireOwner(ctx: EngineContext): void {
-  if (!ctx.auth.roles.includes('OWNER')) {
+  if (!governs(ctx.auth, 'OWNER')) {
     throw new ForbiddenError(
       'Only the company owner decides what an AI provider may receive. Ask them to clear it on ACU & Billing.',
       'OWNER_ONLY',
@@ -165,6 +166,6 @@ export function clearancePosition(ctx: EngineContext): ClearancePosition {
       effective: ctx.orchestrator.clearanceOf(provider, ctx.tenantId),
     })),
     levels: GRANTABLE_LEVELS,
-    canChange: ctx.auth.roles.includes('OWNER'),
+    canChange: governs(ctx.auth, 'OWNER'),
   };
 }

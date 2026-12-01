@@ -159,8 +159,13 @@ describe('the procedure and clause agents', () => {
     assert.throws(() => agents.decideProposal(company('pm'), people(), entry!.id, { decision: 'ACCEPT', edits: { clauses: 'ISO9001:9.1' } }), (error: { code?: string }) => error.code === 'IMS_AGENT_EDIT');
     agents.decideProposal(company('qaqc'), people(), entry!.id, { decision: 'ACCEPT' });
     const document = docs.documentOf(company('pm'), procedureId);
-    assert.ok(document.revisions.some((revision) => revision.status === 'DRAFT'), 'a mapping change is a draft to approve');
-    assert.deepEqual(document.clauses, ['ISO9001:7.5', 'ISO9001:7.3']);
+    const draft = document.revisions.find((revision) => revision.status === 'DRAFT')!;
+    assert.ok(draft, 'a mapping change is a draft to approve');
+    assert.deepEqual(document.clauses, ['ISO9001:7.5', 'ISO14001:7.5'], 'the document in force keeps its clauses until the change is approved');
+    assert.deepEqual(draft.pending!.clauses, ['ISO9001:7.5', 'ISO9001:7.3']);
+    assert.throws(() => docs.approveDocument(company('qaqc'), procedureId, { note: 'Mine' }), (error: { code?: string }) => error.code === 'IMS_APPROVAL_SAME_PERSON');
+    docs.approveDocument(company('safety'), procedureId, { note: 'Mapping checked' });
+    assert.deepEqual(docs.documentOf(company('pm'), procedureId).clauses, ['ISO9001:7.5', 'ISO9001:7.3']);
   });
 });
 

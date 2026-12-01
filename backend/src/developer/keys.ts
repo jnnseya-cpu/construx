@@ -291,6 +291,8 @@ export function resolveKey(secret: string, now = Date.now()): AuthContext | unde
       // and not only to the person who issued it — which is what makes "revoke
       // the key that did this" a possible instruction.
       tokenId: key.id,
+      // A key reads and writes within its scopes; it never governs (`governs`).
+      apiKey: true,
       // A key never satisfies MFA. Anything gated on a second factor is a
       // ceremony a person performs, and a credential in a config file is not a
       // person performing one.

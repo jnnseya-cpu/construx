@@ -11,6 +11,8 @@ import { config } from '../src/config.ts';
 import * as studio from '../src/domain/contracts/drafts.ts';
 import { studioOverview } from '../src/domain/contracts/overview.ts';
 import * as prefill from '../src/domain/contracts/prefill.ts';
+import { scheduleFor as scheduleOf } from '../src/domain/contracts/schedules.ts';
+import { normalise } from '../src/domain/contracts/values.ts';
 import { registerEvidence, type EngineContext } from '../src/engines/context.ts';
 import { ingestFile } from '../src/evidence/pipeline.ts';
 import { EvidenceStore, hashBytes } from '../src/evidence/store.ts';
@@ -233,5 +235,28 @@ describe('pre-filling a draft', () => {
     assert.ok(paths.has('POST /v1/projects/:projectId/contract-studio/drafts/:draftId/prefill'));
     assert.ok(paths.has('POST /v1/projects/:projectId/contract-studio/drafts/:draftId/accept'));
     assert.ok(ROUTES.find((route) => route.pattern === '/v1/projects/:projectId/contract-studio/drafts/:draftId/prefill')!.ai, 'quoted before it runs');
+  });
+});
+
+describe('a candidate is tied to the passage it quotes', () => {
+  // Audit, December 2026: a model could propose any value against any quote long
+  // enough to pass, so "Invitation to Tender" stood as the source of a sum.
+  const schedule = scheduleOf('jct:2024:db');
+  const field = (key: string) => schedule.fields.find((entry) => entry.key === key)!;
+  const states = (key: string, raw: string, quote: string) => prefill.quoteStates(field(key), normalise(field(key), raw, 'GBP'), raw, quote, 'GBP');
+
+  it('keeps a value the passage states, in any of the ways a passage writes it', () => {
+    assert.equal(states('contract_sum', '1,250,000', 'The Contract Sum is £1,250,000 exclusive of VAT.'), true);
+    assert.equal(states('contract_sum', '1,250,000', 'a Contract Sum of £1.25 million'), true);
+    assert.equal(states('retention_percent', '3', 'Retention Percentage: 3 per cent'), true);
+    assert.equal(states('rectification_period', '12 months', 'Rectification Period: twelve months, that is 12 months from practical completion'), true);
+  });
+
+  it('drops a value the passage does not state', () => {
+    assert.equal(states('contract_sum', '9,999,999', 'Invitation to Tender — Riverbank Depot Refurbishment'), false);
+    assert.equal(states('contract_sum', '9,999,999', 'The Contract Sum is £1,250,000 exclusive of VAT.'), false);
+    assert.equal(states('retention_percent', '5', 'Retention Percentage: 3 per cent'), false);
+    assert.equal(states('employer_legal_name', 'Mallory Holdings Ltd', 'The Employer is Riverbank District Council.'), false);
+    assert.equal(states('employer_legal_name', 'Riverbank District Council', 'The Employer is Riverbank District Council.'), true);
   });
 });

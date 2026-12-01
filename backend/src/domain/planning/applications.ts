@@ -1,4 +1,5 @@
 import { hashEvidence } from '../../core/canonical.ts';
+import { isCalendarDate } from '../dates.ts';
 import { DomainError } from '../../core/errors.ts';
 import { ulid } from '../../core/ids.ts';
 import { authorise, write, type EngineContext } from '../../engines/context.ts';
@@ -154,7 +155,7 @@ export type Application = {
 };
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
-const isDate = (value: unknown): value is string => typeof value === 'string' && DATE.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`));
+const isDate = (value: unknown): value is string => typeof value === 'string' && DATE.test(value) && isCalendarDate(value);
 const addDays = (date: string, days: number): string => new Date(Date.parse(`${date}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
 export const today = (): string => new Date().toISOString().slice(0, 10);
 
@@ -369,7 +370,10 @@ export function recordApplicationEvent(
     case 'validated': {
       needEvidence('Attach the authority’s validation letter or notice.');
       const weeks = Number(payload.statutoryWeeks ?? statutoryWeeks(ctx, application));
-      if (!Number.isInteger(weeks) || weeks < 1) {
+      // Bounded: the statutory periods are 8, 13 and 16 weeks, and an extension
+      // agreed in writing is months, not centuries — a huge figure overflows the
+      // date arithmetic and reads as a period that has already passed.
+      if (!Number.isInteger(weeks) || weeks < 1 || weeks > 104) {
         throw new DomainError('CLOCK_WEEKS_UNKNOWN', 'The statutory period is not settled by an evaluation; give it in weeks (8, 13 or 16) with its basis.', 422, [{ field: 'payload.statutoryWeeks', message: 'weeks' }]);
       }
       const basis = payload.statutoryWeeks ? text(payload.weeksBasis, 'payload.weeksBasis', 3, 'Say why that period applies.') : 'From the latest rule evaluation of the proposal';

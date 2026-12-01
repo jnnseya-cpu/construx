@@ -1,4 +1,5 @@
 import { DomainError } from '../../core/errors.ts';
+import { isCalendarDate } from '../dates.ts';
 import { authorise, write, type EngineContext } from '../../engines/context.ts';
 import { requireModule } from '../../identity/modules.ts';
 import type { PermissionCode } from '../../identity/roles.ts';
@@ -48,7 +49,7 @@ export const optionalText = (value: unknown, max = 4000): string | undefined => 
 
 export function isoDate(value: unknown, field: string, what = 'A date, YYYY-MM-DD.'): string {
   const date = String(value ?? '');
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(`${date}T00:00:00Z`))) {
+  if (!isCalendarDate(date)) {
     throw new DomainError('IMS_DATE', what, 422, [{ field, message: 'YYYY-MM-DD' }]);
   }
   return date;

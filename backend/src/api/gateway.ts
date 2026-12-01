@@ -373,6 +373,10 @@ async function handle(platform: Platform, req: IncomingMessage, res: ServerRespo
     }
 
     if (ctx.method === 'GET' && ctx.path === '/v1/routes') {
+      // Limited like the landing page: it answers above `matchRoute`, so it was
+      // the one large response (a third of a megabyte) with no budget at all.
+      ctx.remote = truncateAddress(clientAddress(req.socket.remoteAddress, header(req, 'x-forwarded-for')));
+      await applyRateLimit(ctx, clientAddress(req.socket.remoteAddress, header(req, 'x-forwarded-for')));
       const body = {
         routes: ROUTES.map((r) => ({ method: r.method, path: r.pattern, description: r.description, public: r.public === true })),
       };

@@ -270,6 +270,9 @@ describe('reserved matters and the release of works', () => {
     toReady(reserved.id, quote.id);
     apps.recordApplicationEvent(as('pm'), reserved.id, { type: 'submitted', occurredOn: '2026-11-13', evidence: [document('RM receipt')], payload: { externalRef: 'PP-14200002' } });
     refused(() => apps.recordApplicationEvent(as('pm'), reserved.id, { type: 'validated', occurredOn: '2026-11-14', evidence: [document('RM validation')] }), 'CLOCK_WEEKS_UNKNOWN');
+    // Bounded (audit, December 2026): a vast period overflowed the date arithmetic; an impossible date rolled over.
+    refused(() => apps.recordApplicationEvent(as('pm'), reserved.id, { type: 'validated', occurredOn: '2026-11-14', evidence: [document('RM validation')], payload: { statutoryWeeks: 1_000_000, weeksBasis: 'Agreed extension' } }), 'CLOCK_WEEKS_UNKNOWN');
+    refused(() => apps.recordApplicationEvent(as('pm'), reserved.id, { type: 'validated', occurredOn: '2026-11-14', evidence: [document('RM validation')], payload: { statutoryWeeks: 105, weeksBasis: 'Agreed extension' } }), 'CLOCK_WEEKS_UNKNOWN');
     apps.recordApplicationEvent(as('pm'), reserved.id, { type: 'validated', occurredOn: '2026-11-14', evidence: [document('RM validation')], payload: { statutoryWeeks: 13, weeksBasis: 'Reserved matters for major development' } });
     apps.recordApplicationEvent(as('pm'), reserved.id, { type: 'determined', occurredOn: '2026-11-20', evidence: [document('RM decision notice')], payload: { outcome: 'GRANTED', issuedBy: 'Example DC, ref 26/01500/REM', issuedNotice: true, commencementBy: '2099-11-20', approvedDrawings: [document('Layout plan')] } });
     rmConsent = consents.consents(as('pm')).find((entry) => entry.applicationId === reserved.id)!;

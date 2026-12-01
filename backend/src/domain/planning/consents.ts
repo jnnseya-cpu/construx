@@ -1,4 +1,5 @@
 import { DomainError } from '../../core/errors.ts';
+import { isCalendarDate } from '../dates.ts';
 import { ulid } from '../../core/ids.ts';
 import { write, type EngineContext } from '../../engines/context.ts';
 import { applicationOf, resolveEvidence, whenGranted, type Application, type EvidenceView, type Matter } from './applications.ts';
@@ -19,7 +20,7 @@ import { evaluations, feeQuotes, guard, planningChanged, siteFacts, states, text
  * triggers and phases, and move estimated → executed → satisfied on evidence.
  */
 
-const isDate = (value: unknown): value is string => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`));
+const isDate = isCalendarDate;
 
 // =============================================================================
 // Consents

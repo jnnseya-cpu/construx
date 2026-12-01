@@ -7,6 +7,7 @@ import { ensureFirstPortfolio } from '../domain/structure.ts';
 import { REGION_OF_JURISDICTION } from '../domain/locale.ts';
 import { reportConversion } from '../site/conversions.ts';
 import { PACKAGES, type PackageTier } from './seats.ts';
+import { BILLING_CURRENCY } from './payments.ts';
 import { subscriptionPriceMinor } from '../group/agreement.ts';
 import { groupOfTenant } from '../group/directory.ts';
 import { purchasedBlocks } from './storage.ts';
@@ -247,7 +248,9 @@ export function raiseCharge(
     subscriptionId: subscription.id,
     package: subscription.package,
     amountMinor,
-    currency: platform.tenant(tenantId).defaultCurrency,
+    // The amount is in the platform's billing currency, never the tenancy's
+    // working one: a pence amount labelled KWD would be collected as dinars.
+    currency: BILLING_CURRENCY,
     periodStart,
     dueAt: periodStart,
     graceEndsAt: new Date(Date.parse(periodStart) + graceDaysFor(platform, tenantId) * DAY_MS).toISOString(),
@@ -316,7 +319,9 @@ export function raiseOpeningCharge(
     subscriptionId: subscription.id,
     package: subscription.package,
     amountMinor,
-    currency: platform.tenant(tenantId).defaultCurrency,
+    // The amount is in the platform's billing currency, never the tenancy's
+    // working one: a pence amount labelled KWD would be collected as dinars.
+    currency: BILLING_CURRENCY,
     periodStart,
     dueAt: now.toISOString(),
     // A tenancy waiting to open has nothing to lose to a grace window — it is

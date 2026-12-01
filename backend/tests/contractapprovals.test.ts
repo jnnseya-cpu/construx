@@ -137,6 +137,8 @@ describe('execution', () => {
     const db = studio.drafts(as('pm')).find((draft) => draft.formKey === 'jct:2024:db')!;
     refused(() => approvals.recordExecution(asCommercial(), db.id, { signedDocumentHash: 'c'.repeat(64), signatureMethod: 'Deed, wet ink', executedOn: '2026-11-20' }), 'ACCESS_DENIED');
     refused(() => approvals.recordExecution(as('owner'), db.id, { signedDocumentHash: 'c'.repeat(64), signatureMethod: 'Deed, wet ink', executedOn: '2099-01-01' }), 'CONTRACT_EXECUTED_ON');
+    // A date that does not exist is refused, not rolled over into March.
+    refused(() => approvals.recordExecution(as('owner'), db.id, { signedDocumentHash: 'c'.repeat(64), signatureMethod: 'Deed, wet ink', executedOn: '2026-02-30' }), 'CONTRACT_EXECUTED_ON');
     refused(() => approvals.recordExecution(as('owner'), db.id, { signedDocumentHash: 'not a hash', signatureMethod: 'Deed, wet ink', executedOn: '2026-11-20' }), 'CONTRACT_SIGNED_DOCUMENT');
     const executed = approvals.recordExecution(as('owner'), db.id, { signedDocumentHash: 'c'.repeat(64), signatureMethod: 'Deed, wet ink', executedOn: '2026-11-20' });
     assert.equal(executed.status, 'EXECUTED');
@@ -167,5 +169,19 @@ describe('execution', () => {
     for (const suffix of ['submit', 'approve', 'return', 'reopen', 'execute', 'pack.pdf']) {
       assert.ok(paths.has(`POST /v1/projects/:projectId/contract-studio/drafts/:draftId/${suffix}`), suffix);
     }
+  });
+});
+
+describe('nobody approves particulars they wrote', () => {
+  // Audit, December 2026: the author could enter the terms and have a colleague
+  // put them up, then approve their own particulars.
+  it('refuses an approver who entered any particular of the revision, and accepts one who did not', () => {
+    let draft = studio.createDraft(as('qs'), { formKey: 'jct:2024:db', confirmEdition: '2024', title: 'Main contract — welfare block' });
+    draft = complete(as('qs'), draft, { sectional_completion: 'NO', employer_legal_name: 'Riverbank District Council', contractor_legal_name: 'Meridian Infrastructure Group Ltd' });
+    draft = studio.setField(as('owner'), draft.id, { key: 'contract_sum', value: '2,000,000', expectedRevision: draft.revision });
+    const submitted = approvals.submitForReview(as('qs'), draft.id, { expectedRevision: draft.revision });
+    refused(() => approvals.approveDraft(as('owner'), draft.id, { scope: 'COMMERCIAL', revisionHash: submitted.review!.hash, note: 'Sum checked against the tender' }, brand()), 'CONTRACT_APPROVAL_SAME_PERSON');
+    const approved = approvals.approveDraft(asCommercial(), draft.id, { scope: 'COMMERCIAL', revisionHash: submitted.review!.hash, note: 'Sum checked against the tender' }, brand());
+    assert.equal(approved.status, 'APPROVED');
   });
 });

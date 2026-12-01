@@ -1,4 +1,5 @@
 import { COUNTRY, values } from '../../../shared/vocabulary.js';
+import { governs } from '../identity/auth.ts';
 import { hashEvidence } from '../core/canonical.ts';
 import { assertOrder } from './dates.ts';
 import { MATERIALITY } from './designchange.ts';
@@ -2212,7 +2213,7 @@ export function deleteProject(
       409,
     );
   }
-  if (!ctx.auth.roles.includes('OWNER')) {
+  if (!governs(ctx.auth, 'OWNER')) {
     throw new DomainError(
       'PROJECT_DELETION_OWNER_REQUIRED',
       'Only an owner of the company confirms a project deletion. The reason for asking twice is that the second ' +

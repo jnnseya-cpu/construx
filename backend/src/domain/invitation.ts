@@ -1,4 +1,5 @@
 import { DomainError, ForbiddenError } from '../core/errors.ts';
+import { governs } from '../identity/auth.ts';
 import { ulid } from '../core/ids.ts';
 import { authorise, currentPhase, write, type EngineContext } from '../engines/context.ts';
 import { PERMISSION_MATRIX, type CapabilityArea, type Role } from '../identity/roles.ts';
@@ -248,8 +249,8 @@ export function inviteToProject(
   // rest of the platform uses for exactly this — creating an identity and
   // changing an identity's roles both require it — so the invitation door now
   // agrees with the other two instead of standing open beside them.
-  const unheld = administrative.filter((role) => !ctx.auth.roles.includes(role));
-  if (unheld.length > 0 && !ctx.auth.roles.includes('ENTERPRISE_ADMIN')) {
+  const unheld = administrative.filter((role) => !governs(ctx.auth, role));
+  if (unheld.length > 0 && !governs(ctx.auth, 'ENTERPRISE_ADMIN')) {
     throw new ForbiddenError(
       `You cannot invite somebody as ${unheld.join(' or ')}. ${unheld.join(' and ')} ` +
         `administer${unheld.length === 1 ? 's' : ''} the tenancy — granting roles, changing the package and reaching ` +

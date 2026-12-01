@@ -75,6 +75,7 @@ const GENERAL: Schedule = {
     f('insurance_requirements', 'Insurance required', 'INSURANCE', 'TEXT', false),
     f('governing_law', 'Governing law', 'OBLIGATIONS', 'CHOICE', true, { options: LAW, help: 'The law of the contract — not necessarily where the work is.' }),
     f('dispute_nominating_body', 'Adjudicator nominating body', 'OBLIGATIONS', 'TEXT', false),
+    f('amendments_reference', 'Schedule of amendments to the standard form — document and revision', 'OBLIGATIONS', 'REFERENCE', false, { help: 'Every amendment changes the standard form and goes to legal review.' }),
     f('requirements_reference', 'Requirements / specification — document and revision', 'ATTACHMENTS', 'REFERENCE', true),
     f('pricing_document_reference', 'Pricing document — document and revision', 'ATTACHMENTS', 'REFERENCE', false, { highRisk: true }),
   ],
@@ -108,6 +109,7 @@ const JCT_DB_2024: Schedule = {
     f('contractors_liability_cover', 'Contractor’s liability insurance — level of cover', 'INSURANCE', 'MONEY', true),
     f('professional_indemnity_cover', 'Professional indemnity insurance — level of cover', 'INSURANCE', 'MONEY', true),
     f('warranties', 'Collateral warranties and third-party rights required', 'OBLIGATIONS', 'TEXT', false),
+    f('amendments_reference', 'Schedule of amendments to the standard form — document and revision', 'OBLIGATIONS', 'REFERENCE', false, { help: 'Every amendment changes the standard form and goes to legal review.' }),
     f('dispute_nominating_body', 'Adjudicator nominating body', 'OBLIGATIONS', 'TEXT', true),
     f('employers_requirements_reference', 'Employer’s Requirements — document and revision', 'ATTACHMENTS', 'REFERENCE', true, { highRisk: true }),
     f('contractors_proposals_reference', 'Contractor’s Proposals — document and revision', 'ATTACHMENTS', 'REFERENCE', true),
@@ -251,7 +253,7 @@ export function findings(schedule: Schedule, values: Readonly<Record<string, str
       out.push({ severity: 'BLOCKING', fieldKey: 'secondary_options', code: 'NEC_X7_NOT_CHOSEN', message: 'Delay damages are given but option X7, which provides for them, is not among the secondary options.' });
     }
   }
-  for (const key of ['z_clauses_reference', 'special_provisions_reference']) {
+  for (const key of ['z_clauses_reference', 'special_provisions_reference', 'amendments_reference']) {
     if (has(key)) out.push({ severity: 'WARNING', fieldKey: key, code: 'AMENDMENTS_NEED_LEGAL_REVIEW', message: 'The standard form is amended; the amendments go to legal review before approval.' });
   }
   return out;

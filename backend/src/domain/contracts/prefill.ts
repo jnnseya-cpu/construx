@@ -4,6 +4,7 @@ import { ulid } from '../../core/ids.ts';
 import { runAI, type EngineContext } from '../../engines/context.ts';
 import { packDocuments } from '../../evidence/pipeline.ts';
 import { applyField, draftOf, guard, scheduleOf, type ContractDraft } from './drafts.ts';
+import type { FieldDef } from './schedules.ts';
 import { normalise as normaliseValue } from './values.ts';
 
 /**
@@ -63,6 +64,39 @@ const flat = (value: string): string =>
     .replace(/[–—]/g, '-')
     .replace(/\s+/g, ' ')
     .trim();
+
+/** Every way a passage can write a value of this type, normalised — so the quote is held to stating the value itself. */
+export function quoteStates(field: FieldDef, value: string, rawValue: string, quote: string, currency: string): boolean {
+  const tries = (pattern: RegExp, map: (token: string) => string = (token) => token): boolean => {
+    for (const match of quote.matchAll(pattern)) {
+      try {
+        if (normaliseValue(field, map(match[0]), currency) === value) return true;
+      } catch {
+        /* not a value of this type; try the next */
+      }
+    }
+    return false;
+  };
+  switch (field.type) {
+    case 'MONEY':
+      return tries(/(?:£|€|\$|GBP|EUR|USD)?\s?\d[\d,]*(?:\.\d+)?\s?(?:bn|m|k|million|thousand)?\b/gi, (token) =>
+        token.replace(/\s?million$/i, 'm').replace(/\s?thousand$/i, 'k').replace(/\s+(?=(bn|m|k)$)/i, ''),
+      );
+    case 'DATE':
+      return tries(/\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{4}|\d{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]+\.?,?\s+\d{4}/g);
+    case 'PERCENT':
+      return tries(/\d+(?:\.\d+)?(?=\s?(?:%|per ?cent))/gi);
+    case 'DURATION':
+      return tries(/\d{1,4}\s*(?:days?|weeks?|wks?|months?|mths?|years?|yrs?)\b/gi);
+    case 'CHOICE': {
+      const option = field.options?.find((entry) => entry.value === value);
+      const short = option?.label.split(' — ')[0] ?? '';
+      return short.length >= 3 && flat(quote).includes(flat(short));
+    }
+    default:
+      return flat(rawValue).length > 0 && flat(quote).includes(flat(rawValue));
+  }
+}
 
 export type Support = { ingestionId: string; filename: string; locator: string; quote: string };
 export type Candidate = { id: string; fieldKey: string; value: string; supports: Support[] };
@@ -195,7 +229,7 @@ export async function prefillDraft(
           dropped.push({ fieldKey, reason: 'cited a document it was not given' });
           continue;
         }
-        if (quote.length < 8 || !doc.flat.includes(flat(quote))) {
+        if (flat(quote).length < 8 || !doc.flat.includes(flat(quote))) {
           dropped.push({ fieldKey, reason: `the passage quoted is not in ${doc.filename}` });
           continue;
         }
@@ -208,6 +242,13 @@ export async function prefillDraft(
           value = normaliseValue(field, raw.value, draft.currency);
         } catch {
           dropped.push({ fieldKey, reason: `“${String(raw.value ?? '').slice(0, 60)}” is not a ${field.type.toLowerCase()}` });
+          continue;
+        }
+        // The passage has to state the value, not merely exist in the document:
+        // otherwise any eight words of the tender "support" a figure a planted
+        // instruction asked for.
+        if (!quoteStates(field, value, String(raw.value ?? ''), quote, draft.currency)) {
+          dropped.push({ fieldKey, reason: 'the passage quoted does not state this value' });
           continue;
         }
         const key = `${fieldKey}\u0000${value}`;
