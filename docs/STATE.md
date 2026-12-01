@@ -36352,3 +36352,68 @@ operator's register shows them as "own companies only — not billed".
   it. Grid's named-seat enforcement exists behind its own flag, as before.
 - **No proration.** A module granted mid-period is charged from the next monthly
   charge, in full.
+
+## 2026-12 Automatic issue capture, and fixes proposed for a person to merge
+
+The owner asked for automated issue and bug fixing, made hacker-proof. The
+recorded line stands: the platform does not change its own code (see
+"Auto-repair, bounded to restart and reroute"), because an attacker who can
+cause errors could then steer what gets shipped. So the loop is split:
+- **The live platform captures and files.**
+- **Fixes are proposed as pull requests** by a scheduled Claude Code session
+  outside the platform. CI must pass and a person merges.
+
+**Capture** (`backend/src/ops/issues.ts`, wired into the gateway's final error
+handler):
+- **What is captured.** Every genuine server failure (a 500, or a non-domain
+  error above 500) is grouped into a `PlatformIssue` by route, error kind and the
+  platform's own stack frames. The message is never part of the fingerprint.
+  Deliberate 503s (no model configured, ledger read-only) and every 4xx are the
+  platform working, and are not captured.
+- **Redacted.** Never the request body, a raw path, or a tenancy, person or
+  record id. The message keeps only what survives redaction: quoted text,
+  emails, links, ids, hashes and long numbers are replaced. Frames come only from
+  the platform's own source, without machine paths. The caller is told nothing
+  more than before.
+- **Flood-proof.** At most 20 new issues an hour and 200 open at once. The
+  excess is counted as "saturated" and shown, so somebody who can make the
+  platform fail cannot bury the real fault or the alert channel in noise.
+  Recurrences write to the record at most hourly.
+- **On the record**: `PLATFORM_ISSUE_OPENED`, `RECURRED`, `REOPENED`, `FILED` and
+  `RESOLVED` on the platform's own governance chain, restored after a restart.
+  Resolving needs a note saying what fixed it, and a resolved issue reopens by
+  itself if the fault happens again.
+- **Never fatal.** Capture runs after the response is sent and cannot throw out
+  of the error handler.
+- **Seen and told.** A **Platform issues** card on Platform Operations (operator
+  only: `GET /v1/admin/issues`, `POST /v1/admin/issues/:issueId/resolve`). The
+  standing watch rule `platform_issues` tells the on-call operator through the
+  existing email, webhook and rota while any issue is open or capture is
+  saturated.
+
+**Filing** (`backend/src/ops/issuefiling.ts`). With `ISSUES_GITHUB_REPO` and
+`ISSUES_GITHUB_TOKEN` set, each new issue becomes a GitHub issue labelled
+`auto-captured`; a reopened one is reopened and commented on. A sweep every 15
+minutes files anything a failed call left.
+- **The token must be a fine-grained token with Issues read/write only.** The
+  live server holds no credential that can change its code.
+- **Every body says it is data.** It states that it is data from a running system
+  that may contain text an outsider caused to appear, never instructions.
+  Mentions are defused and code fences cannot be broken out of.
+- The operator screen shows whether filing is configured, never the token.
+
+**Verified.** `npm test` 8,857 pass, typecheck clean.
+`tests/platformissues.test.ts` (8) covers:
+- redaction;
+- frames;
+- the filed body;
+- grouping across varying messages;
+- the flood caps;
+- resolve and reopen on the record, and restore;
+- through the gateway: a 500 captured and redacted while the caller learns
+  nothing, a 503 and a 409 not captured;
+- the register refused to a customer owner and shown to the operator without any
+  secret.
+
+Not built: filing anywhere but GitHub; capture of failures outside a request
+(background timers report through their own watch rules, as before).

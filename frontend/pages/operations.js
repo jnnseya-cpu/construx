@@ -102,7 +102,7 @@ export async function operations(root) {
   // collector configured still has chains to prove. A failed panel says so
   // rather than rendering as an empty one, because "nothing to report" and
   // "this is broken" must never look the same.
-  const [assurance, watch, repair, egress, fleet, ladder, retention, chainSweep, backups] = await Promise.all([
+  const [assurance, watch, repair, egress, fleet, ladder, retention, chainSweep, backups, issues] = await Promise.all([
     api.get('/v1/admin/assurance').catch((error) => ({ error })),
     api.get('/v1/admin/watch').catch((error) => ({ error })),
     api.get('/v1/admin/repair').catch((error) => ({ error })),
@@ -121,6 +121,7 @@ export async function operations(root) {
       : api.get('/v1/evidence/retention').catch((error) => ({ error })),
     api.get('/v1/admin/consistency-sweep').catch((error) => ({ error })),
     api.get('/v1/admin/backups').catch((error) => ({ error })),
+    api.get('/v1/admin/issues').catch((error) => ({ error })),
   ]);
 
   const failed = (panel) => (panel && panel.error ? panel.error.message ?? 'This could not be read' : null);
@@ -189,6 +190,8 @@ export async function operations(root) {
             </div>
           </div>`
         : ''}
+
+      ${issuesCard(issues)}
 
       <section class="card">
         <h3>Chain-break sweep</h3>
@@ -475,6 +478,18 @@ export async function operations(root) {
    * a fresh element on every `draw()`, so listeners cannot stack.
    */
   root.addEventListener('click', async (event) => {
+    const resolve = event.target.closest('[data-issue-resolve]');
+    if (resolve) {
+      const done = await command({
+        title: 'Mark fixed — ' + resolve.dataset.title,
+        intent: 'Say what fixed it. If it happens again it reopens by itself, and the filed issue reopens with it.',
+        path: `/v1/admin/issues/${resolve.dataset.issueResolve}/resolve`,
+        submitLabel: 'Mark fixed',
+        fields: [{ name: 'note', label: 'What fixed it', hint: 'The pull request, the deploy, or why it will not recur.' }],
+      });
+      if (done) await draw();
+      return;
+    }
     const button = event.target.closest('[data-command]');
     if (!button) return;
     const spec = COMMANDS[button.dataset.command]?.();
@@ -482,6 +497,38 @@ export async function operations(root) {
     if (!(await command(spec))) return;
     await draw();
   });
+}
+
+/**
+ * The platform's own failures, captured and grouped without anybody reporting
+ * them: each distinct fault with where it happened, how often, the redacted
+ * cause and where it is filed for the people who fix code.
+ */
+function issuesCard(issues) {
+  if (issues.error) return html`<section class="card"><h3>Platform issues</h3>${refusal('Platform issues', issues.error)}</section>`;
+  const open = issues.issues.filter((issue) => issue.status === 'OPEN');
+  const resolved = issues.issues.filter((issue) => issue.status === 'RESOLVED');
+  const rows = (list) =>
+    list.map((issue) => [
+      html`<b>${issue.title}</b><div class="metric-sub">${issue.message || '—'}</div>${issue.frames.length ? html`<div class="metric-sub mono" style="font-size:11px">${issue.frames[0]}</div>` : ''}`,
+      String(issue.count),
+      html`${time(issue.firstSeenAt)}<div class="metric-sub">last ${time(issue.lastSeenAt)}</div>`,
+      issue.github ? html`<a href="${issue.github.url}" target="_blank" rel="noopener noreferrer">#${issue.github.number}</a>` : html`<span class="metric-sub">${issues.filing.configured ? 'filing…' : 'not filed'}</span>`,
+      issue.status === 'OPEN'
+        ? html`${issue.reopened ? badge('reopened ' + issue.reopened + '×', 'bad') : badge('open', 'warn')} <button class="btn quiet sm" data-issue-resolve="${issue.id}" data-title="${issue.title}">Mark fixed</button>`
+        : html`${badge('resolved', 'ok')}<div class="metric-sub">${issue.resolved?.note ?? ''}</div>`,
+    ]);
+  return html`<section class="card" data-ops-issues>
+    <h3>Platform issues ${open.length ? badge(open.length + ' open', 'warn') : badge('none open', 'ok')}</h3>
+    <p class="metric-sub">Every server failure, grouped by where it happened — no customer data, no record ids. ${
+      issues.filing.configured
+        ? 'Each new one is filed as a GitHub issue in ' + issues.filing.repo + ', where a fix is proposed as a pull request for a person to merge.'
+        : 'Set ISSUES_GITHUB_REPO and an issues-only ISSUES_GITHUB_TOKEN on the server to file them as GitHub issues.'
+    }</p>
+    ${issues.saturated ? html`<div class="notice warn"><div><b>${issues.saturated} failure(s) not recorded</b> because the capture limits were reached — itself something to look at.</div></div>` : ''}
+    ${table({ headers: ['Fault', 'Times', 'Seen', 'Filed', ''], rows: rows(open), empty: 'No open platform issue', emptyDetail: 'Server failures appear here as they happen.' })}
+    ${resolved.length ? html`<details style="margin-top:8px"><summary style="cursor:pointer">${resolved.length} resolved</summary>${table({ headers: ['Fault', 'Times', 'Seen', 'Filed', ''], rows: rows(resolved) })}</details>` : ''}
+  </section>`;
 }
 
 /**

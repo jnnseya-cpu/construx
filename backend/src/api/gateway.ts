@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config } from '../config.ts';
-import { DomainError, ForbiddenError, NotFoundError, ValidationError } from '../core/errors.ts';
+import { DomainError, ForbiddenError, NotFoundError, ValidationError, toProblem } from '../core/errors.ts';
 import type { Platform } from '../platform.ts';
 import { notifyWalletSignal } from '../billing/usagealerts.ts';
 import { countedByRail, railForRoute, recordRefused } from '../billing/webhookdelivery.ts';
@@ -742,6 +742,20 @@ async function handle(platform: Platform, req: IncomingMessage, res: ServerRespo
 
     sendProblem(res, ctx, error);
     logRequest(ctx, error instanceof Error && 'status' in error ? (error as { status: number }).status : 500, error);
+
+    // A failure of the platform, not a refusal: captured and grouped for whoever
+    // fixes code (`ops/issues.ts`). A deliberate 503 — no model configured, the
+    // ledger read-only — is the platform working as designed and is not a bug.
+    // Nothing here may escape: this block runs after the response is sent, and
+    // an exception from it would be an unhandled rejection that ends the process.
+    try {
+      const status = toProblem(error, ctx.path, ctx.traceId, ctx.correlationId).status;
+      if (status === 500 || (status > 500 && !(error instanceof DomainError))) {
+        platform.issues.capture({ method: ctx.method, route: ctx.routeId, error, correlationId: ctx.correlationId });
+      }
+    } catch {
+      /* the failure is already answered and logged; recording it is best effort */
+    }
   }
 }
 

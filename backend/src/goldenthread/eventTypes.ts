@@ -1625,6 +1625,12 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   // never an AI: a report is a human saying "this is wrong", which is exactly
   // what an AI must not fabricate on their behalf.
   def('SUPPORT_REPORT_FILED', 'SupportReport', 'CREATE', 'GOVERNANCE', { creates: true }),
+  // The platform's own failures, captured and grouped (ops/issues.ts).
+  def('PLATFORM_ISSUE_OPENED', 'PlatformIssue', 'CREATE', 'GOVERNANCE', { creates: true }),
+  def('PLATFORM_ISSUE_RECURRED', 'PlatformIssue', 'UPDATE', 'GOVERNANCE'),
+  def('PLATFORM_ISSUE_REOPENED', 'PlatformIssue', 'UPDATE', 'GOVERNANCE'),
+  def('PLATFORM_ISSUE_FILED', 'PlatformIssue', 'UPDATE', 'GOVERNANCE'),
+  def('PLATFORM_ISSUE_RESOLVED', 'PlatformIssue', 'UPDATE', 'GOVERNANCE'),
   def('RECORD_SHARE_ACCEPTED', 'RecordShare', 'UPDATE', 'GOVERNANCE'),
   // The enterprise / group specification: the agreement under a group,
   // versioned and effective-dated; the document lifecycle with an issuance

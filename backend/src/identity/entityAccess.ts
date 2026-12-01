@@ -868,6 +868,8 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   // dispatch summary above.
   NotificationOutbox: { area: 'PLATFORM_ADMINISTRATION', sensitivity: 'LEGAL_L4' },
   OnCallRota: { area: 'PLATFORM_ADMINISTRATION' },
+  // The platform's own failures: the operator's, never a tenancy's.
+  PlatformIssue: { area: 'PLATFORM_ADMINISTRATION' },
   NotificationDelivery: { area: 'PLATFORM_ADMINISTRATION', sensitivity: 'LEGAL_L4' },
   NotificationPreferences: { area: 'PLATFORM_ADMINISTRATION', sensitivity: 'LEGAL_L4' },
 

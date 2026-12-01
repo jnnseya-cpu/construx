@@ -543,6 +543,16 @@ export const config = {
      */
     alertWebhookUrl: str('OPS_ALERT_WEBHOOK_URL', ''),
     /**
+     * Where captured platform issues are filed for the people who fix code: a
+     * GitHub repository as "owner/name", and a token that may write **issues
+     * only** there (a fine-grained token with Issues: read and write and nothing
+     * else). Never a token that can push code: the live server must hold no key
+     * that changes what it runs. Either empty means issues stay on the
+     * operator's screen and are not filed.
+     */
+    issuesGithubRepo: str('ISSUES_GITHUB_REPO', ''),
+    issuesGithubToken: str('ISSUES_GITHUB_TOKEN', ''),
+    /**
      * The external uptime monitor's dead-man's switch. A dead process alerts
      * nobody, whatever the watch says: every rule above runs inside the
      * process it watches. This URL is pinged on the interval, and only while

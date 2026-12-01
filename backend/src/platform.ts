@@ -1,4 +1,5 @@
 import { AIOrchestrator } from './ai/orchestrator.ts';
+import { IssueRegister } from './ops/issues.ts';
 import { MODULE_INCLUDED_SEATS, MODULE_MAX_SEATS, moduleCharges, type ModuleCharge } from './billing/modules.ts';
 import { grantedClearance } from './domain/aiclearance.ts';
 import { EvidenceStore } from './evidence/store.ts';
@@ -325,6 +326,8 @@ export type OrgUnit = {
 
 export class Platform {
   readonly ledger = new GoldenThreadLedger();
+  /** The platform's own server failures, grouped (`ops/issues.ts`). */
+  readonly issues = new IssueRegister(this.ledger);
   readonly orchestrator: AIOrchestrator;
   /** Offline-first field sync. Devices push batches and pull by cursor. */
   readonly sync: SyncEngine;

@@ -1,4 +1,5 @@
 import { CHANGE_ORIGIN, CONTINENT, CONTRACT_FORM, COUNTRY, DELAY_CAUSE, NOTICE_TYPE, SECTOR, SITE_OBSERVATION_CATEGORY, WEATHER_CONDITION, values } from '../../../shared/vocabulary.js';
+import * as issueFiling from '../ops/issuefiling.ts';
 import { ask, explainPlainly } from '../ai/conversation.ts';
 import * as storage from '../billing/storage.ts';
 import * as stripe from '../billing/stripe.ts';
@@ -784,6 +785,13 @@ const CONTRACT_SELECTION_SCHEMA: Schema = {
   },
   additionalProperties: false,
 };
+
+/** The platform operator, or a refusal: the same check the module and tenancy routes make inline. */
+function requireOperator(ctx: RequestContext): ReturnType<typeof auth> {
+  const actor = auth(ctx);
+  if (!actor.roles.includes('PLATFORM_ADMIN')) throw new ForbiddenError('Only the platform operator may do this', 'PLATFORM_ADMIN_REQUIRED');
+  return actor;
+}
 
 /** Names for the people on a draft's record, from the identity layer. */
 function contractNames(platform: Platform, ctx: RequestContext): (actorId: string) => string {
@@ -2626,6 +2634,26 @@ export const ROUTES: Route[] = [
             'topping up, and no engine will run for it on an empty balance.',
         },
       };
+    },
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/admin/issues',
+    readOnly: true,
+    description: 'The platform’s own server failures, captured and grouped — where, how often, the redacted cause, and where each is filed (platform operator only)',
+    handler: (platform, ctx) => {
+      requireOperator(ctx);
+      return { issues: platform.issues.list(), saturated: platform.issues.saturated(), filing: issueFiling.filingPosition() };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/admin/issues/:issueId/resolve',
+    description: 'Mark a captured platform issue fixed, saying what fixed it; it reopens by itself if it happens again (platform operator only)',
+    schema: { type: 'object', required: ['note'], properties: { note: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => {
+      const actor = requireOperator(ctx);
+      return platform.issues.resolve(ctx.params.issueId as string, { by: actor.actorId, note: body<{ note: string }>(ctx).note });
     },
   },
   {

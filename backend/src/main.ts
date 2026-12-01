@@ -1,4 +1,5 @@
 import { startGateway } from './api/gateway.ts';
+import { startIssueFiling } from './ops/issuefiling.ts';
 import { attachRevocationJournal, type RevocationRecord } from './identity/auth.ts';
 import { HYGIENE_INTERVAL_MS, startHygiene, stopHygiene } from './ops/hygiene.ts';
 import { rateLimiter } from './api/middleware.ts';
@@ -642,6 +643,10 @@ if (!follower && owedToIntegrators > 0) {
 // notices.
 const watchTimer = startWatch(platform);
 
+// Captured platform failures, filed as GitHub issues with an issues-only token
+// when one is configured. The server holds no key that can change its code.
+const issueFilingTimer = startIssueFiling(platform);
+
 // The dead-man's switch. Every watch rule runs inside this process; the one
 // failure none of them can report is this process being gone. A monitor
 // outside it expecting this ping is the only thing that can.
@@ -875,6 +880,7 @@ const shutdown = (signal: string): void => {
   outboxTimer();
   webhookTimer();
   watchTimer();
+  issueFilingTimer();
   tenderReminderTimer();
   heartbeatTimer();
   backupTimer();

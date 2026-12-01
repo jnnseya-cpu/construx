@@ -204,6 +204,32 @@ export const WATCH_RULES: WatchRule[] = [
     },
   },
   {
+    id: 'platform_issues',
+    what: 'Server failures captured and grouped that nobody has resolved yet',
+    because:
+      'Each is a distinct fault in the platform, with where it happened and how often. The rate rule above says ' +
+      'that something is failing; this says what, and stays raised until somebody marks it fixed.',
+    severity: 'WARNING',
+    standing: true,
+    observe: (platform) => {
+      const open = platform.issues.list().filter((issue) => issue.status === 'OPEN');
+      const saturated = platform.issues.saturated();
+      return {
+        judged: true,
+        breached: open.length > 0 || saturated > 0,
+        value: open.length,
+        threshold: 0,
+        detail:
+          open.length === 0 && saturated === 0
+            ? 'No open platform issue'
+            : `${open.length} open: ${open
+                .slice(0, 3)
+                .map((issue) => `${issue.title} (${issue.count}×)`)
+                .join('; ')}${open.length > 3 ? '; …' : ''}${saturated ? ` — ${saturated} occurrence(s) not recorded because the capture limits were reached` : ''}`,
+      };
+    },
+  },
+  {
     id: 'scanner_unreachable',
     what: 'Whether the configured signature scanner is answering',
     because:
