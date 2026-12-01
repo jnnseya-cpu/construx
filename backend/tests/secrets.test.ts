@@ -192,7 +192,13 @@ describe('what the operator sees', () => {
       secrets(NEW, NEW);
       assert.ok(assertProductionSafety().some((warning) => /contains the current secret/.test(warning)));
       secrets(NEW, 'construx-development-secret');
-      assert.ok(assertProductionSafety().some((warning) => /published development default/.test(warning)));
+      assert.ok(assertProductionSafety().some((warning) => /still accepts a published value/.test(warning)));
+      // The placeholder `.env.example` carried is as public as the default.
+      secrets(NEW, 'change-me-in-every-environment');
+      assert.ok(assertProductionSafety().some((warning) => /still accepts a published value/.test(warning)));
+      secrets('change-me-in-every-environment', NEW);
+      assert.ok(assertProductionSafety().some((warning) => /GATEWAY_JWT_SECRET is a published value/.test(warning)));
+      assert.equal(readiness().capabilities.find((entry) => entry.key === 'auth.secret')!.state, 'DEGRADED');
     } finally {
       (config as unknown as { env: string }).env = previousEnv;
     }

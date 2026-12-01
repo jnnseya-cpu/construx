@@ -105,6 +105,13 @@ describe('the approval gate', () => {
     throwsCode(() => rejectProposal(context('qaqc'), riskProposal().id, 'not now'), 'NOT_A_NOMINATED_APPROVER');
   });
 
+  it('refuses a decision made through an API key, though its issuer is a nominated approver', () => {
+    // A key carries its issuer's roles; it is still not the person.
+    const keyed = platform.context({ ...seed.users.safety!.auth, apiKey: true }, seed.projectId);
+    throwsCode(() => approveProposal(keyed, riskProposal().id, 'Approved by the integration'), 'HUMAN_APPROVAL_REQUIRED');
+    throwsCode(() => rejectProposal(keyed, riskProposal().id, 'Rejected by the integration'), 'NOT_A_NOMINATED_APPROVER');
+  });
+
   it('requires a reason to reject, because the rejection is part of the record', () => {
     throwsCode(() => rejectProposal(context('safety'), riskProposal().id, '   '), 'REASON_REQUIRED');
   });

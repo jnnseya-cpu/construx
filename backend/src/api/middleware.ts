@@ -744,6 +744,11 @@ export function sendProblem(res: ServerResponse, ctx: RequestContext, error: unk
     'x-trace-id': ctx.traceId,
     'x-correlation-id': ctx.correlationId,
     'Cache-Control': 'no-store',
+    // A refusal is a response like any other: without these an error body could
+    // be sniffed as HTML, and a 401 on plain HTTP would not tell the browser to
+    // come back over TLS.
+    ...BASELINE_HEADERS,
+    'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
   };
   if (error instanceof RateLimitError) headers['Retry-After'] = error.retryAfterSeconds;
 

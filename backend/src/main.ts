@@ -6,7 +6,7 @@ import { rateLimiter } from './api/middleware.ts';
 import { SharedLimiter } from './api/sharedlimiter.ts';
 import { attachShared as attachSharedLockouts } from './identity/lockout.ts';
 import { SharedLockouts } from './identity/sharedlockouts.ts';
-import { assertProductionSafety, config } from './config.ts';
+import { assertProductionSafety, config, isPublishedSecret } from './config.ts';
 import { Journal, RecordJournal } from './goldenthread/journal.ts';
 import { readSnapshot, recordBoot, snapshotPath, startSnapshots } from './goldenthread/snapshot.ts';
 import { PostgresLedgerStore, type StorePosition } from './goldenthread/pgstore.ts';
@@ -60,8 +60,8 @@ for (const warning of assertProductionSafety()) {
 // the operator's readiness screen, where a person decides.
 if (config.env === 'production') {
   const fatal: string[] = [];
-  if (config.auth.jwtSecret === 'construx-development-secret') {
-    fatal.push('GATEWAY_JWT_SECRET is the published development default; set a deployment-specific secret');
+  if (isPublishedSecret(config.auth.jwtSecret)) {
+    fatal.push('GATEWAY_JWT_SECRET is a published value (the development default or the example placeholder); set a deployment-specific secret, e.g. openssl rand -hex 32');
   }
   if (config.ledger.journalPath === '') {
     fatal.push('LEDGER_JOURNAL_PATH is unset; the record would be lost on the first restart');

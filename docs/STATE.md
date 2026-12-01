@@ -36520,3 +36520,55 @@ the checkout and the Stripe webhooks already enforce. Covered by
 
 **Verified.** `npm test` passes 8,871 tests, and typecheck is clean. Each fix
 above has a regression test, except the staged-bytes sum.
+
+## 2026-12 Security checks on every change
+
+CI already ran typecheck and the whole suite on every push and pull request.
+`backend/tests/securitygate.test.ts` adds the checks a reviewer cannot be
+trusted to make by eye, so each one fails the build:
+- **No credential in any tracked file.** It looks for GitHub, Anthropic, OpenAI,
+  AWS, Google, Stripe and Slack keys, and whole private keys. The patterns need
+  the real length and form, so a fixture that mentions a prefix does not trip
+  them.
+- **No environment file is tracked except `.env.example`**, and that file's
+  secrets are left empty.
+- **No runtime dependency.** The only development dependencies are
+  `typescript` and `@types/node`.
+- **An API key never approves or governs** (permission codes `A` and `G`),
+  whatever roles and scopes it carries.
+- **No caller-role check for `OWNER` or `ENTERPRISE_ADMIN` bypasses
+  `governs()`.** This is a source scan: a new one fails the build.
+- **Every response carries the baseline security headers**, on success, refusal,
+  a missing route and a malformed body alike.
+
+**Defects these checks found on their first run, all fixed:**
+- **An API key could approve.** A write scope covers approving and governing, so
+  a key minted with `ims:write` or `contracts:write` by a director could:
+  - approve management reviews, IMS documents and contract drafts;
+  - approve, reject or close AI agents' proposals.
+
+  `evaluateAccess` (`identity/abac.ts`), the one place every authorisation
+  decision is made, now refuses `A` and `G` to any key. Agent decisions refuse a
+  key explicitly (`agents/runtime.ts`), because their standing is a role check
+  outside the matrix. The suite stayed green, so no integration depended on it.
+  Covered by `securitygate.test.ts` and `agents.test.ts`.
+- **Error responses had no security headers.** Every problem+json response (401,
+  403, 404, 400, 500) left without `nosniff`, `Referrer-Policy` or HSTS.
+  `sendProblem` now sends the same baseline as every other response.
+- **The example signing secret was a working secret.** `.env.example` set
+  `GATEWAY_JWT_SECRET=change-me-in-every-environment`, and production refused
+  only the built-in development default. A server deployed from a copied example
+  file signed sessions with a value anybody can read, so anybody could forge a
+  session for any role.
+  - `isPublishedSecret` in `config.ts` now names both values. Boot refuses
+    either in production (verified by starting the real process). Readiness
+    shows it as degraded, and the rotation check covers both.
+  - The example leaves the secret empty, with the command to generate one.
+  - **A live server whose `.env` still holds the placeholder will refuse to
+    start after this deploy. That is deliberate:** it was forgeable. Set
+    `GATEWAY_JWT_SECRET=$(openssl rand -hex 32)` before deploying. Every session
+    then signs in again.
+
+**Verified.** `npm test` passes 8,879 tests, typecheck is clean, and production
+boot was checked with the placeholder (refused) and with a generated secret
+(served).

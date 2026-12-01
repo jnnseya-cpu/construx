@@ -578,14 +578,14 @@ export function approveProposal(
 
   // Rule 3: an agent cannot approve. Only a human identity reaches this path,
   // and only one holding the capability the command actually needs.
-  if (ctx.source === 'SYSTEM') {
+  if (ctx.source === 'SYSTEM' || ctx.auth.apiKey) {
     throw new ForbiddenError('A proposal must be approved by a person, not by the system', 'HUMAN_APPROVAL_REQUIRED');
   }
   // Approving is an authorisation act, not merely doing the thing. It needs
   // both halves: the capability the command will exercise, and standing as one
   // of the roles this agent's mandate names as its approvers. Holding only the
   // first would let a read-only reviewer authorise the platform to act.
-  if (!ctx.auth.roles.some((role) => agent.mandate.approvers.includes(role))) {
+  if (!standsAsApprover(ctx, agent)) {
     throw new ForbiddenError(
       `Proposals from the ${agent.name} agent are approved by ${agent.mandate.approvers.join(', ')}`,
       'NOT_A_NOMINATED_APPROVER',
@@ -640,7 +640,7 @@ export function rejectProposal(ctx: EngineContext, proposalId: string, reason: s
   // Rejecting is a decision, so it needs the same standing as approving —
   // otherwise anyone could clear the queue of things they did not want to see.
   const agent = agentByName(proposal.agent);
-  if (agent && !ctx.auth.roles.some((role) => agent.mandate.approvers.includes(role))) {
+  if (agent && !standsAsApprover(ctx, agent)) {
     throw new ForbiddenError(
       `Proposals from the ${agent.name} agent are decided by ${agent.mandate.approvers.join(', ')}`,
       'NOT_A_NOMINATED_APPROVER',
@@ -701,7 +701,7 @@ export function mitigateProposal(ctx: EngineContext, proposalId: string, mitigat
   // however it is closed, and anyone who could do it without standing could
   // clear the queue of everything they did not want to look at.
   const agent = agentByName(proposal.agent);
-  if (agent && !ctx.auth.roles.some((role) => agent.mandate.approvers.includes(role))) {
+  if (agent && !standsAsApprover(ctx, agent)) {
     throw new ForbiddenError(
       `Proposals from the ${agent.name} agent are decided by ${agent.mandate.approvers.join(', ')}`,
       'NOT_A_NOMINATED_APPROVER',
@@ -901,4 +901,14 @@ export function fleetManifest() {
     deployment: agent.deployment ?? 'DEPLOYED',
     needs: agent.needs,
   }));
+}
+
+/**
+ * Standing to decide an agent's proposal: one of the roles its mandate names,
+ * held by a person. An API key carries its issuer's roles, and is still not the
+ * person — it never approves, rejects or closes what an agent put forward.
+ */
+function standsAsApprover(ctx: EngineContext, agent: { mandate: { approvers: readonly string[] } }): boolean {
+  if (ctx.auth.apiKey) return false;
+  return ctx.auth.roles.some((role) => agent.mandate.approvers.includes(role));
 }

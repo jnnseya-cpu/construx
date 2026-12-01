@@ -108,6 +108,18 @@ function num(key: string, fallback: number): number {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+/**
+ * Signing secrets anybody can read: the built-in development default, and the
+ * placeholder `.env.example` carried until December 2026. A deployment holding
+ * either signs sessions anybody holding this repository can forge, for any
+ * role, so production refuses to start with one.
+ */
+const PUBLISHED_SECRETS = new Set(['construx-development-secret', 'change-me-in-every-environment']);
+
+export function isPublishedSecret(value: string): boolean {
+  return PUBLISHED_SECRETS.has(value.trim());
+}
+
 function str(key: string, fallback: string): string {
   register(key, 'string');
   const raw = process.env[key];
@@ -2077,14 +2089,14 @@ export function productionSafetyWarnings(): ProductionWarning[] {
     found.push({ text, severity: 'ADVISORY' });
   };
   if (config.env === 'production') {
-    if (config.auth.jwtSecret === 'construx-development-secret') {
-      unsafe('GATEWAY_JWT_SECRET is still the development default');
+    if (isPublishedSecret(config.auth.jwtSecret)) {
+      unsafe('GATEWAY_JWT_SECRET is a published value (the development default or the example placeholder)');
     }
     if (config.auth.jwtSecretPrevious.split(',').map((value) => value.trim()).includes(config.auth.jwtSecret)) {
       unsafe('GATEWAY_JWT_SECRET_PREVIOUS contains the current secret — the rotation has not happened, the old value is still what signs everything');
     }
-    if (config.auth.jwtSecretPrevious.split(',').map((value) => value.trim()).includes('construx-development-secret')) {
-      unsafe('GATEWAY_JWT_SECRET_PREVIOUS still accepts the published development default — anything signed under it verifies until it is dropped');
+    if (config.auth.jwtSecretPrevious.split(',').some(isPublishedSecret)) {
+      unsafe('GATEWAY_JWT_SECRET_PREVIOUS still accepts a published value — anything signed under it verifies until it is dropped');
     }
     if (config.evidence.storePath === '') {
       advise(
@@ -2284,7 +2296,7 @@ export function productionSafetyWarnings(): ProductionWarning[] {
     if (config.transport.termination !== 'NOT_DECLARED') looksPublic.push('TLS_TERMINATION is declared');
     if (config.smtp.host !== '') looksPublic.push('SMTP_HOST is set');
     if (config.ledger.journalPath !== '') looksPublic.push('LEDGER_JOURNAL_PATH is set');
-    if (config.auth.jwtSecret !== 'construx-development-secret') looksPublic.push('a deployment-specific signing secret is set');
+    if (!isPublishedSecret(config.auth.jwtSecret)) looksPublic.push('a deployment-specific signing secret is set');
 
     if (looksPublic.length >= 2) {
       unsafe(

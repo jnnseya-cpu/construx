@@ -133,6 +133,17 @@ export function evaluateAccess(
     };
   }
 
+  // --- Decisions are a person's ---------------------------------------------
+  //
+  // A write scope covers approving and governing as well as creating, so a key
+  // minted with `ims:write` by a director approved management reviews, and one
+  // with `contracts:write` approved contract drafts and AI agents' proposals.
+  // An API key is a machine credential: it records and reads, and it never
+  // approves, freezes, executes or governs, whatever roles its issuer holds.
+  if (auth.apiKey && (code === 'A' || code === 'G')) {
+    return { decision: 'DENY', policyId, reason: 'Approving and governing are done by a person signed in, never by an API key' };
+  }
+
   // --- Scopes ----------------------------------------------------------------
   if (options.scopesEnabled) {
     const scope = requiredScope(area, code);

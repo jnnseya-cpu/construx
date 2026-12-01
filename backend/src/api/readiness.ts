@@ -1,4 +1,4 @@
-import { assertProductionSafety, config, environmentReport, isProduction } from '../config.ts';
+import { assertProductionSafety, config, environmentReport, isProduction, isPublishedSecret } from '../config.ts';
 import { lastSelfReach } from '../ops/selfreach.ts';
 import * as conversions from '../site/conversions.ts';
 import { signingPosition } from '../identity/secrets.ts';
@@ -166,10 +166,10 @@ export function readiness(now = new Date()): Readiness {
       critical: true,
       // The default is a published string. On a deployment that keeps it, anyone
       // who has read this repository can mint a session for any role.
-      state: config.auth.jwtSecret === 'construx-development-secret' ? 'DEGRADED' : 'CONFIGURED',
+      state: isPublishedSecret(config.auth.jwtSecret) ? 'DEGRADED' : 'CONFIGURED',
       detail:
-        config.auth.jwtSecret === 'construx-development-secret'
-          ? 'Still the development default, which is a published value — anyone holding it can forge a session for any role.'
+        isPublishedSecret(config.auth.jwtSecret)
+          ? 'Still a published value (the development default or the example placeholder) — anyone holding it can forge a session for any role.'
           : `A deployment-specific secret is set (key id ${signingPosition().kid}); sessions, evidence links, export tags, unsubscribe and sign-up links each sign under their own key derived from it. ` +
             (signingPosition().rotationInProgress
               ? `A rotation is in progress: ${signingPosition().previous.join(', ')} still verif${signingPosition().previous.length === 1 ? 'ies' : 'y'} and nothing is signed under it. Drop GATEWAY_JWT_SECRET_PREVIOUS once nothing signed under it is still in circulation.`
