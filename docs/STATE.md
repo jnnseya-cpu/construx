@@ -37144,8 +37144,8 @@ limits.
   callbacks.
 - **pain.002 status reports** — ~~entered by hand only~~ **imported as files**;
   see "pain.002 import" below.
-- **Cut-off times.** Bank cut-off is checked as "execution date not past", not
-  against the bank's intraday cut-off time.
+- **Cut-off times** — ~~date only~~ **built**; see "Bank cut-off, and suppliers
+  proposing their own bank details" below.
 - **Batch scope.** Batches and statements are per project. A statement line for
   another project's payment shows as "not ours" there and must be imported on
   that project too. Company-wide payment runs are not built.
@@ -37156,9 +37156,8 @@ limits.
   settlement records nothing twice. A returned payment adds a negative reversal
   in the tax month it came back (`CIS_PAYMENT_REVERSED`), leaving the original
   on the return it was filed on. A reversal is not counted as another payment.
-- **Bank detail changes by suppliers.** A supplier cannot propose its own bank
-  details through its sign-in. Accounts payable records them from the
-  supplier's document.
+- **Bank detail changes by suppliers** — ~~not possible~~ **built**; see "Bank
+  cut-off, and suppliers proposing their own bank details" below.
 - **Retention.** ~~Not built~~ — **built**; see "Retention we hold, and
   subcontract final accounts" below. The client-side retention register
   (`domain/retention.ts`) is unchanged.
@@ -37796,3 +37795,62 @@ a subcontract is, through the same machinery rather than a second one.
 - **In a real browser:** "Set up a payment cycle" offered the live
   subcontracts, and set one up. The order form offers the construction
   operations flag. No failed requests and no page errors.
+
+## 2026-12 Bank cut-off, and suppliers proposing their own bank details
+
+**Cut-off.** A paying account can carry the bank's same-day cut-off: a 24-hour
+time in a named zone, set when it is registered or later by the owner or an
+administrator (`POST /v1/company/paying-accounts/:accountId/cut-off`,
+`PAYING_ACCOUNT_CUTOFF_SET`; Set on the Treasury page). After it, a batch due
+that day is neither authorised nor released (`BATCH_CUTOFF_PASSED`), and the
+refusal states the bank's time and the local time now. The time is read in the
+bank's own zone, summer time included. An account with no cut-off recorded is
+checked by date alone, as before.
+
+**Suppliers' own bank details.**
+- **Read:** a supplier reads its own details, masked, with their status and the
+  version it needs for If-Match (`GET /v1/supplier-bank-details`). It sees
+  nothing of how the company verified them.
+- **Propose:** a supplier proposes new details through its own sign-in, for its
+  own party only, recorded with the source `SUPPLIER_PORTAL`. Staff cannot use
+  that source. "Your bank details" on the supplier's Purchasing view.
+- **Verify:** proposed details are verified out of band exactly as any others —
+  call-back to a contact already on file, Confirmation of Payee, or the bank in
+  writing — by somebody else with a second factor. A compromised supplier
+  account is how this fraud is usually done, so nothing changes until then.
+
+**Defect fixed: If-Match on company-level commands.** `tenantContext` in
+`api/routes.ts` did not pass the caller's If-Match into the engine, as
+`projectContext` does. So every company-level command that needs the version
+it read was refused with 428 in the console:
+- verifying or rejecting supplier bank details;
+- proposing new details for a supplier who already has some.
+
+The engine tests passed the version directly and never saw it. Only the Treasury
+page and the new supplier form send If-Match to company-level routes, and both
+land on engines that expect it. It now passes through the same `engineOptions`
+as a project.
+
+**Found and not changed.** A supplier's app shell reads the journey and the RIBA
+stages, which a supplier role is not permitted to read: three 403s on every
+supplier page load. Recorded under rule 11.
+
+**Verified.**
+- `npm test` passes 9,013 tests, and typecheck is clean.
+- `tests/treasury.test.ts`:
+  - the cut-off in the bank's zone (before, at and after it, tomorrow, and
+    summer time);
+  - setting it (governance, malformed time, unknown zone);
+  - a same-day batch refused after the cut-off and authorised once it is
+    cleared;
+  - the supplier proposal (own details masked and without the verification
+    record; another party, another source and a staff use of the portal source
+    refused; recorded and not used until verified).
+- **In a real browser:**
+  - the owner set a 15:30 Europe/London cut-off on the Treasury page;
+  - the supplier proposed new details with a bank letter and saw them waiting
+    for verification;
+  - the finance director verified them by call-back on the Treasury page — the
+    step the If-Match defect had blocked.
+
+  No failed requests apart from the three pre-existing supplier shell reads.

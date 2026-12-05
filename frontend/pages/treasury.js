@@ -104,9 +104,16 @@ export async function treasury(root) {
         ${paying.error
           ? notice(paying.error.status === 403 ? 'Your role does not read the company’s bank accounts.' : `The company’s accounts could not be read: ${paying.error.message}`, paying.error.status === 403 ? 'warn' : 'bad')
           : table({
-              headers: ['Account', 'Holder', 'Number', 'Currency', 'Last statement balance'],
-              align: ['', '', '', '', 'num'],
-              rows: accounts.map((account) => [account.name, account.debtorName, `${account.masked} · ${account.bic}`, account.currency, account.closingBalance ? html`${exact(account.closingBalance.amountMinor, account.currency)}<div class="sub">${date(account.closingBalance.asOf)}</div>` : 'No statement yet']),
+              headers: ['Account', 'Holder', 'Number', 'Currency', 'Same-day cut-off', 'Last statement balance'],
+              align: ['', '', '', '', '', 'num'],
+              rows: accounts.map((account) => [
+                account.name,
+                account.debtorName,
+                `${account.masked} · ${account.bic}`,
+                account.currency,
+                html`${account.cutOff ? `${account.cutOff.time} (${account.cutOff.timeZone})` : 'Not recorded'}${governs() ? html` <button class="btn quiet sm" data-cutoff="${account.id}">Set</button>` : ''}`,
+                account.closingBalance ? html`${exact(account.closingBalance.amountMinor, account.currency)}<div class="sub">${date(account.closingBalance.asOf)}</div>` : 'No statement yet',
+              ]),
               empty: 'No paying account is registered',
               emptyDetail: governs() ? 'Register the account batches are paid from.' : 'The owner or an administrator registers them.',
             })}
@@ -211,9 +218,32 @@ export async function treasury(root) {
           { name: 'iban', label: 'IBAN', type: 'text', required: true },
           { name: 'bic', label: 'BIC', type: 'text', required: true },
           { name: 'currency', label: 'Currency', type: 'text', value: 'GBP', required: true },
+          { name: 'cutOffTime', label: 'The bank’s same-day cut-off (HH:MM), if it has one', type: 'text', required: false },
+          { name: 'cutOffTimeZone', label: 'Its time zone', type: 'text', value: 'Europe/London', required: false },
         ],
+        transform: ({ cutOffTime, cutOffTimeZone, ...values }) => ({ ...values, ...(cutOffTime ? { cutOffTime, cutOffTimeZone: cutOffTimeZone || 'Europe/London' } : {}) }),
       },
       'Account registered',
     ),
+  );
+
+  root.querySelectorAll('[data-cutoff]').forEach((button) =>
+    button.addEventListener('click', () => {
+      const account = accounts.find((entry) => entry.id === button.dataset.cutoff);
+      run(
+        {
+          title: `Same-day cut-off for ${account.name}`,
+          intent: 'As the bank states it. After it, a batch asking to be paid that day is not authorised or released; leave the time empty to clear it.',
+          path: `/v1/company/paying-accounts/${account.id}/cut-off`,
+          submitLabel: 'Save',
+          fields: [
+            { name: 'cutOffTime', label: 'Cut-off (HH:MM)', type: 'text', required: false, value: account.cutOff?.time ?? '' },
+            { name: 'cutOffTimeZone', label: 'Time zone', type: 'text', required: false, value: account.cutOff?.timeZone ?? 'Europe/London' },
+          ],
+          transform: ({ cutOffTime, cutOffTimeZone }) => (cutOffTime ? { cutOffTime, cutOffTimeZone: cutOffTimeZone || 'Europe/London' } : {}),
+        },
+        'Cut-off saved',
+      );
+    }),
   );
 }

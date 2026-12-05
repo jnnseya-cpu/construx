@@ -491,3 +491,46 @@ describe('files a treasury step rests on', () => {
     assert.ok(payments.paymentRequests(as('qs')).every((request) => held(request.document.hash)), 'every payment request document');
   });
 });
+
+describe('the bank’s same-day cut-off', () => {
+  it('is read in the bank’s own zone, summer time included', () => {
+    const london = { cutOff: { time: '15:30', timeZone: 'Europe/London' } };
+    assert.equal(treasury.cutOffPassed(london, '2026-12-05', new Date('2026-12-05T15:29:00Z'))!.passed, false);
+    assert.equal(treasury.cutOffPassed(london, '2026-12-05', new Date('2026-12-05T15:30:00Z'))!.passed, true);
+    assert.equal(treasury.cutOffPassed(london, '2026-12-06', new Date('2026-12-05T23:00:00Z'))!.passed, false, 'tomorrow is not affected');
+    assert.equal(treasury.cutOffPassed(london, '2026-07-01', new Date('2026-07-01T14:45:00Z'))!.passed, true, '14:45 UTC is 15:45 in London in summer');
+    assert.equal(treasury.cutOffPassed({}, '2026-12-05'), undefined, 'no cut-off recorded, no check');
+  });
+
+  it('is set by the owner, and stops a same-day batch being authorised after it', () => {
+    refused(() => treasury.setPayingAccountCutOff(company(finance), account, { cutOffTime: '15:30' }, key()), 'TREASURY_GOVERNANCE');
+    refused(() => treasury.setPayingAccountCutOff(company(seed.users.owner!.auth), account, { cutOffTime: '3pm' }, key()), 'TREASURY_FIELD_REQUIRED');
+    refused(() => treasury.setPayingAccountCutOff(company(seed.users.owner!.auth), account, { cutOffTime: '15:30', cutOffTimeZone: 'Mars/Olympus' }, key()), 'TREASURY_FIELD_REQUIRED');
+    // Midnight: every moment of today is after it, so the check is not at the mercy of the clock the test runs at.
+    assert.deepEqual(treasury.setPayingAccountCutOff(company(seed.users.owner!.auth), account, { cutOffTime: '00:00', cutOffTimeZone: 'UTC' }, key()).cutOff, { time: '00:00', timeZone: 'UTC' });
+    const p9 = payableFor('SUP-NORTHSTONE', '9');
+    clear(p9);
+    const run = batch([{ payableId: p9, amountMinor: 900_00 }]);
+    refused(() => authorised(run.id), 'BATCH_CUTOFF_PASSED');
+    assert.equal(treasury.setPayingAccountCutOff(company(seed.users.owner!.auth), account, {}, key()).cutOff, undefined, 'cleared');
+    assert.equal(authorised(run.id).status, 'AUTHORISED');
+  });
+});
+
+describe('a supplier proposing its own bank details', () => {
+  it('records them as entered through its own sign-in, for its own party only, unused until the company verifies them', () => {
+    const supplier = authOf(platform, platform.createUser({ tenantId: seed.tenantId, name: 'Northstone treasury', email: 'treasury@northstone.example', roles: ['SUPPLIER'], partyId: 'SUP-NORTHSTONE' }).id);
+    const mine = treasury.ownBankDetails(company(supplier));
+    assert.ok(mine.versions.length > 0 && mine.version !== null);
+    assert.ok(mine.versions.every((entry) => !('sealed' in entry) && !('decision' in entry)), 'masked, and no word on how the company verified them');
+    const input = (partyId: string, method = 'SUPPLIER_PORTAL') => ({ supplierPartyId: partyId, accountName: 'Northstone Aggregates Ltd', scheme: 'GB', currency: 'GBP', sortCode: '20-00-00', accountNumber: '55779911', source: { method, evidenceHash: evidence('new bank letter'), note: 'New account from 1 January' } });
+    refused(() => treasury.proposeBankDetails(company(supplier, mine.version!), input('SUP-CALDER'), key()), 'SUPPLIER_SCOPE');
+    refused(() => treasury.proposeBankDetails(company(supplier, mine.version!), input('SUP-NORTHSTONE', 'SUPPLIER_LETTER'), key()), 'TREASURY_FIELD_REQUIRED');
+    refused(() => treasury.proposeBankDetails(company(finance, mine.version!), input('SUP-NORTHSTONE'), key()), 'TREASURY_FIELD_REQUIRED');
+    const proposed = treasury.proposeBankDetails(company(supplier, mine.version!), input('SUP-NORTHSTONE'), key());
+    const latest = proposed.versions.at(-1)!;
+    assert.deepEqual([latest.status, latest.source.method], ['PROPOSED', 'SUPPLIER_PORTAL']);
+    assert.notEqual(treasury.currentBeneficiary(as('qs'), 'SUP-NORTHSTONE')!.version, latest.version, 'not used until verified');
+    assert.equal(treasury.ownBankDetails(company(supplier)).versions.at(-1)!.status, 'PROPOSED');
+  });
+});

@@ -149,7 +149,11 @@ export async function purchasing(root) {
     }
   };
 
-  if (supplier) return supplierView(root, projectId, orders.orders ?? [], run, payments, remittances);
+  if (supplier) {
+    // A supplier's own bank details, where the company pays through CONSTRUX treasury.
+    const ownBank = treasuryHeld ? await api.get('/v1/supplier-bank-details').catch((error) => ({ error })) : null;
+    return supplierView(root, projectId, orders.orders ?? [], run, payments, remittances, ownBank);
+  }
 
   const reqs = requisitions?.requisitions ?? [];
   const allOrders = orders.orders ?? [];
@@ -517,7 +521,9 @@ export async function purchasing(root) {
 }
 
 /** A supplier's own issued orders, as sent, with what has been received and an acknowledgement to give. */
-function supplierView(root, projectId, orders, run, payments, remittances) {
+const BANK_STATUS = { PROPOSED: ['Waiting for the company to verify', 'warn'], VERIFIED: ['In use', 'good'], REJECTED: ['Not accepted', 'bad'], SUPERSEDED: ['Replaced', 'neutral'] };
+
+function supplierView(root, projectId, orders, run, payments, remittances, ownBank) {
   render(
     root,
     html`
@@ -541,9 +547,53 @@ function supplierView(root, projectId, orders, run, payments, remittances) {
       </div>
       ${paymentsMarkup(payments, true)}
       ${supplierRemittancesMarkup(remittances)}
+      ${ownBank && !ownBank.error
+        ? html`<div class="card pad0" style="margin-top:14px">
+            <div style="padding:15px 17px 0;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">
+              <div><h2>Your bank details</h2><div class="sub">New details are not used until the company has verified them with you by a route it already holds — expect a call to the number it has on file.</div></div>
+              <div class="actions">${ownBank.versions.some((entry) => entry.status === 'PROPOSED') ? '' : html`<button class="btn quiet" data-own-bank>Propose new bank details</button>`}</div>
+            </div>
+            ${table({
+              headers: ['Version', 'Account', 'Currency', 'Recorded', 'Status'],
+              rows: ownBank.versions.slice().reverse().map((entry) => [String(entry.version), html`${entry.accountName}<div class="sub">${entry.masked}</div>`, entry.currency, html`${date(entry.proposedAt)}<div class="sub">${entry.source}</div>`, badge(BANK_STATUS[entry.status][0], BANK_STATUS[entry.status][1])]),
+              empty: 'The company holds no bank details for you yet',
+            })}
+          </div>`
+        : ''}
     `,
   );
   bindPayments(root, { projectId, register: payments, orders, run, supplier: true });
+  root.querySelector('[data-own-bank]')?.addEventListener('click', () =>
+    run(
+      {
+        title: 'Propose new bank details',
+        intent: 'Attach a letter from your bank or on your headed paper. The company verifies the details with you by a route it already holds before any payment is made to them.',
+        path: '/v1/company/supplier-bank-accounts',
+        ...(ownBank.version ? { ifMatch: ownBank.version } : {}),
+        submitLabel: 'Propose',
+        fields: [
+          { name: 'accountName', label: 'Name on the account', type: 'text', required: true },
+          { name: 'scheme', label: 'Account', type: 'select', required: true, options: [{ value: 'GB', label: 'UK sort code and account number' }, { value: 'IBAN', label: 'IBAN' }] },
+          { name: 'sortCode', label: 'Sort code (UK)', type: 'text', required: false },
+          { name: 'accountNumber', label: 'Account number (UK)', type: 'text', required: false },
+          { name: 'iban', label: 'IBAN', type: 'text', required: false },
+          { name: 'bic', label: 'BIC (with an IBAN)', type: 'text', required: false },
+          { name: 'currency', label: 'Currency', type: 'text', value: 'GBP', required: true },
+          { name: 'evidenceHash', label: 'Letter confirming the account', type: 'file' },
+          { name: 'note', label: 'Why the details are changing', type: 'textarea', required: true },
+        ],
+        transform: (values) => ({
+          supplierPartyId: ownBank.supplierPartyId,
+          accountName: values.accountName,
+          scheme: values.scheme,
+          currency: values.currency,
+          ...(values.scheme === 'GB' ? { sortCode: values.sortCode, accountNumber: values.accountNumber } : { iban: values.iban, ...(values.bic ? { bic: values.bic } : {}) }),
+          source: { method: 'SUPPLIER_PORTAL', evidenceHash: values.evidenceHash, note: values.note },
+        }),
+      },
+      'Bank details proposed',
+    ),
+  );
   const byId = new Map(orders.map((order) => [order.id, order]));
   root.querySelectorAll('[data-ack]').forEach((button) =>
     button.addEventListener('click', () => {

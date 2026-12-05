@@ -1236,6 +1236,7 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('SUPPLIER_BANK_DETAILS_VERIFIED', 'SupplierBankAccount', 'APPROVE', 'COMMERCIAL'),
   def('SUPPLIER_BANK_DETAILS_REJECTED', 'SupplierBankAccount', 'REJECT', 'COMMERCIAL'),
   def('PAYING_ACCOUNT_REGISTERED', 'TreasurySettings', 'UPDATE', 'COMMERCIAL', { creates: true }),
+  def('PAYING_ACCOUNT_CUTOFF_SET', 'TreasurySettings', 'UPDATE', 'COMMERCIAL'),
   def('PAYMENT_BATCH_PREPARED', 'PaymentBatch', 'CREATE', 'COMMERCIAL'),
   def('PAYMENT_BATCH_AUTHORISED', 'PaymentBatch', 'APPROVE', 'COMMERCIAL'),
   def('PAYMENT_BATCH_RELEASED', 'PaymentBatch', 'ISSUE', 'COMMERCIAL'),

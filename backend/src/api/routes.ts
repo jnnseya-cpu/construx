@@ -831,10 +831,10 @@ function tenantContext(platform: Platform, ctx: RequestContext) {
   if (actor.roles.includes('PLATFORM_ADMIN')) {
     throw new ForbiddenError('Platform operators are barred from customer delivery data', 'ACCOUNT_LAYER_SEPARATION');
   }
-  return platform.context(actor, `${actor.tenantId}-governance`, {
-    correlationId: ctx.correlationId,
-    source: sourceOf(ctx),
-  });
+  // The If-Match the caller sent, as for a project: without it a company-level
+  // command that needs the version it read (verifying bank details, proposing
+  // new ones for a supplier who has some) was refused for not sending one.
+  return platform.context(actor, `${actor.tenantId}-governance`, engineOptions(ctx));
 }
 
 /**
@@ -22627,6 +22627,13 @@ export const ROUTES: Route[] = [
     },
   },
   {
+    method: 'GET',
+    pattern: '/v1/supplier-bank-details',
+    readOnly: true,
+    description: 'A supplier’s own bank details, masked, with their status and the version to send when proposing new ones. Proposed through POST /v1/company/supplier-bank-accounts with the source SUPPLIER_PORTAL; nothing is used until the company verifies it out of band',
+    handler: (platform, ctx) => purchasingTreasury.ownBankDetails(tenantContext(platform, ctx)),
+  },
+  {
     method: 'POST',
     pattern: '/v1/company/supplier-bank-accounts/:partyId/decision',
     description: 'Verify or reject proposed bank details: somebody other than who recorded them, signed in with a second factor, by a route that does not rely on where the details came from. Verifying replaces the version before; clearances and unreleased authorisations that relied on it stop working. Needs If-Match and an Idempotency-Key',
@@ -22666,12 +22673,22 @@ export const ROUTES: Route[] = [
     schema: {
       type: 'object',
       required: ['name', 'debtorName', 'iban', 'bic', 'currency'],
-      properties: { name: { type: 'string', minLength: 2, maxLength: 80 }, debtorName: { type: 'string', minLength: 2, maxLength: 140 }, iban: { type: 'string', minLength: 15, maxLength: 50 }, bic: { type: 'string', minLength: 8, maxLength: 11 }, currency: { type: 'string', minLength: 3, maxLength: 3 } },
+      properties: { name: { type: 'string', minLength: 2, maxLength: 80 }, debtorName: { type: 'string', minLength: 2, maxLength: 140 }, iban: { type: 'string', minLength: 15, maxLength: 50 }, bic: { type: 'string', minLength: 8, maxLength: 11 }, currency: { type: 'string', minLength: 3, maxLength: 3 }, cutOffTime: { type: 'string', maxLength: 5 }, cutOffTimeZone: { type: 'string', maxLength: 60 } },
       additionalProperties: false,
     },
     handler: (platform, ctx) => {
       externalsRefused(platform, auth(ctx), 'the company’s bank accounts');
       return purchasingTreasury.registerPayingAccount(tenantContext(platform, ctx), body<Parameters<typeof purchasingTreasury.registerPayingAccount>[1]>(ctx), ctx.idempotencyKey);
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/company/paying-accounts/:accountId/cut-off',
+    description: 'Set, or clear, the bank’s same-day cut-off on a paying account (the owner or an administrator): after it, a batch due that day is not authorised or released. Needs an Idempotency-Key',
+    schema: { type: 'object', properties: { cutOffTime: { type: 'string', maxLength: 5 }, cutOffTimeZone: { type: 'string', maxLength: 60 } }, additionalProperties: false },
+    handler: (platform, ctx) => {
+      externalsRefused(platform, auth(ctx), 'the company’s bank accounts');
+      return purchasingTreasury.setPayingAccountCutOff(tenantContext(platform, ctx), ctx.params.accountId as string, body<{ cutOffTime?: string; cutOffTimeZone?: string }>(ctx), ctx.idempotencyKey);
     },
   },
   {

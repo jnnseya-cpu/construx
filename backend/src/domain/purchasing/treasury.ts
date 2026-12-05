@@ -109,6 +109,8 @@ export const SOURCE_METHODS = {
   SUPPLIER_LETTER: 'A letter on the supplier’s headed paper',
   ONBOARDING_FORM: 'The supplier onboarding form',
   SUPPLIER_EMAIL: 'An email from the supplier',
+  /** Entered by the supplier through its own sign-in. Verified out of band like any other: a compromised supplier account is how this fraud is usually done. */
+  SUPPLIER_PORTAL: 'Entered by the supplier through its own sign-in',
 } as const;
 
 export const VERIFICATION_METHODS = {
@@ -161,6 +163,23 @@ function publicVersion(entry: BankDetailsVersion): Omit<BankDetailsVersion, 'sea
 }
 
 /** Every supplier's bank details, masked. */
+/**
+ * A supplier's own bank details, masked, with the version to send when it
+ * proposes new ones. Never the sealed numbers, and never who verified them or
+ * how: that is the company's control, not the supplier's business.
+ */
+export function ownBankDetails(ctx: EngineContext): { supplierPartyId: string; version: number | null; versions: Array<{ version: number; accountName: string; currency: string; masked: string; status: BankDetailsVersion['status']; proposedAt: string; source: string }> } {
+  requireModule(ctx.grantedModules, TREASURY_MODULE);
+  authorise(ctx, 'SUPPLIER_SUBMISSION', 'R');
+  if (!ctx.auth.partyId) throw new ForbiddenError('Bank details are read by the supplier they belong to.', 'SUPPLIER_SCOPE');
+  const account = bankAccountOf(ctx, ctx.auth.partyId);
+  return {
+    supplierPartyId: ctx.auth.partyId,
+    version: account ? ctx.ledger.get(bankRef(ctx.tenantId, ctx.auth.partyId))!.version : null,
+    versions: (account?.versions ?? []).map((entry) => ({ version: entry.version, accountName: entry.accountName, currency: entry.currency, masked: entry.masked, status: entry.status, proposedAt: entry.proposedAt, source: SOURCE_METHODS[entry.source.method] })),
+  };
+}
+
 export function bankAccounts(ctx: EngineContext) {
   requireModule(ctx.grantedModules, TREASURY_MODULE);
   authorise(ctx, 'PAYMENT_APPLICATIONS', 'R', { dataSensitivity: 'COMMERCIAL_L3' });
@@ -186,7 +205,15 @@ export function proposeBankDetails(
   idempotencyKey: string | undefined,
 ): SupplierBankAccount {
   requireModule(ctx.grantedModules, TREASURY_MODULE);
-  authoriseAny(ctx, [['PAYMENT_APPLICATIONS', 'U'], ['PAYMENT_APPLICATIONS', 'A']], { dataSensitivity: 'COMMERCIAL_L3' });
+  if (ctx.auth.roles.includes('SUPPLIER')) {
+    // A supplier enters its own details, through its own sign-in, and nobody else's.
+    authorise(ctx, 'SUPPLIER_SUBMISSION', 'C');
+    if (!ctx.auth.partyId || String(input.supplierPartyId ?? '') !== ctx.auth.partyId) throw new ForbiddenError('A supplier records its own bank details only.', 'SUPPLIER_SCOPE');
+    if (input.source?.method !== 'SUPPLIER_PORTAL') throw new DomainError('TREASURY_FIELD_REQUIRED', 'Details entered through the supplier’s own sign-in are recorded as such.', 422, [{ field: 'source.method', message: 'SUPPLIER_PORTAL' }]);
+  } else {
+    authoriseAny(ctx, [['PAYMENT_APPLICATIONS', 'U'], ['PAYMENT_APPLICATIONS', 'A']], { dataSensitivity: 'COMMERCIAL_L3' });
+    if (input.source?.method === 'SUPPLIER_PORTAL') throw new DomainError('TREASURY_FIELD_REQUIRED', 'Only the supplier enters details through its own sign-in. Record where these came from.', 422, [{ field: 'source.method', message: 'choose another' }]);
+  }
   const key = requireKey(idempotencyKey);
   const hash = payloadHash('bank.propose', input);
   const partyId = String(input.supplierPartyId ?? '');
@@ -328,6 +355,8 @@ export type PayingAccount = {
   masked: string;
   bic: string;
   currency: string;
+  /** The bank's same-day cut-off: after it, a payment asked for today is not made today. */
+  cutOff?: { time: string; timeZone: string };
   registeredBy: string;
   registeredAt: string;
 };
@@ -353,7 +382,64 @@ export function payingAccounts(ctx: EngineContext): Array<Omit<PayingAccount, 'i
 }
 
 /** Register one of the company's own accounts to pay from. The owner or an administrator only. */
-export function registerPayingAccount(ctx: EngineContext, input: { name: string; debtorName: string; iban: string; bic: string; currency: string }, idempotencyKey: string | undefined): Omit<PayingAccount, 'ibanSealed'> {
+/** A cut-off as the bank states it: a 24-hour time in a named zone. */
+function cutOffOf(time: unknown, timeZone: unknown): PayingAccount['cutOff'] {
+  if (time === undefined || time === null || time === '') return undefined;
+  const value = String(time);
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) throw new DomainError('TREASURY_FIELD_REQUIRED', 'The cut-off is a 24-hour time, HH:MM.', 422, [{ field: 'cutOffTime', message: 'HH:MM' }]);
+  const zone = String(timeZone ?? 'Europe/London');
+  try {
+    new Intl.DateTimeFormat('en-GB', { timeZone: zone });
+  } catch {
+    throw new DomainError('TREASURY_FIELD_REQUIRED', 'The cut-off’s time zone, as the bank states it (Europe/London).', 422, [{ field: 'cutOffTimeZone', message: 'an IANA time zone' }]);
+  }
+  return { time: value, timeZone: zone };
+}
+
+/** Where a same-day payment stands against the paying account's cut-off, now. */
+export function cutOffPassed(account: Pick<PayingAccount, 'cutOff'>, executionDate: string, at = new Date()): { passed: boolean; localDate: string; localTime: string } | undefined {
+  if (!account.cutOff) return undefined;
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: account.cutOff.timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(at).map((part) => [part.type, part.value]));
+  const localDate = `${parts.year}-${parts.month}-${parts.day}`;
+  const localTime = `${parts.hour}:${parts.minute}`;
+  return { passed: executionDate < localDate || (executionDate === localDate && localTime >= account.cutOff.time), localDate, localTime };
+}
+
+function assertBeforeCutOff(ctx: EngineContext, batch: { reference: string; payingAccountId: string; executionDate: string }): void {
+  const account = payingAccountOf(ctx, batch.payingAccountId);
+  const position = cutOffPassed(account, batch.executionDate);
+  if (position?.passed) {
+    throw new DomainError(
+      'BATCH_CUTOFF_PASSED',
+      `${batch.reference} asks ${account.name} to pay on ${batch.executionDate}. The bank's cut-off for that is ${account.cutOff!.time} (${account.cutOff!.timeZone}), and it is ${position.localTime} on ${position.localDate} there. Cancel what has not gone and prepare it for the next banking day.`,
+      409,
+    );
+  }
+}
+
+/** Set or clear a paying account's same-day cut-off, as the bank states it. */
+export function setPayingAccountCutOff(ctx: EngineContext, accountId: string, input: { cutOffTime?: string; cutOffTimeZone?: string }, idempotencyKey: string | undefined): Omit<PayingAccount, 'ibanSealed'> {
+  requireModule(ctx.grantedModules, TREASURY_MODULE);
+  if (!governs(ctx.auth, 'OWNER', 'ENTERPRISE_ADMIN')) throw new ForbiddenError('Only the owner or an administrator changes the accounts the company pays from.', 'TREASURY_GOVERNANCE');
+  const key = requireKey(idempotencyKey);
+  const hash = payloadHash('treasury.cutoff', { accountId, ...input });
+  const current = settings(ctx);
+  const account = current?.accounts.find((entry) => entry.id === accountId);
+  if (!current || !account) throw new DomainError('PAYING_ACCOUNT_NOT_FOUND', 'No such paying account.', 404);
+  if (replayedTransition(current.commands, key, hash)) {
+    const { ibanSealed: _sealed, ...rest } = account;
+    return rest;
+  }
+  const cutOff = cutOffOf(input.cutOffTime, input.cutOffTimeZone);
+  const { cutOff: _old, ...without } = account;
+  const updated: PayingAccount = cutOff ? { ...without, cutOff } : without;
+  const next: TreasurySettings = { ...current, accounts: current.accounts.map((entry) => (entry.id === accountId ? updated : entry)), commands: { ...current.commands, [key]: hash } };
+  write(ctx, { projectId: governance(ctx), eventType: 'PAYING_ACCOUNT_CUTOFF_SET', entity: settingsRef(ctx.tenantId), nextState: next as unknown as Record<string, unknown>, reason: cutOff ? `${account.name}: same-day cut-off ${cutOff.time} (${cutOff.timeZone})` : `${account.name}: cut-off cleared` });
+  const { ibanSealed: _sealed, ...rest } = updated;
+  return rest;
+}
+
+export function registerPayingAccount(ctx: EngineContext, input: { name: string; debtorName: string; iban: string; bic: string; currency: string; cutOffTime?: string; cutOffTimeZone?: string }, idempotencyKey: string | undefined): Omit<PayingAccount, 'ibanSealed'> {
   requireModule(ctx.grantedModules, TREASURY_MODULE);
   if (!governs(ctx.auth, 'OWNER', 'ENTERPRISE_ADMIN')) throw new ForbiddenError('Only the owner or an administrator registers the accounts the company pays from.', 'TREASURY_GOVERNANCE');
   const key = requireKey(idempotencyKey);
@@ -372,6 +458,7 @@ export function registerPayingAccount(ctx: EngineContext, input: { name: string;
     masked: `${iban.slice(0, 2)} ${mask(iban)}`,
     bic: normaliseBic(input.bic),
     currency: knownCurrency(input.currency),
+    ...((cutOff) => (cutOff ? { cutOff } : {}))(cutOffOf(input.cutOffTime, input.cutOffTimeZone)),
     registeredBy: ctx.auth.actorId,
     registeredAt: now(),
   };
@@ -619,6 +706,7 @@ export function authoriseBatch(
   requireStrongAuth(ctx, 'Authorising a payment batch');
   if (input.snapshotHash !== batch.snapshotHash) throw new DomainError('BATCH_SNAPSHOT_STALE', `What you were shown is not ${batch.reference} as it stands. Reload it.`, 412);
   if (batch.executionDate < today()) throw new DomainError('BATCH_EXECUTION_DATE_PASSED', `${batch.reference} asks the bank to pay on ${batch.executionDate}, which has gone. Cancel it and prepare it again.`, 409);
+  assertBeforeCutOff(ctx, batch);
   const note = text(input.note, 'note', 3, 'Say what you checked.', 1000);
   stillPayable(ctx, batch, new Set(batch.instructions.map((entry) => entry.id)));
   const balance = latestBalance(ctx, batch.payingAccountId);
@@ -717,6 +805,7 @@ export function releaseBatch(
   const moving = batch.instructions.filter((entry) => entry.state === 'AUTHORISED' || (entry.state === 'UNKNOWN' && input.outcome === 'SUBMITTED'));
   if (moving.length === 0) throw new DomainError('BATCH_STATE', `Nothing in ${batch.reference} is waiting to go to the bank.`, 409);
   if (batch.executionDate < today()) throw new DomainError('BATCH_EXECUTION_DATE_PASSED', `${batch.reference} asks the bank to pay on ${batch.executionDate}, which has gone. Cancel what has not gone and prepare it again.`, 409);
+  assertBeforeCutOff(ctx, batch);
   stillPayable(ctx, batch, new Set(moving.map((entry) => entry.id)));
   const evidenceHash = evidence(input.evidenceHash, 'evidenceHash');
   const note = text(input.note, 'note', 3, 'Say what happened at the bank portal.', 1000);
