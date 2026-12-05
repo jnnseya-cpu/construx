@@ -439,6 +439,8 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   // The integrated management system, company-level.
   ImsSettings: { area: 'MANAGEMENT_SYSTEM' },
   ImsDocument: { area: 'MANAGEMENT_SYSTEM' },
+  AuthorityRegister: { area: 'BUDGET_COST' },
+  AuthorityRefusal: { area: 'BUDGET_COST' },
   ImsAcknowledgement: { area: 'MANAGEMENT_SYSTEM' },
   ImsAudit: { area: 'MANAGEMENT_SYSTEM' },
   ImsAuditFinding: { area: 'MANAGEMENT_SYSTEM' },

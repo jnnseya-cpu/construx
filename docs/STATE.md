@@ -36631,3 +36631,95 @@ deleted there.
 
 Not verified: no run has fired yet (the first is 2 December 2026, 03:17 UTC),
 and no `auto-captured` issue exists yet to fix.
+
+## 2026-12 Purchase orders, payments and earned value — stage 1: authority and budget
+
+The specification "Purchase Orders, Payments and Earned Value Management v1.0"
+(5 December 2026) is built in five stages, in the order it sets.
+
+**The owner's decisions:**
+- **Packaging.** Purchasing and payment-cycle work upgrades the core platform.
+  Bank, treasury and earned-value period close become one private module at
+  the Grid price.
+- **Bank.** Authorised ISO 20022 payment files first, and reconciliation from
+  imported statements. A live bank API waits for a named bank.
+- **ERP.** File import and export, keyed by ledger and line id, for any ERP.
+
+**Settled here.** A company is the legal entity. Each company is its own
+tenancy (a group is several), so "per legal entity" in the specification means
+"per tenancy" here.
+
+**Delegation of authority** (`domain/purchasing/authority.ts`;
+`/v1/company/authority`, `/draft`, `/approve`, `/withdraw`; the "Delegation of
+authority" screen beside Team & Access).
+- **Who may use it.** It sits on the company's own record. It is versioned as a
+  whole: prepared by the owner or an administrator, and approved by a different
+  one of them against the hash of what they read. A key and an agent can do
+  neither, through `governs()`.
+- **What a limit is.** Each limit names a person, an act, a currency, an amount
+  and the dates it applies; overlapping limits are refused.
+- **Other currencies.** A limit held in another currency is used only through an
+  exchange rate approved in the same version. The conversion uses exact decimals
+  (`core/decimal.ts`) and is rounded once, half away from zero at the minor unit;
+  the policy is recorded with the result.
+- **Refusals.** `assertAuthority` refuses with no register, no limit for the
+  person, the act and the date, no approved rate, or an amount above the limit.
+  Each refusal is written to the company's chain (`AUTHORITY_REFUSED`), not only
+  to the request log.
+- **The acts it covers.** Requisition approval and purchase-order approval
+  (stage 2, where they always require it) and subcontract execution.
+- **Existing acts.** Subcontract execution is held to the register only once the
+  company has approved one. Switching limits on for a company that has never set
+  any would lock out an act its people could do the day before.
+
+**Budget position** (`domain/purchasing/budget.ts`;
+`GET /v1/projects/:projectId/cost/budget-position`; "What the budget can still
+pay for" on Cost & Value).
+- **Buckets.** Reserved, committed and recognised, mutually exclusive. Available
+  is the budget minus all three.
+- **Derived on every read.** Each bucket is worked out from the records that
+  create it, never stored as a running total, so a reservation cannot be
+  orphaned and a bucket cannot drift from its documents.
+- **What feeds them today:**
+  - An executed subcontract commits its value. Certification on a downstream
+    cycle (net certified plus retention withheld) moves it to recognised. It
+    counts against the project total, because a subcontract carries no cost
+    code.
+  - Direct cost postings are recognised on their own code.
+  - Management reserve is held apart.
+- **Requisitions and purchase orders** join in stage 2.
+- **The page.** Cost & Value shows the server's figures. It no longer sums
+  budget against actual cost in the browser.
+
+**Defects fixed in the existing subcontract execution:**
+- **The budget check was whatever the caller said.** `executeSubcontract` took a
+  `budgetCheckPassed` flag from the request. The platform now checks the value
+  against the budget still available. The flag is still accepted from older
+  clients, and it is not read.
+- **A subcontract could be executed twice**, committing its value twice. It is
+  now refused (`SUBCONTRACT_ALREADY_EXECUTED`).
+- **The demo seed executed its subcontract before the project had an approved
+  budget.** It now does so just after the budget is approved; nothing between
+  those two points depended on it.
+
+**Verified.**
+- `npm test` passes 8,894 tests, and typecheck is clean.
+- `tests/purchasingauthority.test.ts` (13) covers:
+  - exact conversion and rounding;
+  - who may govern, and each validation rule;
+  - two-person approval and withdrawal;
+  - limits within, above, missing and out of date, each refusal on the record;
+  - a conversion through an approved rate, and a refusal without one;
+  - bucket arithmetic;
+  - a subcontract refused for budget, executed once, and refused the second time;
+  - the routes over HTTP.
+- **In a real browser,** as the demo owner and administrator: one person
+  prepared a limit; the screen offered them no approval; a second person
+  approved it; version 1 was in force. The Cost & Value card showed the seeded
+  project's buckets. No page errors.
+
+**Not built yet (stage 2 onwards).** Requisitions, purchase orders, receipts and
+returns. Durable command idempotency for the new commands: they record the
+idempotency key and a hash of the payload with the record, as `dispatch` already
+does. Invoices and matching. Payables, treasury and bank files. Earned value by
+work package.

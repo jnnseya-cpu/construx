@@ -221,7 +221,8 @@ export function contingencyPosition(ctx: EngineContext): ContingencyPosition {
 }
 
 /** The latest approved baseline, which is the one the contingency belongs to. */
-function approvedBudget(ctx: EngineContext): { state: Record<string, unknown> } | undefined {
+/** The cost baseline in force: the latest approved one. Shared with the purchasing budget position. */
+export function approvedBudget(ctx: EngineContext): { state: Record<string, unknown> } | undefined {
   const approved = ctx.ledger.list(ctx.projectId, 'Budget').filter((b) => b.state.status === 'APPROVED');
   return approved.length > 0 ? (approved[approved.length - 1] as { state: Record<string, unknown> }) : undefined;
 }

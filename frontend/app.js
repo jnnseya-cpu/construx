@@ -85,6 +85,10 @@ export const NAV = [
       // the governance in force. Under ENTERPRISE_STRUCTURE, which is the
       // area that governs people; every action on it needs the administrator.
       { id: 'team', label: 'Team & Access', area: 'ENTERPRISE_STRUCTURE', icon: 'key', tenantScoped: true, hostOnly: true },
+      // Who may commit the company's money, for what and up to how much. Read
+      // by anybody who reads budgets; prepared and approved by the owner or an
+      // administrator, two different people, which the API enforces.
+      { id: 'authority', label: 'Delegation of authority', area: 'BUDGET_COST', icon: 'scale', tenantScoped: true, hostOnly: true },
       // The group above the companies: directory, usage, statement, roles.
       // Shown only to a person holding a group role; the route refuses
       // everybody else by name, so this is a courtesy rather than a control.

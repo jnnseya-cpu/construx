@@ -11,6 +11,8 @@ import {
 } from '../engines/context.ts';
 import type { CapabilityArea, PermissionCode } from '../identity/roles.ts';
 import { assertEligibleForEnquiry, supplierForParty } from './supplychain.ts';
+import { assertAuthority, registerInForce } from './purchasing/authority.ts';
+import { assertBudgetAvailable } from './purchasing/budget.ts';
 
 /**
  * Who may act inside an enquiry that has gone out.
@@ -504,21 +506,33 @@ export function assembleSubcontract(
 /**
  * Execute the subcontract and raise the matching commitment. Commitment and
  * contract are created together so the ledger can never show one without the other.
+ *
+ * The budget check is the platform's own. It used to be a `budgetCheckPassed`
+ * flag the caller sent, which meant the check was whatever the caller said it
+ * was. Now the value is tested against what the approved budget has left after
+ * every reservation, commitment and recognised cost; and, once the company has
+ * an approved delegation of authority, against the executing person's limit.
  */
 export function executeSubcontract(
   ctx: EngineContext,
-  input: { subcontractId: string; signedDocumentHash: string; signatureMethod: string; budgetCheckPassed: boolean },
+  input: { subcontractId: string; signedDocumentHash: string; signatureMethod: string },
 ): { commitmentId: string } {
   authorise(ctx, 'PROCUREMENT_AWARD', 'A', { lifecyclePhase: currentPhase(ctx), dataSensitivity: 'COMMERCIAL_L3' });
 
   const subcontract = ctx.ledger.require({ refType: 'Subcontract', refId: input.subcontractId });
-
-  if (!input.budgetCheckPassed) {
-    throw new DomainError(
-      'COMMITMENT_EXCEEDS_BUDGET',
-      'The commitment check against budget failed; obtain approval before executing',
-    );
+  if (subcontract.state.status === 'EXECUTED') {
+    throw new DomainError('SUBCONTRACT_ALREADY_EXECUTED', `${String(subcontract.state.reference)} is already executed; executing it again would commit its value twice.`, 409);
   }
+  const valueMinor = Number(subcontract.state.valueMinor ?? 0);
+  const subject = `Subcontract ${String(subcontract.state.reference)}`;
+  const position = assertBudgetAvailable(ctx, { amountMinor: valueMinor, subject });
+  // Enforced once the company has an approved delegation of authority. Before
+  // then the role matrix alone decides, as it always has: switching limits on
+  // for a company that has not set any would lock everybody out of an act
+  // they could do yesterday.
+  const authority = registerInForce(ctx)
+    ? assertAuthority(ctx, { action: 'SUBCONTRACT_EXECUTION', amountMinor: valueMinor, currency: position.currency, on: new Date().toISOString().slice(0, 10), subject })
+    : null;
 
   const evidence = registerEvidence(ctx, {
     type: 'EXECUTED_SUBCONTRACT',
@@ -534,6 +548,8 @@ export function executeSubcontract(
       status: 'EXECUTED',
       signatureMethod: input.signatureMethod,
       executedAt: new Date().toISOString(),
+      budgetCheck: { budgetVersion: position.budgetVersion, availableBeforeMinor: position.totals.availableMinor, currency: position.currency },
+      ...(authority ? { authority } : {}),
     },
     evidenceRefs: [evidence],
   });

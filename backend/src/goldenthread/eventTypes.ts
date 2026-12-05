@@ -863,6 +863,14 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   // only once somebody other than its author approves it; "read and understood"
   // is each person's own acknowledgement of the revision in force.
   def('IMS_SETTINGS_SET', 'ImsSettings', 'UPDATE', 'GOVERNANCE', { creates: true }),
+  // The company's delegation of authority: prepared by one person, approved
+  // by another against its hash; the approved version replaces the one before.
+  // A refusal under it is recorded on the company's chain, not only logged.
+  def('AUTHORITY_REGISTER_PREPARED', 'AuthorityRegister', 'UPDATE', 'GOVERNANCE', { creates: true }),
+  def('AUTHORITY_REGISTER_APPROVED', 'AuthorityRegister', 'APPROVE', 'GOVERNANCE'),
+  def('AUTHORITY_REGISTER_SUPERSEDED', 'AuthorityRegister', 'UPDATE', 'GOVERNANCE'),
+  def('AUTHORITY_REGISTER_WITHDRAWN', 'AuthorityRegister', 'UPDATE', 'GOVERNANCE'),
+  def('AUTHORITY_REFUSED', 'AuthorityRefusal', 'UPDATE', 'GOVERNANCE', { creates: true }),
   def('IMS_DOCUMENT_DRAFTED', 'ImsDocument', 'CREATE', 'GOVERNANCE', { creates: true }),
   def('IMS_DOCUMENT_REDRAFTED', 'ImsDocument', 'UPDATE', 'GOVERNANCE'),
   def('IMS_DOCUMENT_APPROVED', 'ImsDocument', 'APPROVE', 'GOVERNANCE'),

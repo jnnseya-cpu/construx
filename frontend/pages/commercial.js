@@ -2,7 +2,7 @@ import { api, entityBundle } from '../lib/api.js';
 import { donutChart, funnelChart, gauge, ganttChart, lineChart, sparkline, waterfallChart } from '../lib/charts.js';
 import { command, commandBar } from '../lib/command.js';
 import { today } from '../lib/enums.js';
-import { badge, date, exact, html, humanise, metric, money, pct, positionReport, raw, render, statusTone, table, toast, track } from '../lib/ui.js';
+import { badge, date, exact, html, humanise, metric, money, notice, pct, positionReport, raw, render, statusTone, table, toast, track } from '../lib/ui.js';
 import { insightPanel } from '../lib/insight.js';
 import { blockedReason, can, draw, refreshContext, state } from '../app.js';
 
@@ -704,16 +704,18 @@ export async function commercial(root) {
   // browser is a second answer to the same question.
   const contingency = await api.get(`/v1/projects/${projectId}/cost/contingency`).catch(() => null);
 
+  // What the budget can still pay for, by cost code: reserved, committed,
+  // recognised and available, each derived on the server from the records that
+  // create it. A refusal is kept as a refusal so it is never drawn as zero.
+  const budgetPosition = await api
+    .read(`/v1/projects/${projectId}/cost/budget-position`, 'BUDGET_COST', 'COMMERCIAL_L3')
+    .catch((error) => ({ error }));
+
   const cvr = bundle.CVR.at(-1);
   const evm = bundle.EarnedValueSnapshot.at(-1);
   const budget = bundle.Budget.filter((b) => b.status === 'APPROVED').at(-1);
   const cashflow = bundle.CashflowForecast.at(-1);
   const cycle = bundle.PaymentCycle.at(-1);
-
-  const spendByCode = new Map();
-  for (const cost of bundle.ActualCost) {
-    spendByCode.set(cost.costCode, (spendByCode.get(cost.costCode) ?? 0) + Number(cost.amountMinor ?? 0));
-  }
 
   const notices = cycle
     ? await api.get(`/v1/projects/${projectId}/cost/notices/${cycle._refId}`).catch(() => null)
@@ -907,23 +909,8 @@ export async function commercial(root) {
 
       <div class="grid g-2-1" style="margin-bottom:14px">
         <div class="card pad0">
-          <h2 style="padding:15px 17px 0">Budget against actual</h2>
-          ${table({
-            headers: ['Cost code', 'Description', 'Budget', 'Actual', 'Used'],
-            align: ['', '', 'num', 'num', ''],
-            rows: (budget?.byCostCode ?? []).map((line) => {
-              const actual = spendByCode.get(line.costCode) ?? 0;
-              const used = line.budgetMinor === 0 ? 0 : (actual / line.budgetMinor) * 100;
-              return [
-                line.costCode,
-                line.description,
-                money(line.budgetMinor),
-                money(actual),
-                track(used, used > 100 ? 'bad' : used > 85 ? 'warn' : 'good'),
-              ];
-            }),
-            empty: 'No approved cost baseline',
-          })}
+          <h2 style="padding:15px 17px 0">What the budget can still pay for</h2>
+          ${budgetPositionView(budgetPosition)}
           ${
             contingency
               ? html`<div style="padding:0 17px 15px">
@@ -2232,3 +2219,48 @@ function paymentTimeline(cycle) {
     )}
   </div>`;
 }
+
+/**
+ * The budget's three buckets by cost code, as the platform derives them.
+ *
+ * Nothing is summed here: reserved, committed, recognised and available are
+ * the server's figures. "Used" is the share of the line no longer available.
+ */
+function budgetPositionView(position) {
+  if (!position) return '';
+  if (position.error) {
+    const code = position.error.code;
+    if (code === 'NO_APPROVED_BUDGET') return html`<div style="padding:0 17px 15px">${notice('No cost baseline is approved on this project, so there is nothing to reserve or commit against yet.')}</div>`;
+    if (position.error.status === 403) return html`<div style="padding:0 17px 15px">${notice('Your role does not read this project\u2019s budget position.', 'warn')}</div>`;
+    return html`<div style="padding:0 17px 15px">${notice(`The budget position could not be read: ${position.error.message ?? 'the request failed'}.`, 'bad')}</div>`;
+  }
+  const rows = position.lines.map((line) => {
+    const used = line.budgetMinor === 0 ? 0 : ((line.budgetMinor - line.availableMinor) / line.budgetMinor) * 100;
+    return [
+      line.costCode,
+      line.description,
+      money(line.budgetMinor),
+      money(line.reservedMinor),
+      money(line.committedMinor),
+      money(line.recognisedMinor),
+      html`<span style="color:${raw(line.availableMinor < 0 ? 'var(--critical)' : 'inherit')}">${money(line.availableMinor)}</span>`,
+      track(used, used > 100 ? 'bad' : used > 85 ? 'warn' : 'good'),
+    ];
+  });
+  if (position.uncoded.committedMinor !== 0 || position.uncoded.recognisedMinor !== 0) {
+    rows.push(['—', 'Subcontracts (not coded to a cost code)', '', '', money(position.uncoded.committedMinor), money(position.uncoded.recognisedMinor), '', '']);
+  }
+  for (const entry of position.unbudgeted) rows.push([entry.costCode, 'Not in the approved budget', '', '', '', money(entry.recognisedMinor), '', '']);
+  return html`${table({
+      headers: ['Cost code', 'Description', 'Budget', 'Reserved', 'Committed', 'Recognised', 'Available', 'Used'],
+      align: ['', '', 'num', 'num', 'num', 'num', 'num', ''],
+      rows,
+      empty: 'The approved budget has no cost codes',
+    })}
+    <div class="split-list" style="padding:0 17px 15px">
+      <div class="row"><span class="lbl">Budget ${position.budgetVersion}</span><span class="val">${money(position.totals.budgetMinor)}</span></div>
+      <div class="row"><span class="lbl">Available to commit</span><span class="val">${money(position.totals.availableMinor)}</span></div>
+      <div class="row"><span class="lbl">Management reserve (held apart)</span><span class="val">${money(position.managementReserveMinor)}</span></div>
+    </div>`;
+}
+

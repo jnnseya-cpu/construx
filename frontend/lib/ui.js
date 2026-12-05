@@ -132,6 +132,11 @@ function minorPerMajor(currency) {
   return 10 ** (MINOR_EXPONENT[currency] ?? 2);
 }
 
+/** A figure a person typed in major units, as the minor units the platform stores. */
+export function toMinor(major, currency = 'GBP') {
+  return Math.round(Number(major) * minorPerMajor(currency));
+}
+
 /**
  * The reader's locale, taken from the browser rather than assumed — but only
  * when it is one `Intl` can actually use.

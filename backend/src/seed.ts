@@ -3431,13 +3431,6 @@ async function seedDemoProjectInner(platform: Platform): Promise<SeedResult> {
     retentionPercent: 5,
     paymentTermsDays: 30,
   });
-  procurement.executeSubcontract(pmCtx, {
-    subcontractId: subcontract.subcontractId,
-    signedDocumentHash: hash('northstone-executed-subcontract'),
-    signatureMethod: 'E_SIGNATURE',
-    budgetCheckPassed: true,
-  });
-  step(`Subcontract ${subcontract.reference} executed, buyout ${(subcontract.buyoutDeltaMinor / 100).toLocaleString()} GBP against target`);
 
   const mainContract = claimsEngine.convertBidToContract(qsCtx, {
     bidPackId: bidPack.packId,
@@ -3621,6 +3614,15 @@ async function seedDemoProjectInner(platform: Platform): Promise<SeedResult> {
     tenderMarginPercent: 8,
   });
   step('Cost baseline approved — CONSTRUCTION gate satisfied');
+
+  // Executed once the cost baseline exists: the platform checks the commitment
+  // against what the budget has left, and before this there was no budget.
+  procurement.executeSubcontract(pmCtx, {
+    subcontractId: subcontract.subcontractId,
+    signedDocumentHash: hash('northstone-executed-subcontract'),
+    signatureMethod: 'E_SIGNATURE',
+  });
+  step(`Subcontract ${subcontract.reference} executed, buyout ${(subcontract.buyoutDeltaMinor / 100).toLocaleString()} GBP against target`);
 
   // Safety controls before work starts.
   const rams = await safety.draftRAMS(safetyCtx, {

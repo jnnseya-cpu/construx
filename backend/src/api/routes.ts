@@ -108,6 +108,8 @@ import { takeSnapshot } from '../goldenthread/snapshot.ts';
 import * as correspondence from '../domain/correspondence.ts';
 import * as dispatch from '../domain/dispatch.ts';
 import * as procurement from '../domain/procurement.ts';
+import * as purchasingAuthority from '../domain/purchasing/authority.ts';
+import * as purchasingBudget from '../domain/purchasing/budget.ts';
 import * as programmecontrol from '../domain/programmecontrol.ts';
 import * as qualitycontrol from '../domain/qualitycontrol.ts';
 import * as progressverification from '../domain/progressverification.ts';
@@ -10256,6 +10258,101 @@ export const ROUTES: Route[] = [
   },
   {
     method: 'GET',
+    pattern: '/v1/company/authority',
+    readOnly: true,
+    description: 'The company\u2019s delegation of authority: the version in force, any draft awaiting approval, and every earlier version, with who may approve what, up to how much, in which currency and when',
+    handler: (platform, ctx) => {
+      externalsRefused(platform, auth(ctx), 'the company\u2019s delegation of authority');
+      const register = purchasingAuthority.authorityRegister(tenantContext(platform, ctx));
+      const people = platform.users(auth(ctx).tenantId).map((user) => ({ id: user.id, name: user.name, roles: user.roles, status: user.status }));
+      return { ...register, people };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/company/authority/draft',
+    description: 'Prepare the next version of the delegation of authority, or replace the draft. It is not in force until somebody else approves it',
+    schema: {
+      type: 'object',
+      required: ['delegations', 'reason'],
+      properties: {
+        delegations: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 500,
+          items: {
+            type: 'object',
+            required: ['userId', 'action', 'currency', 'limitMinor', 'effectiveFrom'],
+            properties: {
+              userId: { type: 'string', minLength: 1, maxLength: 200 },
+              action: { type: 'string', enum: Object.keys(purchasingAuthority.DELEGATED_ACTIONS) },
+              currency: { type: 'string', minLength: 3, maxLength: 3 },
+              limitMinor: { type: 'integer', minimum: 1 },
+              effectiveFrom: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+              effectiveTo: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+              note: { type: 'string', maxLength: 500 },
+            },
+            additionalProperties: false,
+          },
+        },
+        fxRates: {
+          type: 'array',
+          maxItems: 200,
+          items: {
+            type: 'object',
+            required: ['base', 'quote', 'rate', 'asOf', 'source'],
+            properties: {
+              base: { type: 'string', minLength: 3, maxLength: 3 },
+              quote: { type: 'string', minLength: 3, maxLength: 3 },
+              rate: { type: 'string', minLength: 1, maxLength: 30 },
+              asOf: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+              source: { type: 'string', minLength: 3, maxLength: 200 },
+            },
+            additionalProperties: false,
+          },
+        },
+        reason: { type: 'string', minLength: 10, maxLength: 2000 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => {
+      externalsRefused(platform, auth(ctx), 'the company\u2019s delegation of authority');
+      const people = platform.users(auth(ctx).tenantId).map((user) => ({ id: user.id, status: user.status }));
+      return purchasingAuthority.prepareRegister(tenantContext(platform, ctx), people, body<{ delegations: unknown; fxRates?: unknown; reason: string }>(ctx));
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/company/authority/approve',
+    description: 'Approve the draft delegation of authority against the hash of what you read — by somebody other than the person who prepared it. It replaces the version in force',
+    schema: {
+      type: 'object',
+      required: ['version', 'hash', 'note'],
+      properties: { version: { type: 'integer', minimum: 1 }, hash: { type: 'string', minLength: 10, maxLength: 100 }, note: { type: 'string', minLength: 5, maxLength: 1000 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => {
+      externalsRefused(platform, auth(ctx), 'the company\u2019s delegation of authority');
+      return purchasingAuthority.approveRegister(tenantContext(platform, ctx), body<{ version: number; hash: string; note: string }>(ctx));
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/company/authority/withdraw',
+    description: 'Withdraw a draft delegation of authority, with the reason. The version in force is untouched',
+    schema: {
+      type: 'object',
+      required: ['version', 'reason'],
+      properties: { version: { type: 'integer', minimum: 1 }, reason: { type: 'string', minLength: 5, maxLength: 1000 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => {
+      externalsRefused(platform, auth(ctx), 'the company\u2019s delegation of authority');
+      return purchasingAuthority.withdrawDraft(tenantContext(platform, ctx), body<{ version: number; reason: string }>(ctx));
+    },
+  },
+  {
+    method: 'GET',
     pattern: '/v1/company/readiness',
     description: 'The three readiness lights kept apart: operational, billing, document issuance — and what each is missing',
     readOnly: true,
@@ -17039,22 +17136,24 @@ export const ROUTES: Route[] = [
   {
     method: 'POST',
     pattern: '/v1/projects/:projectId/procurement/subcontract/:subcontractId/execute',
-    description: 'Execute the subcontract and raise the commitment',
+    description:
+      'Execute the subcontract and raise the commitment. The platform checks the value against the budget still available and, once the company has an approved delegation of authority, against the executing person\u2019s limit',
     schema: {
       type: 'object',
-      required: ['signedDocumentHash', 'signatureMethod', 'budgetCheckPassed'],
+      required: ['signedDocumentHash', 'signatureMethod'],
       properties: {
         signedDocumentHash: stringField,
         signatureMethod: stringField,
+        // Accepted from clients written before the check moved to the server,
+        // and not read: what a caller says about the budget decides nothing.
         budgetCheckPassed: { type: 'boolean' },
       },
       additionalProperties: false,
     },
-    handler: (platform, ctx) =>
-      procurement.executeSubcontract(projectContext(platform, ctx), {
-        subcontractId: ctx.params.subcontractId as string,
-        ...body<{ signedDocumentHash: string; signatureMethod: string; budgetCheckPassed: boolean }>(ctx),
-      }),
+    handler: (platform, ctx) => {
+      const { signedDocumentHash, signatureMethod } = body<{ signedDocumentHash: string; signatureMethod: string }>(ctx);
+      return procurement.executeSubcontract(projectContext(platform, ctx), { subcontractId: ctx.params.subcontractId as string, signedDocumentHash, signatureMethod });
+    },
   },
 
   {
@@ -21811,6 +21910,14 @@ export const ROUTES: Route[] = [
       additionalProperties: false,
     },
     handler: (platform, ctx) => cost.drawBudgetContingency(projectContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/cost/budget-position',
+    readOnly: true,
+    description:
+      'What the approved budget can still pay for: by cost code, the budget, what is reserved, committed and recognised, and what is available — derived from the records that create each, so it cannot drift from them',
+    handler: (platform, ctx) => purchasingBudget.budgetPosition(projectContext(platform, ctx)),
   },
   {
     method: 'GET',

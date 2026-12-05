@@ -32,6 +32,7 @@ import { developer } from './developer.js';
 import { documents } from './documents.js';
 import { enterprise } from './enterprise.js';
 import { team } from './team.js';
+import { authority } from './authority.js';
 import { group } from './group.js';
 import { eventstore } from './eventstore.js';
 import { field } from './field.js';
@@ -83,6 +84,7 @@ export const PAGES = {
   portfolio,
   work,
   team,
+  authority,
   group,
   pipeline,
   feasibility,
