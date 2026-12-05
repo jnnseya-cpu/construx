@@ -52,10 +52,12 @@ export type Progress = {
   submittedAt: string;
   correction?: { reason: string; evidenceHash: string };
   verification?: { by: string; at: string; note: string };
+  /** At verified completion, the ETC is the remaining close-out cost, approved by somebody other than the reporter. */
+  closeOut?: { by: string; at: string; note: string };
   carriedForward?: boolean;
 };
 
-export type Issue = { code: 'PROGRESS_NOT_UPDATED' | 'PROGRESS_UNVERIFIED' | 'EV_REDUCED' | 'UNMAPPED_COSTS'; ref: string; detail: string };
+export type Issue = { code: 'PROGRESS_NOT_UPDATED' | 'PROGRESS_UNVERIFIED' | 'EV_REDUCED' | 'UNMAPPED_COSTS' | 'CLOSE_OUT_UNAPPROVED'; ref: string; detail: string };
 export type Exception = { code: Issue['code']; ref: string; ownerId: string; note: string };
 export type VarianceAction = { packageCode: string; cause: string; impact: string; ownerId: string; action: string; reviewDate: string };
 
@@ -278,15 +280,24 @@ const resultHash = (snapshot: Omit<Snapshot, 'revision' | 'hash'>): string => {
   return hashState(rest);
 };
 
+/** Complete at the status date: earned value has reached the budget, on a package that is not level of effort. */
+function completeCodes(snapshot: Pick<Snapshot, 'packages'>): Set<string> {
+  return new Set(snapshot.packages.filter((entry) => !entry.levelOfEffort && entry.metrics.bacMinor > 0 && entry.metrics.evMinor >= entry.metrics.bacMinor).map((entry) => entry.code));
+}
+
 function issuesOf(ctx: EngineContext, record: EvmPeriod, baseline: BaselineVersion): Issue[] {
   const issues: Issue[] = [];
+  const snapshot = compute(ctx, baseline, record.statusDate, record.progress);
+  const complete = completeCodes(snapshot);
   for (const entry of baseline.packages) {
     const progress = record.progress[entry.code];
+    if (progress && !progress.carriedForward && complete.has(entry.code) && !progress.closeOut) {
+      issues.push({ code: 'CLOSE_OUT_UNAPPROVED', ref: entry.code, detail: `${entry.code}: complete, so its ETC of ${progress.etcMinor} is the remaining close-out cost and is approved by somebody other than the reporter.` });
+    }
     if (!progress || progress.carriedForward) issues.push({ code: 'PROGRESS_NOT_UPDATED', ref: entry.code, detail: `${entry.code}: no progress reported for ${record.period}${progress ? '; last period’s is carried forward' : ''}.` });
     else if (PHYSICAL.has(entry.method) && !entry.acceptance && !progress.verification) issues.push({ code: 'PROGRESS_UNVERIFIED', ref: entry.code, detail: `${entry.code}: progress not yet verified on site.` });
     if (progress?.correction) issues.push({ code: 'EV_REDUCED', ref: entry.code, detail: `${entry.code}: earned value reduced — ${progress.correction.reason}` });
   }
-  const snapshot = compute(ctx, baseline, record.statusDate, record.progress);
   if (snapshot.suspense.postings.length > 0) issues.push({ code: 'UNMAPPED_COSTS', ref: 'suspense', detail: `${snapshot.suspense.postings.length} posting(s), ${snapshot.suspense.totalMinor} in total, on cost codes no work package holds.` });
   return issues;
 }
@@ -409,6 +420,29 @@ export function verifyProgress(ctx: EngineContext, id: string, input: { packageC
   const verified: Progress = { ...progress, verification: { by: ctx.auth.actorId, at: now(), note: text(input.note, 'note', 3, 'Say what you checked on site.') } };
   const next: EvmPeriod = { ...record, progress: { ...record.progress, [input.packageCode]: verified }, commands: { ...record.commands, [key]: hash } };
   write(ctx, { eventType: 'EVM_PROGRESS_VERIFIED', entity: periodRef(id), nextState: next as unknown as Record<string, unknown>, reason: `${record.period} ${input.packageCode}: progress verified on site` });
+  return next;
+}
+
+/**
+ * Approve a complete package's ETC as its remaining close-out cost: somebody
+ * other than the person who reported it, while the period is open. Reporting
+ * the package again clears the approval, because the figure it approved has
+ * gone.
+ */
+export function approveCloseOut(ctx: EngineContext, id: string, input: { packageCode: string; note: string }, idempotencyKey: string | undefined): EvmPeriod {
+  guard(ctx);
+  authorise(ctx, 'BUDGET_COST', 'A', { dataSensitivity: 'COMMERCIAL_L3' });
+  const { record, key, hash, replay } = transition(ctx, id, 'evm.closeout', input, idempotencyKey);
+  if (replay) return record;
+  if (record.status !== 'OPEN') throw new DomainError('EVM_PERIOD_STATE', `${record.period} is not open.`, 409);
+  const progress = record.progress[input.packageCode];
+  if (!progress || progress.carriedForward) throw new DomainError('EVM_PROGRESS_MISSING', `No progress has been reported for ${input.packageCode} this period.`, 409);
+  if (progress.submittedBy === ctx.auth.actorId) throw new ForbiddenError('The person who reported the close-out cost does not also approve it.', 'EVM_SAME_PERSON');
+  const complete = completeCodes(compute(ctx, baselineFor(ctx, record.baselineVersion), record.statusDate, record.progress));
+  if (!complete.has(input.packageCode)) throw new DomainError('EVM_NOT_COMPLETE', `${input.packageCode} is not complete at ${record.statusDate}; its ETC is a forecast, not a close-out cost.`, 409);
+  const approved: Progress = { ...progress, closeOut: { by: ctx.auth.actorId, at: now(), note: text(input.note, 'note', 3, 'Say what the remaining close-out cost covers.') } };
+  const next: EvmPeriod = { ...record, progress: { ...record.progress, [input.packageCode]: approved }, commands: { ...record.commands, [key]: hash } };
+  write(ctx, { eventType: 'EVM_CLOSE_OUT_APPROVED', entity: periodRef(id), nextState: next as unknown as Record<string, unknown>, reason: `${record.period} ${input.packageCode}: remaining close-out cost ${progress.etcMinor} approved` });
   return next;
 }
 
@@ -604,7 +638,9 @@ export function evmRegister(ctx: EngineContext) {
       : null;
     if (latest) previous = latest;
     const { commands: _commands, createdBy: _createdBy, ...rest } = state;
-    return { ...rest, version, movement, ...(live ? { preview: live } : {}) };
+    // Complete packages whose ETC still needs approving as the close-out cost.
+    const closeOutDue = live && state.status === 'OPEN' ? [...completeCodes(live)].filter((code) => state.progress[code] && !state.progress[code]!.carriedForward && !state.progress[code]!.closeOut) : [];
+    return { ...rest, version, movement, closeOutDue, ...(live ? { preview: live } : {}) };
   });
   return {
     baseline: baseline ? { versions: baseline.versions, version: ctx.ledger.get({ refType: 'EvmBaseline', refId: `evm:${ctx.projectId}` })!.version } : null,

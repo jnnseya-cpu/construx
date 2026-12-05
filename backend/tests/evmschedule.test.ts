@@ -114,4 +114,22 @@ describe('forecast dates from the critical path', () => {
     assert.deepEqual([lining.forecastFinish, lining.critical, lining.totalFloatDays, lining.activitiesFound, lining.activitiesNamed], ['2026-12-05', false, 20, 1, 2], 'an activity the programme does not hold is counted as missing, not invented');
     assert.equal(lining.slipDays, -26, 'ahead of its planned finish at the end of December');
   });
+
+  it('at completion, takes the ETC as the remaining close-out cost only once somebody else approves it', () => {
+    const november = `${project}:2026-11`;
+    evm.submitProgress(as('qs', v('EvmPeriod', november)), november, { packageCode: 'WP-1', quantityToDate: '1000', etcMinor: 2_000_00, evidenceHash: ev('complete'), note: 'All 1000 m2 laid' }, key());
+    evm.verifyProgress(as('constructionManager', v('EvmPeriod', november)), november, { packageCode: 'WP-1', note: 'Walked the whole yard' }, key());
+    evm.submitProgress(as('qs', v('EvmPeriod', november)), november, { packageCode: 'WP-LINES', finished: false, etcMinor: 9_000_00, evidenceHash: ev('not started'), note: 'Not started' }, key());
+    evm.submitPeriod(as('qs', v('EvmPeriod', november)), november, { note: 'November close' }, key());
+    const issues = evm.periods(as('qs')).find((entry) => entry.id === november)!.submission!.issues;
+    assert.ok(issues.some((issue) => issue.code === 'CLOSE_OUT_UNAPPROVED' && issue.ref === 'WP-1'));
+    assert.ok(!issues.some((issue) => issue.code === 'CLOSE_OUT_UNAPPROVED' && issue.ref === 'WP-LINES'), 'not complete, so its ETC is a forecast');
+    evm.reviewPeriod(ctxOf(controls, v('EvmPeriod', november)), people(), november, { decision: 'RETURN', note: 'Approve the close-out cost first' }, key());
+    refused(() => evm.approveCloseOut(as('qs', v('EvmPeriod', november)), november, { packageCode: 'WP-1', note: 'Mine' }, key()), 'ACCESS_DENIED');
+    refused(() => evm.approveCloseOut(ctxOf(controls, v('EvmPeriod', november)), november, { packageCode: 'WP-LINES', note: 'Lining' }, key()), 'EVM_NOT_COMPLETE');
+    const approved = evm.approveCloseOut(ctxOf(controls, v('EvmPeriod', november)), november, { packageCode: 'WP-1', note: 'Snagging and the final clean' }, key());
+    assert.equal(approved.progress['WP-1']!.closeOut!.by, controls.actorId);
+    evm.submitPeriod(as('qs', v('EvmPeriod', november)), november, { note: 'November close, again' }, key());
+    assert.ok(!evm.periods(as('qs')).find((entry) => entry.id === november)!.submission!.issues.some((issue) => issue.code === 'CLOSE_OUT_UNAPPROVED'));
+  });
 });

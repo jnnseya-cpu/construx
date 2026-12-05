@@ -37314,8 +37314,8 @@ first blocked reporting it. Both now say so.
   is the month end.
 - **Programme dates** — ~~not connected~~ **built**; see "Forecast dates from
   the critical path" below.
-- **Close-out cost.** "Approved remaining close-out cost at verified completion"
-  is the ETC a package reports; there is no separate close-out record.
+- **Close-out cost** — ~~the reported ETC~~ **approved**; see "Close-out cost
+  at completion" below.
 - **Effective-dated mapping.** Cost-to-package mapping follows the period's
   baseline version, not effective-dated allocation rules within a version.
 - **Certified work** — ~~not accrued~~ **accrued**; see "Certified work
@@ -37489,7 +37489,6 @@ position of each point from the caller; bar charts are unchanged.
   0.8889 and SPI 0.8000 on the pavement. No page errors.
 
 **Still not covered** from stage 5: period lengths other than calendar months,
-a separate close-out cost record,
 effective-dated cost mapping, and a PDF pack. (Certified-work accrual was built
 later; see below.)
 
@@ -37925,3 +37924,32 @@ earned value close now reads the programme a package names.
 - **In a real browser,** on a scenario whose baseline names programme
   activities: the programme table showed on both published periods. No page
   errors.
+
+
+## 2026-12 Close-out cost at completion
+
+The specification's "at verified completion use approved remaining close-out
+cost".
+- **The rule:** a package is complete at the status date when its earned value
+  has reached its budget (level of effort excepted). Its ETC is then the
+  remaining close-out cost and must be approved by somebody other than the
+  person who reported it (`approveCloseOut`,
+  `POST …/evm/periods/:period/close-out`, `EVM_CLOSE_OUT_APPROVED`).
+- **Until then:** the period carries a `CLOSE_OUT_UNAPPROVED` issue. It blocks
+  review like any other issue, unless it is accepted as a provisional exception
+  with an owner.
+- **Refused:** approving a package that is not complete (`EVM_NOT_COMPLETE`).
+- **Re-reporting** the package clears the approval, because the figure it
+  approved has gone.
+- **Screen:** "Approve close-out cost" on an open period. The server lists
+  which packages are due (`closeOutDue`), so the rule stays there.
+
+**Verified.**
+- `npm test` passes the full suite, and typecheck is clean.
+- `tests/evmschedule.test.ts`:
+  - the pavement reported at 1000 of 1000 m2 raises the issue, and the
+    not-started lining does not;
+  - the reporter's own approval and an incomplete package are refused;
+  - a commercial manager's approval clears the issue on resubmission.
+- **In a real browser:** the owner approved the £2,000 close-out cost on an open
+  December period and the action cleared. No page errors.

@@ -127,6 +127,7 @@ export async function earnedvalue(root) {
     const actions = [];
     if (entry.status === 'OPEN' && canReport) actions.push(html`<button class="btn sm" data-progress="${entry.period}">Report progress</button>`);
     if (entry.status === 'OPEN' && canVerify) actions.push(html`<button class="btn quiet sm" data-verify="${entry.period}">Verify progress</button>`);
+    if (entry.status === 'OPEN' && canApprove && (entry.closeOutDue ?? []).some((code) => entry.progress[code]?.submittedBy !== me())) actions.push(html`<button class="btn quiet sm" data-close-out="${entry.period}">Approve close-out cost</button>`);
     if (entry.status === 'OPEN' && canReport) actions.push(html`<button class="btn quiet sm" data-submit-period="${entry.period}">Submit</button>`);
     if (entry.status === 'SUBMITTED' && canApprove && entry.submission.by !== me()) actions.push(html`<button class="btn sm" data-review="${entry.period}">Review</button>`);
     if (entry.status === 'REVIEWED' && canApprove && entry.review.by !== me()) actions.push(html`<button class="btn sm" data-publish="${entry.period}">Sign and publish</button>`);
@@ -340,6 +341,17 @@ export async function earnedvalue(root) {
       }
     }),
   );
+  bind('[data-close-out]', (entry) => ({
+    title: `Approve the close-out cost for ${entry.period}`,
+    intent: 'A complete package’s ETC is what remains to close it out — snagging, demobilisation, the final account. Somebody other than the person who reported it approves it.',
+    path: `/v1/projects/${projectId}/evm/periods/${entry.period}/close-out`,
+    submitLabel: 'Approve',
+    ifMatch: entry.version,
+    fields: [
+      { name: 'packageCode', label: 'Package', type: 'select', required: true, options: entry.closeOutDue.filter((code) => entry.progress[code]?.submittedBy !== me()).map((code) => ({ value: code, label: `${code} — close-out ${exact(entry.progress[code].etcMinor, currency)}` })) },
+      { name: 'note', label: 'What the remaining cost covers', type: 'textarea', required: true },
+    ],
+  }), 'Close-out cost approved');
   bind('[data-progress]', (entry) => ({ title: `Report progress for ${entry.period}`, intent: 'Cumulative to the status date, by the package’s earn rule. Physical progress needs its evidence and is verified on site by somebody else.', path: `/v1/projects/${projectId}/evm/periods/${entry.period}/progress`, submitLabel: 'Report', ifMatch: entry.version, fields: progressFields, transform: (values) => progressPayload(values, currency) }), 'Progress reported');
   bind('[data-verify]', (entry) => ({
     title: `Verify progress for ${entry.period}`,

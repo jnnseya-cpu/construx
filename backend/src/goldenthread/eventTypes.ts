@@ -1262,6 +1262,7 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('EVM_PERIOD_OPENED', 'EvmPeriod', 'CREATE', 'COMMERCIAL'),
   def('EVM_PROGRESS_REPORTED', 'EvmPeriod', 'UPDATE', 'COMMERCIAL'),
   def('EVM_PROGRESS_VERIFIED', 'EvmPeriod', 'UPDATE', 'COMMERCIAL'),
+  def('EVM_CLOSE_OUT_APPROVED', 'EvmPeriod', 'APPROVE', 'COMMERCIAL'),
   def('EVM_PERIOD_SUBMITTED', 'EvmPeriod', 'UPDATE', 'COMMERCIAL'),
   def('EVM_PERIOD_RETURNED', 'EvmPeriod', 'UPDATE', 'COMMERCIAL'),
   def('EVM_PERIOD_REVIEWED', 'EvmPeriod', 'UPDATE', 'COMMERCIAL'),

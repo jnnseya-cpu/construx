@@ -22973,6 +22973,13 @@ export const ROUTES: Route[] = [
   },
   {
     method: 'POST',
+    pattern: '/v1/projects/:projectId/evm/periods/:period/close-out',
+    description: 'Approve a complete package’s ETC as its remaining close-out cost — somebody other than the person who reported it, while the period is open. Until then the period has an open issue. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['packageCode', 'note'], properties: { packageCode: { type: 'string', maxLength: 40 }, note: { type: 'string', minLength: 3, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => evmPeriods.approveCloseOut(projectContext(platform, ctx), `${ctx.params.projectId}:${ctx.params.period}`, body<{ packageCode: string; note: string }>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
     pattern: '/v1/projects/:projectId/evm/periods/:period/submit',
     description: 'Submit the period for review; missing and unverified progress, reductions and cost in suspense are flagged. Needs If-Match and an Idempotency-Key',
     schema: { type: 'object', required: ['note'], properties: { note: { type: 'string', minLength: 3, maxLength: 1000 } }, additionalProperties: false },
