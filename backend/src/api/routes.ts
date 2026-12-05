@@ -23054,6 +23054,22 @@ export const ROUTES: Route[] = [
   },
   {
     method: 'POST',
+    pattern: '/v1/projects/:projectId/evm/periods/:period/pack.pdf',
+    binary: true,
+    description: 'The period pack as an issued document (PDF, or Word): the published figures of the latest revision, the project position, every package, programme dates, variance actions and what is reported beside earned value. Branded, verifiable and charged like every rendered document',
+    schema: { type: 'object', properties: { format: { type: 'string', enum: ['PDF', 'DOCX'] } }, additionalProperties: false },
+    handler: (platform, ctx) => {
+      const projectId = ctx.params.projectId as string;
+      const actor = auth(ctx);
+      const names = new Map(platform.users(actor.tenantId).map((user) => [user.id, user.name]));
+      const pack = evmPeriods.evmPackBlocks(projectContext(platform, ctx), `${projectId}:${ctx.params.period}`, (id) => names.get(id) ?? id);
+      const chosen: RenderableFormat = body<{ format?: RenderableFormat }>(ctx).format ?? 'PDF';
+      const document = platform.exports.document(actor, projectId, { ...pack, audience: 'INTERNAL', correlationId: ctx.correlationId });
+      return renderAndCharge(platform.wallet(actor.tenantId), document, { format: chosen, projectId, userId: actor.actorId }, { pdf: (d, r) => platform.exports.toPdf(d, r), docx: (d, r) => platform.exports.toDocx(d, r) });
+    },
+  },
+  {
+    method: 'POST',
     pattern: '/v1/projects/:projectId/evm/periods/:period/restatement/approve',
     description: 'Approve a proposed restatement — somebody other than its proposer. The original revision stays; the new one carries its lineage. Needs If-Match and an Idempotency-Key',
     schema: { type: 'object', required: ['hash', 'note'], properties: { hash: { type: 'string', maxLength: 80 }, note: { type: 'string', minLength: 3, maxLength: 1000 } }, additionalProperties: false },

@@ -66,9 +66,11 @@ function figures(snapshot) {
 
 export async function earnedvalue(root) {
   const projectId = state.session.projectId;
-  const [register, people] = await Promise.all([
+  const [register, people, quote] = await Promise.all([
     api.read(`/v1/projects/${projectId}/evm`, 'BUDGET_COST', 'COMMERCIAL_L3').catch((error) => ({ error })),
     api.get('/v1/company/authority').then((result) => result.people).catch(() => []),
+    // The PDF pack is a rendered document and is charged as one, so its price is shown before the button is pressed.
+    api.get('/v1/exports/render-quote').catch(() => null),
   ]);
   if (register.error && register.error.status === 403 && can('FIELD_EXECUTION', 'A')) return siteView(root, projectId);
   if (register.error) {
@@ -132,7 +134,14 @@ export async function earnedvalue(root) {
     if (entry.status === 'OPEN' && canReport) actions.push(html`<button class="btn quiet sm" data-submit-period="${entry.period}">Submit</button>`);
     if (entry.status === 'SUBMITTED' && canApprove && entry.submission.by !== me()) actions.push(html`<button class="btn sm" data-review="${entry.period}">Review</button>`);
     if (entry.status === 'REVIEWED' && canApprove && entry.review.by !== me()) actions.push(html`<button class="btn sm" data-publish="${entry.period}">Sign and publish</button>`);
-    if (entry.status === 'PUBLISHED') actions.push(html`<button class="btn quiet sm" data-pack="${entry.period}">Export pack</button>`);
+    if (entry.status === 'PUBLISHED') {
+      actions.push(html`<button class="btn quiet sm" data-pack="${entry.period}">Export pack</button>`);
+      actions.push(
+        quote && !quote.affordable
+          ? html`<button class="btn quiet sm" disabled title="${quote.blockedReason ?? 'The balance does not cover a rendered document'}">PDF pack</button>`
+          : html`<button class="btn quiet sm" data-pack-pdf="${entry.period}">PDF pack${quote ? ` · ${quote.chargeMinor} ACUs` : ''}</button>`,
+      );
+    }
     if (entry.status === 'PUBLISHED' && canReport && !entry.restatement) actions.push(html`<button class="btn quiet sm" data-restate="${entry.period}">Restate</button>`);
     if (entry.restatement && canApprove && entry.restatement.by !== me()) actions.push(html`<button class="btn sm" data-approve-restate="${entry.period}">Approve restatement</button>`);
     return actions;
@@ -353,6 +362,19 @@ export async function earnedvalue(root) {
         await api.download(`/v1/projects/${projectId}/evm/periods/${button.dataset.pack}/export`, {});
       } catch (error) {
         toast('Could not export the pack', error.message, 'err');
+      }
+    }),
+  );
+  root.querySelectorAll('[data-pack-pdf]').forEach((button) =>
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      try {
+        const { filename } = await api.download(`/v1/projects/${projectId}/evm/periods/${button.dataset.packPdf}/pack.pdf`, { format: 'PDF' });
+        toast('Pack issued', `${filename} — branded, hashed and verifiable${quote ? `. ${quote.chargeMinor} ACUs charged.` : ''}`, 'ok');
+      } catch (error) {
+        toast('Pack not issued', error.message, 'err');
+      } finally {
+        button.disabled = false;
       }
     }),
   );

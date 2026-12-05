@@ -37488,9 +37488,9 @@ position of each point from the caller; bar charts are unchanged.
   their points, and "Export pack" downloaded `evm-pack-2026-11-r1.csv` with CPI
   0.8889 and SPI 0.8000 on the pavement. No page errors.
 
-**Still not covered** from stage 5: a PDF pack. (Certified-work accrual,
-effective-dated cost mapping and reporting calendars were built later; see
-below.)
+**Still not covered** from stage 5: nothing in the spec's list. (Certified-work
+accrual, effective-dated cost mapping, reporting calendars and the PDF pack were
+built later; see below.)
 
 ## 2026-12 The payee's notice in default (HGCRA s.110B)
 
@@ -38015,3 +38015,38 @@ pretend in months.
   to 2026-P13"; "Open a period" offered P12 (to 2026-11-21) and P13; P12 opened
   with status date 2026-11-21, "Movement since 2026-P11", and a 30 November
   posting shown as after the status date. No page errors.
+
+## 2026-12 The earned value pack as an issued document (PDF or Word)
+
+The pack was CSV only. A board or client reading a period's figures needed them
+as a document.
+- **Code:** `evmPackBlocks(ctx, id, nameOf)` in `domain/evm/periods.ts` builds the
+  document from the same published snapshot as `evmPackCsv` (shared through
+  `publishedPack`, so both refuse an unpublished period and a reader without
+  commercial access the same way). Nothing is recomputed. The route `POST
+  /v1/projects/:projectId/evm/periods/:period/pack.pdf` (`format` PDF or DOCX)
+  renders it through the platform's exporter: branded, content-hashed,
+  verifiable at `/verify-document`, and charged like every rendered document
+  (`renderAndCharge`), audience INTERNAL.
+- **Contents:** status date, revision and restatement lineage, baseline version,
+  who published it (by name), the figures hash; the project position (BAC, PV,
+  EV, AC, CV/SV, CPI/SPI, both EACs, VAC, TCPI); by package in two tables —
+  values, then variances and indices — with "n/a" in a cell that cannot be
+  computed and its reason listed under the table; how each package earned;
+  programme dates when packages name activities; variance actions with owners
+  by name; and open commitment, cash paid, suspense and postings after the
+  status date.
+- **Layout defect caught before shipping:** a single ten-column table set every
+  figure one character per line on a portrait page; the test reading the PDF's
+  own text failed on it. The two narrower tables fixed it, and the test now
+  requires every table to be six columns or fewer.
+- **Screen:** "PDF pack · N ACUs" beside "Export pack" on each published period,
+  priced from `/v1/exports/render-quote` before it is pressed, and disabled with
+  the reason when the balance does not cover it.
+- **Tests:** `tests/earnedvalue.test.ts` — the restated figure, "n/a" with its
+  reason, the variance action, table width; the rendered PDF starts `%PDF-` and
+  its extracted text carries the title, the position and the figures; refused
+  for an unpublished period and for site.
+- **In a real browser:** the button read "PDF pack · 16 ACUs", downloaded a
+  15 KB PDF, and the toast said 16 ACUs were charged. The rasterised pages show
+  every figure on one line. No page errors.

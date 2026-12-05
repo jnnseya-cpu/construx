@@ -16,6 +16,7 @@ import { evmMetrics } from '../src/engines/maths/evm.ts';
 import type { EngineContext } from '../src/engines/context.ts';
 import type { AuthContext } from '../src/identity/auth.ts';
 import { findByHashInProject } from '../src/evidence/registry.ts';
+import { readPdfText } from '../src/evidence/pdftext.ts';
 import { Platform } from '../src/platform.ts';
 import { authOf, seedDemoProject, type SeedResult } from '../src/seed.ts';
 
@@ -262,6 +263,29 @@ describe('a reporting period', () => {
     assert.ok(lines.some((line) => line.includes(',DISCRETE,')));
     refused(() => evm.evmPackCsv(as('owner'), `${project}:2026-12`), 'EVM_PERIOD_NOT_PUBLISHED');
     refused(() => evm.evmPackCsv(as('siteManager'), november), 'ACCESS_DENIED');
+  });
+
+  it('issues the same pack as a document, rendered to a PDF whose text carries the signed figures', () => {
+    const november = `${project}:2026-11`;
+    const pack = evm.evmPackBlocks(as('owner'), november, (id) => (id === seed.users.pm!.id ? 'The project manager' : id));
+    assert.equal(pack.title, 'Earned value pack 2026-11');
+    const tableWith = (header: string) => pack.blocks.find((block) => block.kind === 'TABLE' && block.headers.includes(header)) as { headers: string[]; rows: string[][] };
+    const wp1 = tableWith('EV').rows.find((row) => row[0]!.startsWith('WP-1 '))!;
+    assert.equal(wp1[3], '£38,000.00', 'earned value of the restated revision, not the original');
+    assert.equal(tableWith('CPI').rows.find((row) => row[0] === 'WP-PRELIMS')![3], 'n/a', 'no number where none can be computed');
+    const reasons = pack.blocks.find((block) => block.kind === 'LIST') as { items: string[] };
+    assert.ok(reasons.items.some((item) => item.startsWith('n/a — WP-PRELIMS, CPI: ')), 'and its reason is stated');
+    for (const block of pack.blocks) if (block.kind === 'TABLE') assert.ok(block.headers.length <= 6, 'narrow enough that a figure is never broken across lines');
+    const actions = pack.blocks.find((block) => block.kind === 'TABLE' && block.headers.includes('Review')) as { rows: string[][] };
+    assert.ok(actions.rows.some((row) => row.includes('Second gang from 7 December')));
+    const auth = seed.users.owner!.auth;
+    const document = platform.exports.document(auth, project, { ...pack, audience: 'INTERNAL', correlationId: 'evm-pack-test' });
+    const bytes = Buffer.from(platform.exports.toPdf(document));
+    assert.equal(bytes.subarray(0, 5).toString('latin1'), '%PDF-');
+    const text = readPdfText(bytes).text.replace(/\s+/g, ' ');
+    for (const expected of ['Earned value pack 2026-11', 'Project position', '£38,000.00', '£100,000.00', 'Second gang from 7 December']) assert.ok(text.includes(expected), `the PDF says ${expected}`);
+    refused(() => evm.evmPackBlocks(as('owner'), `${project}:2026-12`), 'EVM_PERIOD_NOT_PUBLISHED');
+    refused(() => evm.evmPackBlocks(as('siteManager'), november), 'ACCESS_DENIED');
   });
 
   it('records progress and restatement files as platform evidence, so they can be uploaded', () => {

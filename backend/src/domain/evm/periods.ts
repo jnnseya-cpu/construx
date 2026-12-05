@@ -13,6 +13,8 @@ import { approvedBaseline, baselineRecord, EARN_METHODS, packageForPosting, peri
 import { postings, type Posting } from './costs.ts';
 import { earnedFromCredits } from '../sitequality/credits.ts';
 import { remainingForecast } from '../../engines/planning.ts';
+import type { DocumentBlock } from '../../export/exporter.ts';
+import { formatMoney } from '../locale.ts';
 
 /**
  * The earned value reporting period: progress in, review, director's sign-off,
@@ -664,12 +666,17 @@ export const EVM_PACK_COLUMNS = [
  * and the discrete view. A ratio or forecast that cannot be computed carries
  * its reason instead of a number, so a blank is never mistaken for zero.
  */
-export function evmPackCsv(ctx: EngineContext, id: string): { csv: string; filename: string } {
+function publishedPack(ctx: EngineContext, id: string): { period: EvmPeriod; snapshot: Snapshot } {
   guard(ctx);
   authorise(ctx, 'BUDGET_COST', 'R', { dataSensitivity: 'COMMERCIAL_L3' });
   const period = periodOf(ctx, id);
   const snapshot = period.status === 'PUBLISHED' ? period.snapshots.at(-1) : undefined;
   if (!snapshot) throw new DomainError('EVM_PERIOD_NOT_PUBLISHED', `${period.period} is not published yet; the pack is the signed figures, so it waits for publication.`, 409);
+  return { period, snapshot };
+}
+
+export function evmPackCsv(ctx: EngineContext, id: string): { csv: string; filename: string } {
+  const { period, snapshot } = publishedPack(ctx, id);
   const ratio = (value: EvmMetrics['cpi']) => (value.value === null ? `n/a: ${value.reason}` : value.value.toFixed(4));
   const metric = (value: EvmMetrics['trendEac']) => (value.valueMinor === null ? `n/a: ${value.reason}` : value.valueMinor);
   const actions = new Map((snapshot.varianceActions ?? []).map((action) => [action.packageCode, action]));
@@ -693,6 +700,108 @@ export function evmPackCsv(ctx: EngineContext, id: string): { csv: string; filen
     csv: [EVM_PACK_COLUMNS.join(','), ...rows.map((cells) => cells.map(csvCell).join(','))].join('\r\n') + '\r\n',
     filename: `evm-pack-${period.period}-r${snapshot.revision}.csv`,
   };
+}
+
+/**
+ * The same pack as a document — the signed figures of the latest revision, for
+ * the PDF or Word renderer. Nothing is recomputed: every number is the
+ * published snapshot's, and a ratio that cannot be computed prints its reason.
+ * `nameOf` turns a person's id into their name; an id it cannot resolve is
+ * printed as it is rather than dropped.
+ */
+export function evmPackBlocks(ctx: EngineContext, id: string, nameOf: (userId: string) => string = (userId) => userId): { title: string; subtitle: string; blocks: DocumentBlock[] } {
+  const { period, snapshot } = publishedPack(ctx, id);
+  const money = (minor: number | null | undefined) => (minor === null || minor === undefined ? '—' : formatMoney(minor, snapshot.currency));
+  const ratio = (value: EvmMetrics['cpi']) => (value.value === null ? `n/a (${value.reason})` : value.value.toFixed(2));
+  const forecast = (value: EvmMetrics['trendEac']) => (value.valueMinor === null ? `n/a (${value.reason})` : money(value.valueMinor));
+  // In the package tables a figure that cannot be computed reads "n/a", and its reason is listed under them: a sentence in a cell squeezes every figure in the row.
+  const reasons: string[] = [];
+  const cell = (label: string, name: string, value: EvmMetrics['cpi'] | EvmMetrics['approvedEac'], shown: (figure: number) => string) => {
+    const figure = 'valueMinor' in value ? value.valueMinor : value.value;
+    if (figure !== null) return shown(figure);
+    reasons.push(`${label}, ${name}: ${'reason' in value ? value.reason : 'not computed'}`);
+    return 'n/a';
+  };
+  const rowsOf = [...snapshot.packages.map((entry) => ({ label: entry.code, name: `${entry.code} ${entry.name}${entry.levelOfEffort ? ' (level of effort)' : ''}`, m: entry.metrics })), { label: 'All packages', name: 'All packages', m: snapshot.totals }, { label: 'Discrete only', name: 'Discrete only', m: snapshot.discrete }];
+  const values = rowsOf.map((row) => [row.name, money(row.m.bacMinor), money(row.m.pvMinor), money(row.m.evMinor), money(row.m.acMinor)]);
+  const indices = rowsOf.map((row) => [
+    row.label, money(row.m.cvMinor), money(row.m.svMinor),
+    cell(row.label, 'CPI', row.m.cpi, (figure) => figure.toFixed(2)),
+    cell(row.label, 'SPI', row.m.spi, (figure) => figure.toFixed(2)),
+    cell(row.label, 'EAC', row.m.approvedEac, money),
+  ]);
+  const blocks: DocumentBlock[] = [
+    { kind: 'HEADING', level: 1, text: `Earned value — ${period.period}` },
+    {
+      kind: 'KEY_VALUES',
+      rows: [
+        { label: 'Status date', value: snapshot.statusDate },
+        { label: 'Revision', value: snapshot.lineage ? `${snapshot.revision}, restating revision ${snapshot.lineage.supersedes}: ${snapshot.lineage.reason}` : String(snapshot.revision) },
+        { label: 'Baseline version', value: String(snapshot.baselineVersion) },
+        { label: 'Published', value: `${snapshot.publishedBy ? nameOf(snapshot.publishedBy) : '—'}, ${snapshot.publishedAt?.slice(0, 10) ?? '—'}` },
+        { label: 'Figures hash', value: snapshot.hash },
+      ],
+    },
+    { kind: 'HEADING', level: 2, text: 'Project position' },
+    {
+      kind: 'KEY_VALUES',
+      rows: [
+        { label: 'Budget at completion', value: money(snapshot.totals.bacMinor) },
+        { label: 'Planned value', value: money(snapshot.totals.pvMinor) },
+        { label: 'Earned value', value: money(snapshot.totals.evMinor) },
+        { label: 'Actual cost', value: money(snapshot.totals.acMinor) },
+        { label: 'Cost / schedule variance', value: `${money(snapshot.totals.cvMinor)} / ${money(snapshot.totals.svMinor)}` },
+        { label: 'CPI / SPI', value: `${ratio(snapshot.totals.cpi)} / ${ratio(snapshot.totals.spi)}` },
+        { label: 'Estimate at completion (approved ETC)', value: forecast(snapshot.totals.approvedEac) },
+        { label: 'Estimate at completion (CPI trend)', value: forecast(snapshot.totals.trendEac) },
+        { label: 'Variance at completion (approved ETC)', value: forecast(snapshot.totals.approvedVac) },
+        { label: 'TCPI to BAC / to EAC', value: `${ratio(snapshot.totals.tcpiBac)} / ${ratio(snapshot.totals.tcpiEac)}` },
+      ],
+    },
+    { kind: 'HEADING', level: 2, text: 'By work package' },
+    { kind: 'TABLE', caption: 'Budget, plan, earned and actual. Level-of-effort packages earn as planned; the discrete row leaves them out.', headers: ['Package', 'BAC', 'PV', 'EV', 'AC'], rows: values },
+    { kind: 'TABLE', caption: 'Variances, indices and the estimate at completion on the approved ETC.', headers: ['Package', 'CV', 'SV', 'CPI', 'SPI', 'EAC'], rows: indices },
+    ...(reasons.length ? [{ kind: 'LIST' as const, ordered: false, items: reasons.map((reason) => `n/a — ${reason}`) }] : []),
+    {
+      kind: 'TABLE',
+      caption: 'How each package earned its value at the status date.',
+      headers: ['Package', 'Earn rule', 'Basis'],
+      rows: snapshot.packages.map((entry) => [entry.code, entry.method, entry.earnedBasis]),
+    },
+  ];
+  if (snapshot.schedule?.length) {
+    blocks.push(
+      { kind: 'HEADING', level: 2, text: 'Programme dates' },
+      {
+        kind: 'TABLE',
+        caption: 'Forecast finish from the programme’s critical path at the status date, frozen with the figures.',
+        headers: ['Package', 'Planned finish', 'Forecast finish', 'Slip (days)', 'Critical', 'Float (days)'],
+        rows: snapshot.schedule.map((entry) => [entry.code, entry.plannedFinish ?? '—', entry.forecastFinish ?? 'not on the programme', entry.slipDays === null ? '—' : String(entry.slipDays), entry.critical ? 'yes' : 'no', entry.totalFloatDays === null ? '—' : String(entry.totalFloatDays)]),
+      },
+    );
+  }
+  blocks.push({ kind: 'HEADING', level: 2, text: 'Variance actions' });
+  blocks.push(
+    snapshot.varianceActions?.length
+      ? { kind: 'TABLE', headers: ['Package', 'Cause', 'Impact', 'Action', 'Owner', 'Review'], rows: snapshot.varianceActions.map((action) => [action.packageCode, action.cause, action.impact, action.action, nameOf(action.ownerId), action.reviewDate]) }
+      : { kind: 'PARAGRAPH', text: 'No package was in breach of the variance threshold, so none was required.' },
+  );
+  blocks.push(
+    { kind: 'HEADING', level: 2, text: 'Reported beside earned value' },
+    {
+      kind: 'KEY_VALUES',
+      rows: [
+        { label: 'Open commitment', value: snapshot.separate.openCommitmentMinor === null ? 'not available' : money(snapshot.separate.openCommitmentMinor) },
+        { label: 'Cash paid', value: money(snapshot.separate.cashPaidMinor) },
+        { label: 'Cost mapped to no package (suspense)', value: `${money(snapshot.suspense.totalMinor)} in ${snapshot.suspense.postings.length} posting(s)` },
+        { label: 'Posted after the status date, not counted', value: `${money(snapshot.afterCutoff.totalMinor)} in ${snapshot.afterCutoff.count} posting(s)` },
+      ],
+    },
+  );
+  if (snapshot.exceptions?.length) {
+    blocks.push({ kind: 'HEADING', level: 2, text: 'Accepted at review as exceptions' }, { kind: 'LIST', ordered: false, items: snapshot.exceptions.map((entry) => `${entry.code} ${entry.ref} — ${entry.note} (${nameOf(entry.ownerId)})`) });
+  }
+  return { title: `Earned value pack ${period.period}`, subtitle: `Status date ${snapshot.statusDate}, revision ${snapshot.revision}`, blocks };
 }
 
 /**
