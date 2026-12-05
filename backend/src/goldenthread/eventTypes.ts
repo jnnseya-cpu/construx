@@ -1471,6 +1471,7 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   // is not a proposal.
   def('CIS_SUBCONTRACTOR_VERIFIED', 'CISVerification', 'CREATE', 'COMMERCIAL', { creates: true }),
   def('CIS_PAYMENT_RECORDED', 'CISPayment', 'CREATE', 'COMMERCIAL', { creates: true }),
+  def('CIS_PAYMENT_REVERSED', 'CISPayment', 'CREATE', 'COMMERCIAL', { creates: true }),
   def('SITE_MODEL_RECORDED', 'SiteModel', 'CREATE', 'DELIVERY', { creates: true }),
   def('SITE_SURFACE_INGESTED', 'SiteModel', 'UPDATE', 'DELIVERY'),
   // A surface solved from feature tracks rather than received from a depth

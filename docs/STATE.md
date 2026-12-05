@@ -37148,10 +37148,13 @@ limits.
 - **Batch scope.** Batches and statements are per project. A statement line for
   another project's payment shows as "not ours" there and must be imported on
   that project too. Company-wide payment runs are not built.
-- **CIS returns are not fed automatically.** Settlement does not record the CIS
-  payment for the monthly return: `cis.ts` has no reversal for a payment that
-  is later returned. The deduction is computed and shown on the payable and the
-  remittance; record the payment on the CIS page as before.
+- **CIS returns are fed by settlement** (added after stage 5). When the ERP or a
+  statement proves a payment, the CIS payment is recorded for the monthly return
+  with exactly what finance review withheld. Part payments record their share,
+  computed cumulatively so the parts add up to the whole, and a re-sent
+  settlement records nothing twice. A returned payment adds a negative reversal
+  in the tax month it came back (`CIS_PAYMENT_REVERSED`), leaving the original
+  on the return it was filed on. A reversal is not counted as another payment.
 - **Bank detail changes by suppliers.** A supplier cannot propose its own bank
   details through its sign-in. Accounts payable records them from the
   supplier's document.

@@ -399,3 +399,39 @@ describe('remittances', () => {
     assert.ok(treasury.settlementsCsv(ctxOf(finance)).includes('ERP-SET-9'));
   });
 });
+
+describe('CIS follows the money', () => {
+  it('records the deduction when the ERP settles, in proportion, and in full once paid in full', () => {
+    const payableId = payableFor('SUP-NORTHSTONE', '12');
+    const payable = open(payableId);
+    const review = payables.reviewPayable(ctxOf(finance), payableId, { decision: 'ACCEPT', note: 'Labour-only element confirmed', approvalHash: payable.approval.hash, erpLiabilityId: 'AP-CIS-1', vatMinor: 0, cis: { applies: true, materialsMinor: 200_00 }, route: 'ERP' }, key());
+    assert.equal(review.cis.deductionMinor, 300_00, '30% of the £1,000 labour, with no verification on file');
+    assert.equal(review.cashMinor, 900_00);
+    const file = (amount: string, ref: string) => ['erpLiabilityId,settlementRef,amount,currency,paidOn', `AP-CIS-1,${ref},${amount},GBP,${today()}`].join('\n');
+    payables.importErpSettlements(ctxOf(finance), { format: 'CSV', csv: file('300.00', 'ERP-CIS-1') }, key());
+    const cis = () => platform.ledger.list(project, 'CISPayment').map((record) => record.state as { payableId?: string; grossMinor: number; deductionMinor: number; settledCashMinor?: number }).filter((entry) => entry.payableId === payableId);
+    assert.deepEqual(cis().map((entry) => [entry.grossMinor, entry.deductionMinor]), [[400_00, 100_00]], 'a third of the cash is a third of the gross and of the deduction');
+    payables.importErpSettlements(ctxOf(finance), { format: 'CSV', csv: file('300.00', 'ERP-CIS-1') }, key());
+    assert.equal(cis().length, 1, 'a re-sent settlement records nothing twice');
+    payables.importErpSettlements(ctxOf(finance), { format: 'CSV', csv: file('600.00', 'ERP-CIS-2') }, key());
+    assert.equal(cis().reduce((sum, entry) => sum + entry.grossMinor, 0), 1_200_00);
+    assert.equal(cis().reduce((sum, entry) => sum + entry.deductionMinor, 0), 300_00, 'paid in full: exactly what was withheld');
+  });
+
+  it('reverses the deduction when a treasury payment comes back, in the month it came back', () => {
+    statement([`BTX-INTEREST-1,,CREDIT,1.00,GBP,${today()},`], 'qs', { amountMinor: 1_000_000_00, date: today() });
+    const payableId = payableFor('SUP-NORTHSTONE', '6');
+    const payable = open(payableId);
+    payables.reviewPayable(ctxOf(finance), payableId, { decision: 'ACCEPT', note: 'Labour only', approvalHash: payable.approval.hash, erpLiabilityId: 'AP-CIS-2', vatMinor: 0, cis: { applies: true }, route: 'CONSTRUX' }, key());
+    const run = batch([{ payableId, amountMinor: 420_00 }]);
+    authorised(run.id);
+    released(run.id);
+    const e2e = run.instructions[0]!.endToEndId;
+    statement([`BTX-CIS-1,${e2e},DEBIT,420.00,GBP,${today()},`]);
+    const entries = () => platform.ledger.list(project, 'CISPayment').map((record) => record.state as { payableId?: string; grossMinor: number; deductionMinor: number; reverses?: string }).filter((entry) => entry.payableId === payableId);
+    assert.deepEqual(entries().map((entry) => entry.deductionMinor), [180_00]);
+    statement([`BTX-CIS-RTN,${e2e},CREDIT,420.00,GBP,${today()},AC04`]);
+    assert.deepEqual(entries().map((entry) => entry.deductionMinor), [180_00, -180_00], 'the original stays; a reversal takes it back');
+    assert.ok(entries()[1]!.reverses);
+  });
+});

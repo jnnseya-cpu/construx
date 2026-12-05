@@ -1,7 +1,8 @@
 import { DomainError, ForbiddenError } from '../../core/errors.ts';
 import { authorise, authoriseAny, write, type EngineContext } from '../../engines/context.ts';
 import { approvedBudget } from '../../engines/cost.ts';
-import { CIS_STATUS, deductionFor, verificationFor, type CisStatus } from '../cis.ts';
+import { CIS_STATUS, deductionFor, recordSettlementDeduction, reverseSettlementDeduction, settlementDeductions, verificationFor, type CisStatus } from '../cis.ts';
+import { proportionMinor } from '../../core/decimal.ts';
 import { isCalendarDate } from '../dates.ts';
 import { supplierForParty } from '../supplychain.ts';
 import { minorFromBank } from './bankfiles.ts';
@@ -560,10 +561,61 @@ export function importErpSettlements(ctx: EngineContext, input: { format: 'CSV' 
       if (amountMinor > open) return refuse(`${amountMinor} is more than the ${open} open on ${review.requestReference}; the difference is for the ERP and the supplier to resolve.`);
       const next: PayableReview = { ...review, erpSettlements: [...review.erpSettlements, { settlementRef, amountMinor, paidOn, by: ctx.auth.actorId, at: now() }] };
       write(ctx, { eventType: 'PAYABLE_SETTLEMENT_IMPORTED', entity: ref(review.id), nextState: next as unknown as Record<string, unknown>, reason: `${review.requestReference}: ${amountMinor} settled in the ERP (${settlementRef}) on ${paidOn}` });
+      recordCisForSettlement(ctx, review.id, `erp:${settlementRef}`, paidOn, amountMinor);
       return { erpLiabilityId, settlementRef, outcome: 'RECORDED' };
     } catch (error) {
       return refuse((error as Error).message);
     }
   });
   return { outcomes };
+}
+
+// --- CIS, as payments are proved ------------------------------------------------------
+
+/**
+ * Record on the CIS return what was withheld from a settled payment.
+ *
+ * Cumulative, so part payments never drift: the figures recorded to date are
+ * brought to the share of the cleared gross, materials, VAT and deduction that
+ * the settled cash now represents — all of it once the payable is paid in full.
+ * Called after the settlement is written.
+ */
+export function recordCisForSettlement(ctx: EngineContext, payableId: string, settlementRef: string, paidOn: string, cashMinor: number): void {
+  const review = reviewOf(ctx, payableId);
+  if (!review?.cis.applies || review.cashMinor <= 0 || cashMinor <= 0) return;
+  const live = settlementDeductions(ctx, payableId).filter((payment) => !payment.reversed);
+  if (live.some((payment) => payment.settlementRef === settlementRef)) return;
+  const sum = (pick: (payment: (typeof live)[number]) => number) => live.reduce((acc, payment) => acc + pick(payment), 0);
+  const settled = sum((payment) => payment.settledCashMinor ?? 0) + cashMinor;
+  const total = { gross: review.obligationMinor + review.vatMinor, materials: review.cis.materialsMinor ?? 0, vat: review.vatMinor, deduction: review.cis.deductionMinor };
+  const share = (amount: number) => (settled >= review.cashMinor ? amount : proportionMinor(amount, String(settled), String(review.cashMinor)));
+  const entry = {
+    gross: share(total.gross) - sum((payment) => payment.grossMinor),
+    materials: share(total.materials) - sum((payment) => payment.materialsMinor),
+    vat: share(total.vat) - sum((payment) => payment.vatMinor),
+    deduction: share(total.deduction) - sum((payment) => payment.deductionMinor),
+  };
+  if (entry.gross <= 0) return;
+  const supplier = supplierForParty(ctx, review.supplierPartyId);
+  recordSettlementDeduction(ctx, {
+    payableId,
+    settlementRef,
+    supplierId: supplier?.supplierId ?? review.supplierPartyId,
+    supplierName: review.supplierName,
+    status: review.cis.status ?? 'UNVERIFIED',
+    ...(review.cis.verificationNumber ? { verificationNumber: review.cis.verificationNumber } : {}),
+    grossMinor: entry.gross,
+    materialsMinor: entry.materials,
+    vatMinor: entry.vat,
+    deductionMinor: entry.deduction,
+    settledCashMinor: cashMinor,
+    paidOn,
+  });
+}
+
+/** Reverse the CIS entries a settlement created, when its money comes back. */
+export function reverseCisForSettlement(ctx: EngineContext, payableId: string, settlementRef: string, returnedOn: string, reason: string): void {
+  for (const payment of settlementDeductions(ctx, payableId).filter((entry) => entry.settlementRef === settlementRef && !entry.reversed)) {
+    reverseSettlementDeduction(ctx, payment.id, { returnedOn, reason });
+  }
 }

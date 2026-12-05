@@ -275,8 +275,113 @@ type CisPaymentState = CisDeduction & {
   verificationNumber?: string;
   /** The certificate this payment settles, where it came from the payment cycle. */
   certificateId?: string;
+  /** Where the payment came from treasury or the ERP: the payable and the settlement. */
+  payableId?: string;
+  settlementRef?: string;
+  /** The cash this settlement paid, which the CIS figures are the share of. */
+  settledCashMinor?: number;
+  /** On a reversal: the payment it takes back, and why. Its figures are the negatives of that payment's. */
+  reverses?: string;
+  reversalReason?: string;
   recordedBy: string;
 };
+
+export type SettlementDeduction = {
+  payableId: string;
+  settlementRef: string;
+  supplierId: string;
+  supplierName: string;
+  status: CisStatus;
+  verificationNumber?: string;
+  grossMinor: number;
+  materialsMinor: number;
+  vatMinor: number;
+  deductionMinor: number;
+  settledCashMinor: number;
+  paidOn: string;
+};
+
+/**
+ * Record the deduction on a payment the bank or the ERP has proved was made.
+ *
+ * The rate is not asserted here either: it is the one finance review derived
+ * from the verification on file, and the payment was sent net of it, so the
+ * return must carry exactly what was withheld. Called by the settlement it
+ * belongs to, inside that command's own authorisation.
+ */
+export function recordSettlementDeduction(ctx: EngineContext, input: SettlementDeduction): string {
+  const id = ulid();
+  const labour = input.grossMinor - input.materialsMinor - input.vatMinor;
+  const taxMonth = taxMonthOf(input.paidOn);
+  write(ctx, {
+    eventType: 'CIS_PAYMENT_RECORDED',
+    entity: { refType: 'CISPayment', refId: id },
+    reason: `${input.supplierName}: ${penny(input.deductionMinor)} withheld at ${CIS_STATUS[input.status].ratePercent}% on settlement ${input.settlementRef}`,
+    nextState: {
+      status: input.status,
+      ratePercent: CIS_STATUS[input.status].ratePercent,
+      grossMinor: input.grossMinor,
+      materialsMinor: input.materialsMinor,
+      vatMinor: input.vatMinor,
+      labourMinor: labour,
+      deductionMinor: input.deductionMinor,
+      netPayableMinor: input.grossMinor - input.deductionMinor,
+      id,
+      supplierId: input.supplierId,
+      supplierName: input.supplierName,
+      paidOn: iso(parseDate(input.paidOn)),
+      taxMonthEndsOn: taxMonth.endsOn,
+      ...(input.verificationNumber ? { verificationNumber: input.verificationNumber } : {}),
+      payableId: input.payableId,
+      settlementRef: input.settlementRef,
+      settledCashMinor: input.settledCashMinor,
+      recordedBy: ctx.auth.actorId,
+    } satisfies CisPaymentState,
+  });
+  return id;
+}
+
+/** CIS payments recorded against a payable, net of reversals. */
+export function settlementDeductions(ctx: EngineContext, payableId: string): Array<CisPaymentState & { reversed: boolean }> {
+  const all = ctx.ledger.list(ctx.projectId, 'CISPayment').map((record) => record.state as unknown as CisPaymentState);
+  const reversed = new Set(all.map((payment) => payment.reverses).filter(Boolean));
+  return all.filter((payment) => payment.payableId === payableId && !payment.reverses).map((payment) => ({ ...payment, reversed: reversed.has(payment.id) }));
+}
+
+/**
+ * Take back a CIS payment whose money came back. A negative entry in the tax
+ * month the return happened, never an edit of the month already reported:
+ * the original stays on the return it was filed on.
+ */
+export function reverseSettlementDeduction(ctx: EngineContext, paymentId: string, input: { returnedOn: string; reason: string }): string {
+  const original = ctx.ledger.get({ refType: 'CISPayment', refId: paymentId });
+  if (!original || original.projectId !== ctx.projectId) throw new DomainError('CIS_PAYMENT_NOT_FOUND', 'No such CIS payment on this project.', 404);
+  const payment = original.state as unknown as CisPaymentState;
+  const id = ulid();
+  const taxMonth = taxMonthOf(input.returnedOn);
+  write(ctx, {
+    eventType: 'CIS_PAYMENT_REVERSED',
+    entity: { refType: 'CISPayment', refId: id },
+    reason: `${payment.supplierName}: ${penny(payment.deductionMinor)} withheld on ${payment.paidOn} reversed — ${input.reason}`,
+    nextState: {
+      ...payment,
+      id,
+      grossMinor: -payment.grossMinor,
+      materialsMinor: -payment.materialsMinor,
+      vatMinor: -payment.vatMinor,
+      labourMinor: -payment.labourMinor,
+      deductionMinor: -payment.deductionMinor,
+      netPayableMinor: -payment.netPayableMinor,
+      ...(payment.settledCashMinor !== undefined ? { settledCashMinor: -payment.settledCashMinor } : {}),
+      paidOn: iso(parseDate(input.returnedOn)),
+      taxMonthEndsOn: taxMonth.endsOn,
+      reverses: payment.id,
+      reversalReason: input.reason,
+      recordedBy: ctx.auth.actorId,
+    } satisfies CisPaymentState,
+  });
+  return id;
+}
 
 /**
  * Record a payment to a subcontractor, with the deduction it carries.
@@ -422,7 +527,8 @@ export function monthlyReturn(ctx: EngineContext, input: { taxMonthEndsOn: strin
       labourMinor: 0,
       deductionMinor: 0,
     };
-    line.payments += 1;
+    // A reversal adjusts the figures; it is not another payment.
+    if (!payment.reverses) line.payments += 1;
     line.grossMinor += payment.grossMinor;
     line.materialsMinor += payment.materialsMinor;
     line.labourMinor += payment.labourMinor;

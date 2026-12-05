@@ -21,7 +21,7 @@ import {
 } from './bankfiles.ts';
 import { knownCurrency, payloadHash, replayedCreation, replayedTransition, requireKey, requireVersion, type CommandKey } from './commands.ts';
 import { parseCsv } from './erpimport.ts';
-import { IN_FLIGHT, SETTLED, payableBalances, payableReviews, reviewOf, type PayableReview } from './payables.ts';
+import { IN_FLIGHT, SETTLED, payableBalances, payableReviews, recordCisForSettlement, reverseCisForSettlement, reviewOf, type PayableReview } from './payables.ts';
 
 /**
  * Treasury: paying suppliers from CONSTRUX, and proving the money landed.
@@ -979,6 +979,15 @@ export function importStatement(
     if (afterSettled) write(ctx, { eventType: 'PAYMENT_SETTLED', entity: batchRef(batch.id), nextState: afterSettled as unknown as Record<string, unknown>, reason: `${batch.reference}: ${settled.join(', ')} settled on statement` });
     if (returned.length > 0) write(ctx, { eventType: 'PAYMENT_RETURNED', entity: batchRef(batch.id), nextState: batch as unknown as Record<string, unknown>, reason: `${batch.reference}: ${returned.join(', ')} returned by the bank; the amounts are open again` });
   }
+  // The CIS return follows the money: withheld when it is proved paid, taken back when it comes back.
+  for (const { afterSettled, batch, settled, returned } of touched.values()) {
+    for (const instruction of (afterSettled ?? batch).instructions.filter((entry) => settled.includes(entry.endToEndId))) {
+      for (const allocation of instruction.settlement!.allocations) recordCisForSettlement(ctx, allocation.payableId, instruction.settlement!.bankTransactionId, instruction.settlement!.valueDate, allocation.amountMinor);
+    }
+    for (const instruction of batch.instructions.filter((entry) => returned.includes(entry.endToEndId))) {
+      for (const allocation of instruction.settlement!.allocations) reverseCisForSettlement(ctx, allocation.payableId, instruction.settlement!.bankTransactionId, instruction.return!.valueDate, `Payment ${instruction.endToEndId} returned: ${instruction.return!.reason}`);
+    }
+  }
   const statement: BankStatement = {
     id: statementId,
     payingAccountId: account.id,
@@ -1069,6 +1078,7 @@ export function resolveStatementLine(
     const { batch, instruction } = batchWrite;
     const next = { ...batch, instructions: batch.instructions.map((entry) => (entry.id === instruction.id ? instruction : entry)) };
     write(ctx, { eventType: 'PAYMENT_SETTLED', entity: batchRef(batch.id), nextState: next as unknown as Record<string, unknown>, reason: `${instruction.endToEndId} settled at ${line.amountMinor} on review: ${reason}` });
+    for (const allocation of instruction.settlement!.allocations) recordCisForSettlement(ctx, allocation.payableId, line.bankTransactionId, line.valueDate, allocation.amountMinor);
   }
   const next: BankStatement = {
     ...statement,
