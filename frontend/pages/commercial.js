@@ -18,6 +18,7 @@ const SOURCE_LABEL = {
   PAY_LESS_NOTICE: 'Pay less notice',
   PAYMENT_NOTICE: 'Payment notice',
   APPLICATION_BY_DEFAULT: 'Application, by default — no effective notice',
+  PAYEE_DEFAULT_NOTICE: 'Payee’s notice in default (s.110B)',
   NOT_YET_DETERMINED: 'Not yet determined',
 };
 
@@ -796,6 +797,7 @@ export async function commercial(root) {
             // recording it has no contingency, it has a slower profit.
             { id: 'contingency', label: 'Draw contingency', permitted: can('BUDGET_COST', 'A'), reason: blockedReason('BUDGET_COST', 'A') },
             { id: 'application', label: 'Submit application', permitted: can('PAYMENT_APPLICATIONS', 'C'), reason: blockedReason('PAYMENT_APPLICATIONS', 'C') },
+            { id: 'defaultNotice', label: 'Give notice in default', permitted: can('PAYMENT_APPLICATIONS', 'C') && Boolean(cycle), reason: cycle ? blockedReason('PAYMENT_APPLICATIONS', 'C') : 'There is no payment cycle on this project yet.' },
             { id: 'payless', label: 'Issue pay less notice', permitted: can('PAYMENT_APPLICATIONS', 'A'), reason: blockedReason('PAYMENT_APPLICATIONS', 'A') },
             { id: 'contra', label: 'Raise contra charge', permitted: can('PAYMENT_APPLICATIONS', 'C'), reason: blockedReason('PAYMENT_APPLICATIONS', 'C') },
           ]))}
@@ -1247,7 +1249,9 @@ export async function commercial(root) {
                     `#${c.cycleNumber}`,
                     money(c.appliedMinor),
                     c.notifiedSumSource === 'NOT_YET_DETERMINED' ? badge('not yet determined', 'warn') : money(c.notifiedSumMinor),
-                    SOURCE_LABEL[c.notifiedSumSource] ?? c.notifiedSumSource,
+                    c.finalDatePostponedDays > 0
+                      ? html`${SOURCE_LABEL[c.notifiedSumSource] ?? c.notifiedSumSource}<div class="sub">Final date moved ${c.finalDatePostponedDays} day(s), to ${c.finalDateForPayment}</div>`
+                      : SOURCE_LABEL[c.notifiedSumSource] ?? c.notifiedSumSource,
                     c.paidMinor > 0 ? money(c.paidMinor) : '—',
                     c.exposureMinor > 0 ? badge(money(c.exposureMinor), 'bad') : '—',
                   ]),
@@ -1783,6 +1787,21 @@ export async function commercial(root) {
         { name: 'previouslyCertifiedMinor', label: 'Previously certified', type: 'number', money: true },
         { name: 'retentionMinor', label: 'Retention', type: 'number', money: true },
         { name: 'supportingEvidenceHash', label: 'Supporting valuation', type: 'file' },
+      ],
+    },
+    defaultNotice: {
+      title: 'Give a notice in default',
+      intent:
+        'Where the payer gave no payment notice in time and no application stands for the cycle, the payee states the sum it considers due and how it is calculated (s.110B). That sum becomes the notified sum, and the final date for payment moves back by the days this notice comes after the payment notice was due.',
+      // Built when the form opens; the command is only offered once a cycle exists.
+      path: () => `/v1/projects/${projectId}/cost/cycles/${cycle._refId}/default-notice`,
+      submitLabel: 'Give notice',
+      fields: [
+        { name: 'cycleNumber', label: 'Cycle number', type: 'number', min: 1 },
+        { name: 'sumMinor', label: 'Sum considered due', type: 'number', money: true },
+        { name: 'basis', label: 'Basis of calculation', type: 'text', hint: 'How the sum was arrived at. A figure on its own is not a notice.' },
+        { name: 'issuedDate', label: 'Date given', type: 'date', value: today(), max: today() },
+        { name: 'noticeHash', label: 'Notice document', type: 'file' },
       ],
     },
     payless: {

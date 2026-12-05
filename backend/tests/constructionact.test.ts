@@ -242,6 +242,58 @@ describe('the statutory position on a payment cycle', () => {
     assert.ok(position.findings.some((f) => /s\.110A/.test(f.authority)));
   });
 
+  describe("the payee's notice in default (s.110B)", () => {
+    const { appliedMinor: _none, ...noApplication } = base;
+    const notice = (issuedDate: string, basisStated = true) => ({ issuedDate, sumMinor: 42_000_00, basisStated });
+
+    it('says a notice in default may be given when nothing was applied for or notified', () => {
+      const position = assessCycle(noApplication, '2026-04-01');
+      assert.equal(position.notifiedSumSource, 'NOT_YET_DETERMINED');
+      assert.ok(position.findings.some((f) => f.authority === 'HGCRA 1996 s.110B(2)' && f.severity === 'INFO'));
+    });
+
+    it('makes its sum the notified sum and postpones the final date and the pay less deadline by the days it came late', () => {
+      // Due 30 March, given 3 April: four days, so 11 April becomes 15 April.
+      const position = assessCycle({ ...noApplication, payeeDefaultNotice: notice('2026-04-03') }, '2026-04-12');
+      assert.equal(position.notifiedSumSource, 'PAYEE_DEFAULT_NOTICE');
+      assert.equal(position.notifiedSumMinor, 42_000_00);
+      assert.equal(position.finalDatePostponedDays, 4);
+      assert.equal(position.finalDateForPayment, '2026-04-15');
+      assert.equal(position.deadlines.find((d) => d.notice === 'Pay less notice')!.statutoryDate, '2026-04-08');
+      assert.equal(position.suspensionAvailable, false, 'not overdue on the original final date');
+      assert.equal(position.exposureMinor, 42_000_00, 'nothing was notified by the payer');
+    });
+
+    it('lets a pay less notice inside the postponed period reduce it', () => {
+      const position = assessCycle({ ...noApplication, payeeDefaultNotice: notice('2026-04-03'), payLessNotice: { issuedDate: '2026-04-07', sumMinor: 30_000_00, basisStated: true } }, '2026-04-12');
+      assert.equal(position.notifiedSumSource, 'PAY_LESS_NOTICE', 'in time against 8 April, though late against the original 4 April');
+      assert.equal(position.notifiedSumMinor, 30_000_00);
+    });
+
+    it('is overdue only after the postponed final date', () => {
+      assert.equal(assessCycle({ ...noApplication, payeeDefaultNotice: notice('2026-04-03') }, '2026-04-15').suspensionAvailable, false);
+      assert.equal(assessCycle({ ...noApplication, payeeDefaultNotice: notice('2026-04-03') }, '2026-04-16').suspensionAvailable, true);
+    });
+
+    it('is no notice before the payment notice was due, or without its basis', () => {
+      const early = assessCycle({ ...noApplication, payeeDefaultNotice: notice('2026-03-29') }, '2026-04-01');
+      assert.equal(early.notifiedSumSource, 'NOT_YET_DETERMINED');
+      assert.ok(early.findings.some((f) => f.authority === 'HGCRA 1996 s.110B(2)' && f.severity === 'CRITICAL'));
+      const bare = assessCycle({ ...noApplication, payeeDefaultNotice: notice('2026-04-03', false) }, '2026-04-04');
+      assert.equal(bare.notifiedSumSource, 'NOT_YET_DETERMINED');
+      assert.equal(bare.finalDatePostponedDays, 0);
+    });
+
+    it('changes nothing where the application already stands as the notice, or a payment notice was in time', () => {
+      const standing = assessCycle({ ...base, payeeDefaultNotice: notice('2026-04-03') }, '2026-04-12');
+      assert.equal(standing.notifiedSumSource, 'APPLICATION_BY_DEFAULT');
+      assert.equal(standing.finalDateForPayment, '2026-04-11');
+      const noticed = assessCycle({ ...noApplication, paymentNotice: { issuedDate: '2026-03-28', sumMinor: 45_000_00, basisStated: true }, payeeDefaultNotice: notice('2026-04-03') }, '2026-04-12');
+      assert.equal(noticed.notifiedSumSource, 'PAYMENT_NOTICE');
+      assert.equal(noticed.finalDatePostponedDays, 0);
+    });
+  });
+
   it('lets a valid pay less notice do its job', () => {
     const position = assessCycle(
       {
@@ -513,5 +565,61 @@ describe('the pay less notice, which the platform previously could not issue', (
     assert.equal(SCHEME_DEFAULTS.finalDateDays, 17);
     assert.equal(SCHEME_DEFAULTS.payLessNoticeDaysBeforeFinal, 7);
     assert.equal(SCHEME_DEFAULTS.suspensionNoticeDays, 7);
+  });
+});
+
+describe("the payee's notice in default, given on a real cycle", () => {
+  let platform: Platform;
+  let seed: SeedResult;
+  let cycleId: string;
+  let open: { cycleNumber: number; paymentNoticeDeadline: string; finalDateForPayment: string };
+  const today = new Date().toISOString().slice(0, 10);
+
+  before(async () => {
+    platform = new Platform();
+    seed = await seedDemoProject(platform);
+    const cycle = platform.ledger.list(seed.projectId, 'PaymentCycle')[0]!;
+    cycleId = cycle.refId;
+    const applied = new Set(platform.ledger.list(seed.projectId, 'PaymentApplication').map((a) => Number(a.state.cycleNumber)));
+    // The first cycle whose payment notice is overdue and that nobody applied on.
+    open = (cycle.state.periods as Array<typeof open>).find((p) => !applied.has(p.cycleNumber) && p.paymentNoticeDeadline < today)!;
+    assert.ok(open, 'the seed holds a cycle with an overdue payment notice and no application');
+  });
+
+  const context = (who: string) => platform.context(seed.users[who]!.auth, seed.projectId);
+  const give = (who: string, input: Partial<Parameters<typeof cost.givePayeeDefaultNotice>[1]> = {}) =>
+    cost.givePayeeDefaultNotice(context(who), {
+      cycleId,
+      cycleNumber: open.cycleNumber,
+      sumMinor: 150_000_00,
+      basis: 'Groundworks to level 1 measured at contract rates, less retention at 3%',
+      issuedDate: today,
+      noticeHash: hashEvidence(`pdn-${Math.random()}`),
+      ...input,
+    });
+
+  it('refuses a notice before the payment notice was due, a bare figure, a future date, and a cycle with a payment notice in time', () => {
+    throwsCode(() => give('qs', { issuedDate: open.paymentNoticeDeadline }), 'PAYEE_NOTICE_TOO_EARLY');
+    throwsCode(() => give('qs', { basis: 'Groundworks' }), 'PAYEE_NOTICE_BASIS_REQUIRED');
+    throwsCode(() => give('qs', { cycleNumber: 1 }), 'PAYEE_NOTICE_NOT_AVAILABLE');
+    assert.throws(() => give('qs', { issuedDate: '2999-01-01' }));
+  });
+
+  it('records the notice, makes its sum the notified sum and moves the final date', () => {
+    const days = Math.round((Date.parse(today) - Date.parse(open.paymentNoticeDeadline)) / 86_400_000);
+    const result = give('qs');
+    assert.match(result.reference, /^PDN-\d{4}$/);
+    assert.equal(result.postponedDays, days);
+    const moved = new Date(Date.parse(open.finalDateForPayment) + days * 86_400_000).toISOString().slice(0, 10);
+    assert.equal(result.finalDateForPayment, moved);
+    const position = cost.statutoryPosition(context('owner'), cycleId).cycles.find((c) => c.cycleNumber === open.cycleNumber)!;
+    assert.equal(position.notifiedSumSource, 'PAYEE_DEFAULT_NOTICE');
+    assert.equal(position.notifiedSumMinor, 150_000_00);
+    assert.equal(position.finalDateForPayment, moved);
+    throwsCode(() => give('qs'), 'PAYEE_NOTICE_EXISTS');
+  });
+
+  it('is given by the applying side only', () => {
+    assert.throws(() => give('siteManager', { cycleNumber: open.cycleNumber + 1 }));
   });
 });

@@ -881,7 +881,7 @@ export function obligationPosition(ctx: EngineContext, request: PaymentRequest, 
     operativeMinor,
     discrepancyMinor,
     ...(discrepancyMinor > 0
-      ? { escalation: `The notified sum is ${notified} (${position.notifiedSumSource.toLowerCase().replaceAll('_', ' ')}) and the assessment is ${assessedMinor}. Without an effective pay less notice the notified sum is what is owed by ${facts.finalDateForPayment}.` }
+      ? { escalation: `The notified sum is ${notified} (${position.notifiedSumSource.toLowerCase().replaceAll('_', ' ')}) and the assessment is ${assessedMinor}. Without an effective pay less notice the notified sum is what is owed by ${position.finalDateForPayment}.` }
       : {}),
     findings: position.findings.map(({ severity, finding, consequence }) => ({ severity, finding, consequence })),
   };

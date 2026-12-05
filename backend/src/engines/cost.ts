@@ -2,7 +2,7 @@ import { expertBriefing } from '../ai/expertise.ts';
 import { hashEvidence } from '../core/canonical.ts';
 import { DomainError } from '../core/errors.ts';
 import { formatRef, ulid } from '../core/ids.ts';
-import { assertNotFuture } from '../domain/dates.ts';
+import { assertNotFuture, isCalendarDate } from '../domain/dates.ts';
 import { authorise, currentPhase, registerEvidence, runAI, secondPerson, write, type EngineContext } from './context.ts';
 import { calculateCVR, calculateEVM, sCurveDistribution, type CVRInput } from './maths/evm.ts';
 import { checkNoticeCompliance, generatePaymentCycle, type PaymentTerms } from './maths/claims.ts';
@@ -838,6 +838,105 @@ export function issuePayLessNotice(
 }
 
 /**
+ * Give the payee's notice in default (HGCRA 1996 s.110B).
+ *
+ * Where the payer gives no payment notice in time, the payee may give one of
+ * its own: the sum it considers due and the basis of it. That sum becomes the
+ * notified sum, and the final date for payment moves back by the days the
+ * notice came after the payment notice was due. Without this record the
+ * platform could say that no sum was notified and offer the payee no way to
+ * notify one.
+ *
+ * Refused where it would mean nothing: before the payment notice was due,
+ * after a payment notice was given in time, or where an application for the
+ * cycle already stands as the notice in default (s.110B(4)) — then the
+ * application is the notified sum and nothing moves.
+ */
+export function givePayeeDefaultNotice(
+  ctx: EngineContext,
+  input: {
+    cycleId: string;
+    cycleNumber: number;
+    /** The sum the payee considers due. */
+    sumMinor: number;
+    /** How it was calculated. A figure on its own is not a notice. */
+    basis: string;
+    issuedDate: string;
+    noticeHash: string;
+  },
+): { noticeId: string; reference: string; finalDateForPayment: string; postponedDays: number } {
+  // The payee gives it: whoever makes the applications on this cycle.
+  authorise(ctx, 'PAYMENT_APPLICATIONS', 'C', { dataSensitivity: 'COMMERCIAL_L3' });
+
+  const cycle = ctx.ledger.require({ refType: 'PaymentCycle', refId: input.cycleId });
+  if (cycle.projectId !== ctx.projectId) throw new DomainError('PAYMENT_PERIOD_NOT_FOUND', 'No such payment cycle on this project', 404);
+  const periods = cycle.state.periods as ReturnType<typeof generatePaymentCycle>;
+  const period = periods.find((p) => p.cycleNumber === input.cycleNumber);
+  if (!period) throw new DomainError('PAYMENT_PERIOD_NOT_FOUND', `Cycle ${input.cycleNumber} is not in this schedule`);
+
+  if (!isCalendarDate(input.issuedDate)) {
+    throw new DomainError('PAYEE_NOTICE_DATE_INVALID', 'The date the notice was given, as YYYY-MM-DD.', 422);
+  }
+  assertNotFuture(input.issuedDate, 'issuedDate');
+  if (input.basis.trim().length < 20) {
+    throw new DomainError('PAYEE_NOTICE_BASIS_REQUIRED', 'A notice in default must set out the basis on which the sum is calculated. A figure on its own is not a notice.', 422);
+  }
+  if (!Number.isSafeInteger(input.sumMinor) || input.sumMinor < 0) {
+    throw new DomainError('PAYEE_NOTICE_SUM_INVALID', 'The sum considered due is a whole number of minor units, and not negative.', 422);
+  }
+  if (input.issuedDate <= period.paymentNoticeDeadline) {
+    throw new DomainError('PAYEE_NOTICE_TOO_EARLY', `The payer's payment notice for cycle ${period.cycleNumber} is due by ${period.paymentNoticeDeadline}. A notice in default can only be given after that date (s.110B(2)).`, 409);
+  }
+
+  const facts = paymentCycleFacts(ctx.ledger, ctx.projectId, input.cycleId).find((entry) => entry.cycleNumber === period.cycleNumber)!;
+  if (facts.paymentNotice && facts.paymentNotice.issuedDate <= period.paymentNoticeDeadline) {
+    throw new DomainError('PAYEE_NOTICE_NOT_AVAILABLE', `A payment notice was given in time for cycle ${period.cycleNumber}; its sum is the notified sum.`, 409);
+  }
+  if (facts.appliedMinor !== undefined) {
+    throw new DomainError('PAYEE_NOTICE_APPLICATION_STANDS', `The application for cycle ${period.cycleNumber} already stands as the payee's notice in default (s.110B(4)). The sum applied for is the notified sum, and the final date does not move.`, 409);
+  }
+  if (facts.payeeDefaultNotice) {
+    throw new DomainError('PAYEE_NOTICE_EXISTS', `A notice in default has already been given for cycle ${period.cycleNumber}.`, 409);
+  }
+
+  const evidence = registerEvidence(ctx, {
+    type: 'PAYEE_DEFAULT_NOTICE',
+    hash: input.noticeHash,
+    description: `Payee's notice in default for cycle ${period.cycleNumber}`,
+  });
+
+  const postponedDays = Math.round((Date.parse(input.issuedDate) - Date.parse(period.paymentNoticeDeadline)) / 86_400_000);
+  const finalDateForPayment = new Date(Date.parse(period.finalDateForPayment) + postponedDays * 86_400_000).toISOString().slice(0, 10);
+  const sequence = ctx.ledger.list(ctx.projectId, 'PayeeDefaultNotice').length + 1;
+  const reference = `PDN-${String(sequence).padStart(4, '0')}`;
+  const noticeId = ulid();
+
+  write(ctx, {
+    eventType: 'PAYEE_DEFAULT_NOTICE_GIVEN',
+    entity: { refType: 'PayeeDefaultNotice', refId: noticeId },
+    nextState: {
+      id: noticeId,
+      projectId: ctx.projectId,
+      reference,
+      cycleId: input.cycleId,
+      cycleNumber: period.cycleNumber,
+      issuedDate: input.issuedDate,
+      paymentNoticeDeadline: period.paymentNoticeDeadline,
+      sumMinor: input.sumMinor,
+      basis: input.basis.trim(),
+      basisStated: true,
+      postponedDays,
+      originalFinalDateForPayment: period.finalDateForPayment,
+      finalDateForPayment,
+      givenBy: ctx.auth.actorId,
+    },
+    evidenceRefs: [evidence],
+  });
+
+  return { noticeId, reference, finalDateForPayment, postponedDays };
+}
+
+/**
  * The statutory position across a payment cycle: what is payable under the Act
  * rather than what anybody thinks the work was worth.
  *
@@ -889,12 +988,14 @@ export function paymentCycleFacts(
   const notices = ledger.list(projectId, 'PaymentNotice');
   const payLess = ledger.list(projectId, 'PayLessNotice');
   const certificates = ledger.list(projectId, 'PaymentCertificate');
+  const defaults = ledger.list(projectId, 'PayeeDefaultNotice').filter((n) => n.state.cycleId === cycleId);
   const entries = ledger.list(projectId, 'LedgerEntry').filter((e) => e.state.type === 'PAYMENT');
 
   return periods.map((period) => {
     const application = applications.find((a) => Number(a.state.cycleNumber) === period.cycleNumber);
     const notice = notices.find((n) => Number(n.state.cycleNumber) === period.cycleNumber);
     const less = payLess.find((n) => Number(n.state.cycleNumber) === period.cycleNumber);
+    const inDefault = defaults.find((n) => Number(n.state.cycleNumber) === period.cycleNumber);
 
     const certificateIds = certificates
       .filter((c) => Number(c.state.cycleNumber) === period.cycleNumber)
@@ -922,6 +1023,13 @@ export function paymentCycleFacts(
             issuedDate: String(less.state.issuedDate),
             sumMinor: Number(less.state.sumConsideredDueMinor),
             basisStated: less.state.basisStated === true,
+          }
+        : undefined,
+      payeeDefaultNotice: inDefault
+        ? {
+            issuedDate: String(inDefault.state.issuedDate),
+            sumMinor: Number(inDefault.state.sumMinor),
+            basisStated: inDefault.state.basisStated === true,
           }
         : undefined,
       paidMinor: paid,

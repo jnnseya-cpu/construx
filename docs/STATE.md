@@ -36965,9 +36965,9 @@ counts net certified per period plus the latest period's retention.
   own payment profile and cycle.
 - **CIS and VAT validation** is finance review, in stage 4, using the existing
   `cis.ts`.
-- **A payee's default notice (s.110B)** is not recorded as its own document. The
-  application stands as the notified sum by default, which is what the
-  statutory maths already applies.
+- **A payee's default notice (s.110B)** — ~~not recorded~~ **built**; see
+  "The payee's notice in default" below. Where an application stands as the
+  notice (s.110B(4)) the application is still the notified sum, as before.
 - **Deadline escalation** shows on the screen and is not yet pushed to the
   on-call alert.
 
@@ -37491,3 +37491,55 @@ position of each point from the caller; bar charts are unchanged.
 programme critical-path dates, a separate close-out cost record,
 effective-dated cost mapping, accrual raised from certified work, and a PDF
 pack.
+
+## 2026-12 The payee's notice in default (HGCRA s.110B)
+
+Where the payer gives no payment notice in time, the payee may give a notice
+in default: the sum it considers due and its basis. Until now the platform
+could say no sum was notified and gave the payee no way to notify one.
+- **Code:** `givePayeeDefaultNotice` in `engines/cost.ts`, read into the
+  statutory maths through `paymentCycleFacts`; `assessCycle` in
+  `engines/maths/constructionAct.ts`.
+- **Route:** `POST /v1/projects/:projectId/cost/cycles/:cycleId/default-notice`.
+- **Screen:** "Give notice in default" on **Cost & Value**. The statutory table
+  names the source and shows how far the final date moved.
+- **Event:** `PAYEE_DEFAULT_NOTICE_GIVEN` (`PayeeDefaultNotice`, payment
+  applications at COMMERCIAL_L3), with the notice document as evidence.
+
+**The rule, in the order the statute applies it.**
+- A payment notice in time is the notified sum; a notice in default is then
+  refused (`PAYEE_NOTICE_NOT_AVAILABLE`).
+- An application on the cycle already stands as the notice in default
+  (s.110B(4)): the sum applied for is the notified sum and nothing moves; a
+  second notice is refused (`PAYEE_NOTICE_APPLICATION_STANDS`).
+- Otherwise the notice's sum is the notified sum, and the final date for
+  payment moves back by the days it came after the payment notice was due
+  (s.110B(3)). The pay less deadline, reckoned back from the final date, moves
+  with it, so a pay less notice inside the moved period is effective. Overdue,
+  suspension and interest run from the moved date.
+- Refused before the payment notice was due (`PAYEE_NOTICE_TOO_EARLY`), dated
+  in the future, without a basis of at least a sentence, or twice for a cycle.
+- Given by the applying side (`PAYMENT_APPLICATIONS` C).
+- With nothing applied for or notified after the payment notice date, the
+  position now says a notice in default may be given (an INFO finding).
+
+**Verified.**
+- `npm test` passes 8,991 tests, and typecheck is clean.
+- `tests/constructionact.test.ts`: the maths (notified sum, four days'
+  postponement of the final date and the pay less deadline, a pay less notice
+  in time only against the moved deadline, overdue only after the moved date,
+  too early, no basis, the application standing, a payment notice in time) and
+  the engine on the seeded cycle (refusals, the record, the statutory position,
+  one per cycle, the applying side only).
+- **In a real browser,** on the demo project: the QS gave a notice in default
+  of £150,000 on cycle 4, due 30 November and given 5 December. The statutory
+  table showed it as the notified sum with "Final date moved 5 day(s), to
+  2026-12-30". No page errors; the one failed request was the notice file
+  upload on a scratch server with no file store configured.
+
+**Found and not changed (recorded under rule 11).** `paymentCycleFacts` matches
+payment notices, pay less notices and certificates to a cycle by cycle number
+alone. A `PaymentNotice` carries its application, not its cycle, so on a
+project with two payment cycles a notice on one would be read against the same
+cycle number of the other. The demo project has one cycle, and nothing in the
+tests has two. The new notice in default is matched by cycle id and number.

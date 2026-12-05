@@ -428,7 +428,10 @@ export type NoticeRecord = {
 export type CyclePosition = {
   cycleNumber: number;
   dueDate: string;
+  /** The final date for payment, after any postponement by a payee's notice in default (s.110B(3)). */
   finalDateForPayment: string;
+  /** Days the final date was postponed by a payee's notice in default; 0 where it was not. */
+  finalDatePostponedDays: number;
   appliedMinor: number;
   /**
    * The sum that is payable by the final date, whatever anybody thinks the work
@@ -439,6 +442,7 @@ export type CyclePosition = {
     | 'PAY_LESS_NOTICE'
     | 'PAYMENT_NOTICE'
     | 'APPLICATION_BY_DEFAULT'
+    | 'PAYEE_DEFAULT_NOTICE'
     | 'NOT_YET_DETERMINED';
   paidMinor: number;
   shortfallMinor: number;
@@ -470,6 +474,11 @@ export type CycleInput = {
   appliedMinor?: number;
   paymentNotice?: NoticeRecord;
   payLessNotice?: NoticeRecord;
+  /**
+   * The payee's notice in default (s.110B(2)), given where the payer gave no
+   * payment notice in time and no application already stands as that notice.
+   */
+  payeeDefaultNotice?: NoticeRecord;
   paidMinor?: number;
 };
 
@@ -489,7 +498,37 @@ export function assessCycle(input: CycleInput, today: string, calendar: Business
 
   const paymentNoticeInTime =
     input.paymentNotice !== undefined && input.paymentNotice.issuedDate <= input.paymentNoticeDeadline;
-  const payLessInTime = input.payLessNotice !== undefined && input.payLessNotice.issuedDate <= input.payLessNoticeDeadline;
+
+  // s.110B. With no payment notice in time, the payee's notice in default sets
+  // the notified sum — unless an application already stands as that notice
+  // (s.110B(4)), in which case the application is the notified sum and nothing
+  // moves. A notice in default can only be given once the payer's notice was
+  // due, and it postpones the final date (and so the pay less deadline, which
+  // is reckoned back from it) by the days it came after that date.
+  const defaultNotice = !paymentNoticeInTime && input.appliedMinor === undefined ? input.payeeDefaultNotice : undefined;
+  const defaultInWindow = defaultNotice !== undefined && defaultNotice.issuedDate > input.paymentNoticeDeadline;
+  const defaultValid = defaultInWindow && defaultNotice?.basisStated === true;
+  const postponedDays = defaultValid ? Math.round((parse(defaultNotice!.issuedDate).getTime() - parse(input.paymentNoticeDeadline).getTime()) / 86_400_000) : 0;
+  const shift = (date: string) => (postponedDays ? addDaysTo(parse(date), postponedDays).toISOString().slice(0, 10) : date);
+  const finalDateForPayment = shift(input.finalDateForPayment);
+  const payLessNoticeDeadline = shift(input.payLessNoticeDeadline);
+  if (defaultNotice && !defaultInWindow) {
+    findings.push({
+      authority: 'HGCRA 1996 s.110B(2)',
+      severity: 'CRITICAL',
+      finding: `The payee's notice in default was given on ${defaultNotice.issuedDate}, before the payer's payment notice was due on ${input.paymentNoticeDeadline}.`,
+      consequence: 'It is not a notice in default. One may be given at any time after that date.',
+    });
+  } else if (defaultNotice && !defaultValid) {
+    findings.push({
+      authority: 'HGCRA 1996 s.110B(3)',
+      severity: 'CRITICAL',
+      finding: "The payee's notice in default states a sum but not the basis on which it was calculated.",
+      consequence: 'It is liable to be held invalid, leaving no notified sum for the cycle.',
+    });
+  }
+
+  const payLessInTime = input.payLessNotice !== undefined && input.payLessNotice.issuedDate <= payLessNoticeDeadline;
   const payLessValid = payLessInTime && input.payLessNotice?.basisStated === true;
 
   let notifiedSumMinor = 0;
@@ -499,7 +538,7 @@ export function assessCycle(input: CycleInput, today: string, calendar: Business
     findings.push({
       authority: 'HGCRA 1996 s.111(5)',
       severity: 'CRITICAL',
-      finding: `The pay less notice was given on ${input.payLessNotice.issuedDate}, after the prescribed period expired on ${input.payLessNoticeDeadline}.`,
+      finding: `The pay less notice was given on ${input.payLessNotice.issuedDate}, after the prescribed period expired on ${payLessNoticeDeadline}.`,
       consequence: 'It is ineffective. The deduction it makes cannot be made, and the earlier notified sum stands.',
     });
   } else if (input.payLessNotice && !input.payLessNotice.basisStated) {
@@ -526,6 +565,15 @@ export function assessCycle(input: CycleInput, today: string, calendar: Business
   } else if (paymentNoticeInTime && input.paymentNotice) {
     notifiedSumMinor = input.paymentNotice.sumMinor;
     notifiedSumSource = 'PAYMENT_NOTICE';
+  } else if (defaultValid) {
+    notifiedSumMinor = defaultNotice!.sumMinor;
+    notifiedSumSource = 'PAYEE_DEFAULT_NOTICE';
+    findings.push({
+      authority: 'HGCRA 1996 s.110B(3)',
+      severity: 'WARNING',
+      finding: `The payee gave a notice in default on ${defaultNotice!.issuedDate}, ${postponedDays} day(s) after the payment notice was due.`,
+      consequence: `The sum it states is the notified sum. The final date for payment moves from ${input.finalDateForPayment} to ${finalDateForPayment}, and a pay less notice is due by ${payLessNoticeDeadline}.`,
+    });
   } else if (input.appliedMinor !== undefined) {
     // The position the Act is famous for. No effective notice from the payer
     // means the application is the notified sum, whatever it says.
@@ -542,27 +590,34 @@ export function assessCycle(input: CycleInput, today: string, calendar: Business
         });
       }
     }
+  } else if (!defaultNotice && today > input.paymentNoticeDeadline) {
+    findings.push({
+      authority: 'HGCRA 1996 s.110B(2)',
+      severity: 'INFO',
+      finding: `No application and no payment notice for cycle ${input.cycleNumber}, so no sum is notified yet.`,
+      consequence: "The payee may give a notice in default stating the sum it considers due and its basis. The final date for payment then moves back by the days the notice comes after the payment notice was due.",
+    });
   }
 
   // Exposure is the money that changes hands because of the notices rather than
   // because of the work: what the payer must now pay above what it decided the
   // work was worth.
   let exposure = 0;
-  if (notifiedSumSource === 'APPLICATION_BY_DEFAULT') {
+  if (notifiedSumSource === 'APPLICATION_BY_DEFAULT' || notifiedSumSource === 'PAYEE_DEFAULT_NOTICE') {
     const intended = input.paymentNotice?.sumMinor ?? input.payLessNotice?.sumMinor ?? 0;
-    exposure = Math.max(0, applied - intended);
+    exposure = Math.max(0, (notifiedSumSource === 'PAYEE_DEFAULT_NOTICE' ? notifiedSumMinor : applied) - intended);
   } else if (notifiedSumSource === 'PAYMENT_NOTICE' && input.payLessNotice && !payLessValid) {
     exposure = Math.max(0, input.paymentNotice!.sumMinor - input.payLessNotice.sumMinor);
   }
 
   const shortfall = Math.max(0, notifiedSumMinor - paid);
-  const overdue = today > input.finalDateForPayment && shortfall > 0;
+  const overdue = today > finalDateForPayment && shortfall > 0;
 
   if (overdue) {
     findings.push({
       authority: 'HGCRA 1996 s.111(1)',
       severity: 'CRITICAL',
-      finding: `The notified sum was not paid by the final date for payment of ${input.finalDateForPayment}.`,
+      finding: `The notified sum was not paid by the final date for payment of ${finalDateForPayment}.`,
       consequence:
         `Statutory interest runs at the Bank of England base rate plus ${SCHEME_DEFAULTS.statutoryInterestMarginPercent}% ` +
         '(Late Payment of Commercial Debts (Interest) Act 1998). The base rate is not held by the platform, so the amount is not stated here.',
@@ -577,8 +632,8 @@ export function assessCycle(input: CycleInput, today: string, calendar: Business
 
   const deadlines = [
     { notice: 'Payment notice', statutoryDate: input.paymentNoticeDeadline },
-    { notice: 'Pay less notice', statutoryDate: input.payLessNoticeDeadline },
-    { notice: 'Final date for payment', statutoryDate: input.finalDateForPayment },
+    { notice: 'Pay less notice', statutoryDate: payLessNoticeDeadline },
+    { notice: 'Final date for payment', statutoryDate: finalDateForPayment },
   ].map(({ notice, statutoryDate }) => {
     const serveBy = businessDayOnOrBefore(statutoryDate, calendar);
     return { notice, statutoryDate, serveBy, movedForService: serveBy !== statutoryDate };
@@ -596,7 +651,8 @@ export function assessCycle(input: CycleInput, today: string, calendar: Business
   return {
     cycleNumber: input.cycleNumber,
     dueDate: input.dueDate,
-    finalDateForPayment: input.finalDateForPayment,
+    finalDateForPayment,
+    finalDatePostponedDays: postponedDays,
     appliedMinor: applied,
     notifiedSumMinor,
     notifiedSumSource,

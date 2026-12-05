@@ -23297,6 +23297,28 @@ export const ROUTES: Route[] = [
       }),
   },
   {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/cost/cycles/:cycleId/default-notice',
+    description: "Engine C — give the payee's notice in default under s.110B: where no payment notice was given in time and no application stands as the notice, the sum considered due and its basis become the notified sum, and the final date for payment moves back by the days the notice came late",
+    schema: {
+      type: 'object',
+      required: ['cycleNumber', 'sumMinor', 'basis', 'issuedDate', 'noticeHash'],
+      properties: {
+        cycleNumber: { type: 'integer', minimum: 1 },
+        sumMinor: { type: 'integer', minimum: 0 },
+        basis: { type: 'string', minLength: 20, maxLength: 4000 },
+        issuedDate: stringField,
+        noticeHash: stringField,
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) =>
+      cost.givePayeeDefaultNotice(projectContext(platform, ctx), {
+        ...body<Omit<Parameters<typeof cost.givePayeeDefaultNotice>[1], 'cycleId'>>(ctx),
+        cycleId: ctx.params.cycleId as string,
+      }),
+  },
+  {
     method: 'GET',
     pattern: '/v1/projects/:projectId/cost/notices/:cycleId',
     description: 'Engine C — notice compliance position',
