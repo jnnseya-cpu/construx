@@ -37310,8 +37310,8 @@ first blocked reporting it. Both now say so.
   AC at each published period, against BAC, on the Earned value page (two or
   more published periods), beside the trend table. CPI/SPI trends remain a
   table.
-- **Period length.** Reporting periods are calendar months, and the status date
-  is the month end.
+- **Period length** — ~~calendar months only~~ **built**; see "Reporting
+  calendars other than calendar months" below.
 - **Programme dates** — ~~not connected~~ **built**; see "Forecast dates from
   the critical path" below.
 - **Close-out cost** — ~~the reported ETC~~ **approved**; see "Close-out cost
@@ -37488,9 +37488,9 @@ position of each point from the caller; bar charts are unchanged.
   their points, and "Export pack" downloaded `evm-pack-2026-11-r1.csv` with CPI
   0.8889 and SPI 0.8000 on the pavement. No page errors.
 
-**Still not covered** from stage 5: period lengths other than calendar months,
-and a PDF pack. (Certified-work accrual and effective-dated cost mapping were
-built later; see below.)
+**Still not covered** from stage 5: a PDF pack. (Certified-work accrual,
+effective-dated cost mapping and reporting calendars were built later; see
+below.)
 
 ## 2026-12 The payee's notice in default (HGCRA s.110B)
 
@@ -37980,3 +37980,38 @@ another mid-month — the only way to follow it was a new baseline version.
   baseline with the field-level `EVM_RULE_PACKAGE` message, and accepted a rule
   to a real package (the draft then stopped, correctly, on the change needing an
   approved variation).
+
+## 2026-12 Reporting calendars other than calendar months (earned value)
+
+A reporting period was a calendar month with its status date at the month end.
+Contractors and clients who report four-weekly, weekly or on a 4-4-5 year had to
+pretend in months.
+- **Code:** `PeriodCalendar`, `periodEnd`, `periodAt` and `periodFormat` in
+  `domain/evm/baseline.ts`. A baseline may carry a `calendar`: named periods
+  `YYYY-Pnn`, each with its last day. With one, the packages are phased in its
+  periods, a period opens only if the calendar holds it, and its status date is
+  that last day; without one, nothing changes — periods are months. The period
+  engine (`domain/evm/periods.ts`) reads the status date, the planned value to
+  date, the planned finish and the movement's "since" period through these,
+  so a named period is measured exactly as a month was.
+- **Checks:** codes are `YYYY-Pnn`, last days are calendar dates, both run in
+  order, each once (`EVM_CALENDAR`); phasing outside the calendar is refused
+  (`EVM_PERIOD`). A baseline change keeps the calendar kind — months stay months,
+  a calendar stays a calendar (`EVM_CALENDAR_CHANGED`) — and may re-cut or extend
+  the calendar only from the period it takes effect; periods before that keep
+  their last days.
+- **Screen:** "Reporting calendar" on the baseline form (`period | last day`, one
+  per row); the baseline summary says which calendar it reports in; "Open a
+  period" offers the calendar's next periods with their last days, and when the
+  calendar is used up it says to extend it with a baseline change.
+- **Tests:** `tests/evmschedule.test.ts` — malformed codes, dates, order and
+  duplicate last days refused; month phasing under a calendar refused; a period
+  outside the calendar refused; period 12 opens at its own last day, counts cost
+  on that day and holds the next day's back; planned value is periods 11 and 12;
+  a change cannot drop the calendar, cannot move a period before it takes effect,
+  and can re-cut period 13 and extend into 2027.
+- **In a real browser,** on a server seeded with a four-weekly baseline and
+  period 11 published: the summary read "reported in its own calendar, 2026-P11
+  to 2026-P13"; "Open a period" offered P12 (to 2026-11-21) and P13; P12 opened
+  with status date 2026-11-21, "Movement since 2026-P11", and a 30 November
+  posting shown as after the status date. No page errors.

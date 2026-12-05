@@ -102,6 +102,12 @@ export type BaselineVersion = {
    * baseline; a posting before the first rule's date follows the package map.
    */
   costRules?: CostRule[];
+  /**
+   * The reporting calendar when periods are not calendar months — weekly,
+   * four-weekly, a 4-4-5 year: named periods (YYYY-Pnn), each with its last day,
+   * which is the status date. Absent, a period is a calendar month.
+   */
+  calendar?: PeriodCalendar;
   bacMinor: number;
   change?: BaselineChange;
   preparedBy: string;
@@ -113,6 +119,29 @@ export type BaselineVersion = {
 };
 
 export type CostRule = { costCode: string; packageCode: string; from: string; reason: string };
+export type PeriodCalendar = Array<{ period: string; end: string }>;
+
+const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
+const NAMED = /^\d{4}-P(0[1-9]|[1-9]\d)$/;
+
+/** The last day of a reporting period — its status date — or undefined where the baseline has no such period. */
+export function periodEnd(baseline: Pick<BaselineVersion, 'calendar'>, period: string): string | undefined {
+  if (baseline.calendar) return baseline.calendar.find((entry) => entry.period === period)?.end;
+  if (!MONTH.test(period)) return undefined;
+  const [year, month] = period.split('-').map(Number);
+  return new Date(Date.UTC(year!, month!, 0)).toISOString().slice(0, 10);
+}
+
+/** The period a status date closes: the calendar period ending on or before it, else its month. */
+export function periodAt(baseline: Pick<BaselineVersion, 'calendar'>, statusDate: string): string {
+  if (!baseline.calendar) return statusDate.slice(0, 7);
+  return baseline.calendar.filter((entry) => entry.end <= statusDate).at(-1)?.period ?? baseline.calendar[0]!.period;
+}
+
+/** How a period is written under this baseline, for a refusal. */
+export function periodFormat(baseline: Pick<BaselineVersion, 'calendar'>): string {
+  return baseline.calendar ? `a period of the baseline's calendar (${baseline.calendar[0]!.period} to ${baseline.calendar.at(-1)!.period})` : 'a month, YYYY-MM';
+}
 
 /** The package a posting reaches: the latest rule for its cost code in force on its date, else the package that holds the code. */
 export function packageForPosting(baseline: Pick<BaselineVersion, 'packages' | 'costRules'>, costCode: string, date: string): string | undefined {
@@ -125,7 +154,6 @@ export type EvmBaseline = { id: string; projectId: string; versions: BaselineVer
 
 export const baselineRef = (projectId: string) => ({ refType: 'EvmBaseline', refId: `evm:${projectId}` });
 const now = () => new Date().toISOString();
-const PERIOD = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 function text(value: unknown, field: string, min: number, message: string, max = 300): string {
   const result = String(value ?? '').trim();
@@ -168,7 +196,25 @@ export type BaselineInput = {
   }>;
   change?: { kind: string; reference: string; reason: string; effectivePeriod: string };
   costRules?: Array<{ costCode: string; packageCode: string; from: string; reason: string }>;
+  calendar?: Array<{ period: string; end: string }>;
 };
+
+function calendarOf(input: BaselineInput['calendar']): PeriodCalendar | undefined {
+  if (input === undefined || input.length === 0) return undefined;
+  if (input.length > 600) throw invalid('EVM_CALENDAR', 'A reporting calendar holds at most 600 periods.', 'calendar');
+  const calendar = input.map((raw, index) => {
+    const period = String(raw.period ?? '').trim();
+    const end = String(raw.end ?? '').trim();
+    if (!NAMED.test(period)) throw invalid('EVM_CALENDAR', `Calendar row ${index + 1}: a named period is the year and its number, YYYY-Pnn (2026-P01).`, `calendar.${index}.period`);
+    if (!isCalendarDate(end)) throw invalid('EVM_CALENDAR', `${period}: its last day is a date, YYYY-MM-DD.`, `calendar.${index}.end`);
+    return { period, end };
+  });
+  calendar.forEach((entry, index) => {
+    const before = calendar[index - 1];
+    if (before && (entry.period <= before.period || entry.end <= before.end)) throw invalid('EVM_CALENDAR', `${entry.period}: periods run in order, each once, and each ends after the one before.`, `calendar.${index}`);
+  });
+  return calendar;
+}
 
 /** Check a baseline as a whole. Every refusal names the package and the rule. */
 function checked(ctx: EngineContext, people: Array<{ id: string; status: string }>, input: BaselineInput): Omit<BaselineVersion, 'version' | 'status' | 'preparedBy' | 'preparedAt' | 'hash' | 'returns' | 'change'> {
@@ -189,6 +235,7 @@ function checked(ctx: EngineContext, people: Array<{ id: string; status: string 
   for (const account of accounts) if (!active.has(account.ownerId)) throw invalid('EVM_OWNER', `Control account ${account.code} needs an active person accountable for it.`, 'controlAccounts.ownerId');
   if (new Set(accounts.map((account) => account.code)).size !== accounts.length) throw invalid('EVM_DUPLICATE_CODE', 'Control account codes are unique.', 'controlAccounts');
 
+  const calendar = calendarOf(input.calendar);
   const budget = approvedBudget(ctx);
   if (!budget) throw new DomainError('NO_APPROVED_BUDGET', 'An approved cost budget is needed before an earned value baseline.', 409);
   const budgetCodes = ((budget.state.byCostCode as Array<{ costCode: string }> | undefined) ?? []).map((entry) => entry.costCode);
@@ -209,7 +256,7 @@ function checked(ctx: EngineContext, people: Array<{ id: string; status: string 
       mapped.set(costCode, code);
     }
     const periods = (raw.periods ?? []).map((entry, p) => {
-      if (!PERIOD.test(String(entry.period))) throw invalid('EVM_PERIOD', `${code}: periods are YYYY-MM.`, `${at}.periods.${p}.period`);
+      if (!periodEnd({ calendar }, String(entry.period))) throw invalid('EVM_PERIOD', `${code}: ${String(entry.period)} is not ${periodFormat({ calendar })}.`, `${at}.periods.${p}.period`);
       const pv = Number(entry.pvMinor);
       if (!Number.isSafeInteger(pv) || pv < 0) throw invalid('EVM_PERIOD', `${code}: each period’s plan is a whole number of minor units, not negative.`, `${at}.periods.${p}.pvMinor`);
       return { period: String(entry.period), pvMinor: pv };
@@ -267,7 +314,7 @@ function checked(ctx: EngineContext, people: Array<{ id: string; status: string 
   });
   const clash = costRules.find((rule, index) => costRules.findIndex((other) => other.costCode === rule.costCode && other.from === rule.from) !== index);
   if (clash) throw invalid('EVM_RULE_TWICE', `Two rules send ${clash.costCode} somewhere from ${clash.from}; one cost reaches one package on a day.`, 'costRules');
-  return { currency, scheduleRevision, varianceThresholdPercent, managementReserveMinor, controlAccounts: accounts, packages, ...(costRules.length ? { costRules } : {}), bacMinor: packages.reduce((sum, entry) => sum + entry.bacMinor, 0) };
+  return { currency, scheduleRevision, varianceThresholdPercent, managementReserveMinor, controlAccounts: accounts, packages, ...(costRules.length ? { costRules } : {}), ...(calendar ? { calendar } : {}), bacMinor: packages.reduce((sum, entry) => sum + entry.bacMinor, 0) };
 }
 
 /** An earning rule checked against the package's method and the published criteria it names. */
@@ -367,8 +414,13 @@ export function draftBaseline(ctx: EngineContext, people: Array<{ id: string; st
       const programme = ctx.ledger.get({ refType: 'ProgrammeBaseline', refId: reference });
       if (!programme || programme.projectId !== ctx.projectId) throw new DomainError('EVM_CHANGE_NOT_APPROVED', `${reference} is not a programme baseline on this project.`, 422, [{ field: 'change.reference', message: 'a programme baseline' }]);
     } else throw invalid('EVM_FIELD_REQUIRED', 'A change rests on a variation or a programme revision.', 'change.kind');
+    // The calendar is the one periods were reported in: kept up to the change, re-cut or extended only from it.
+    if (Boolean(current.calendar) !== Boolean(body.calendar)) throw invalid('EVM_CALENDAR_CHANGED', current.calendar ? 'The approved baseline reports in its own calendar; a change keeps it.' : 'The approved baseline reports in calendar months; a change keeps them.', 'calendar');
     const effectivePeriod = String(input.change.effectivePeriod ?? '');
-    if (!PERIOD.test(effectivePeriod)) throw invalid('EVM_PERIOD', 'The period the change takes effect from, YYYY-MM.', 'change.effectivePeriod');
+    if (!periodEnd(body, effectivePeriod)) throw invalid('EVM_PERIOD', `The period the change takes effect from is ${periodFormat(body)}.`, 'change.effectivePeriod');
+    for (const entry of (current.calendar ?? []).filter((candidate) => candidate.period < effectivePeriod)) {
+      if (body.calendar!.find((candidate) => candidate.period === entry.period)?.end !== entry.end) throw invalid('EVM_CALENDAR_CHANGED', `${entry.period}, ending ${entry.end}, is before the change takes effect and cannot change.`, 'calendar');
+    }
     // History is not rewritten: what was planned before the change takes effect stays as it was.
     for (const entry of body.packages) {
       const before = current.packages.find((candidate) => candidate.code === entry.code);

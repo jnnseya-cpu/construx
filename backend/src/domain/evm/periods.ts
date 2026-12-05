@@ -9,7 +9,7 @@ import { budgetPosition } from '../purchasing/budget.ts';
 import { fileEvidence, payloadHash, replayedCreation, replayedTransition, requireKey, requireVersion, type CommandKey } from '../purchasing/commands.ts';
 import { csvCell, payableBalances, payableReviews } from '../purchasing/payables.ts';
 import { TREASURY_MODULE } from '../purchasing/treasury.ts';
-import { approvedBaseline, baselineRecord, EARN_METHODS, packageForPosting, type BaselineVersion, type WorkPackage } from './baseline.ts';
+import { approvedBaseline, baselineRecord, EARN_METHODS, packageForPosting, periodAt, periodEnd, periodFormat, type BaselineVersion, type WorkPackage } from './baseline.ts';
 import { postings, type Posting } from './costs.ts';
 import { earnedFromCredits } from '../sitequality/credits.ts';
 import { remainingForecast } from '../../engines/planning.ts';
@@ -110,7 +110,6 @@ export type EvmPeriod = {
 
 const now = () => new Date().toISOString();
 const today = () => now().slice(0, 10);
-const PERIOD = /^\d{4}-(0[1-9]|1[0-2])$/;
 const HASH = /^(sha256:)?[a-f0-9]{64}$/i;
 const periodRef = (id: string) => ({ refType: 'EvmPeriod', refId: id });
 const PHYSICAL = new Set(['UNITS', 'MILESTONES', 'ZERO_HUNDRED', 'FIFTY_FIFTY']);
@@ -136,11 +135,6 @@ function periodOf(ctx: EngineContext, id: string): EvmPeriod {
   const record = ctx.ledger.get(periodRef(id));
   if (!record || record.projectId !== ctx.projectId) throw new DomainError('EVM_PERIOD_NOT_FOUND', 'No such reporting period on this project.', 404);
   return record.state as unknown as EvmPeriod;
-}
-
-function endOfMonth(period: string): string {
-  const [year, month] = period.split('-').map(Number);
-  return new Date(Date.UTC(year!, month!, 0)).toISOString().slice(0, 10);
 }
 
 function baselineFor(ctx: EngineContext, version: number): BaselineVersion {
@@ -187,7 +181,7 @@ function sum(list: EvmMetrics[], etcKnown: boolean): EvmMetrics {
 
 /** Everything a period's figures rest on, computed afresh. */
 function compute(ctx: EngineContext, baseline: BaselineVersion, statusDate: string, progress: Record<string, Progress>): Omit<Snapshot, 'revision' | 'hash'> {
-  const period = statusDate.slice(0, 7);
+  const period = periodAt(baseline, statusDate);
 
   const actual = new Map<string, number>();
   const suspense: Snapshot['suspense']['postings'] = [];
@@ -248,9 +242,9 @@ function compute(ctx: EngineContext, baseline: BaselineVersion, statusDate: stri
 }
 
 /** The last day of the last period the baseline plans value in: when the package was planned to finish. */
-function plannedFinishOf(entry: BaselineVersion['packages'][number]): string | null {
+function plannedFinishOf(baseline: BaselineVersion, entry: BaselineVersion['packages'][number]): string | null {
   const last = entry.periods.filter((candidate) => candidate.pvMinor > 0).map((candidate) => candidate.period).sort().at(-1);
-  return last ? endOfMonth(last) : null;
+  return last ? (periodEnd(baseline, last) ?? null) : null;
 }
 
 function scheduleOf(ctx: EngineContext, baseline: BaselineVersion, statusDate: string): NonNullable<Snapshot['schedule']> {
@@ -260,7 +254,7 @@ function scheduleOf(ctx: EngineContext, baseline: BaselineVersion, statusDate: s
   return named.map((entry) => {
     const found = entry.activityIds.map((id) => forecast.get(id)).filter((value): value is NonNullable<typeof value> => value !== undefined);
     const forecastFinish = found.length ? found.map((value) => value.forecastFinish).sort().at(-1)! : null;
-    const plannedFinish = plannedFinishOf(entry);
+    const plannedFinish = plannedFinishOf(baseline, entry);
     return {
       code: entry.code,
       plannedFinish,
@@ -314,9 +308,10 @@ export function openPeriod(ctx: EngineContext, input: { period: string }, idempo
   const replay = replayedCreation(all, key, hash);
   if (replay) return replay;
   const period = String(input.period ?? '');
-  if (!PERIOD.test(period)) throw new DomainError('EVM_PERIOD', 'A reporting period is a month, YYYY-MM.', 422, [{ field: 'period', message: 'YYYY-MM' }]);
   const baseline = approvedBaseline(ctx);
   if (!baseline) throw new DomainError('EVM_BASELINE_NOT_APPROVED', 'Approve an earned value baseline before opening a period.', 409);
+  const statusDate = periodEnd(baseline, period);
+  if (!statusDate) throw new DomainError('EVM_PERIOD', `A reporting period is ${periodFormat(baseline)}.`, 422, [{ field: 'period', message: baseline.calendar ? 'YYYY-Pnn, in the calendar' : 'YYYY-MM' }]);
   const unfinished = all.find((entry) => entry.status !== 'PUBLISHED');
   if (unfinished) throw new DomainError('EVM_PERIOD_OPEN', `${unfinished.period} is not yet published. Periods close in order.`, 409);
   const last = all.at(-1);
@@ -326,7 +321,7 @@ export function openPeriod(ctx: EngineContext, input: { period: string }, idempo
     if (baseline.packages.some((candidate) => candidate.code === entry.packageCode)) carried[entry.packageCode] = { ...entry, carriedForward: true, correction: undefined, verification: undefined };
   }
   const id = `${ctx.projectId}:${period}`;
-  const record: EvmPeriod = { id, projectId: ctx.projectId, period, statusDate: endOfMonth(period), baselineVersion: baseline.version, status: 'OPEN', progress: carried, snapshots: [], returns: [], createdBy: { key, hash }, commands: {} };
+  const record: EvmPeriod = { id, projectId: ctx.projectId, period, statusDate, baselineVersion: baseline.version, status: 'OPEN', progress: carried, snapshots: [], returns: [], createdBy: { key, hash }, commands: {} };
   write(ctx, { eventType: 'EVM_PERIOD_OPENED', entity: periodRef(id), nextState: record as unknown as Record<string, unknown>, reason: `Earned value period ${period} opened, status date ${record.statusDate}, baseline v${baseline.version}` });
   return record;
 }
@@ -626,6 +621,7 @@ export function evmRegister(ctx: EngineContext) {
   const baseline = baselineRecord(ctx);
   const all = ctx.ledger.list(ctx.projectId, 'EvmPeriod').map((record) => ({ state: record.state as unknown as EvmPeriod, version: record.version })).sort((a, b) => a.state.period.localeCompare(b.state.period));
   let previous: Snapshot | undefined;
+  let previousPeriod: string | undefined;
   const list = all.map(({ state, version }) => {
     const latest = state.snapshots.at(-1);
     // An unpublished period's movement is read from its live figures.
@@ -633,10 +629,13 @@ export function evmRegister(ctx: EngineContext) {
     const current = latest ?? live;
     const movement = current
       ? previous
-        ? { pvMinor: current.totals.pvMinor - previous.totals.pvMinor, evMinor: current.totals.evMinor - previous.totals.evMinor, acMinor: current.totals.acMinor - previous.totals.acMinor, againstPeriod: previous.statusDate.slice(0, 7), againstRevision: previous.revision, baselineChanged: current.baselineVersion !== previous.baselineVersion }
+        ? { pvMinor: current.totals.pvMinor - previous.totals.pvMinor, evMinor: current.totals.evMinor - previous.totals.evMinor, acMinor: current.totals.acMinor - previous.totals.acMinor, againstPeriod: previousPeriod ?? null, againstRevision: previous.revision, baselineChanged: current.baselineVersion !== previous.baselineVersion }
         : { pvMinor: current.totals.pvMinor, evMinor: current.totals.evMinor, acMinor: current.totals.acMinor, againstPeriod: null, againstRevision: null, baselineChanged: false }
       : null;
-    if (latest) previous = latest;
+    if (latest) {
+      previous = latest;
+      previousPeriod = state.period;
+    }
     const { commands: _commands, createdBy: _createdBy, ...rest } = state;
     // Complete packages whose ETC still needs approving as the close-out cost.
     const closeOutDue = live && state.status === 'OPEN' ? [...completeCodes(live)].filter((code) => state.progress[code] && !state.progress[code]!.carriedForward && !state.progress[code]!.closeOut) : [];

@@ -121,7 +121,7 @@ export async function earnedvalue(root) {
         })
       : html`<div style="padding:0 17px 15px">${notice('No baseline is approved yet. Draft one: control accounts, work packages with their earn rules, and time-phased budgets that add up to each package’s budget.', 'warn')}</div>`}
     ${inForce?.costRules?.length ? html`<div class="sub" style="padding:0 17px 8px">Cost moves between packages: ${inForce.costRules.map((rule) => `${rule.costCode} to ${rule.packageCode} from ${rule.from} (${rule.reason})`).join(' · ')}</div>` : ''}
-    ${inForce ? html`<div class="sub" style="padding:0 17px 14px">BAC ${exact(inForce.bacMinor, inForce.currency)}, management reserve ${exact(inForce.managementReserveMinor, inForce.currency)} held apart · ${inForce.scheduleRevision} · variance threshold ${inForce.varianceThresholdPercent}% · approved by ${nameOf.get(inForce.approval?.by) ?? 'another person'}${versions.filter((entry) => entry.status === 'SUPERSEDED').length ? ` · ${versions.filter((entry) => entry.status === 'SUPERSEDED').length} earlier version(s) kept` : ''}</div>` : ''}
+    ${inForce ? html`<div class="sub" style="padding:0 17px 14px">BAC ${exact(inForce.bacMinor, inForce.currency)}, management reserve ${exact(inForce.managementReserveMinor, inForce.currency)} held apart · ${inForce.calendar ? `reported in its own calendar, ${inForce.calendar[0].period} to ${inForce.calendar.at(-1).period}` : 'reported by calendar month'} · ${inForce.scheduleRevision} · variance threshold ${inForce.varianceThresholdPercent}% · approved by ${nameOf.get(inForce.approval?.by) ?? 'another person'}${versions.filter((entry) => entry.status === 'SUPERSEDED').length ? ` · ${versions.filter((entry) => entry.status === 'SUPERSEDED').length} earlier version(s) kept` : ''}</div>` : ''}
   </div>`;
 
   const periodActions = (entry) => {
@@ -223,13 +223,14 @@ export async function earnedvalue(root) {
       hint: `code | name | control account | cost codes | ${Object.keys(register.methods).join(', ')} | budget | for UNITS "1000 m2", for MILESTONES "M1:Sub-base:40;M2:Surface:60"`,
     },
     { name: 'costRules', label: 'Cost moving between packages, one rule per row (optional)', type: 'textarea', rows: 2, value: (source?.costRules ?? []).map((rule) => `${rule.costCode} | ${rule.packageCode} | ${rule.from} | ${rule.reason}`).join('\n'), hint: 'cost code | package it reaches | from date (YYYY-MM-DD) | why — before that date the code reaches the package that lists it' },
+    { name: 'calendar', label: 'Reporting calendar, when periods are not calendar months (optional)', type: 'textarea', rows: 3, value: (source?.calendar ?? []).map((entry) => `${entry.period} | ${entry.end}`).join('\n'), hint: 'period | last day, one per row: 2026-P01 | 2026-01-24 — weekly, four-weekly or 4-4-5. Leave empty for calendar months; with a calendar, phase in its periods' },
     { name: 'phasing', label: 'Phasing, one package per row', type: 'textarea', rows: 4, required: true, value: (source?.packages ?? []).map((entry) => `${entry.code} | ${entry.periods.map((period) => `${period.period}:${(period.pvMinor / 100).toFixed(2)}`).join(' ')}`).join('\n'), hint: 'code | 2026-10:20000 2026-11:30000 … — the periods add up to the package budget' },
     ...(inForce
       ? [
           { name: 'changeKind', label: 'The change rests on', type: 'select', required: true, options: [{ value: 'VARIATION', label: 'An instructed variation' }, { value: 'PROGRAMME', label: 'A programme baseline' }] },
           { name: 'changeReference', label: 'Its id', type: 'text', required: true },
           { name: 'changeReason', label: 'What changes and why', type: 'textarea', required: true },
-          { name: 'effectivePeriod', label: 'Effective from period (YYYY-MM)', type: 'text', required: true },
+          { name: 'effectivePeriod', label: inForce.calendar ? 'Effective from period (YYYY-Pnn)' : 'Effective from period (YYYY-MM)', type: 'text', required: true },
         ]
       : []),
   ];
@@ -246,6 +247,7 @@ export async function earnedvalue(root) {
         ...(method === 'UNITS' ? { units: { quantity: String(measure ?? '').split(/\s+/)[0], unit: String(measure ?? '').split(/\s+/).slice(1).join(' ') || 'unit' } } : {}),
         ...(method === 'MILESTONES' ? { milestones: String(measure ?? '').split(';').filter(Boolean).map((part) => { const [id, milestone, weightPercent] = part.split(':'); return { id, name: milestone, weightPercent }; }) } : {}),
       })),
+      ...(rows(values.calendar).length ? { calendar: rows(values.calendar).map(([period, end]) => ({ period, end })) } : {}),
       ...(rows(values.costRules).length ? { costRules: rows(values.costRules).map(([costCode, packageCode, from, reason]) => ({ costCode, packageCode, from, reason })) } : {}),
       ...(inForce ? { change: { kind: values.changeKind, reference: values.changeReference, reason: values.changeReason, effectivePeriod: values.effectivePeriod } } : {}),
     };
@@ -279,8 +281,18 @@ export async function earnedvalue(root) {
     ),
   );
 
+  // The period after the last one opened: the next in the baseline's calendar, or the current month.
+  const nextPeriodField = () => {
+    const last = periods.at(-1)?.period;
+    if (inForce?.calendar) {
+      const ahead = inForce.calendar.filter((entry) => !last || entry.period > last);
+      if (ahead.length === 0) return { name: 'period', label: 'Period (YYYY-Pnn)', type: 'text', required: true, hint: `The baseline’s calendar ends at ${inForce.calendar.at(-1).period}. Extend it with a baseline change before opening another period.` };
+      return { name: 'period', label: 'Period (from the baseline’s calendar)', type: 'select', required: true, options: ahead.map((entry) => ({ value: entry.period, label: `${entry.period}, to ${entry.end}` })), value: ahead[0].period };
+    }
+    return { name: 'period', label: 'Period (YYYY-MM)', type: 'text', required: true, value: new Date().toISOString().slice(0, 7) };
+  };
   root.querySelector('[data-open]')?.addEventListener('click', () =>
-    run({ title: 'Open a reporting period', intent: 'Against the approved baseline. Last period’s progress is carried forward and flagged until it is updated.', path: `/v1/projects/${projectId}/evm/periods`, submitLabel: 'Open', fields: [{ name: 'period', label: 'Period (YYYY-MM)', type: 'text', required: true, value: new Date().toISOString().slice(0, 7) }] }, 'Period opened'),
+    run({ title: 'Open a reporting period', intent: 'Against the approved baseline. Last period’s progress is carried forward and flagged until it is updated.', path: `/v1/projects/${projectId}/evm/periods`, submitLabel: 'Open', fields: [nextPeriodField()] }, 'Period opened'),
   );
   root.querySelector('[data-accrue]')?.addEventListener('click', () =>
     run({ title: 'Accrue receipts', intent: 'What site accepted to this date and has not been accrued, at the order rates. Nothing is accrued twice.', path: `/v1/projects/${projectId}/evm/costs/accrue`, submitLabel: 'Accrue', fields: [{ name: 'asOf', label: 'To', type: 'date', required: true, value: new Date().toISOString().slice(0, 10) }] }, 'Receipts accrued'),

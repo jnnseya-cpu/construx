@@ -22863,7 +22863,7 @@ export const ROUTES: Route[] = [
               activityIds: { type: 'array', maxItems: 200, items: { type: 'string', maxLength: 100 } },
               method: { type: 'string', enum: Object.keys(evmBaseline.EARN_METHODS) },
               bacMinor: { type: 'integer', minimum: 1 },
-              periods: { type: 'array', minItems: 1, maxItems: 240, items: { type: 'object', required: ['period', 'pvMinor'], properties: { period: { type: 'string', maxLength: 7 }, pvMinor: { type: 'integer', minimum: 0 } }, additionalProperties: false } },
+              periods: { type: 'array', minItems: 1, maxItems: 240, items: { type: 'object', required: ['period', 'pvMinor'], properties: { period: { type: 'string', maxLength: 8 }, pvMinor: { type: 'integer', minimum: 0 } }, additionalProperties: false } },
               units: { type: 'object', required: ['quantity', 'unit'], properties: { quantity: { type: 'string', maxLength: 30 }, unit: { type: 'string', maxLength: 20 } }, additionalProperties: false },
               milestones: { type: 'array', maxItems: 100, items: { type: 'object', required: ['id', 'name', 'weightPercent'], properties: { id: { type: 'string', maxLength: 40 }, name: { type: 'string', maxLength: 200 }, weightPercent: { type: 'string', maxLength: 12 } }, additionalProperties: false } },
               acceptance: {
@@ -22882,7 +22882,8 @@ export const ROUTES: Route[] = [
             additionalProperties: false,
           },
         },
-        change: { type: 'object', required: ['kind', 'reference', 'reason', 'effectivePeriod'], properties: { kind: { type: 'string', enum: ['VARIATION', 'PROGRAMME'] }, reference: { type: 'string', maxLength: 120 }, reason: { type: 'string', maxLength: 1000 }, effectivePeriod: { type: 'string', maxLength: 7 } }, additionalProperties: false },
+        change: { type: 'object', required: ['kind', 'reference', 'reason', 'effectivePeriod'], properties: { kind: { type: 'string', enum: ['VARIATION', 'PROGRAMME'] }, reference: { type: 'string', maxLength: 120 }, reason: { type: 'string', maxLength: 1000 }, effectivePeriod: { type: 'string', maxLength: 8 } }, additionalProperties: false },
+        calendar: { type: 'array', maxItems: 600, items: { type: 'object', required: ['period', 'end'], properties: { period: { type: 'string', maxLength: 8 }, end: { type: 'string', maxLength: 10 } }, additionalProperties: false } },
         costRules: { type: 'array', maxItems: 500, items: { type: 'object', required: ['costCode', 'packageCode', 'from', 'reason'], properties: { costCode: { type: 'string', maxLength: 40 }, packageCode: { type: 'string', maxLength: 40 }, from: { type: 'string', maxLength: 10 }, reason: { type: 'string', maxLength: 300 } }, additionalProperties: false } },
       },
       additionalProperties: false,
@@ -22940,7 +22941,7 @@ export const ROUTES: Route[] = [
     method: 'POST',
     pattern: '/v1/projects/:projectId/evm/periods',
     description: 'Open the next reporting period against the approved baseline; last period’s progress is carried forward and flagged until updated. Needs an Idempotency-Key',
-    schema: { type: 'object', required: ['period'], properties: { period: { type: 'string', minLength: 7, maxLength: 7 } }, additionalProperties: false },
+    schema: { type: 'object', required: ['period'], properties: { period: { type: 'string', minLength: 7, maxLength: 8 } }, additionalProperties: false },
     handler: (platform, ctx) => evmPeriods.openPeriod(projectContext(platform, ctx), body<{ period: string }>(ctx), ctx.idempotencyKey),
   },
   {

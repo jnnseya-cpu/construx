@@ -147,3 +147,72 @@ describe('forecast dates from the critical path', () => {
     assert.ok(!evm.periods(as('qs')).find((entry) => entry.id === november)!.submission!.issues.some((issue) => issue.code === 'CLOSE_OUT_UNAPPROVED'));
   });
 });
+
+describe('a reporting calendar other than calendar months', () => {
+  let other: string;
+  const in2 = (who: string, version?: number) => platform.context(seed.users[who]!.auth, other, { source: 'WEB', ...(version === undefined ? {} : { expectedVersion: version }) });
+  const ctl = (version?: number) => platform.context(controls, other, { source: 'WEB', ...(version === undefined ? {} : { expectedVersion: version }) });
+  const bv = () => v('EvmBaseline', `evm:${other}`);
+  // A four-weekly year: periods 11 to 13 of 2026.
+  const CALENDAR = [{ period: '2026-P11', end: '2026-10-24' }, { period: '2026-P12', end: '2026-11-21' }, { period: '2026-P13', end: '2026-12-19' }];
+  const PHASED = [
+    { code: 'WP-1', name: 'Yard pavement', controlAccount: 'CA-1', costCodes: ['2.1'], method: 'LEVEL_OF_EFFORT', bacMinor: 30_000_00, periods: [{ period: '2026-P11', pvMinor: 10_000_00 }, { period: '2026-P12', pvMinor: 12_000_00 }, { period: '2026-P13', pvMinor: 8_000_00 }] },
+    { code: 'WP-PRELIMS', name: 'Site management', controlAccount: 'CA-1', costCodes: ['1.1'], method: 'LEVEL_OF_EFFORT', bacMinor: 3_000_00, periods: [{ period: '2026-P13', pvMinor: 3_000_00 }] },
+  ];
+  const input = (calendar: unknown, packages: unknown = PHASED) => ({ ...draftInput(packages as never), calendar }) as never;
+
+  before(() => {
+    const gov = platform.context(seed.users.admin!.auth, `${seed.tenantId}-governance`, { source: 'WEB' });
+    const portfolioId = String(platform.ledger.listByTenant(seed.tenantId, 'Portfolio')[0]!.state.id);
+    other = structure.createProject(gov, {
+      portfolioId, name: 'Four-weekly depot', sectorType: 'TRANSPORT', assetType: 'Depot yard', location: { continentCode: 'EU', countryCode: 'GB', city: 'Derby' },
+      contractValueMinor: 500_000_00, currency: 'GBP', plannedStart: '2026-06-01', plannedCompletion: '2027-06-30', startingPhase: 'CONSTRUCTION', startingPhaseReason: 'Contract awarded elsewhere; joins the lifecycle on site',
+    }).projectId;
+    cost.approveBudget(in2('owner'), { version: 'B1', byCostCode: [{ costCode: '1.1', description: 'Preliminaries', budgetMinor: 20_000_00 }, { costCode: '2.1', description: 'External works', budgetMinor: 200_000_00 }], contingencyMinor: 0, managementReserveMinor: 0, tenderMarginPercent: 8 });
+  });
+
+  it('refuses a malformed calendar and phasing outside it', () => {
+    refused(() => baseline.draftBaseline(in2('qs'), people(), input([{ period: '2026-11', end: '2026-11-21' }]), key()), 'EVM_CALENDAR');
+    refused(() => baseline.draftBaseline(in2('qs'), people(), input([{ period: '2026-P11', end: '24 Oct' }]), key()), 'EVM_CALENDAR');
+    refused(() => baseline.draftBaseline(in2('qs'), people(), input([CALENDAR[1], CALENDAR[0]]), key()), 'EVM_CALENDAR');
+    refused(() => baseline.draftBaseline(in2('qs'), people(), input([{ period: '2026-P11', end: '2026-10-24' }, { period: '2026-P12', end: '2026-10-24' }]), key()), 'EVM_CALENDAR');
+    // Phased in months under a four-weekly calendar.
+    refused(() => baseline.draftBaseline(in2('qs'), people(), input(CALENDAR, [{ ...PHASED[0], periods: [{ period: '2026-11', pvMinor: 30_000_00 }] }, PHASED[1]]), key()), 'EVM_PERIOD');
+  });
+
+  it('opens a named period at its own last day and measures to it', () => {
+    const drafted = baseline.draftBaseline(in2('qs'), people(), input(CALENDAR), key()).versions.at(-1)!;
+    assert.deepEqual(drafted.calendar, CALENDAR);
+    baseline.submitBaseline(in2('qs', bv()), { hash: drafted.hash }, key());
+    baseline.decideBaseline(ctl(bv()), { decision: 'APPROVE', hash: drafted.hash, note: 'Four-weekly, as the client reports' }, key());
+    refused(() => evm.openPeriod(in2('qs'), { period: '2026-11' }, key()), 'EVM_PERIOD');
+    refused(() => evm.openPeriod(in2('qs'), { period: '2026-P14' }, key()), 'EVM_PERIOD');
+    const opened = evm.openPeriod(in2('qs'), { period: '2026-P12' }, key());
+    assert.equal(opened.statusDate, '2026-11-21');
+    evmCosts.importCostPostings(in2('qs'), { format: 'JSON', rows: [
+      { sourceLineId: 'GL-C1', postingDate: '2026-11-21', costCode: '2.1', amount: '400.00', currency: 'GBP' },
+      { sourceLineId: 'GL-C2', postingDate: '2026-11-22', costCode: '2.1', amount: '900.00', currency: 'GBP' },
+    ] }, key());
+    const shown = evm.preview(in2('owner'), opened.id);
+    assert.equal(shown.statusDate, '2026-11-21');
+    assert.equal(shown.totals.pvMinor, 22_000_00, 'planned value to the end of period 12: periods 11 and 12, nothing of period 13');
+    assert.equal(shown.totals.acMinor, 400_00, 'cost on the last day counts');
+    assert.deepEqual(shown.afterCutoff, { count: 1, totalMinor: 900_00 }, 'cost the day after is the next period’s');
+  });
+
+  it('keeps the calendar a change cannot reach back into', () => {
+    const pkg = planning.createWorkPackage(in2('pm'), { wbsCode: 'EXT', title: 'External works', indicativeDurationDays: 30 });
+    planning.createTasks(in2('pm'), [{ activityCode: 'A100', name: 'Surfacing', workPackageId: pkg.workPackageId, durationDays: 10 }]);
+    planning.recalculateProgramme(in2('pm'));
+    const change = { kind: 'PROGRAMME', reference: `${other}-live`, reason: 'Resequenced after the programme review', effectivePeriod: '2026-P13' };
+    const moved = { ...PHASED[0], bacMinor: 31_000_00, periods: [{ period: '2026-P11', pvMinor: 10_000_00 }, { period: '2026-P12', pvMinor: 12_000_00 }, { period: '2026-P13', pvMinor: 4_000_00 }, { period: '2027-P01', pvMinor: 5_000_00 }] };
+    const draft = (calendar: unknown) => baseline.draftBaseline(in2('qs', bv()), people(), { ...draftInput([moved, PHASED[1]] as never), calendar, change } as never, key());
+    const monthly = [{ ...moved, periods: [{ period: '2026-10', pvMinor: 22_000_00 }, { period: '2026-12', pvMinor: 9_000_00 }] }, { ...PHASED[1], periods: [{ period: '2026-12', pvMinor: 3_000_00 }] }];
+    refused(() => baseline.draftBaseline(in2('qs', bv()), people(), { ...draftInput(monthly as never), change: { ...change, effectivePeriod: '2026-12' } } as never, key()), 'EVM_CALENDAR_CHANGED');
+    refused(() => draft([{ period: '2026-P11', end: '2026-10-31' }, ...CALENDAR.slice(1), { period: '2027-P01', end: '2027-01-16' }]), 'EVM_CALENDAR_CHANGED');
+    // Extended past the year end, and period 13 re-cut from the change: both allowed.
+    const next = draft([...CALENDAR.slice(0, 2), { period: '2026-P13', end: '2026-12-23' }, { period: '2027-P01', end: '2027-01-20' }]).versions.at(-1)!;
+    assert.equal(baseline.periodEnd(next, '2027-P01'), '2027-01-20');
+    assert.equal(next.change!.effectivePeriod, '2026-P13');
+  });
+});
