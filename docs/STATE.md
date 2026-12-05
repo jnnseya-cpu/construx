@@ -37945,7 +37945,7 @@ cost".
   which packages are due (`closeOutDue`), so the rule stays there.
 
 **Verified.**
-- `npm test` passes the full suite, and typecheck is clean.
+- `npm test` passes 9,017 tests, and typecheck is clean.
 - `tests/evmschedule.test.ts`:
   - the pavement reported at 1000 of 1000 m2 raises the issue, and the
     not-started lining does not;
