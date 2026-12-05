@@ -36852,9 +36852,10 @@ existing change feed and webhooks.
 - **The credit review a return triggers once it has been billed** comes with
   invoices in stage 3. Until then a return reduces recognised cost and nothing
   else.
-- **The long-lead procurement tracker** (`delivery.ts`: manufacture, factory
-  test, shipment, customs) remains separate from order receipts. Its accrual is
-  not counted in the budget position; receipts are.
+- **The long-lead procurement tracker** (`delivery.ts`) — ~~separate from
+  order receipts~~ **linked**; see "The delivery tracker joined to the order
+  receipts" below. Its accrual is still not counted in the budget position;
+  receipts are.
 - **A variation** is named in a revision's reason, not linked to the variation
   register.
 
@@ -37718,3 +37719,42 @@ with deduplicated delivery".
 - **In a real browser:** on the retention scenario, the Deadlines card showed
   the unpaid payable's final date as missed, owned by the approver, with the
   approver and the company owner to be told. No page errors.
+
+## 2026-12 The delivery tracker joined to the order receipts
+
+The long-lead tracker (`domain/delivery.ts`) and the purchase order receipts
+(`domain/purchasing/receipts.ts`) were two records of the same goods with
+nothing joining them. A safety-critical item could be receipted on the order —
+its cost recognised, its use implied — while the tracker still held it in
+quarantine without a certificate.
+- **Link:** `linkProcurementItem` (`POST …/procurement-items/:itemId/order-link`,
+  procurement U). It ties an item to the issued order line it was bought on.
+  - **Refused:** a line in another unit (`ITEM_UNIT_MISMATCH`), a line another
+    item already carries, or a second link.
+  - **Order step:** an item not yet at the order step is moved there, with the
+    order line as its evidence.
+  - **Event:** `PROCUREMENT_ITEM_LINKED_TO_ORDER`.
+- **Control:** once linked, a receipt against the line of a safety-critical
+  item is refused beyond what the tracker has accepted with its certificate
+  (`RECEIPT_AHEAD_OF_ACCEPTANCE`). Accept the delivery through the tracker
+  first.
+- **Reconciliation:** the tracker's position shows each linked item's order
+  line with its ordered and receipted quantities (net of returns), and a
+  `receiptGaps` list of items where the two disagree:
+  - **tracker ahead:** accepted on site and not receipted, so its cost is not
+    recognised;
+  - **receipts ahead:** receipted on the order and not accepted through the
+    tracker.
+- **Screen:** "Link an item to its order line" on **Construction**, and "Tracker
+  and order receipts disagree" in Materials and long leads.
+
+**Verified.**
+- `npm test` passes 9,006 tests, and typecheck is clean.
+- `tests/deliverylink.test.ts` (3): the link and its refusals (unit, unknown
+  line, already linked, line taken, permission); 60 m3 receipted before the
+  tracker accepted any reported as receipts ahead and a further receipt
+  refused; the tracker accepting 100 with its certificate, reported as tracker
+  ahead, and a 40 m3 receipt bringing the two into agreement.
+- **In a real browser,** on a seeded server: the QS registered a safety-critical
+  item and linked it to an issued order line offered from the project's orders.
+  The disagreement section was shown. No failed requests and no page errors.

@@ -3,6 +3,8 @@ import { ulid } from '../core/ids.ts';
 import { authorise, currentPhase, registerEvidence, write, type EngineContext } from '../engines/context.ts';
 import type { EntityRecord } from '../goldenthread/ledger.ts';
 import { openVendorExceptionsFor } from './vendortest.ts';
+import { acceptedByLine } from './purchasing/receipts.ts';
+import { issuedRevision, orderOf } from './purchasing/orders.ts';
 
 /**
  * CN-WF-05 — resource, material, delivery and procurement control.
@@ -117,6 +119,8 @@ type ItemState = {
   inventoryQuantity: number;
   accrualMinor: number;
   unitRateMinor?: number;
+  /** The purchase order line it was bought on. Receipts against that line are then held to what the tracker accepted. */
+  orderLink?: { orderId: string; orderLineId: string; orderNumber: string; linkedAt: string; linkedBy: string };
 };
 
 type DeliveryStateRecord = {
@@ -667,6 +671,55 @@ export function acceptDelivery(
   return { reference: state.reference, inventoryQuantity, accrualMinor };
 }
 
+// --- The order it was bought on ----------------------------------------------
+
+/**
+ * Link a tracked item to the purchase order line it was bought on.
+ *
+ * The tracker and the order receipts were two records of the same goods with
+ * nothing joining them: a safety-critical item could be receipted on the order
+ * — its cost recognised, its use implied — while the tracker still had it in
+ * quarantine without a certificate. Once linked, a receipt for a
+ * safety-critical item is held to what the tracker has accepted, and the
+ * position reports where the two disagree.
+ */
+export function linkProcurementItem(
+  ctx: EngineContext,
+  itemId: string,
+  input: { orderId: string; orderLineId: string },
+  now = new Date(),
+): { reference: string; orderNumber: string; orderLineId: string; step: ProcurementStep } {
+  authorise(ctx, 'PROCUREMENT_AWARD', 'U', { lifecyclePhase: currentPhase(ctx) });
+  const record = requireItem(ctx, itemId);
+  if (record.projectId !== ctx.projectId) throw new DomainError('PROCUREMENT_ITEM_NOT_FOUND', `No procurement item ${itemId}`, 404);
+  const item = itemOf(record);
+  if (item.orderLink) throw new DomainError('ITEM_ALREADY_LINKED', `${item.reference} is already linked to ${item.orderLink.orderNumber} line ${item.orderLink.orderLineId}.`, 409);
+  const order = orderOf(ctx, String(input.orderId ?? ''));
+  const issued = issuedRevision(order);
+  if (!issued || order.status === 'CLOSED' || order.status === 'CANCELLED') throw new DomainError('ORDER_STATE', `${order.number ?? order.draftReference} is not an open, issued order.`, 409);
+  const line = issued.lines.find((entry) => entry.lineId === input.orderLineId);
+  if (!line) throw new DomainError('ORDER_LINE_UNKNOWN', `${order.number} has no line ${String(input.orderLineId)}.`, 422);
+  if (line.unit.trim().toLowerCase() !== item.unit.trim().toLowerCase()) {
+    throw new DomainError('ITEM_UNIT_MISMATCH', `${item.reference} is tracked in ${item.unit} and ${order.number} line ${line.lineId} orders ${line.unit}. Link it to a line in the same unit.`, 422);
+  }
+  const taken = ctx.ledger.list(ctx.projectId, 'ProcurementItem').map(itemOf).find((other) => other.orderLink?.orderId === order.id && other.orderLink.orderLineId === line.lineId);
+  if (taken) throw new DomainError('ORDER_LINE_TAKEN', `${order.number} line ${line.lineId} already carries ${taken.reference}.`, 409);
+  const ordered = PROCUREMENT_STEP.indexOf(item.step) >= PROCUREMENT_STEP.indexOf('ORDER');
+  const step: ProcurementStep = ordered ? item.step : 'ORDER';
+  write(ctx, {
+    eventType: 'PROCUREMENT_ITEM_LINKED_TO_ORDER',
+    entity: { refType: 'ProcurementItem', refId: itemId },
+    nextState: {
+      ...record.state,
+      step,
+      milestones: ordered ? item.milestones : [...item.milestones, { step: 'ORDER', at: now.toISOString(), by: ctx.auth.actorId, evidence: `${order.number} line ${line.lineId}` }],
+      orderLink: { orderId: order.id, orderLineId: line.lineId, orderNumber: order.number!, linkedAt: now.toISOString(), linkedBy: ctx.auth.actorId },
+    },
+    reason: `${item.reference} bought on ${order.number} line ${line.lineId}`,
+  });
+  return { reference: item.reference, orderNumber: order.number!, orderLineId: line.lineId, step };
+}
+
 // --- AC-CN-WF-05-03: a serial, a location and a test ------------------------
 
 export function installUnit(
@@ -774,7 +827,15 @@ export type ProcurementPosition = {
     inventoryQuantity: number;
     accrualMinor: number;
     safetyCritical: boolean;
+    /** The order line it was bought on, with what has been receipted against it, net of returns. */
+    order?: { orderNumber: string; orderLineId: string; orderedQuantity: string; receiptedQuantity: string };
   }>;
+  /**
+   * Where the tracker and the order receipts disagree on a linked item: accepted
+   * on site and not receipted (its cost is not recognised), or receipted on the
+   * order and not accepted through the tracker (its checks were not made there).
+   */
+  receiptGaps: Array<{ reference: string; orderNumber: string; trackerAccepted: string; receipted: string; which: 'TRACKER_AHEAD' | 'RECEIPTS_AHEAD' }>;
   /** Items whose order-by date has passed and which are not yet ordered. */
   atRisk: Array<{ reference: string; orderBy: string; step: string; requiredOnSiteBy: string }>;
   /** Material on site that nobody may use. */
@@ -801,6 +862,8 @@ export function procurementPosition(
   authorise(ctx, 'PROCUREMENT_AWARD', 'R');
 
   const atRisk: ProcurementPosition['atRisk'] = [];
+  const receiptGaps: ProcurementPosition['receiptGaps'] = [];
+  const receiptedByOrder = new Map<string, Map<string, string>>();
 
   const items = ctx.ledger.list(ctx.projectId, 'ProcurementItem').map((record) => {
     const state = itemOf(record);
@@ -827,6 +890,18 @@ export function procurementPosition(
       inventoryQuantity: state.inventoryQuantity,
       accrualMinor: state.accrualMinor,
       safetyCritical: state.safetyCritical,
+      ...(() => {
+        if (!state.orderLink) return {};
+        const link = state.orderLink;
+        if (!receiptedByOrder.has(link.orderId)) receiptedByOrder.set(link.orderId, acceptedByLine(ctx, link.orderId));
+        const receipted = receiptedByOrder.get(link.orderId)!.get(link.orderLineId) ?? '0';
+        const line = issuedRevision(orderOf(ctx, link.orderId))?.lines.find((entry) => entry.lineId === link.orderLineId);
+        const trackerAccepted = String(state.inventoryQuantity);
+        if (Number(receipted) !== state.inventoryQuantity) {
+          receiptGaps.push({ reference: state.reference, orderNumber: link.orderNumber, trackerAccepted, receipted, which: state.inventoryQuantity > Number(receipted) ? 'TRACKER_AHEAD' : 'RECEIPTS_AHEAD' });
+        }
+        return { order: { orderNumber: link.orderNumber, orderLineId: link.orderLineId, orderedQuantity: line?.quantity ?? '0', receiptedQuantity: receipted } };
+      })(),
     };
   });
 
@@ -865,6 +940,7 @@ export function procurementPosition(
   if (quarantined.length > 0) parts.push(`${quarantined.length} quarantined`);
   if (atRisk.length > 0) parts.push(`${atRisk.length} past the date they had to be ordered`);
   if (reconciliations.length > 0) parts.push(`${reconciliations.length} delivery discrepanc${reconciliations.length === 1 ? 'y' : 'ies'} open`);
+  if (receiptGaps.length > 0) parts.push(`${receiptGaps.length} item${receiptGaps.length === 1 ? '' : 's'} where the tracker and the order receipts disagree`);
 
   const vendorExceptions = openVendorExceptionsFor(ctx).map((exception) => ({
     equipmentTag: exception.equipmentTag,
@@ -877,5 +953,5 @@ export function procurementPosition(
     parts.push(`${vendorExceptions.length} factory test exception still open against equipment`);
   }
 
-  return { items, atRisk, quarantined, reconciliations, installed, vendorExceptions, summary: parts.join(', ') + '.' };
+  return { items, receiptGaps, atRisk, quarantined, reconciliations, installed, vendorExceptions, summary: parts.join(', ') + '.' };
 }

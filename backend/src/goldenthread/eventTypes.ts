@@ -1300,6 +1300,7 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   // Every step names the evidence it rests on. "In manufacture" from a supplier
   // who has not started is the commonest overstatement on any project.
   def('MANUFACTURING_MILESTONE_UPDATED', 'ProcurementItem', 'UPDATE', 'PROCUREMENT'),
+  def('PROCUREMENT_ITEM_LINKED_TO_ORDER', 'ProcurementItem', 'UPDATE', 'PROCUREMENT'),
   def('DELIVERY_BOOKED', 'Delivery', 'CREATE', 'PROCUREMENT', { creates: true }),
   def('DELIVERY_RECEIVED', 'Delivery', 'UPDATE', 'PROCUREMENT', { requiresEvidence: true }),
   // Its own event because quarantine is a state material cannot leave without

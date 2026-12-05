@@ -93,7 +93,7 @@ export async function construction(root) {
     'Task', 'Delivery', 'ProgressSubmission', 'SystemNode',
   ]);
 
-  const [quality, cdm, requirements, safetyControl, qualityControl, holdPoints, safetyPosition, procurementItems, verification, dailyLogs, mobilisation, exceptions, testPacks] =
+  const [quality, cdm, requirements, safetyControl, qualityControl, holdPoints, safetyPosition, procurementItems, verification, dailyLogs, mobilisation, exceptions, testPacks, purchaseOrders] =
     await Promise.all([
       api.read(`/v1/projects/${projectId}/quality`, 'QUALITY_COMMISSIONING').catch(() => null),
       api.read(`/v1/projects/${projectId}/cdm`, 'SAFETY_RAMS').catch(() => null),
@@ -117,6 +117,8 @@ export async function construction(root) {
       // who could not reach the room.
       api.read(`/v1/projects/${projectId}/commissioning-exceptions`, 'QUALITY_COMMISSIONING').catch((error) => ({ error })),
       api.read(`/v1/projects/${projectId}/test-packs`, 'QUALITY_COMMISSIONING').catch((error) => ({ error })),
+      // The issued order lines a tracked item can be linked to.
+      can('PROCUREMENT_AWARD', 'U') ? api.get(`/v1/projects/${projectId}/purchase-orders`).catch(() => ({ orders: [] })) : Promise.resolve({ orders: [] }),
     ]);
 
   const now = new Date().toISOString();
@@ -205,6 +207,9 @@ export async function construction(root) {
   // install, and each door offers only the deliveries in the state its act
   // applies to, so the sequence is the one the platform enforces.
   const procItems = procurementItems && !procurementItems.error ? procurementItems.items ?? [] : [];
+  const orderLines = (purchaseOrders?.orders ?? [])
+    .filter((order) => order.number && order.status !== 'CLOSED' && order.status !== 'CANCELLED')
+    .flatMap((order) => ((order.revisions ?? []).filter((revision) => revision.status === 'ISSUED').at(-1)?.lines ?? []).map((line) => ({ value: `${order.id}|${line.lineId}`, label: `${order.number} ${line.lineId} · ${String(line.description ?? '').slice(0, 40)} (${line.quantity} ${line.unit})` })));
   const bookedDeliveries = b.Delivery.filter((d) => d.state === 'BOOKED');
   const receivedDeliveries = b.Delivery.filter((d) => d.state === 'RECEIVED');
   const quarantinedDeliveries = b.Delivery.filter((d) => d.state === 'QUARANTINED');
@@ -351,6 +356,9 @@ export async function construction(root) {
             { id: 'advance-milestone', label: 'Advance a procurement milestone',
               permitted: can('PROCUREMENT_AWARD', 'U') && procItems.length > 0,
               reason: !can('PROCUREMENT_AWARD', 'U') ? blockedReason('PROCUREMENT_AWARD', 'U') : noItem },
+            { id: 'link-order', label: 'Link an item to its order line',
+              permitted: can('PROCUREMENT_AWARD', 'U') && procItems.some((i) => !i.order) && orderLines.length > 0,
+              reason: !can('PROCUREMENT_AWARD', 'U') ? blockedReason('PROCUREMENT_AWARD', 'U') : procItems.length === 0 ? noItem : 'Every item is linked, or no issued order line is open to link to.' },
             { id: 'book-delivery', label: 'Book a delivery',
               permitted: can('FIELD_EXECUTION', 'C') && procItems.length > 0,
               reason: !can('FIELD_EXECUTION', 'C') ? blockedReason('FIELD_EXECUTION', 'C') : noItem },
@@ -706,6 +714,7 @@ export async function construction(root) {
           { key: 'atRisk', label: 'Past or near the order-by date', empty: 'No long lead is at risk.' },
           { key: 'quarantined', label: 'Quarantined', empty: 'Nothing is quarantined.' },
           { key: 'reconciliations', label: 'Open discrepancies', empty: 'Every delivery reconciles.' },
+          { key: 'receiptGaps', label: 'Tracker and order receipts disagree', empty: 'Every item linked to an order agrees with its receipts.' },
           { key: 'installed', label: 'Installed serials', empty: 'No serial-tracked item is recorded as installed.' },
         ],
       })}
@@ -1071,6 +1080,24 @@ export async function construction(root) {
         { name: 'note', label: 'Note', type: 'text', required: false },
       ],
       transform: ({ itemId: _itemId, note, ...rest }) => ({ ...rest, ...(String(note ?? '').trim() ? { note: String(note).trim() } : {}) }),
+    },
+    'link-order': {
+      title: 'Link an item to its order line',
+      intent:
+        'The issued purchase order line the item was bought on, in the same unit. A safety-critical item is then receipted ' +
+        'on the order only as far as it has been accepted here with its certificate, and any difference between the two ' +
+        'records is listed.',
+      path: (v) => `/v1/projects/${projectId}/procurement-items/${v.itemId}/order-link`,
+      submitLabel: 'Link',
+      fields: [
+        { name: 'itemId', label: 'Item', type: 'select',
+          options: procItems.filter((i) => !i.order).map((i) => ({ value: i.itemId, label: `${i.reference} · ${String(i.description).slice(0, 40)}` })) },
+        { name: 'line', label: 'Order line', type: 'select', options: orderLines },
+      ],
+      transform: ({ line }) => {
+        const [orderId, orderLineId] = String(line).split('|');
+        return { orderId, orderLineId };
+      },
     },
     'book-delivery': {
       title: 'Book a delivery',

@@ -18204,6 +18204,13 @@ export const ROUTES: Route[] = [
   },
   {
     method: 'POST',
+    pattern: '/v1/projects/:projectId/procurement-items/:itemId/order-link',
+    description: 'Link a tracked item to the issued purchase order line it was bought on, in the same unit. A safety-critical item is then receipted on the order only as far as the tracker has accepted it, and the position reports where the tracker and the receipts disagree',
+    schema: { type: 'object', required: ['orderId', 'orderLineId'], properties: { orderId: { type: 'string', minLength: 1, maxLength: 200 }, orderLineId: { type: 'string', minLength: 1, maxLength: 50 } }, additionalProperties: false },
+    handler: (platform, ctx) => delivery.linkProcurementItem(projectContext(platform, ctx), ctx.params.itemId as string, body<{ orderId: string; orderLineId: string }>(ctx)),
+  },
+  {
+    method: 'POST',
     pattern: '/v1/projects/:projectId/procurement-items/:itemId/milestones',
     description: 'Move an item along its ladder. Every step names the evidence it rests on; delivery is received, not declared',
     schema: {

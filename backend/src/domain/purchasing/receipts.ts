@@ -135,6 +135,21 @@ export function recordReceipt(
         [{ field: at('acceptedQuantity'), message: 'no more than ordered' }],
       );
     }
+    // A safety-critical item tracked in the delivery register is receipted only
+    // as far as the tracker has accepted it, with its certificate: the order
+    // receipt must not be a way round quarantine.
+    const tracked = ctx.ledger
+      .list(ctx.projectId, 'ProcurementItem')
+      .map((record) => record.state as { reference: string; safetyCritical?: boolean; inventoryQuantity?: number; orderLink?: { orderId: string; orderLineId: string } })
+      .find((item) => item.orderLink?.orderId === order.id && item.orderLink.orderLineId === orderLine.lineId);
+    if (tracked?.safetyCritical && compareDecimal(after, decimal(String(tracked.inventoryQuantity ?? 0), 'inventoryQuantity', { places: 6, allowZero: true })) > 0) {
+      throw new DomainError(
+        'RECEIPT_AHEAD_OF_ACCEPTANCE',
+        `${tracked.reference} on line ${orderLine.lineId} is safety-critical and tracked in the delivery register, where ${tracked.inventoryQuantity ?? 0} ${orderLine.unit} has been accepted with its certificate. No more than that is receipted on the order: accept the delivery through the tracker first.`,
+        409,
+        [{ field: at('acceptedQuantity'), message: `at most ${tracked.inventoryQuantity ?? 0} in total` }],
+      );
+    }
     const inspection = String(entry.inspection ?? '');
     if (!['PASSED', 'FAILED', 'NOT_REQUIRED'].includes(inspection)) throw new DomainError('RECEIPT_INSPECTION', 'The inspection passed, failed, or was not required.', 422, [{ field: at('inspection'), message: 'choose one' }]);
     if (inspection === 'FAILED' && compareDecimal(acceptedQuantity, '0') > 0) {
