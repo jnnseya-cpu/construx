@@ -192,6 +192,33 @@ export function networkFloat(ctx: EngineContext): {
   };
 }
 
+/**
+ * Where each activity is forecast to finish, from a status date: the network
+ * recalculated on remaining durations — a complete activity takes no more time,
+ * one in progress the share of its duration not yet done — so the forecast
+ * moves with progress and the critical path is the one that remains. Read-only,
+ * and unauthorised for the same reason as `networkFloat`: the earned value close
+ * reads it under its own authority.
+ *
+ * An activity not yet started is assumed to start as soon as its predecessors
+ * allow and no earlier than the status date. Calendars and actual start dates
+ * are not modelled; days are calendar days.
+ */
+export function remainingForecast(ctx: EngineContext, statusDate: string): Map<string, { forecastFinish: string; critical: boolean; totalFloatDays: number }> {
+  const { activities, dependencies } = loadNetwork(ctx);
+  const result = new Map<string, { forecastFinish: string; critical: boolean; totalFloatDays: number }>();
+  if (activities.length === 0) return result;
+  const done = new Map(ctx.ledger.list(ctx.projectId, 'Task').map((record) => [record.refId, Math.min(100, Math.max(0, Number(record.state.percentComplete ?? 0)))]));
+  const remaining = activities.map((activity) => ({ ...activity, duration: Math.ceil(activity.duration * (1 - (done.get(activity.id) ?? 0) / 100)) }));
+  const cpm = calculateCPM(remaining, dependencies);
+  if (cpm.cycles.length > 0) return result;
+  const start = Date.parse(`${statusDate.slice(0, 10)}T00:00:00Z`);
+  for (const activity of cpm.activities) {
+    result.set(activity.id, { forecastFinish: new Date(start + activity.earlyFinish * 86_400_000).toISOString().slice(0, 10), critical: activity.critical, totalFloatDays: activity.totalFloat });
+  }
+  return result;
+}
+
 function loadNetwork(ctx: EngineContext): { activities: Activity[]; dependencies: Dependency[] } {
   const activities = ctx.ledger.list(ctx.projectId, 'Task').map((record) => ({
     id: record.refId,

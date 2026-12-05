@@ -37312,8 +37312,8 @@ first blocked reporting it. Both now say so.
   table.
 - **Period length.** Reporting periods are calendar months, and the status date
   is the month end.
-- **Programme dates.** Forecast dates from the programme's critical path are not
-  connected. Activities are recorded on packages but not read.
+- **Programme dates** — ~~not connected~~ **built**; see "Forecast dates from
+  the critical path" below.
 - **Close-out cost.** "Approved remaining close-out cost at verified completion"
   is the ETC a package reports; there is no separate close-out record.
 - **Effective-dated mapping.** Cost-to-package mapping follows the period's
@@ -37489,7 +37489,7 @@ position of each point from the caller; bar charts are unchanged.
   0.8889 and SPI 0.8000 on the pavement. No page errors.
 
 **Still not covered** from stage 5: period lengths other than calendar months,
-programme critical-path dates, a separate close-out cost record,
+a separate close-out cost record,
 effective-dated cost mapping, and a PDF pack. (Certified-work accrual was built
 later; see below.)
 
@@ -37884,3 +37884,44 @@ The specification's "certified work may trigger accrual under policy".
   replacing it with actual cost moved once.
 - **In a real browser:** "Accrue certified work" ran on the earned value
   scenario and reported what it accrued. No failed requests.
+
+## 2026-12 Forecast dates from the critical path
+
+The specification's "use programme critical path for forecast dates". The
+earned value close now reads the programme a package names.
+- **The forecast:** `remainingForecast` in `engines/planning.ts`, an additive,
+  read-only export. It recalculates the network from the status date on
+  remaining durations:
+  - a complete activity takes no more time;
+  - one in progress takes the share not yet done;
+  - one not started starts when its predecessors allow, and no earlier than the
+    status date.
+
+  It reuses `calculateCPM`. Calendars and actual start dates are not modelled;
+  days are calendar days, and that is stated.
+- **In the period:** each package that names programme activities gets, with
+  the figures, frozen into the published snapshot and its hash (`schedule`):
+  - its planned finish (the month-end of the last month the baseline plans
+    value in);
+  - its forecast finish (the latest of its activities);
+  - the slip in days;
+  - whether any of its activities are on the remaining critical path, and its
+    least float;
+  - how many named activities the programme actually holds — a missing one is
+    counted, never invented.
+
+  Shown as a programme table on each period, and as five more columns in the
+  CSV pack.
+
+**Verified.**
+- `npm test` passes 9,016 tests, and typecheck is clean.
+- `tests/evmschedule.test.ts` (2):
+  - **the forecast:** sub-base half done (5 days left, forecast 5 December) then
+    surfacing (20 days, 25 December), both critical; line marking forecast
+    5 December with 20 days' float;
+  - **in the period:** the pavement package planned to finish 30 November and
+    forecast 25 December — 25 days late and critical; the lining package found
+    one of its two named activities and is 26 days early.
+- **In a real browser,** on a scenario whose baseline names programme
+  activities: the programme table showed on both published periods. No page
+  errors.

@@ -12,6 +12,7 @@ import { TREASURY_MODULE } from '../purchasing/treasury.ts';
 import { approvedBaseline, baselineRecord, EARN_METHODS, type BaselineVersion, type WorkPackage } from './baseline.ts';
 import { postings, type Posting } from './costs.ts';
 import { earnedFromCredits } from '../sitequality/credits.ts';
+import { remainingForecast } from '../../engines/planning.ts';
 
 /**
  * The earned value reporting period: progress in, review, director's sign-off,
@@ -81,6 +82,11 @@ export type Snapshot = {
   exceptions?: Exception[];
   varianceActions?: VarianceAction[];
   lineage?: { supersedes: number; reason: string; evidenceHash: string; proposedBy: string; approvedBy: string; at: string };
+  /**
+   * Forecast dates from the programme's critical path, as at the status date,
+   * for each package that names programme activities. Frozen with the figures.
+   */
+  schedule?: Array<{ code: string; plannedFinish: string | null; forecastFinish: string | null; slipDays: number | null; critical: boolean; totalFloatDays: number | null; activitiesFound: number; activitiesNamed: number }>;
 };
 
 export type EvmPeriod = {
@@ -235,7 +241,35 @@ function compute(ctx: EngineContext, baseline: BaselineVersion, statusDate: stri
     afterCutoff: { count: afterCount, totalMinor: afterTotal },
     separate: { openCommitmentMinor, cashPaidMinor },
     inputs: { progress: Object.values(progress), postingIds: counted },
+    ...((schedule) => (schedule.length ? { schedule } : {}))(scheduleOf(ctx, baseline, statusDate)),
   };
+}
+
+/** The last day of the last period the baseline plans value in: when the package was planned to finish. */
+function plannedFinishOf(entry: BaselineVersion['packages'][number]): string | null {
+  const last = entry.periods.filter((candidate) => candidate.pvMinor > 0).map((candidate) => candidate.period).sort().at(-1);
+  return last ? endOfMonth(last) : null;
+}
+
+function scheduleOf(ctx: EngineContext, baseline: BaselineVersion, statusDate: string): NonNullable<Snapshot['schedule']> {
+  const named = baseline.packages.filter((entry) => entry.activityIds.length > 0);
+  if (named.length === 0) return [];
+  const forecast = remainingForecast(ctx, statusDate);
+  return named.map((entry) => {
+    const found = entry.activityIds.map((id) => forecast.get(id)).filter((value): value is NonNullable<typeof value> => value !== undefined);
+    const forecastFinish = found.length ? found.map((value) => value.forecastFinish).sort().at(-1)! : null;
+    const plannedFinish = plannedFinishOf(entry);
+    return {
+      code: entry.code,
+      plannedFinish,
+      forecastFinish,
+      slipDays: forecastFinish && plannedFinish ? Math.round((Date.parse(forecastFinish) - Date.parse(plannedFinish)) / 86_400_000) : null,
+      critical: found.some((value) => value.critical),
+      totalFloatDays: found.length ? Math.min(...found.map((value) => value.totalFloatDays)) : null,
+      activitiesFound: found.length,
+      activitiesNamed: entry.activityIds.length,
+    };
+  });
 }
 
 /** The hash a director signs: the results and the inputs, not the time they were computed. */
@@ -586,6 +620,7 @@ export const EVM_PACK_COLUMNS = [
   'bacMinor', 'pvMinor', 'evMinor', 'acMinor', 'cvMinor', 'svMinor', 'cpi', 'spi', 'etcMinor', 'approvedEacMinor', 'trendEacMinor', 'compositeEacMinor',
   'approvedVacMinor', 'trendVacMinor', 'tcpiBac', 'tcpiEac', 'varianceCause', 'varianceImpact', 'varianceAction', 'varianceOwner', 'varianceReviewDate',
   'publishedBy', 'publishedAt', 'hash', 'supersedesRevision', 'restatementReason',
+  'plannedFinish', 'forecastFinish', 'slipDays', 'onCriticalPath', 'totalFloatDays',
 ] as const;
 
 /**
@@ -603,6 +638,7 @@ export function evmPackCsv(ctx: EngineContext, id: string): { csv: string; filen
   const ratio = (value: EvmMetrics['cpi']) => (value.value === null ? `n/a: ${value.reason}` : value.value.toFixed(4));
   const metric = (value: EvmMetrics['trendEac']) => (value.valueMinor === null ? `n/a: ${value.reason}` : value.valueMinor);
   const actions = new Map((snapshot.varianceActions ?? []).map((action) => [action.packageCode, action]));
+  const dates = new Map((snapshot.schedule ?? []).map((entry) => [entry.code, entry]));
   const row = (kind: string, code: string, name: string, controlAccount: string, method: string, levelOfEffort: string, earnedBasis: string, m: EvmMetrics) => {
     const action = actions.get(code);
     return [
@@ -610,6 +646,7 @@ export function evmPackCsv(ctx: EngineContext, id: string): { csv: string; filen
       m.bacMinor, m.pvMinor, m.evMinor, m.acMinor, m.cvMinor, m.svMinor, ratio(m.cpi), ratio(m.spi), m.etcMinor ?? '', metric(m.approvedEac), metric(m.trendEac), metric(m.compositeEac),
       metric(m.approvedVac), metric(m.trendVac), ratio(m.tcpiBac), ratio(m.tcpiEac), action?.cause ?? '', action?.impact ?? '', action?.action ?? '', action?.ownerId ?? '', action?.reviewDate ?? '',
       snapshot.publishedBy ?? '', snapshot.publishedAt ?? '', snapshot.hash, snapshot.lineage?.supersedes ?? '', snapshot.lineage?.reason ?? '',
+      ...((date) => (date ? [date.plannedFinish ?? '', date.forecastFinish ?? '', date.slipDays ?? '', date.critical ? 'yes' : 'no', date.totalFloatDays ?? ''] : ['', '', '', '', '']))(kind === 'PACKAGE' ? dates.get(code) : undefined),
     ];
   };
   const rows = [

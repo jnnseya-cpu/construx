@@ -1,0 +1,117 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { before, describe, it } from 'node:test';
+import * as structure from '../src/domain/structure.ts';
+import * as baseline from '../src/domain/evm/baseline.ts';
+import * as costs from '../src/domain/evm/costs.ts';
+import * as evm from '../src/domain/evm/periods.ts';
+import * as planning from '../src/engines/planning.ts';
+import * as authority from '../src/domain/purchasing/authority.ts';
+import * as orders from '../src/domain/purchasing/orders.ts';
+import * as payables from '../src/domain/purchasing/payables.ts';
+import * as payments from '../src/domain/purchasing/payments.ts';
+import * as receipts from '../src/domain/purchasing/receipts.ts';
+import * as requisitions from '../src/domain/purchasing/requisitions.ts';
+import * as cost from '../src/engines/cost.ts';
+import { evmMetrics } from '../src/engines/maths/evm.ts';
+import type { EngineContext } from '../src/engines/context.ts';
+import type { AuthContext } from '../src/identity/auth.ts';
+import { findByHashInProject } from '../src/evidence/registry.ts';
+import { Platform } from '../src/platform.ts';
+import { authOf, seedDemoProject, type SeedResult } from '../src/seed.ts';
+
+/**
+ * Purchasing, stage 5: earned value by work package with the period close, in
+ * the Treasury & Earned Value module.
+ */
+
+let platform: Platform;
+let seed: SeedResult;
+let project: string;
+let controls: AuthContext;
+let finance: AuthContext;
+let sequence = 0;
+const key = () => `evms-key-${++sequence}-${Date.now()}`;
+const today = () => new Date().toISOString().slice(0, 10);
+const ev = (label: string) => createHash('sha256').update(label).digest('hex');
+const ctxOf = (auth: AuthContext, version?: number): EngineContext => platform.context(auth, project, { source: 'WEB', ...(version === undefined ? {} : { expectedVersion: version }) });
+const as = (who: string, version?: number) => ctxOf(seed.users[who]!.auth, version);
+const v = (refType: string, id: string) => platform.ledger.get({ refType, refId: id })!.version;
+const refused = (fn: () => unknown, code: string) => assert.throws(fn, (error: { code?: string }) => error.code === code, `expected ${code}`);
+const people = () => platform.users(seed.tenantId).map((user) => ({ id: user.id, status: user.status }));
+const baselineVersion = () => v('EvmBaseline', `evm:${project}`);
+
+const PACKAGES = (bac = 100_000_00) => [
+  {
+    code: 'WP-1', name: 'Yard pavement', controlAccount: 'CA-1', costCodes: ['2.1'], method: 'UNITS', bacMinor: bac, units: { quantity: '1000', unit: 'm2' },
+    periods: [{ period: '2026-10', pvMinor: 20_000_00 }, { period: '2026-11', pvMinor: 30_000_00 }, { period: '2026-12', pvMinor: bac - 50_000_00 }],
+  },
+  { code: 'WP-PRELIMS', name: 'Site management', controlAccount: 'CA-1', costCodes: ['1.1'], method: 'LEVEL_OF_EFFORT', bacMinor: 9_000_00, periods: [{ period: '2026-10', pvMinor: 3_000_00 }, { period: '2026-11', pvMinor: 3_000_00 }, { period: '2026-12', pvMinor: 3_000_00 }] },
+];
+const draftInput = (packages = PACKAGES()) => ({ currency: 'GBP', scheduleRevision: 'Programme rev C', varianceThresholdPercent: '5', managementReserveMinor: 5_000_00, controlAccounts: [{ code: 'CA-1', name: 'External works', ownerId: seed.users.pm!.id }], packages });
+
+before(async () => {
+  platform = new Platform();
+  seed = await seedDemoProject(platform);
+  const gov = platform.context(seed.users.admin!.auth, `${seed.tenantId}-governance`, { source: 'WEB' });
+  const portfolioId = String(platform.ledger.listByTenant(seed.tenantId, 'Portfolio')[0]!.state.id);
+  project = structure.createProject(gov, {
+    portfolioId, name: 'Stage five yard, programme', sectorType: 'TRANSPORT', assetType: 'Depot yard', location: { continentCode: 'EU', countryCode: 'GB', city: 'Nottingham' },
+    contractValueMinor: 2_000_000_00, currency: 'GBP', plannedStart: '2026-06-01', plannedCompletion: '2027-12-17', startingPhase: 'CONSTRUCTION', startingPhaseReason: 'Contract awarded elsewhere; joins the lifecycle on site',
+  }).projectId;
+  cost.approveBudget(as('owner'), { version: 'B1', byCostCode: [{ costCode: '1.1', description: 'Preliminaries', budgetMinor: 20_000_00 }, { costCode: '2.1', description: 'External works', budgetMinor: 200_000_00 }], contingencyMinor: 0, managementReserveMinor: 0, tenderMarginPercent: 8 });
+  controls = authOf(platform, platform.createUser({ tenantId: seed.tenantId, name: 'Femi Okoro', email: 'controls5s@meridian.example', roles: ['COMMERCIAL_MANAGER'] }).id);
+  finance = authOf(platform, platform.createUser({ tenantId: seed.tenantId, name: 'Priya Nair', email: 'ap5s@meridian.example', roles: ['COMMERCIAL_MANAGER'] }).id);
+  const company = (who: string) => platform.context(seed.users[who]!.auth, `${seed.tenantId}-governance`, { source: 'WEB' });
+  const draft = authority.prepareRegister(company('owner'), people(), {
+    delegations: ['REQUISITION_APPROVAL', 'PURCHASE_ORDER_APPROVAL', 'PAYMENT_APPROVAL'].map((action) => ({ userId: controls.actorId, action, currency: 'GBP', limitMinor: 1_000_000_00, effectiveFrom: '2026-01-01' })),
+    reason: 'Purchasing delegation for the yard',
+  });
+  authority.approveRegister(company('admin'), { version: draft.version, hash: draft.hash, note: 'Checked against the board minute' });
+});
+
+
+describe('forecast dates from the critical path', () => {
+  let a: string;
+  let b: string;
+  let c: string;
+  const statusDate = '2026-11-30';
+
+  before(() => {
+    const pkg = planning.createWorkPackage(as('pm'), { wbsCode: 'EXT', title: 'External works', indicativeDurationDays: 60 });
+    [a, b, c] = planning.createTasks(as('pm'), [
+      { activityCode: 'A100', name: 'Sub-base', workPackageId: pkg.workPackageId, durationDays: 10 },
+      { activityCode: 'A200', name: 'Surfacing', workPackageId: pkg.workPackageId, durationDays: 20 },
+      { activityCode: 'A300', name: 'Line marking', workPackageId: pkg.workPackageId, durationDays: 5 },
+    ]) as [string, string, string];
+    planning.linkTasks(as('pm'), [{ predecessorId: a, successorId: b, type: 'FS', lag: 0 }]);
+    planning.recordProgress(as('constructionManager'), { taskId: a, percentComplete: 50, elapsedDays: 5, evidenceDescription: 'Half the sub-base laid', evidenceHash: ev('a50') });
+  });
+
+  it('recalculates on remaining durations from the status date', () => {
+    const forecast = planning.remainingForecast(as('qs'), statusDate);
+    // A: 5 days left, so 5 Dec; B follows, 20 days, so 25 Dec; C has 5 days and 20 of float.
+    assert.deepEqual(forecast.get(a), { forecastFinish: '2026-12-05', critical: true, totalFloatDays: 0 });
+    assert.deepEqual(forecast.get(b), { forecastFinish: '2026-12-25', critical: true, totalFloatDays: 0 });
+    assert.deepEqual(forecast.get(c), { forecastFinish: '2026-12-05', critical: false, totalFloatDays: 20 });
+  });
+
+  it('freezes each package’s forecast finish, slip and criticality with the published figures', () => {
+    platform.setModuleGrant({ moduleId: 'TREASURY_EVM', tenantId: seed.tenantId, status: 'ACTIVE', reason: 'Earned value on the yard', decidedBy: seed.users.operator!.id });
+    const packages = [
+      { code: 'WP-1', name: 'Yard pavement', controlAccount: 'CA-1', costCodes: ['2.1'], method: 'UNITS', bacMinor: 100_000_00, units: { quantity: '1000', unit: 'm2' }, activityIds: [a, b], periods: [{ period: '2026-10', pvMinor: 50_000_00 }, { period: '2026-11', pvMinor: 50_000_00 }] },
+      { code: 'WP-LINES', name: 'Lining', controlAccount: 'CA-1', costCodes: ['1.1'], method: 'ZERO_HUNDRED', bacMinor: 9_000_00, activityIds: [c, 'NOT-A-TASK'], periods: [{ period: '2026-12', pvMinor: 9_000_00 }] },
+    ];
+    const drafted = baseline.draftBaseline(as('qs'), people(), draftInput(packages as never), key());
+    const version = drafted.versions.at(-1)!;
+    baseline.submitBaseline(as('qs', baselineVersion()), { hash: version.hash }, key());
+    baseline.decideBaseline(ctxOf(controls, baselineVersion()), { decision: 'APPROVE', hash: version.hash, note: 'Programme linked' }, key());
+    const november = evm.openPeriod(as('qs'), { period: '2026-11' }, key()).id;
+    const schedule = evm.preview(as('owner'), november).schedule!;
+    const pavement = schedule.find((entry) => entry.code === 'WP-1')!;
+    assert.deepEqual([pavement.plannedFinish, pavement.forecastFinish, pavement.slipDays, pavement.critical], ['2026-11-30', '2026-12-25', 25, true]);
+    const lining = schedule.find((entry) => entry.code === 'WP-LINES')!;
+    assert.deepEqual([lining.forecastFinish, lining.critical, lining.totalFloatDays, lining.activitiesFound, lining.activitiesNamed], ['2026-12-05', false, 20, 1, 2], 'an activity the programme does not hold is counted as missing, not invented');
+    assert.equal(lining.slipDays, -26, 'ahead of its planned finish at the end of December');
+  });
+});

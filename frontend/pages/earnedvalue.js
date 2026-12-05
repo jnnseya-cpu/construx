@@ -47,7 +47,21 @@ function figures(snapshot) {
       ${snapshot.afterCutoff.count ? html` · ${snapshot.afterCutoff.count} posting(s) after the status date not counted.` : ''}
       Shown separately: open commitments ${snapshot.separate.openCommitmentMinor === null ? 'unavailable' : exact(snapshot.separate.openCommitmentMinor, c)}, cash paid ${exact(snapshot.separate.cashPaidMinor, c)}.
       ${reasons.length ? html`<div>${reasons.join(' ')}</div>` : ''}
-    </div>`;
+    </div>
+    ${snapshot.schedule?.length
+      ? table({
+          headers: ['Programme', 'Planned finish', 'Forecast finish', 'Slip', 'Critical path', 'Float'],
+          align: ['', '', '', 'num', '', 'num'],
+          rows: snapshot.schedule.map((entry) => [
+            html`${entry.code}${entry.activitiesFound < entry.activitiesNamed ? html`<div class="sub">${entry.activitiesNamed - entry.activitiesFound} named activit${entry.activitiesNamed - entry.activitiesFound === 1 ? 'y is' : 'ies are'} not in the programme</div>` : ''}`,
+            entry.plannedFinish ? date(entry.plannedFinish) : '—',
+            entry.forecastFinish ? date(entry.forecastFinish) : html`<span class="sub">no programme activity found</span>`,
+            entry.slipDays === null ? '—' : entry.slipDays > 0 ? badge(String(entry.slipDays) + ' days late', 'bad') : entry.slipDays < 0 ? String(-entry.slipDays) + ' days early' : 'on time',
+            entry.critical ? badge('Critical', 'warn') : 'No',
+            entry.totalFloatDays === null ? '—' : String(entry.totalFloatDays) + ' days',
+          ]),
+        })
+      : ''}`;
 }
 
 export async function earnedvalue(root) {
