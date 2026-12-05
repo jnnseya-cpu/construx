@@ -22808,6 +22808,23 @@ export const ROUTES: Route[] = [
   },
   {
     method: 'POST',
+    pattern: '/v1/company/bank-statements',
+    description: 'Import one company bank statement (camt.053 or CSV) and reconcile it on every project with payments from the account, each exactly as a project import does. A project the caller cannot act on, or that already has the file, is skipped with the reason; lines no project claims are listed. Needs an Idempotency-Key; the same key replays what was done and retries what was skipped',
+    schema: {
+      type: 'object',
+      required: ['payingAccountId', 'format', 'content'],
+      properties: {
+        payingAccountId: { type: 'string', minLength: 1, maxLength: 100 },
+        format: { type: 'string', enum: ['CAMT053', 'CSV'] },
+        content: { type: 'string', minLength: 1, maxLength: 5242880 },
+        closingBalance: { type: 'object', required: ['amountMinor', 'date'], properties: { amountMinor: { type: 'integer' }, date: { type: 'string', maxLength: 10 } }, additionalProperties: false },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => purchasingTreasury.importCompanyStatement(tenantContext(platform, ctx), (projectId) => projectContext(platform, ctx, projectId), body<Parameters<typeof purchasingTreasury.importStatement>[1]>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
     pattern: '/v1/projects/:projectId/bank-statements/:statementId/lines/:entryId/resolve',
     description: 'Resolve a statement line that did not reconcile — settle it (a different amount needs a PAYMENT_RELEASE limit; the shortfall stays open) or record that it is not ours — by somebody other than who imported it. Needs If-Match and an Idempotency-Key',
     schema: { type: 'object', required: ['decision', 'reason'], properties: { decision: { type: 'string', enum: ['SETTLE', 'NOT_OURS'] }, reason: { type: 'string', minLength: 10, maxLength: 1000 } }, additionalProperties: false },

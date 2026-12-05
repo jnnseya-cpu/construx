@@ -534,3 +534,82 @@ describe('a supplier proposing its own bank details', () => {
     assert.equal(treasury.ownBankDetails(company(supplier)).versions.at(-1)!.status, 'PROPOSED');
   });
 });
+
+describe('one company statement across projects', () => {
+  let first: string;
+  let second: string;
+  let e2eFirst: string;
+  let e2eSecond: string;
+  const paid = (amountMinor: number) => {
+    const payable = payableFor('SUP-NORTHSTONE', String(amountMinor / 100_00));
+    clear(payable);
+    const prepared = batch([{ payableId: payable, amountMinor }]);
+    authorised(prepared.id);
+    return released(prepared.id).instructions[0]!.endToEndId;
+  };
+  const companyImport = (rows: string[], idempotencyKey = key(), who = seed.users.qs!.auth) =>
+    treasury.importCompanyStatement(company(who), (id) => ctxOf(who, undefined, id), { payingAccountId: account, format: 'CSV', content: csv(rows) }, idempotencyKey);
+
+  before(() => {
+    first = project;
+    const gov = platform.context(seed.users.admin!.auth, `${seed.tenantId}-governance`, { source: 'WEB' });
+    const portfolioId = String(platform.ledger.listByTenant(seed.tenantId, 'Portfolio')[0]!.state.id);
+    second = structure.createProject(gov, {
+      portfolioId, name: 'Stage four depot, phase two', sectorType: 'TRANSPORT', assetType: 'Depot yard', location: { continentCode: 'EU', countryCode: 'GB', city: 'Derby' },
+      contractValueMinor: 1_000_000_00, currency: 'GBP', plannedStart: '2026-06-01', plannedCompletion: '2027-12-17', startingPhase: 'CONSTRUCTION', startingPhaseReason: 'Contract awarded elsewhere; joins the lifecycle on site',
+    }).projectId;
+    project = second;
+    cost.approveBudget(as('owner'), { version: 'B1', byCostCode: [{ costCode: '2.1', description: 'External works', budgetMinor: 500_000_00 }], contingencyMinor: 0, managementReserveMinor: 0, tenderMarginPercent: 8 });
+    e2eSecond = paid(2_000_00);
+    project = first;
+    e2eFirst = paid(1_000_00);
+  });
+
+  it('reconciles each project’s payments from one import, and names the lines no project claims', () => {
+    const rows = [`BTX-CO-1,${e2eFirst},DEBIT,1000.00,GBP,${today()},`, `BTX-CO-2,${e2eSecond},DEBIT,2000.00,GBP,${today()},`, `BTX-CO-FEE,,DEBIT,7.50,GBP,${today()},`];
+    const idempotencyKey = key();
+    const result = companyImport(rows, idempotencyKey);
+    assert.deepEqual(result.projects.map((entry) => [entry.projectId, entry.settled, entry.duplicates, entry.replayed]).sort(), [[first, 1, 0, false], [second, 1, 0, false]].sort());
+    assert.deepEqual(result.skipped, []);
+    assert.deepEqual(result.unclaimed.map((line) => [line.bankTransactionId, line.amountMinor]), [['BTX-CO-FEE', 7_50]], 'the bank charge is nobody’s payment');
+    assert.equal(result.unclaimedComplete, true);
+    const settledOn = (projectId: string, e2e: string) => treasury.batches(ctxOf(seed.users.qs!.auth, undefined, projectId)).flatMap((entry) => entry.instructions).find((entry) => entry.endToEndId === e2e)!;
+    assert.equal(settledOn(first, e2eFirst).settlement!.bankTransactionId, 'BTX-CO-1');
+    assert.equal(settledOn(second, e2eSecond).settlement!.bankTransactionId, 'BTX-CO-2');
+    // On each project, the other project's line is not ours rather than a duplicate.
+    const onSecond = treasury.statements(ctxOf(seed.users.qs!.auth, undefined, second)).at(-1)!;
+    assert.equal(onSecond.lines.find((line) => line.bankTransactionId === 'BTX-CO-1')!.outcome, 'UNRELATED');
+    const again = companyImport(rows, idempotencyKey);
+    assert.ok(again.projects.every((entry) => entry.replayed), 'the same key replays and posts nothing');
+    assert.deepEqual(again.projects.map((entry) => entry.statementId).sort(), result.projects.map((entry) => entry.statementId).sort());
+  });
+
+  it('lets a project import the file another project already imported — the defect this replaces', () => {
+    const e2eA = paid(1_500_00);
+    project = second;
+    const e2eB = paid(2_500_00);
+    project = first;
+    const rows = [`BTX-HAND-1,${e2eA},DEBIT,1500.00,GBP,${today()},`, `BTX-HAND-2,${e2eB},DEBIT,2500.00,GBP,${today()},`];
+    assert.equal(statement(rows).lines.find((line) => line.bankTransactionId === 'BTX-HAND-1')!.outcome, 'SETTLED');
+    refused(() => statement(rows), 'STATEMENT_ALREADY_IMPORTED');
+    // Before, the second project was refused this file as already imported, and its line would have read as a duplicate.
+    const onSecond = treasury.importStatement(ctxOf(seed.users.qs!.auth, undefined, second), { payingAccountId: account, format: 'CSV', content: csv(rows) }, key());
+    assert.equal(onSecond.lines.find((line) => line.bankTransactionId === 'BTX-HAND-2')!.outcome, 'SETTLED');
+    assert.equal(onSecond.lines.find((line) => line.bankTransactionId === 'BTX-HAND-1')!.outcome, 'UNRELATED');
+  });
+
+  it('skips a project that already has the file, stops on a bad file, and refuses an account nothing was paid from', () => {
+    const e2e = paid(1_200_00);
+    const rows = [`BTX-SKIP-1,${e2e},DEBIT,1200.00,GBP,${today()},`];
+    statement(rows);
+    const result = companyImport(rows);
+    assert.deepEqual(result.skipped.map((entry) => [entry.projectId, entry.code]), [[first, 'STATEMENT_ALREADY_IMPORTED']]);
+    assert.deepEqual(result.projects.map((entry) => entry.projectId), [second]);
+    assert.deepEqual(result.unclaimed, [], 'claimed on the project that already had it');
+    assert.equal(result.unclaimedComplete, true);
+    refused(() => companyImport(['not,a,statement']), 'STATEMENT_MALFORMED');
+    const spare = treasury.registerPayingAccount(company(seed.users.owner!.auth, v('TreasurySettings', `${seed.tenantId}:treasury`)), { name: 'Reserve', debtorName: 'Meridian Build Ltd', iban: 'GB33BUKB20201555555555', bic: 'BUKBGB22', currency: 'GBP' }, key()).id;
+    refused(() => treasury.importCompanyStatement(company(seed.users.qs!.auth), (id) => ctxOf(seed.users.qs!.auth, undefined, id), { payingAccountId: spare, format: 'CSV', content: csv(rows) }, key()), 'STATEMENT_NO_PAYMENTS');
+    refused(() => companyImport(rows, key(), seed.users.siteManager!.auth), 'ACCESS_DENIED');
+  });
+});

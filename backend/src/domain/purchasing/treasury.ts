@@ -1063,9 +1063,15 @@ export function importStatement(
   }
   if (parsed.currency && parsed.currency !== account.currency) throw new DomainError('STATEMENT_ACCOUNT_MISMATCH', `This statement is in ${parsed.currency}; ${account.name} is in ${account.currency}.`, 422);
   const contentHash = hashState(content);
-  const earlier = ctx.ledger.listByTenant(ctx.tenantId, 'BankStatement').map((record) => record.state as unknown as BankStatement).filter((statement) => statement.payingAccountId === account.id);
-  if (earlier.some((statement) => statement.contentHash === contentHash)) throw new DomainError('STATEMENT_ALREADY_IMPORTED', 'This exact statement has already been imported.', 409);
-  const seen = new Set(earlier.flatMap((statement) => statement.lines.map((line) => `${line.direction}:${line.bankTransactionId}`)));
+  // A company's statement carries every project's payments from the account, so
+  // the same file is imported on each project that has some: a repeat is judged
+  // on this project alone. Payment references are numbered company-wide, so a
+  // transaction can only ever match one project's payment; it is "already seen"
+  // where this project matched it before, and a line that was not ours on an
+  // earlier import is still ours to claim if a payment of ours now explains it.
+  const earlier = statements(ctx).filter((statement) => statement.payingAccountId === account.id);
+  if (earlier.some((statement) => statement.contentHash === contentHash)) throw new DomainError('STATEMENT_ALREADY_IMPORTED', 'This exact statement has already been imported on this project.', 409);
+  const seen = new Set(earlier.flatMap((statement) => statement.lines.filter((line) => line.outcome !== 'UNRELATED').map((line) => `${line.direction}:${line.bankTransactionId}`)));
 
   const statementId = ulid();
   const importedAt = now();
@@ -1175,6 +1181,86 @@ export function importStatement(
     reason: `Statement for ${account.name}: ${lines.filter((line) => line.outcome === 'SETTLED').length} settled, ${lines.filter((line) => line.outcome === 'RETURNED').length} returned, ${lines.filter((line) => line.outcome === 'EXCEPTION').length} to review, ${lines.filter((line) => line.outcome === 'DUPLICATE').length} already seen`,
   });
   return statement;
+}
+
+/** Refusals about the file itself, the same on every project: a company import stops on them. */
+const FILE_REFUSALS = ['STATEMENT_ACCOUNT_MISMATCH', 'TREASURY_FIELD_REQUIRED', 'STATEMENT_COLUMNS', 'STATEMENT_MALFORMED', 'STATEMENT_TOO_LARGE', 'STATEMENT_UNSAFE', 'IDEMPOTENCY_CONFLICT'];
+
+export type CompanyStatementImport = {
+  payingAccountId: string;
+  projects: Array<{ projectId: string; name: string; statementId: string; settled: number; returned: number; exceptions: number; duplicates: number; replayed: boolean }>;
+  skipped: Array<{ projectId: string; name: string; code: string; because: string }>;
+  /**
+   * Lines no project with payments from the account claimed: not a payment the
+   * platform made. Complete only when no project was skipped for a reason that
+   * hides its lines (`unclaimedComplete`); otherwise a skipped project may yet
+   * claim some of them.
+   */
+  unclaimedComplete: boolean;
+  unclaimed: Array<{ bankTransactionId: string; direction: string; amountMinor: number; currency: string; valueDate: string; endToEndId?: string }>;
+};
+
+/**
+ * Import one company bank statement on every project that has payments from the
+ * account, so finance loads the file once. Each project reconciles its own
+ * payments exactly as a project import does, and keeps its own record of the
+ * statement. A project the person cannot act on, or where this file is already
+ * imported, is skipped with the reason; the rest go ahead. The same
+ * Idempotency-Key replays what was done and retries what was skipped.
+ */
+export function importCompanyStatement(
+  ctx: EngineContext,
+  contextFor: (projectId: string) => EngineContext,
+  input: Parameters<typeof importStatement>[1],
+  idempotencyKey: string | undefined,
+): CompanyStatementImport {
+  requireModule(ctx.grantedModules, TREASURY_MODULE);
+  authoriseAny(ctx, [['PAYMENT_APPLICATIONS', 'U'], ['PAYMENT_APPLICATIONS', 'A']], { dataSensitivity: 'COMMERCIAL_L3' });
+  const key = requireKey(idempotencyKey);
+  const account = payingAccountOf(ctx, String(input.payingAccountId ?? ''));
+  const projectIds = [...new Set(ctx.ledger.listByTenant(ctx.tenantId, 'PaymentBatch').filter((record) => (record.state as unknown as PaymentBatch).payingAccountId === account.id).map((record) => record.projectId))].sort();
+  if (projectIds.length === 0) throw new DomainError('STATEMENT_NO_PAYMENTS', `No project has payments from ${account.name}, so there is nothing to reconcile this statement against.`, 409);
+  const result: CompanyStatementImport = { payingAccountId: account.id, projects: [], skipped: [], unclaimedComplete: true, unclaimed: [] };
+  const contentHash = hashState(String(input.content ?? ''));
+  const nameOf = (projectId: string) => String(ctx.ledger.get({ refType: 'Project', refId: projectId })?.state.name ?? projectId);
+  const claimed = new Set<string>();
+  let lines: StatementLine[] | undefined;
+  for (const projectId of projectIds) {
+    let statement: BankStatement;
+    try {
+      const projectCtx = contextFor(projectId);
+      const before = statements(projectCtx).length;
+      statement = importStatement(projectCtx, input, `${key}:${projectId}`);
+      result.projects.push({
+        projectId,
+        name: nameOf(projectId),
+        statementId: statement.id,
+        settled: statement.lines.filter((line) => line.outcome === 'SETTLED').length,
+        returned: statement.lines.filter((line) => line.outcome === 'RETURNED').length,
+        exceptions: statement.lines.filter((line) => line.outcome === 'EXCEPTION').length,
+        duplicates: statement.lines.filter((line) => line.outcome === 'DUPLICATE').length,
+        replayed: statements(projectCtx).length === before,
+      });
+    } catch (error) {
+      // A refusal about the file itself is the same on every project: stop on it rather than report it once per project.
+      const code = (error as { code?: string }).code ?? 'ERROR';
+      if (FILE_REFUSALS.includes(code) || !(error instanceof DomainError)) throw error;
+      result.skipped.push({ projectId, name: nameOf(projectId), code, because: error.message });
+      // Already imported there: its earlier import of this same file says what it claimed. Any other skip hides its lines.
+      const held = code === 'STATEMENT_ALREADY_IMPORTED' ? ctx.ledger.list(projectId, 'BankStatement').map((record) => record.state as unknown as BankStatement).find((entry) => entry.payingAccountId === account.id && entry.contentHash === contentHash) : undefined;
+      if (held) {
+        lines ??= held.lines;
+        for (const line of held.lines) if (line.outcome !== 'UNRELATED') claimed.add(`${line.direction}:${line.bankTransactionId}`);
+      } else result.unclaimedComplete = false;
+      continue;
+    }
+    lines ??= statement.lines;
+    for (const line of statement.lines) if (line.outcome !== 'UNRELATED') claimed.add(`${line.direction}:${line.bankTransactionId}`);
+  }
+  result.unclaimed = (lines ?? [])
+    .filter((line) => !claimed.has(`${line.direction}:${line.bankTransactionId}`))
+    .map((line) => ({ bankTransactionId: line.bankTransactionId, direction: line.direction, amountMinor: line.amountMinor, currency: line.currency, valueDate: line.valueDate, ...(line.endToEndId ? { endToEndId: line.endToEndId } : {}) }));
+  return result;
 }
 
 /**

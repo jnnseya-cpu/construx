@@ -22,6 +22,9 @@ function governs() {
   return roles.includes('ENTERPRISE_ADMIN') || roles.includes('OWNER');
 }
 
+// The last company statement import's outcome, kept on the page after it refreshes: what was skipped and what nobody claimed needs reading, not a passing toast.
+let lastCompanyImport;
+
 export async function treasury(root) {
   const [register, paying, authority] = await Promise.all([
     api.get('/v1/company/supplier-bank-accounts').catch((error) => ({ error })),
@@ -51,7 +54,8 @@ export async function treasury(root) {
     try {
       const result = await command(spec);
       if (result) {
-        toast(done);
+        if (typeof done === 'function') toast(...done(result));
+        else toast(done);
         await refresh();
       }
     } catch (error) {
@@ -99,8 +103,9 @@ export async function treasury(root) {
       <div class="card pad0">
         <div style="padding:15px 17px 0;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">
           <h2>Accounts the company pays from</h2>
-          <div class="actions">${governs() ? html`<button class="btn quiet" data-paying>Register an account</button>` : ''}</div>
+          <div class="actions">${canRecord && !paying.error && accounts.length ? html`<button class="btn quiet" data-company-statement>Import a statement</button>` : ''}${governs() ? html`<button class="btn quiet" data-paying>Register an account</button>` : ''}</div>
         </div>
+        ${lastCompanyImport ? html`<div style="padding:10px 17px 0">${notice(`Last company statement import (${lastCompanyImport.account}, ${lastCompanyImport.at.slice(11, 16)}): ${lastCompanyImport.text}`, lastCompanyImport.attention ? 'warn' : 'ok')}</div>` : ''}
         ${paying.error
           ? notice(paying.error.status === 403 ? 'Your role does not read the company’s bank accounts.' : `The company’s accounts could not be read: ${paying.error.message}`, paying.error.status === 403 ? 'warn' : 'bad')
           : table({
@@ -205,6 +210,33 @@ export async function treasury(root) {
     }),
   );
 
+  // One statement for the whole company: each project with payments from the account reconciles its own.
+  root.querySelector('[data-company-statement]')?.addEventListener('click', () =>
+    run(
+      {
+        title: 'Import a company bank statement',
+        intent: 'Loaded once and reconciled on every project with payments from the account, each by end-to-end reference, amount, currency, account and value date. A project you cannot act on, or that already has the file, is skipped and named.',
+        path: '/v1/company/bank-statements',
+        submitLabel: 'Import',
+        fields: [
+          { name: 'payingAccountId', label: 'Account', type: 'select', required: true, options: accounts.map((account) => ({ value: account.id, label: `${account.name} (${account.masked})` })) },
+          { name: 'format', label: 'Format', type: 'select', required: true, options: [{ value: 'CAMT053', label: 'camt.053 XML' }, { value: 'CSV', label: 'CSV' }] },
+          { name: 'content', label: 'The statement', type: 'textarea', rows: 8, required: true, hint: 'CSV columns: bankTransactionId,endToEndId,direction,amount,currency,valueDate,returnReason' },
+        ],
+      },
+      (result) => {
+        const settled = result.projects.reduce((sum, entry) => sum + entry.settled, 0);
+        const review = result.projects.reduce((sum, entry) => sum + entry.exceptions, 0);
+        const parts = [
+          `${result.projects.length} project${result.projects.length === 1 ? '' : 's'} reconciled: ${settled} settled, ${result.projects.reduce((sum, entry) => sum + entry.returned, 0)} returned, ${review} to review`,
+          ...result.skipped.map((entry) => `${entry.name} skipped — ${entry.because}`),
+          result.unclaimed.length ? `${result.unclaimed.length} line${result.unclaimed.length === 1 ? '' : 's'} no project claims (${result.unclaimed.map((line) => line.bankTransactionId).join(', ')})${result.unclaimedComplete ? '' : ', though a skipped project may claim some'}` : '',
+        ].filter(Boolean);
+        lastCompanyImport = { at: new Date().toISOString(), account: accounts.find((account) => account.id === result.payingAccountId)?.name ?? '', text: `${parts.join('. ')}.`, attention: Boolean(result.skipped.length || review || result.unclaimed.length) };
+        return ['Statement imported', `${parts.join('. ')}.`, lastCompanyImport.attention ? '' : 'ok'];
+      },
+    ),
+  );
   root.querySelector('[data-paying]')?.addEventListener('click', () =>
     run(
       {

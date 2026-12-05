@@ -37146,9 +37146,10 @@ limits.
   see "pain.002 import" below.
 - **Cut-off times** — ~~date only~~ **built**; see "Bank cut-off, and suppliers
   proposing their own bank details" below.
-- **Batch scope.** Batches and statements are per project. A statement line for
-  another project's payment shows as "not ours" there and must be imported on
-  that project too. Company-wide payment runs are not built.
+- **Batch scope.** Batches are per project. Statements — ~~per project only~~
+  **imported once for the company**; see "One company bank statement across
+  projects" below. Company-wide payment runs (one bank file paying several
+  projects' batches) are not built: a run is still one batch per project.
 - **CIS returns are fed by settlement** (added after stage 5). When the ERP or a
   statement proves a payment, the CIS payment is recorded for the monthly return
   with exactly what finance review withheld. Part payments record their share,
@@ -38050,3 +38051,44 @@ as a document.
 - **In a real browser:** the button read "PDF pack · 16 ACUs", downloaded a
   15 KB PDF, and the toast said 16 ACUs were charged. The rasterised pages show
   every figure on one line. No page errors.
+
+## 2026-12 One company bank statement across projects
+
+A company's bank statement carries every project's payments from the account.
+STATE said such a statement "must be imported on that project too" — but that
+did not work: **defect found and fixed.** The import refused the same file on a
+second project as "already imported" (the check was company-wide), and any line
+one project had marked "not ours" was then treated as already seen on every
+other project. So a second project's payment could never be proved from a
+statement.
+- **Fix** (`importStatement` in `domain/purchasing/treasury.ts`): a repeat file
+  is judged on this project only, and a transaction counts as already seen only
+  where this project matched it before. Payment references are numbered
+  company-wide, so one bank transaction can still only ever match one project's
+  payment; nothing can be settled twice.
+- **Company import:** `importCompanyStatement` and `POST
+  /v1/company/bank-statements`. The file is read once and imported on every
+  project with payments from the account, each reconciling its own exactly as a
+  project import does and keeping its own record. A project the person cannot
+  act on, a deleted one, or one that already has the file is skipped with the
+  reason; a refusal about the file itself (wrong account, malformed, unsafe)
+  stops the whole import before anything is written. Lines no project claims
+  are listed — complete unless a project was skipped for a reason that hides
+  its lines, which the result says (`unclaimedComplete`). The same
+  Idempotency-Key replays what was done and retries what was skipped. An
+  account nothing was paid from is refused (`STATEMENT_NO_PAYMENTS`).
+- **Screen:** "Import a statement" on "Accounts the company pays from"
+  (Supplier bank details), for whoever can import a project statement. The
+  outcome — projects reconciled, settled, returned, to review, skipped and
+  unclaimed — stays on the page as a notice, not only a toast.
+- **Tests:** `tests/treasury.test.ts` "one company statement across projects" —
+  two projects' payments settled from one import, the bank fee unclaimed, the
+  other project's line "not ours" rather than a duplicate, replay posting
+  nothing; the defect scenario (the second project importing the file the first
+  already imported, and settling); a project that already has the file skipped
+  with its claims still counted; a malformed file stopping; an account with no
+  payments refused; site refused.
+- **In a real browser,** on a server seeded with two projects each with a
+  released payment from one account: the import read "2 projects reconciled: 2
+  settled, 0 returned, 0 to review. 1 line no project claims (BTX-FEE)", and
+  both payments read RECONCILED on their own projects. No page errors.
