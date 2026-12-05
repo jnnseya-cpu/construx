@@ -487,7 +487,14 @@ function valueAxis(area, ticks, y, format) {
  * them anyway produces the grey smear every dashboard has somewhere. Every nth
  * is shown, chosen from how many will fit.
  */
-function categoryAxis(area, labels, bandWidth) {
+/**
+ * Labels under a category axis. Bars sit in bands, so a bar's label is at the
+ * middle of its band; a line's points sit on the band edges (the first at the
+ * left of the plot, the last at the right), so `at` says which. Centring a
+ * line's labels put each half a step to the right of its point and the last
+ * one off the chart.
+ */
+function categoryAxis(area, labels, bandWidth, at = (index) => area.x + index * bandWidth + bandWidth / 2) {
   const perLabel = 62;
   const stride = Math.max(1, Math.ceil((labels.length * bandWidth) / (area.w / (area.w / perLabel))) / bandWidth | 0) || 1;
   const step = Math.max(1, Math.ceil(labels.length / Math.max(1, Math.floor(area.w / perLabel))));
@@ -496,7 +503,7 @@ function categoryAxis(area, labels, bandWidth) {
     index % chosen === 0
       ? html`<text
           class="chart-cat"
-          x="${raw(r2(area.x + index * bandWidth + bandWidth / 2))}"
+          x="${raw(r2(at(index)))}"
           y="${raw(r2(area.y + area.h + 20))}"
           text-anchor="middle"
         >
@@ -963,7 +970,7 @@ export function lineChart({
           </text>
         </g>`,
       )}
-      ${paths} ${categoryAxis(areaBox, rows.map((row) => row.label), step || areaBox.w)}`,
+      ${paths} ${categoryAxis(areaBox, rows.map((row) => row.label), step || areaBox.w, px)}`,
     legend: series.length > 1 ? legend(series.map((s, i) => ({ label: s.label, colour: s.colour ?? seriesColour(i) }))) : undefined,
   });
 }

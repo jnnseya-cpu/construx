@@ -259,6 +259,13 @@ describe('line chart', () => {
     assert.ok(cx > 300 && cx < 420, `a single point should sit centred, was at ${cx}`);
   });
 
+  it('puts each label under its own point, the last one inside the chart', () => {
+    const markup = svg(lineChart({ data: [{ label: '2026-10', value: 20 }, { label: '2026-11', value: 50 }], title: 'Two periods' }));
+    const dots = attrs(markup, 'cx');
+    const labels = [...markup.matchAll(/<text\s+class="chart-cat"\s+x="([\d.]+)"/g)].map((match) => Number(match[1]));
+    assert.deepEqual(labels, dots, 'a label half a step to the right of its point reads as the next period');
+  });
+
   it('draws a reference line where one is given', () => {
     const markup = svg(
       lineChart({ data: weeks, series: [{ key: 'ppc', label: 'PPC' }], title: 'PPC', reference: [{ value: 85, label: 'Target' }] }),

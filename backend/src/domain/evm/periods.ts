@@ -7,7 +7,7 @@ import { requireModule } from '../../identity/modules.ts';
 import { isCalendarDate } from '../dates.ts';
 import { budgetPosition } from '../purchasing/budget.ts';
 import { payloadHash, replayedCreation, replayedTransition, requireKey, requireVersion, type CommandKey } from '../purchasing/commands.ts';
-import { payableBalances, payableReviews } from '../purchasing/payables.ts';
+import { csvCell, payableBalances, payableReviews } from '../purchasing/payables.ts';
 import { TREASURY_MODULE } from '../purchasing/treasury.ts';
 import { approvedBaseline, baselineRecord, EARN_METHODS, type BaselineVersion, type WorkPackage } from './baseline.ts';
 import { postings, type Posting } from './costs.ts';
@@ -574,6 +574,48 @@ export function evmRegister(ctx: EngineContext) {
 }
 
 export type { Posting };
+
+export const EVM_PACK_COLUMNS = [
+  'period', 'statusDate', 'revision', 'baselineVersion', 'currency', 'row', 'code', 'name', 'controlAccount', 'method', 'levelOfEffort', 'earnedBasis',
+  'bacMinor', 'pvMinor', 'evMinor', 'acMinor', 'cvMinor', 'svMinor', 'cpi', 'spi', 'etcMinor', 'approvedEacMinor', 'trendEacMinor', 'compositeEacMinor',
+  'approvedVacMinor', 'trendVacMinor', 'tcpiBac', 'tcpiEac', 'varianceCause', 'varianceImpact', 'varianceAction', 'varianceOwner', 'varianceReviewDate',
+  'publishedBy', 'publishedAt', 'hash', 'supersedesRevision', 'restatementReason',
+] as const;
+
+/**
+ * The period pack: the figures exactly as published (the latest revision,
+ * restatements included), one row per package and a row each for the totals
+ * and the discrete view. A ratio or forecast that cannot be computed carries
+ * its reason instead of a number, so a blank is never mistaken for zero.
+ */
+export function evmPackCsv(ctx: EngineContext, id: string): { csv: string; filename: string } {
+  guard(ctx);
+  authorise(ctx, 'BUDGET_COST', 'R', { dataSensitivity: 'COMMERCIAL_L3' });
+  const period = periodOf(ctx, id);
+  const snapshot = period.status === 'PUBLISHED' ? period.snapshots.at(-1) : undefined;
+  if (!snapshot) throw new DomainError('EVM_PERIOD_NOT_PUBLISHED', `${period.period} is not published yet; the pack is the signed figures, so it waits for publication.`, 409);
+  const ratio = (value: EvmMetrics['cpi']) => (value.value === null ? `n/a: ${value.reason}` : value.value.toFixed(4));
+  const metric = (value: EvmMetrics['trendEac']) => (value.valueMinor === null ? `n/a: ${value.reason}` : value.valueMinor);
+  const actions = new Map((snapshot.varianceActions ?? []).map((action) => [action.packageCode, action]));
+  const row = (kind: string, code: string, name: string, controlAccount: string, method: string, levelOfEffort: string, earnedBasis: string, m: EvmMetrics) => {
+    const action = actions.get(code);
+    return [
+      period.period, snapshot.statusDate, snapshot.revision, snapshot.baselineVersion, snapshot.currency, kind, code, name, controlAccount, method, levelOfEffort, earnedBasis,
+      m.bacMinor, m.pvMinor, m.evMinor, m.acMinor, m.cvMinor, m.svMinor, ratio(m.cpi), ratio(m.spi), m.etcMinor ?? '', metric(m.approvedEac), metric(m.trendEac), metric(m.compositeEac),
+      metric(m.approvedVac), metric(m.trendVac), ratio(m.tcpiBac), ratio(m.tcpiEac), action?.cause ?? '', action?.impact ?? '', action?.action ?? '', action?.ownerId ?? '', action?.reviewDate ?? '',
+      snapshot.publishedBy ?? '', snapshot.publishedAt ?? '', snapshot.hash, snapshot.lineage?.supersedes ?? '', snapshot.lineage?.reason ?? '',
+    ];
+  };
+  const rows = [
+    ...snapshot.packages.map((entry) => row('PACKAGE', entry.code, entry.name, entry.controlAccount, entry.method, entry.levelOfEffort ? 'yes' : 'no', entry.earnedBasis, entry.metrics)),
+    row('TOTAL', '', 'All packages', '', '', '', '', snapshot.totals),
+    row('DISCRETE', '', 'Without level-of-effort packages', '', '', '', '', snapshot.discrete),
+  ];
+  return {
+    csv: [EVM_PACK_COLUMNS.join(','), ...rows.map((cells) => cells.map(csvCell).join(','))].join('\r\n') + '\r\n',
+    filename: `evm-pack-${period.period}-r${snapshot.revision}.csv`,
+  };
+}
 
 /**
  * What site has to verify in the open period: the progress reported, with its

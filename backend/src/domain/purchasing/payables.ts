@@ -484,7 +484,9 @@ export function reviewPayable(ctx: EngineContext, id: string, input: ReviewInput
 
 // --- The ERP, both ways --------------------------------------------------------------
 
-const csvCell = (value: unknown): string => {
+export const csvCell = (value: unknown): string => {
+  // A number is a value, not text a spreadsheet could run: a negative stays negative.
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
   const text = String(value ?? '');
   // A leading formula character is neutralised: a spreadsheet must never run a supplier's text.
   const safe = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;

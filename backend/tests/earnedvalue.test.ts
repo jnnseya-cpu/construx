@@ -241,6 +241,28 @@ describe('a reporting period', () => {
     assert.equal(register.periods.find((entry) => entry.period === '2026-11')!.snapshots.length, 2);
   });
 
+  it('exports the pack of the latest published revision, with reasons in place of figures that cannot be computed', () => {
+    const november = `${project}:2026-11`;
+    const pack = evm.evmPackCsv(as('owner'), november);
+    assert.equal(pack.filename, 'evm-pack-2026-11-r2.csv');
+    const lines = pack.csv.trimEnd().split('\r\n');
+    assert.equal(lines[0], evm.EVM_PACK_COLUMNS.join(','));
+    const column = (name: string) => evm.EVM_PACK_COLUMNS.indexOf(name as never);
+    const cells = (line: string) => line.match(/("([^"]|"")*"|[^,]*)(,|$)/g)!.map((cell) => cell.replace(/,$/, '').replace(/^"|"$/g, '').replace(/""/g, '"'));
+    const wp1 = cells(lines.find((line) => line.includes(',PACKAGE,WP-1,'))!);
+    assert.equal(wp1[column('evMinor')], String(38_000_00), 'the restated revision');
+    assert.equal(wp1[column('revision')], '2');
+    assert.equal(wp1[column('supersedesRevision')], '1');
+    assert.equal(wp1[column('varianceAction')], 'Second gang from 7 December');
+    const prelims = cells(lines.find((line) => line.includes(',PACKAGE,WP-PRELIMS,'))!);
+    assert.match(prelims[column('cpi')]!, /^n\/a: /, 'no number where none can be computed');
+    const total = cells(lines.find((line) => line.includes(',TOTAL,'))!);
+    assert.ok(Number(total[column('cvMinor')]) < 0, 'a negative variance stays a negative number');
+    assert.ok(lines.some((line) => line.includes(',DISCRETE,')));
+    refused(() => evm.evmPackCsv(as('owner'), `${project}:2026-12`), 'EVM_PERIOD_NOT_PUBLISHED');
+    refused(() => evm.evmPackCsv(as('siteManager'), november), 'ACCESS_DENIED');
+  });
+
   it('is refused without the module', () => {
     platform.setModuleGrant({ moduleId: 'TREASURY_EVM', tenantId: seed.tenantId, status: 'REVOKED', reason: 'Test of the gate', decidedBy: seed.users.operator!.id });
     refused(() => evm.evmRegister(as('owner')), 'MODULE_NOT_GRANTED');

@@ -1,6 +1,7 @@
 import { api } from '../lib/api.js';
 import { command } from '../lib/command.js';
-import { badge, date, exact, html, notice, render, table, toast, toMinor } from '../lib/ui.js';
+import { lineChart } from '../lib/charts.js';
+import { badge, date, exact, html, money, notice, render, table, toast, toMinor } from '../lib/ui.js';
 import { can, state } from '../app.js';
 
 /**
@@ -113,6 +114,7 @@ export async function earnedvalue(root) {
     if (entry.status === 'OPEN' && canReport) actions.push(html`<button class="btn quiet sm" data-submit-period="${entry.period}">Submit</button>`);
     if (entry.status === 'SUBMITTED' && canApprove && entry.submission.by !== me()) actions.push(html`<button class="btn sm" data-review="${entry.period}">Review</button>`);
     if (entry.status === 'REVIEWED' && canApprove && entry.review.by !== me()) actions.push(html`<button class="btn sm" data-publish="${entry.period}">Sign and publish</button>`);
+    if (entry.status === 'PUBLISHED') actions.push(html`<button class="btn quiet sm" data-pack="${entry.period}">Export pack</button>`);
     if (entry.status === 'PUBLISHED' && canReport && !entry.restatement) actions.push(html`<button class="btn quiet sm" data-restate="${entry.period}">Restate</button>`);
     if (entry.restatement && canApprove && entry.restatement.by !== me()) actions.push(html`<button class="btn sm" data-approve-restate="${entry.period}">Approve restatement</button>`);
     return actions;
@@ -158,6 +160,25 @@ export async function earnedvalue(root) {
         </div>
       </div>
       ${baselineCard}
+      ${published.length > 1
+        ? html`<div class="card" style="margin-bottom:14px">${lineChart({
+            title: 'S-curve: planned, earned and actual cost',
+            desc: `Cumulative PV, EV and AC at each published period's status date, against a budget at completion of ${exact(published.at(-1).snapshots.at(-1).totals.bacMinor, published.at(-1).snapshots.at(-1).currency)}.`,
+            data: published.map((entry) => {
+              const s = entry.snapshots.at(-1);
+              return { label: entry.period, pv: s.totals.pvMinor, ev: s.totals.evMinor, ac: s.totals.acMinor };
+            }),
+            series: [
+              { key: 'pv', label: 'Planned value', colour: 'var(--viz-baseline)' },
+              { key: 'ev', label: 'Earned value', colour: 'var(--viz-target)' },
+              { key: 'ac', label: 'Actual cost', colour: 'var(--viz-actual)' },
+            ],
+            reference: [{ value: published.at(-1).snapshots.at(-1).totals.bacMinor, label: 'BAC', tone: 'threshold' }],
+            format: (value) => money(value, published.at(-1).snapshots.at(-1).currency),
+            footnote: 'Each point is a published figure, the latest revision of its period. Nothing is drawn beyond the last published period.',
+            empty: 'Publish two periods to draw the curve.',
+          })}</div>`
+        : ''}
       ${published.length > 1
         ? html`<div class="card pad0" style="margin-bottom:14px"><h2 style="padding:15px 17px 0">Trend</h2>${table({
             headers: ['Period', 'PV', 'EV', 'AC', 'CPI', 'SPI', 'Approved EAC', 'Trend EAC'],
@@ -284,6 +305,15 @@ export async function earnedvalue(root) {
   const bind = (selector, spec, done) =>
     root.querySelectorAll(selector).forEach((button) => button.addEventListener('click', () => run(spec(byPeriod.get(Object.values(button.dataset)[0])), done)));
 
+  root.querySelectorAll('[data-pack]').forEach((button) =>
+    button.addEventListener('click', async () => {
+      try {
+        await api.download(`/v1/projects/${projectId}/evm/periods/${button.dataset.pack}/export`, {});
+      } catch (error) {
+        toast('Could not export the pack', error.message, 'err');
+      }
+    }),
+  );
   bind('[data-progress]', (entry) => ({ title: `Report progress for ${entry.period}`, intent: 'Cumulative to the status date, by the package’s earn rule. Physical progress needs its evidence and is verified on site by somebody else.', path: `/v1/projects/${projectId}/evm/periods/${entry.period}/progress`, submitLabel: 'Report', ifMatch: entry.version, fields: progressFields, transform: (values) => progressPayload(values, currency) }), 'Progress reported');
   bind('[data-verify]', (entry) => ({
     title: `Verify progress for ${entry.period}`,

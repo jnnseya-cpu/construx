@@ -37306,8 +37306,10 @@ first blocked reporting it. Both now say so.
   upload on a server with no evidence store configured.
 
 **Not covered:**
-- **Charts.** S-curves and CPI/SPI trends are a table of published periods, not
-  a drawn chart.
+- **Charts.** ~~Not drawn~~ — **built:** an S-curve of cumulative PV, EV and
+  AC at each published period, against BAC, on the Earned value page (two or
+  more published periods), beside the trend table. CPI/SPI trends remain a
+  table.
 - **Period length.** Reporting periods are calendar months, and the status date
   is the month end.
 - **Programme dates.** Forecast dates from the programme's critical path are not
@@ -37317,8 +37319,13 @@ first blocked reporting it. Both now say so.
 - **Effective-dated mapping.** Cost-to-package mapping follows the period's
   baseline version, not effective-dated allocation rules within a version.
 - **Certified work** does not raise an accrual automatically; receipts do.
-- **EVM pack export** (PDF/CSV) is not built; the figures are on screen and in
-  the API.
+- **EVM pack export.** ~~Not built~~ — **built as CSV:** `POST
+  .../evm/periods/:period/export` and "Export pack" on each published period.
+  The latest revision's figures, one row per package plus the totals and the
+  discrete view, with variance actions, signatory, hash and restatement
+  lineage; a figure that cannot be computed carries its reason, never a blank.
+  Refused before publication (`EVM_PERIOD_NOT_PUBLISHED`). A PDF pack is not
+  built.
 - **Deadlines.** Variance-action review dates are recorded, not pushed to the
   owner.
 
@@ -37450,3 +37457,37 @@ time against the 90% target.
   from live decisions only, and no provider call has been made from this
   environment.
 - **Criteria authoring.** Criteria are drafted as JSON in a form field.
+
+## 2026-12 Earned value: S-curve and period pack
+
+Two of stage 5's "not covered" items, built (see the updated bullets there).
+- `evmPackCsv` in `domain/evm/periods.ts`, its route, and the S-curve on the
+  Earned value page through the existing `lineChart`.
+- The CSV writer is the one already in `domain/purchasing/payables.ts`
+  (`csvCell`), now exported rather than copied. It now writes a finite number
+  as itself: its formula guard had been turning a negative variance into
+  `'-500000` text. No existing export wrote a negative number, so their output
+  is unchanged.
+
+**Defect fixed in the chart kit.** `lineChart` placed each x-axis label at the
+middle of a bar-chart band, half a step to the right of its point, so on a
+line chart every label read as the next period's and the last fell off the
+plot. Every line chart in the console was affected. `categoryAxis` now takes the
+position of each point from the caller; bar charts are unchanged.
+`tests/charts.test.ts` asserts labels sit under their points.
+
+**Verified.**
+- `npm test` passes 8,982 tests, and typecheck is clean.
+- `tests/earnedvalue.test.ts` covers the pack: the restated revision's figures,
+  variance action, lineage, a reason in place of an incomputable CPI, a
+  negative CV kept numeric, refusal before publication and without commercial
+  clearance.
+- **In a real browser,** on a server seeded with two published periods: the
+  S-curve drew PV, EV and AC with the BAC line and both period labels under
+  their points, and "Export pack" downloaded `evm-pack-2026-11-r1.csv` with CPI
+  0.8889 and SPI 0.8000 on the pavement. No page errors.
+
+**Still not covered** from stage 5: period lengths other than calendar months,
+programme critical-path dates, a separate close-out cost record,
+effective-dated cost mapping, accrual raised from certified work, and a PDF
+pack.

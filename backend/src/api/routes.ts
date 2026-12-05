@@ -22879,6 +22879,17 @@ export const ROUTES: Route[] = [
   },
   {
     method: 'POST',
+    pattern: '/v1/projects/:projectId/evm/periods/:period/export',
+    binary: true,
+    description: 'The period pack as CSV: the published figures of the latest revision, one row per package and rows for the totals and the discrete view, with variance actions, signatory, hash and restatement lineage. A figure that cannot be computed carries its reason',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => {
+      const pack = evmPeriods.evmPackCsv(projectContext(platform, ctx), `${ctx.params.projectId}:${ctx.params.period}`);
+      return { bytes: Buffer.from(pack.csv, 'utf8'), contentType: 'text/csv; charset=utf-8', filename: pack.filename };
+    },
+  },
+  {
+    method: 'POST',
     pattern: '/v1/projects/:projectId/evm/periods/:period/restatement/approve',
     description: 'Approve a proposed restatement — somebody other than its proposer. The original revision stays; the new one carries its lineage. Needs If-Match and an Idempotency-Key',
     schema: { type: 'object', required: ['hash', 'note'], properties: { hash: { type: 'string', maxLength: 80 }, note: { type: 'string', minLength: 3, maxLength: 1000 } }, additionalProperties: false },
