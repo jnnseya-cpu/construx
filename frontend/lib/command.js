@@ -1,6 +1,6 @@
 import { api, ApiError, hashFile, isRoleDenial } from './api.js';
 import { recordVoice, voiceSupport } from './voice.js';
-import { forEvidence } from './capture.js';
+import { forEvidence, perceptualHash } from './capture.js';
 import { queueFile, discardFile, uploadInParts } from './outbox.js';
 import { esc, exact, toast } from './ui.js';
 
@@ -365,6 +365,11 @@ async function collect(host, fields, files = [], say) {
       // JPEG bytes, and a record naming it `.HEIC` would hand somebody a file
       // their machine refuses to open.
       if (field.nameInto) body[field.nameInto] = prepared.name;
+      // Opt-in: a picture's difference hash, for a near-duplicate check. Absent where the browser cannot decode the file.
+      if (field.perceptualInto) {
+        const near = await perceptualHash(prepared);
+        if (near) body[field.perceptualInto] = near;
+      }
       // Held for after the command succeeds. The upload is refused until a
       // ledger record names the hash, and this command is what creates it.
       files.push({ hash, file: prepared });
@@ -375,9 +380,11 @@ async function collect(host, fields, files = [], say) {
           const preparedExtra = await forEvidence(extra);
           const extraHash = await hashFile(preparedExtra, readingProgress(say, preparedExtra));
           files.push({ hash: extraHash, file: preparedExtra });
+          const extraNear = field.perceptualInto ? await perceptualHash(preparedExtra) : undefined;
           repeats.push({
             [field.name]: extraHash,
             ...(field.nameInto ? { [field.nameInto]: preparedExtra.name } : {}),
+            ...(field.perceptualInto ? { [field.perceptualInto]: extraNear } : {}),
           });
         }
       }

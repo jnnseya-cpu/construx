@@ -37451,7 +37451,10 @@ time against the 90% target.
 - **Mobile screen.** Capture is the same page on a phone, not a dedicated
   field app.
 - **Overlay.** No side-by-side image and drawing overlay, and no annotation.
-- **Perceptual hash.** Supplied by the client; the server does not compute it.
+- **Perceptual hash** — ~~supplied by the client~~, and in fact never sent by
+  the console, so the near-match check could not fire: **now computed in the
+  browser at capture**; see "Near-duplicate photographs flagged" below. The
+  server still does not compute it.
 - **Registration.** Checked as an anchor count, not by geometry.
 - **Agents.** Only the inspection agent is built. Capture, reference, quantity,
   progress and workflow agents are not; their work is the rules and the people.
@@ -38120,3 +38123,28 @@ by the quality lead.
 - **Observed, not changed (rule 11):** signing in as the construction manager,
   the landing overview requests `/commercial-overview` and gets 403, before any
   page is chosen. It does not come from Site quality.
+
+## 2026-12 Near-duplicate photographs flagged
+
+The server flags evidence whose perceptual hash is within
+`NEAR_DUPLICATE_BITS` (6) of a picture already used on other work — a
+photograph re-saved, resized or re-compressed so its SHA-256 differs. But the
+console never sent a perceptual hash, so the check never ran for anything
+captured through the screen. **Defect found and fixed.**
+- **Code:** `perceptualHash(file)` and `differenceHash(luma)` in
+  `frontend/lib/capture.js` — a 64-bit difference hash from the picture reduced
+  to 9 × 8 grey pixels, EXIF orientation applied, computed on the prepared
+  (stored) image. `command.js` gains an opt-in `perceptualInto` on a file field,
+  beside the existing `nameInto`; it is inert unless a form asks for it, and
+  absent where the browser cannot decode the file, in which case only the
+  exact-file check runs. The evidence dialog on Site quality uses it.
+- **Not built:** the server does not compute the hash itself, so a client that
+  omits it escapes the near-match check (the exact SHA-256 check still applies,
+  and the near match is a hint for the reviewer, never a decision).
+- **Tests:** `tests/browserhash.test.ts` — bit packing; a brighter copy hashes
+  identically; light noise stays within the threshold; a different picture does
+  not.
+- **In a real browser:** the same scene drawn as an 800×600 JPEG and a 640×480
+  PNG, added to two inspections, had different SHA-256s and hashes 3 bits apart;
+  the second was flagged "Near match on other work — corroborate". No page
+  errors.

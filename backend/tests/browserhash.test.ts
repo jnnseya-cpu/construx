@@ -140,3 +140,34 @@ describe('hashing a file the way the console does', () => {
     assert.equal(sha256().update(bytes).digest(), asHex);
   });
 });
+
+describe('the difference hash a browser computes for a photograph', () => {
+  // capture.js is imported here only for its pure part: the canvas work needs a browser.
+  const gradient = (shift = 0) => Array.from({ length: 72 }, (_, index) => ((index % 9) * 20 + Math.floor(index / 9) * 3 + shift) % 256);
+
+  it('packs one bit per neighbour comparison, row by row, as 16 hex characters', async () => {
+    const { differenceHash } = await import('../../frontend/lib/capture.js');
+    // Brightness rising left to right everywhere: no pixel is brighter than its right-hand neighbour.
+    assert.equal(differenceHash(gradient()), '0000000000000000');
+    // Falling everywhere: every bit set.
+    assert.equal(differenceHash(gradient().map((value) => 255 - value)), 'ffffffffffffffff');
+    // One row reversed sets exactly that row's byte.
+    const luma = gradient();
+    for (let column = 0; column < 9; column += 1) luma[2 * 9 + column] = 200 - column * 10;
+    assert.equal(differenceHash(luma), '0000ff0000000000');
+    assert.throws(() => differenceHash([1, 2, 3]), /9 × 8/);
+  });
+
+  it('barely moves when the picture is only brighter or re-compressed, so the server finds the near match', async () => {
+    const { differenceHash } = await import('../../frontend/lib/capture.js');
+    const { NEAR_DUPLICATE_BITS } = await import('../src/domain/sitequality/evidence.ts');
+    const scene = Array.from({ length: 72 }, (_, index) => Math.round(128 + 90 * Math.sin(index * 1.7) + 30 * Math.cos(index * 0.3)));
+    const brighter = scene.map((value) => value * 1.1 + 12);
+    const noisy = scene.map((value, index) => value + ((index * 7919) % 5) - 2);
+    const distance = (a: string, b: string) => [...a].reduce((sum, digit, index) => sum + ((parseInt(digit, 16) ^ parseInt(b[index]!, 16)).toString(2).match(/1/g)?.length ?? 0), 0);
+    assert.equal(distance(differenceHash(scene), differenceHash(brighter)), 0, 'brightness does not change which neighbour is brighter');
+    assert.ok(distance(differenceHash(scene), differenceHash(noisy)) <= NEAR_DUPLICATE_BITS, 'small noise stays within the near-match threshold');
+    const other = Array.from({ length: 72 }, (_, index) => Math.round(128 + 90 * Math.cos(index * 2.9)));
+    assert.ok(distance(differenceHash(scene), differenceHash(other)) > NEAR_DUPLICATE_BITS, 'a different picture is not a near match');
+  });
+});

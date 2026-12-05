@@ -113,3 +113,52 @@ function renameToJpeg(name) {
   if (!name) return 'capture.jpg';
   return /\.jpe?g$/i.test(name) ? name : `${name.replace(/\.[^.]+$/, '')}.jpg`;
 }
+
+/**
+ * A 64-bit difference hash of an image, as 16 hexadecimal characters.
+ *
+ * The picture is reduced to 9 × 8 grey pixels and each bit says whether a pixel
+ * is brighter than the one to its right. Two photographs of the same thing —
+ * the same frame re-saved, resized, lightly cropped or re-compressed — land a
+ * few bits apart, which is what lets the platform flag a photograph already
+ * used on other work even when its bytes, and so its SHA-256, differ.
+ *
+ * It is a hint for the reviewer, never a decision: the server compares it by
+ * Hamming distance and flags a near match for a person to look at. Where the
+ * browser cannot decode the file (a PDF, a codec it lacks) there is no hash and
+ * nothing is flagged; the exact-file check by SHA-256 still runs.
+ */
+export async function perceptualHash(file) {
+  if (!file || !String(file.type).startsWith('image/')) return undefined;
+  if (typeof createImageBitmap !== 'function' || typeof OffscreenCanvas === 'undefined') return undefined;
+  try {
+    const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    const canvas = new OffscreenCanvas(9, 8);
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    if (!context) {
+      bitmap.close();
+      return undefined;
+    }
+    context.imageSmoothingQuality = 'high';
+    context.drawImage(bitmap, 0, 0, 9, 8);
+    bitmap.close();
+    const { data } = context.getImageData(0, 0, 9, 8);
+    const luma = [];
+    for (let index = 0; index < data.length; index += 4) luma.push(0.299 * data[index] + 0.587 * data[index + 1] + 0.114 * data[index + 2]);
+    return differenceHash(luma);
+  } catch {
+    return undefined;
+  }
+}
+
+/** The bits of a difference hash from 9 × 8 grey values, row by row: brighter than its right-hand neighbour is 1. */
+export function differenceHash(luma) {
+  if (luma.length !== 72) throw new Error('A difference hash reads 9 × 8 grey values.');
+  let hex = '';
+  for (let row = 0; row < 8; row += 1) {
+    let byte = 0;
+    for (let column = 0; column < 8; column += 1) byte = (byte << 1) | (luma[row * 9 + column] > luma[row * 9 + column + 1] ? 1 : 0);
+    hex += byte.toString(16).padStart(2, '0');
+  }
+  return hex;
+}

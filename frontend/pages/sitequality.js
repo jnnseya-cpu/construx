@@ -259,7 +259,7 @@ export async function sitequality(root) {
           path: `/v1/projects/${projectId}/site-quality/inspections/${entry.reference}/evidence`,
           submitLabel: 'Add',
           fields: [
-            { name: 'file', label: 'The photograph, record or survey', type: 'file', required: true },
+            { name: 'file', label: 'The photograph, record or survey', type: 'file', required: true, perceptualInto: 'perceptualHash' },
             { name: 'kind', label: 'What it is', type: 'select', required: true, options: register.evidenceKinds.map((kind) => ({ value: kind, label: kind.toLowerCase().replace('_', ' ') })) },
             { name: 'origin', label: 'Captured', type: 'select', required: true, options: [{ value: 'IN_APP', label: 'Here, now' }, { value: 'UPLOAD', label: 'Elsewhere, uploaded' }] },
             { name: 'views', label: 'Views it shows (comma separated)', type: 'text' },
@@ -274,6 +274,7 @@ export async function sitequality(root) {
             return {
               captureId: crypto.randomUUID(),
               originalHash: values.file,
+              ...(values.perceptualHash ? { perceptualHash: values.perceptualHash } : {}),
               kind: values.kind,
               origin: values.origin,
               capturedAt: new Date().toISOString(),
