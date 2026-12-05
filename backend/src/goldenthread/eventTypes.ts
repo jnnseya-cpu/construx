@@ -1190,6 +1190,27 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   // rule stands on.
   def('BID_CONVERTED_TO_CONTRACT', 'BidSubmissionPack', 'UPDATE', 'PROCUREMENT', { requiresEvidence: true }),
   def('RFQ_AWARDED', 'RFQ', 'APPROVE', 'PROCUREMENT', { requiresEvidence: true }),
+  // Requisitions and purchase orders. Approval reserves budget, issue commits
+  // it, an accepted receipt recognises it. Every approval is by somebody other
+  // than the author, within a delegated limit; none is an agent's.
+  def('REQUISITION_RAISED', 'Requisition', 'CREATE', 'PROCUREMENT', { creates: true }),
+  def('REQUISITION_UPDATED', 'Requisition', 'UPDATE', 'PROCUREMENT'),
+  def('REQUISITION_SUBMITTED', 'Requisition', 'UPDATE', 'PROCUREMENT'),
+  def('REQUISITION_APPROVED', 'Requisition', 'APPROVE', 'PROCUREMENT'),
+  def('REQUISITION_RETURNED', 'Requisition', 'UPDATE', 'PROCUREMENT'),
+  def('REQUISITION_REJECTED', 'Requisition', 'REJECT', 'PROCUREMENT'),
+  def('REQUISITION_CANCELLED', 'Requisition', 'UPDATE', 'PROCUREMENT'),
+  def('PURCHASE_ORDER_DRAFTED', 'PurchaseOrder', 'CREATE', 'PROCUREMENT', { creates: true }),
+  def('PURCHASE_ORDER_REVISED', 'PurchaseOrder', 'UPDATE', 'PROCUREMENT'),
+  def('PURCHASE_ORDER_SUBMITTED', 'PurchaseOrder', 'UPDATE', 'PROCUREMENT'),
+  def('PURCHASE_ORDER_APPROVED', 'PurchaseOrder', 'APPROVE', 'PROCUREMENT'),
+  def('PURCHASE_ORDER_RETURNED', 'PurchaseOrder', 'UPDATE', 'PROCUREMENT'),
+  def('PURCHASE_ORDER_ISSUED', 'PurchaseOrder', 'ISSUE', 'PROCUREMENT'),
+  def('PURCHASE_ORDER_ACKNOWLEDGED', 'PurchaseOrder', 'UPDATE', 'PROCUREMENT'),
+  def('PURCHASE_ORDER_CANCELLED', 'PurchaseOrder', 'UPDATE', 'PROCUREMENT'),
+  def('PURCHASE_ORDER_CLOSED', 'PurchaseOrder', 'UPDATE', 'PROCUREMENT'),
+  def('RECEIPT_ACCEPTED', 'Receipt', 'CREATE', 'PROCUREMENT', { creates: true, requiresEvidence: true }),
+  def('RECEIPT_REVERSED', 'Receipt', 'CREATE', 'PROCUREMENT', { creates: true, requiresEvidence: true }),
   def('SUBCONTRACT_ASSEMBLED', 'Subcontract', 'CREATE', 'PROCUREMENT'),
   def('SUBCONTRACT_EXECUTED', 'Subcontract', 'APPROVE', 'PROCUREMENT', { requiresEvidence: true }),
   def('COMMITMENT_RAISED', 'Commitment', 'CREATE', 'PROCUREMENT'),

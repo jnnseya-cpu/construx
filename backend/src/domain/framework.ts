@@ -227,6 +227,12 @@ export type FrameworkLot = {
   maxPackageValueMinor: number;
   /** Below this, a direct award is permitted; above it, competition. */
   directAwardCeilingMinor: number;
+  /**
+   * The most that may be called off from this lot over the framework's life,
+   * where the agreement states one. Purchase orders called off the lot are held
+   * to it as well as to the package maximum.
+   */
+  valueCeilingMinor?: number;
 };
 
 export type SupplierTier = 'LOCAL_SME' | 'SPECIALIST' | 'LARGE';
@@ -270,6 +276,9 @@ export function createFramework(
         'DIRECT_AWARD_CEILING_INVALID',
         `Lot ${lot.reference} permits direct award up to more than the lot's own maximum, which is no ceiling at all`,
       );
+    }
+    if (lot.valueCeilingMinor !== undefined && (!Number.isSafeInteger(lot.valueCeilingMinor) || lot.valueCeilingMinor < lot.maxPackageValueMinor)) {
+      throw new DomainError('LOT_CEILING_INVALID', `Lot ${lot.reference}'s total ceiling is below its largest package, so no package could be called off in full`, 422);
     }
   }
 

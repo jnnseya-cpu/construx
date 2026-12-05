@@ -210,6 +210,9 @@ export const NAV = [
       // an enquiry; neither holds procurement award, and neither could reach
       // the screen that takes their work.
       { id: 'procurement', label: 'Tender & Procurement', area: 'PROCUREMENT_AWARD', alsoArea: ['BOQ_TAKEOFF', 'ESTIMATE_TENDER', 'SUPPLIER_SUBMISSION', 'RISK_REGISTER'], icon: 'gavel' },
+      // Requisitions, purchase orders, receipts and returns. Site reaches it to
+      // receive against issued orders; a supplier to see and acknowledge its own.
+      { id: 'purchasing', label: 'Purchasing', area: 'PROCUREMENT_AWARD', alsoArea: ['FIELD_EXECUTION', 'SUPPLIER_SUBMISSION'], icon: 'clipboard' },
       // A design change is raised by the design team and valued by the
       // commercial one. Gating on contracts alone meant the half of the screen
       // that starts the process was unreachable by the people who start it.

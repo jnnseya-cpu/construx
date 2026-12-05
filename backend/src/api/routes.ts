@@ -110,6 +110,10 @@ import * as dispatch from '../domain/dispatch.ts';
 import * as procurement from '../domain/procurement.ts';
 import * as purchasingAuthority from '../domain/purchasing/authority.ts';
 import * as purchasingBudget from '../domain/purchasing/budget.ts';
+import * as purchasingOrders from '../domain/purchasing/orders.ts';
+import * as purchasingReceipts from '../domain/purchasing/receipts.ts';
+import * as purchasingRegister from '../domain/purchasing/register.ts';
+import * as purchasingRequisitions from '../domain/purchasing/requisitions.ts';
 import * as programmecontrol from '../domain/programmecontrol.ts';
 import * as qualitycontrol from '../domain/qualitycontrol.ts';
 import * as progressverification from '../domain/progressverification.ts';
@@ -1840,6 +1844,105 @@ function entityReadGate(
 
   return { actor, projectId, refType };
 }
+
+/** A priced line allocated to budgeted cost codes, as a requisition carries it. */
+const REQUISITION_LINES_SCHEMA: Schema = {
+  type: 'array',
+  minItems: 1,
+  maxItems: 200,
+  items: {
+    type: 'object',
+    required: ['description', 'quantity', 'unit', 'rate', 'allocations'],
+    properties: {
+      lineId: { type: 'string', minLength: 1, maxLength: 20 },
+      description: { type: 'string', minLength: 3, maxLength: 500 },
+      quantity: { type: 'string', minLength: 1, maxLength: 30 },
+      unit: { type: 'string', minLength: 1, maxLength: 20 },
+      rate: { type: 'string', minLength: 1, maxLength: 30 },
+      allocations: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'object', required: ['costCode', 'percent'], properties: { costCode: { type: 'string', minLength: 1, maxLength: 60 }, percent: { type: 'string', minLength: 1, maxLength: 12 } }, additionalProperties: false } },
+    },
+    additionalProperties: false,
+  },
+};
+
+const REQUISITION_SCHEMA: Schema = {
+  type: 'object',
+  required: ['currency', 'scope', 'need', 'deliveryLocation', 'deliveryDate', 'lines'],
+  properties: {
+    currency: { type: 'string', minLength: 3, maxLength: 3 },
+    scope: { type: 'string', minLength: 5, maxLength: 2000 },
+    need: { type: 'string', minLength: 5, maxLength: 2000 },
+    deliveryLocation: { type: 'string', minLength: 2, maxLength: 300 },
+    deliveryDate: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+    supplierPartyId: { type: 'string', minLength: 1, maxLength: 200 },
+    quoteReference: { type: 'string', maxLength: 200 },
+    sourcingRequest: { type: 'string', maxLength: 2000 },
+    contractId: { type: 'string', maxLength: 200 },
+    lines: REQUISITION_LINES_SCHEMA,
+  },
+  additionalProperties: false,
+};
+
+/** A purchase order line: part or all of an approved requisition line, at the ordered rate. */
+const ORDER_LINES_SCHEMA: Schema = {
+  type: 'array',
+  minItems: 1,
+  maxItems: 200,
+  items: {
+    type: 'object',
+    required: ['requisitionId', 'requisitionLineId', 'quantity', 'rate', 'deliveryDate'],
+    properties: {
+      requisitionId: { type: 'string', minLength: 1, maxLength: 100 },
+      requisitionLineId: { type: 'string', minLength: 1, maxLength: 20 },
+      quantity: { type: 'string', minLength: 1, maxLength: 30 },
+      rate: { type: 'string', minLength: 1, maxLength: 30 },
+      deliveryDate: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+    },
+    additionalProperties: false,
+  },
+};
+
+const ORDER_SCHEMA: Schema = {
+  type: 'object',
+  required: ['orderType', 'supplierPartyId', 'terms', 'tax', 'lines'],
+  properties: {
+    orderType: { type: 'string', enum: ['GOODS', 'SERVICES', 'MEASURED_WORK', 'MILESTONE', 'CALL_OFF'] },
+    supplierPartyId: { type: 'string', minLength: 1, maxLength: 200 },
+    terms: {
+      type: 'object',
+      required: ['paymentTermsDays', 'deliveryTerms'],
+      properties: { paymentTermsDays: { type: 'integer', minimum: 0, maximum: 120 }, deliveryTerms: { type: 'string', minLength: 3, maxLength: 1000 }, notes: { type: 'string', maxLength: 4000 } },
+      additionalProperties: false,
+    },
+    tax: {
+      type: 'object',
+      required: ['treatment'],
+      properties: { treatment: { type: 'string', enum: ['STANDARD', 'REDUCED', 'ZERO', 'EXEMPT', 'REVERSE_CHARGE'] }, ratePercent: { type: 'string', maxLength: 10 } },
+      additionalProperties: false,
+    },
+    framework: {
+      type: 'object',
+      required: ['frameworkId', 'lot'],
+      properties: { frameworkId: { type: 'string', minLength: 1, maxLength: 100 }, lot: { type: 'string', minLength: 1, maxLength: 60 }, competitionReference: { type: 'string', maxLength: 200 } },
+      additionalProperties: false,
+    },
+    lines: ORDER_LINES_SCHEMA,
+  },
+  additionalProperties: false,
+};
+
+/** Evidence named by its SHA-256 and what it is. */
+const EVIDENCE_ITEMS_SCHEMA: Schema = {
+  type: 'array',
+  minItems: 1,
+  maxItems: 20,
+  items: {
+    type: 'object',
+    required: ['hash', 'description'],
+    properties: { hash: { type: 'string', minLength: 64, maxLength: 71 }, description: { type: 'string', minLength: 3, maxLength: 300 } },
+    additionalProperties: false,
+  },
+};
 
 export const ROUTES: Route[] = [
   // ------------------------------------------------------------------ health
@@ -21918,6 +22021,202 @@ export const ROUTES: Route[] = [
     description:
       'What the approved budget can still pay for: by cost code, the budget, what is reserved, committed and recognised, and what is available — derived from the records that create each, so it cannot drift from them',
     handler: (platform, ctx) => purchasingBudget.budgetPosition(projectContext(platform, ctx)),
+  },
+  // --- Requisitions, purchase orders and receipts ------------------------------
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/requisitions',
+    readOnly: true,
+    description: 'Requisitions on the project: what was asked for, priced by line and cost code, who decided and what each reserved, and how much of each line is already on order',
+    handler: (platform, ctx) => ({ requisitions: purchasingRegister.requisitionRegister(projectContext(platform, ctx)) }),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/requisitions',
+    description: 'Raise a requisition as a draft: scope, need, delivery, the supplier and its quote or a request to source one, and priced lines allocated to budgeted cost codes totalling 100%. Needs an Idempotency-Key',
+    schema: REQUISITION_SCHEMA,
+    handler: (platform, ctx) => purchasingRequisitions.createRequisition(projectContext(platform, ctx), body<purchasingRequisitions.RequisitionInput>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/requisitions/:requisitionId/update',
+    description: 'Change a draft or returned requisition — by the person who raised it. Needs If-Match and an Idempotency-Key',
+    schema: REQUISITION_SCHEMA,
+    handler: (platform, ctx) => purchasingRequisitions.updateRequisition(projectContext(platform, ctx), ctx.params.requisitionId as string, body<purchasingRequisitions.RequisitionInput>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/requisitions/:requisitionId/submit',
+    description: 'Submit a draft requisition for approval. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => purchasingRequisitions.submitRequisition(projectContext(platform, ctx), ctx.params.requisitionId as string, ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/requisitions/:requisitionId/decision',
+    description: 'Approve, return or reject a submitted requisition — by somebody other than its author. Approval needs a delegated limit and reserves the budget by cost code. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['decision', 'note'], properties: { decision: { type: 'string', enum: ['APPROVE', 'RETURN', 'REJECT'] }, note: { type: 'string', minLength: 3, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => purchasingRequisitions.decideRequisition(projectContext(platform, ctx), ctx.params.requisitionId as string, body<{ decision: 'APPROVE' | 'RETURN' | 'REJECT'; note: string }>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/requisitions/:requisitionId/cancel',
+    description: 'Cancel a requisition, releasing its reservation. Refused while any of its lines is on an order. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => {
+      const engine = projectContext(platform, ctx);
+      const requisitionId = ctx.params.requisitionId as string;
+      const ordered = new Set([...purchasingOrders.orderedQuantities(engine).keys()].filter((key) => key.startsWith(`${requisitionId}|`)));
+      return purchasingRequisitions.cancelRequisition(engine, requisitionId, body<{ reason: string }>(ctx), ctx.idempotencyKey, ordered);
+    },
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/purchase-orders',
+    readOnly: true,
+    description: 'Purchase orders on the project. The buyer and commercial team see everything; site sees what is ordered and received without prices; a supplier sees its own issued orders only',
+    handler: (platform, ctx) => ({ orders: purchasingRegister.orderRegister(projectContext(platform, ctx)) }),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/purchase-orders/:orderId',
+    readOnly: true,
+    description: 'One purchase order: its revisions, approvals, issue, acknowledgements and receipts, as the reader may see them',
+    handler: (platform, ctx) => purchasingRegister.orderDetail(projectContext(platform, ctx), ctx.params.orderId as string),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/purchase-orders',
+    description: 'Draft a purchase order from approved requisition lines — all or part of each, never more than approved — with the supplier, order type, terms, tax and delivery dates. Needs an Idempotency-Key',
+    schema: ORDER_SCHEMA,
+    handler: (platform, ctx) => purchasingOrders.createOrder(projectContext(platform, ctx), body<purchasingOrders.OrderInput>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/purchase-orders/:orderId/revise',
+    description: 'Open a new revision of an issued order. The issued revision stays in force until this one is issued; nothing accepted can be reduced. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['lines', 'reason'], properties: { lines: ORDER_LINES_SCHEMA, reason: { type: 'string', minLength: 10, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => purchasingOrders.reviseOrder(projectContext(platform, ctx), ctx.params.orderId as string, body<{ lines: purchasingOrders.OrderInput['lines']; reason: string }>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/purchase-orders/:orderId/submit',
+    description: 'Submit the draft revision for approval. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => purchasingOrders.submitOrder(projectContext(platform, ctx), ctx.params.orderId as string, ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/purchase-orders/:orderId/decision',
+    description: 'Approve or return the revision awaiting approval — by somebody other than its author, within a delegated limit for the whole revised value, against the hash shown. Checks supplier eligibility, framework ceilings and the budget. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['decision', 'note'], properties: { decision: { type: 'string', enum: ['APPROVE', 'RETURN'] }, note: { type: 'string', minLength: 3, maxLength: 1000 }, hash: { type: 'string', maxLength: 100 } }, additionalProperties: false },
+    handler: (platform, ctx) => purchasingOrders.decideOrder(projectContext(platform, ctx), ctx.params.orderId as string, body<{ decision: 'APPROVE' | 'RETURN'; note: string; hash?: string }>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/purchase-orders/:orderId/issue',
+    description: 'Issue the approved revision to the supplier: the order number is allocated on first issue, the recipient and channel are recorded, and the revision before it is superseded. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['recipient', 'channel'], properties: { recipient: { type: 'string', minLength: 3, maxLength: 300 }, channel: { type: 'string', enum: ['EMAIL', 'PORTAL', 'POST', 'HAND'] } }, additionalProperties: false },
+    handler: (platform, ctx) => purchasingOrders.issueOrder(projectContext(platform, ctx), ctx.params.orderId as string, body<{ recipient: string; channel: 'EMAIL' | 'PORTAL' | 'POST' | 'HAND' }>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/purchase-orders/:orderId/acknowledge',
+    description: 'Acknowledge the issued revision, or state a discrepancy — by the supplier signed in, or recorded by the buyer from what the supplier sent. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['outcome', 'note'], properties: { outcome: { type: 'string', enum: ['ACCEPTED', 'DISCREPANCY'] }, note: { type: 'string', maxLength: 2000 } }, additionalProperties: false },
+    handler: (platform, ctx) => purchasingOrders.acknowledgeOrder(projectContext(platform, ctx), ctx.params.orderId as string, body<{ outcome: 'ACCEPTED' | 'DISCREPANCY'; note: string }>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/purchase-orders/:orderId/cancel',
+    description: 'Cancel an order nothing has been received against, releasing everything it held. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 10, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => purchasingOrders.cancelOrder(projectContext(platform, ctx), ctx.params.orderId as string, body<{ reason: string }>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/purchase-orders/:orderId/close',
+    description: 'Close an issued order: what was accepted stays recognised, the rest of the commitment is released. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 10, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => purchasingOrders.closeOrder(projectContext(platform, ctx), ctx.params.orderId as string, body<{ reason: string }>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/purchase-orders/:orderId/document.pdf',
+    binary: true,
+    description: 'The issued revision of a purchase order as the supplier receives it (PDF or DOCX), without internal cost coding. A supplier downloads its own orders only',
+    schema: { type: 'object', properties: { format: { type: 'string', enum: ['PDF', 'DOCX'] }, revision: { type: 'integer', minimum: 1 } }, additionalProperties: false },
+    handler: (platform, ctx) => {
+      const projectId = ctx.params.projectId as string;
+      const actor = auth(ctx);
+      const engine = projectContext(platform, ctx);
+      const order = purchasingRegister.orderForDocument(engine, ctx.params.orderId as string);
+      const asked = body<{ format?: RenderableFormat; revision?: number }>(ctx);
+      const revision = asked.revision === undefined ? purchasingOrders.issuedRevision(order) : order.revisions.find((entry) => entry.revision === asked.revision && entry.issue);
+      if (!revision) throw new NotFoundError('That revision of the order was never issued');
+      const chosen: RenderableFormat = asked.format ?? 'PDF';
+      const content = purchasingOrders.orderDocument(order, revision, (minor) => formatMoney(minor, order.currency));
+      const document = platform.exports.document(actor, projectId, { ...content, audience: 'CLIENT', format: chosen, correlationId: ctx.correlationId });
+      return renderAndCharge(
+        platform.spendingWalletFor(actor, projectId).wallet,
+        document,
+        { format: chosen, projectId, userId: actor.actorId },
+        { pdf: (d, r) => platform.exports.toPdf(d, r), docx: (d, r) => platform.exports.toDocx(d, r) },
+      );
+    },
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/receipts',
+    readOnly: true,
+    description: 'Receipts and returns against purchase orders on the project; a supplier sees those against its own orders',
+    handler: (platform, ctx) => ({ receipts: purchasingRegister.receiptRegister(projectContext(platform, ctx)) }),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/receipts',
+    description: 'Record what arrived against an issued order, verified on site: accepted and rejected quantities by line, the inspection outcome, the supplier\u2019s reference and the evidence. Refuses a reference already received and anything over what was ordered. Needs an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['orderId', 'deliveryReference', 'receivedOn', 'lines', 'evidence'],
+      properties: {
+        orderId: { type: 'string', minLength: 1, maxLength: 100 },
+        deliveryReference: { type: 'string', minLength: 2, maxLength: 200 },
+        receivedOn: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+        lines: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 200,
+          items: {
+            type: 'object',
+            required: ['lineId', 'inspection'],
+            properties: { lineId: { type: 'string', minLength: 1, maxLength: 200 }, acceptedQuantity: { type: 'string', maxLength: 30 }, rejectedQuantity: { type: 'string', maxLength: 30 }, inspection: { type: 'string', enum: ['PASSED', 'FAILED', 'NOT_REQUIRED'] }, note: { type: 'string', maxLength: 1000 } },
+            additionalProperties: false,
+          },
+        },
+        evidence: EVIDENCE_ITEMS_SCHEMA,
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => purchasingReceipts.recordReceipt(projectContext(platform, ctx), body<Parameters<typeof purchasingReceipts.recordReceipt>[1]>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/receipts/:receiptId/return',
+    description: 'Return goods or reverse an acceptance made in error: a negative entry linked to the receipt, never more than it accepted. Needs an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['lines', 'reason', 'returnedOn', 'evidence'],
+      properties: {
+        lines: { type: 'array', minItems: 1, maxItems: 200, items: { type: 'object', required: ['lineId', 'quantity'], properties: { lineId: { type: 'string', minLength: 1, maxLength: 200 }, quantity: { type: 'string', minLength: 1, maxLength: 30 } }, additionalProperties: false } },
+        reason: { type: 'string', minLength: 10, maxLength: 1000 },
+        returnedOn: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+        evidence: EVIDENCE_ITEMS_SCHEMA,
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) =>
+      purchasingReceipts.recordReturn(projectContext(platform, ctx), { receiptId: ctx.params.receiptId as string, ...body<Omit<Parameters<typeof purchasingReceipts.recordReturn>[1], 'receiptId'>>(ctx) }, ctx.idempotencyKey),
   },
   {
     method: 'GET',

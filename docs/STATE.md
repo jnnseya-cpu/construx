@@ -36723,3 +36723,137 @@ returns. Durable command idempotency for the new commands: they record the
 idempotency key and a hash of the payload with the record, as `dispatch` already
 does. Invoices and matching. Payables, treasury and bank files. Earned value by
 work package.
+
+## 2026-12 Purchase orders, payments and earned value — stage 2: requisitions, orders, receipts
+
+Built in the core platform (`domain/purchasing/requisitions.ts`, `orders.ts`,
+`receipts.ts`, `register.ts`; the **Purchasing** screen; routes under
+`/v1/projects/:projectId/requisitions`, `/purchase-orders` and `/receipts`).
+
+**Requisitions.** Draft, submitted, then approved, returned or rejected; a
+requisition can also be cancelled.
+- **Content.** Scope, need, delivery place and date, and either a named supplier
+  with its quote or a request to source one.
+- **Lines.** Each line is priced exactly: quantity × rate in exact decimals,
+  rounded once to the minor unit. It is allocated to cost codes in the approved
+  budget, totalling exactly 100%; any rounding remainder is placed on the
+  largest share, and the record says so.
+- **Approval.** By somebody other than the author, within their delegated
+  `REQUISITION_APPROVAL` limit. It reserves each line by cost code, in the
+  budget's currency at the approved rate for the day.
+- **Cancellation.** Releases the reservation. It is refused while any line is
+  on an order.
+
+**Purchase orders.** Drafted from approved requisition lines (all or part of
+each, never more than approved), with the supplier, order type, terms, tax and
+a delivery date for each line.
+- **Revisions are the unit of approval.** A revision is drafted, submitted, and
+  approved against the hash of what the approver read. The approver is somebody
+  other than the author and holds a `PURCHASE_ORDER_APPROVAL` limit for the
+  whole revised value.
+- **Checked at approval:**
+  - the supplier's eligibility;
+  - for a call-off, the lot's package maximum, competition above the
+    direct-award ceiling, and the lot's total value ceiling where the framework
+    states one (`valueCeilingMinor`, newly optional on a lot);
+  - the budget on every cost code.
+- **Issue.** The order number is allocated on first issue, as `PO-000001`,
+  unique within the company. The recipient and channel are recorded, along with
+  the hash of the document as sent. The previous revision is superseded on
+  issue, so a revision in progress never displaces the one in force.
+- **Acknowledgement.** By the supplier signed in (its own orders only), or
+  recorded by the buyer from what the supplier sent.
+- **Revision limits.** A revision cannot order less than has been accepted on a
+  line (PO02); the authorised way back is a return.
+- **Cancel and close.** Cancelling is refused once anything has been received.
+  Closing keeps what was accepted as recognised cost and releases the rest of
+  the commitment.
+
+**Receipts and returns.** Recorded on site by somebody holding field execution
+approval, against the issued revision. Each records accepted and rejected
+quantities by line, the inspection outcome (nothing is accepted on a failed
+line), the supplier's reference and the evidence.
+- **Duplicates.** A reference already received on the order is refused,
+  compared on letters and digits only ("DN-1", "dn 1" and "DN1" are one note).
+- **Over-receipt.** Accepting more than the line orders is refused.
+- **Returns** are negative entries linked to the receipt, never more than it
+  accepted. The original receipt is never edited.
+
+**Budget.** The position derives every bucket from these records:
+- approved requisitions reserve, less what approved or issued orders took over;
+- an approved revision not yet issued reserves only what it adds;
+- the issued revision commits;
+- accepted receipts, net of returns, recognise their share;
+- a closed order commits nothing further.
+
+An order holds a requisition line at the larger of its issued revision and the
+one in progress, so a reduction awaiting issue frees nothing early. Each
+approval checks and reserves in one synchronous step, so two approvals cannot
+both take the last of a cost code (PO01, proven over HTTP with two concurrent
+approvals: one 201, one 409).
+
+**Every money command** carries an `Idempotency-Key`. The key and a hash of
+the payload are kept on the record, in the same event as the change, so a
+replay after a restart returns the original outcome and a reused key with a
+different payload is a 409. Every transition needs `If-Match`; without it the
+answer is 428. The console's `command()` now sends `If-Match` on a POST as well
+as a PATCH.
+
+**Who sees what.**
+- **The buyer and commercial team** see everything.
+- **Site** sees orders and receipts without rates or amounts, and cannot
+  download the priced document.
+- **A supplier** sees its own issued orders, as the document sent and without
+  the company's cost coding, plus the receipts against them. Another supplier's
+  order is refused by name (SEC01).
+
+The order PDF or DOCX is the issued revision as sent. Like every document
+render, it is charged to the company's wallet.
+
+**Events:** `REQUISITION_*`, `PURCHASE_ORDER_*` (including
+`PURCHASE_ORDER_ISSUED`, the spec's POIssued), `RECEIPT_ACCEPTED` (the spec's
+ReceiptAccepted) and `RECEIPT_REVERSED`. They reach consumers through the
+existing change feed and webhooks.
+
+**Verified.**
+- `npm test` passes 8,911 tests, and typecheck is clean.
+- `tests/purchaseorders.test.ts` (16) covers:
+  - validation;
+  - idempotent creation and the conflict on a reused key;
+  - the version precondition;
+  - two-person approval and delegated limits;
+  - the reservation refused beyond a cost code;
+  - over-conversion;
+  - the move from requisition to order on approval;
+  - numbering, commitment on issue, and acknowledgement scoped to the supplier;
+  - receipt refusals and recognition;
+  - PO02;
+  - incremental reservation on revision;
+  - returns;
+  - cancel and close;
+  - the concurrent-approval race;
+  - each reader's view and the PDF's access;
+  - the 428s;
+  - the routes.
+- **In a real browser,** on the demo project:
+  1. The owner set two limits; the administrator approved them.
+  2. A QS raised and submitted a requisition; the owner approved it.
+  3. The QS drafted and submitted an order; the owner approved it; the QS
+     issued it as PO-000001.
+  4. Site recorded a receipt with an uploaded delivery note, which stored by its
+     hash (201).
+
+  No page errors. Site saw no prices.
+
+**Not covered, and why:**
+- **Contract limits on orders.** An order may name the contract it falls under,
+  as a reference only. A subcontract already commits its full value, so an order
+  drawing against it would need a drawdown model, not a second commitment.
+- **The credit review a return triggers once it has been billed** comes with
+  invoices in stage 3. Until then a return reduces recognised cost and nothing
+  else.
+- **The long-lead procurement tracker** (`delivery.ts`: manufacture, factory
+  test, shipment, customs) remains separate from order receipts. Its accrual is
+  not counted in the budget position; receipts are.
+- **A variation** is named in a revision's reason, not linked to the variation
+  register.

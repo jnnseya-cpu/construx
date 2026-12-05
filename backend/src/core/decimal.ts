@@ -76,6 +76,48 @@ export function decimal(
   return unscaled(units);
 }
 
+export function compareDecimal(a: string, b: string): -1 | 0 | 1 {
+  const x = scaled(a);
+  const y = scaled(b);
+  return x < y ? -1 : x > y ? 1 : 0;
+}
+
+export function addDecimal(a: string, b: string): string {
+  return unscaled(scaled(a) + scaled(b));
+}
+
+export function subtractDecimal(a: string, b: string): string {
+  return unscaled(scaled(a) - scaled(b));
+}
+
+function safe(minor: bigint): number {
+  if (minor > BigInt(Number.MAX_SAFE_INTEGER) || minor < -BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new DomainError('AMOUNT_TOO_LARGE', 'That amount is larger than the platform can hold exactly.', 422);
+  }
+  return Number(minor);
+}
+
+/**
+ * Quantity × unit rate, in minor units of the rate's currency.
+ *
+ * The rate is in major units (pounds, not pence), because that is how a rate
+ * is quoted: "£84.125 per tonne". `minorPerMajor` is 100 for sterling, 1 for
+ * yen, 1000 for dinar. Rounded once, under `ROUNDING_POLICY`.
+ */
+export function amountMinor(quantity: string, rate: string, minorPerMajor: number): number {
+  return safe(divideRounded(scaled(quantity) * scaled(rate) * BigInt(minorPerMajor), SCALE * SCALE));
+}
+
+/** `amount × part ÷ whole`, rounded once: the share of a line that a part quantity is. */
+export function proportionMinor(amount: number, part: string, whole: string): number {
+  return safe(divideRounded(BigInt(amount) * scaled(part), scaled(whole)));
+}
+
+/** A percentage share of an amount (12.5 is an eighth), rounded once. */
+export function percentMinor(amount: number, percent: string): number {
+  return safe(divideRounded(BigInt(amount) * scaled(percent), SCALE * 100n));
+}
+
 /**
  * An amount converted at a rate, from one currency's minor units to another's.
  *
@@ -84,11 +126,7 @@ export function decimal(
  */
 export function convertMinor(amount: number, rate: string, fromMinorPerMajor: number, toMinorPerMajor: number): number {
   const product = BigInt(amount) * scaled(rate) * BigInt(toMinorPerMajor);
-  const converted = divideRounded(product, SCALE * BigInt(fromMinorPerMajor));
-  if (converted > BigInt(Number.MAX_SAFE_INTEGER) || converted < -BigInt(Number.MAX_SAFE_INTEGER)) {
-    throw new DomainError('AMOUNT_TOO_LARGE', 'That amount is larger than the platform can hold exactly.', 422);
-  }
-  return Number(converted);
+  return safe(divideRounded(product, SCALE * BigInt(fromMinorPerMajor)));
 }
 
 /** One over a rate, to twelve places: the rate the other way round. */

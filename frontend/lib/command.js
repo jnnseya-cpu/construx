@@ -550,7 +550,11 @@ export function command({
   // rule the panel exists to enforce. Both switch the cost block on.
   ai = false,
   method = 'POST',
-  /** For a PATCH of an existing record: the version the person read, sent as If-Match. */
+  /**
+   * The version of the record the person read, sent as If-Match: on a PATCH,
+   * and on a POST that moves an existing record (approving a purchase order is
+   * approving the revision shown, not whatever it has become since).
+   */
   ifMatch,
   /**
    * A rule the form can check for itself, before anything is sent.
@@ -796,7 +800,7 @@ export function command({
                 ? await api.put(target, payload)
                 : method === 'PATCH'
                   ? await api.patch(target, payload, ifMatch === undefined ? {} : { ifMatch })
-                  : await api.post(target, payload);
+                  : await api.post(target, payload, ifMatch === undefined ? undefined : { ifMatch });
             filed += 1;
           }
         } catch (error) {
