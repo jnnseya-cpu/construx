@@ -6,7 +6,7 @@ import { evmMetrics, type EvmMetrics } from '../../engines/maths/evm.ts';
 import { requireModule } from '../../identity/modules.ts';
 import { isCalendarDate } from '../dates.ts';
 import { budgetPosition } from '../purchasing/budget.ts';
-import { payloadHash, replayedCreation, replayedTransition, requireKey, requireVersion, type CommandKey } from '../purchasing/commands.ts';
+import { fileEvidence, payloadHash, replayedCreation, replayedTransition, requireKey, requireVersion, type CommandKey } from '../purchasing/commands.ts';
 import { csvCell, payableBalances, payableReviews } from '../purchasing/payables.ts';
 import { TREASURY_MODULE } from '../purchasing/treasury.ts';
 import { approvedBaseline, baselineRecord, EARN_METHODS, type BaselineVersion, type WorkPackage } from './baseline.ts';
@@ -355,6 +355,8 @@ export function submitProgress(ctx: EngineContext, id: string, input: ProgressIn
   if (record.status !== 'OPEN') throw new DomainError('EVM_PERIOD_STATE', `${record.period} is ${record.status.toLowerCase()}; progress is reported while it is open.`, 409);
   const baseline = baselineFor(ctx, record.baselineVersion);
   const progress = checkedProgress(ctx, baseline, previousProgress(ctx, record)[input.packageCode], input);
+  if (progress.evidenceHash) fileEvidence(ctx, { type: 'EVM_PROGRESS', hash: progress.evidenceHash, description: `${record.period} ${progress.packageCode}: progress evidence`, linkedEntities: [periodRef(id)] });
+  if (progress.correction) fileEvidence(ctx, { type: 'EVM_PROGRESS_CORRECTION', hash: progress.correction.evidenceHash, description: `${record.period} ${progress.packageCode}: why earned value goes down`, linkedEntities: [periodRef(id)] });
   const next: EvmPeriod = { ...record, progress: { ...record.progress, [progress.packageCode]: progress }, commands: { ...record.commands, [key]: hash } };
   write(ctx, { eventType: 'EVM_PROGRESS_REPORTED', entity: periodRef(id), nextState: next as unknown as Record<string, unknown>, reason: `${record.period} ${progress.packageCode}: progress reported${progress.correction ? ' (earned value reduced)' : ''}, ETC ${progress.etcMinor}` });
   return next;
@@ -497,6 +499,10 @@ export function proposeRestatement(ctx: EngineContext, id: string, input: { reas
     corrections[progress.packageCode] = { ...progress, verification: published[progress.packageCode]?.verification };
   }
   if (!HASH.test(String(input.evidenceHash ?? ''))) throw new DomainError('EVM_EVIDENCE_REQUIRED', 'Attach the evidence for the restatement.', 422, [{ field: 'evidenceHash', message: 'the evidence' }]);
+  fileEvidence(ctx, { type: 'EVM_RESTATEMENT', hash: String(input.evidenceHash), description: `${record.period}: evidence for the restatement`, linkedEntities: [periodRef(id)] });
+  for (const correction of Object.values(corrections)) {
+    for (const hash of [correction.evidenceHash, correction.correction?.evidenceHash]) if (hash) fileEvidence(ctx, { type: 'EVM_RESTATEMENT', hash, description: `${record.period} ${correction.packageCode}: restated progress evidence`, linkedEntities: [periodRef(id)] });
+  }
   const computed = compute(ctx, baseline, record.statusDate, { ...published, ...corrections });
   const next: EvmPeriod = {
     ...record,

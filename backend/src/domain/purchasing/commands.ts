@@ -2,7 +2,8 @@ import { hashState } from '../../core/canonical.ts';
 import { addDecimal, amountMinor, compareDecimal, convertMinor, decimal, percentMinor, ROUNDING_POLICY } from '../../core/decimal.ts';
 import { DomainError } from '../../core/errors.ts';
 import { canonicalUnit } from '../../core/units.ts';
-import { assertAggregateVersion, type EngineContext } from '../../engines/context.ts';
+import { assertAggregateVersion, registerEvidence, type EngineContext } from '../../engines/context.ts';
+import { findByHashInProject } from '../../evidence/registry.ts';
 import type { EntityRef } from '../../goldenthread/types.ts';
 import { currency, minorPerMajor } from '../locale.ts';
 import { registerInForce } from './authority.ts';
@@ -189,4 +190,18 @@ export function budgetFx(ctx: EngineContext, from: string, to: string, on: strin
 
 export function inBudget(amount: number, from: string, to: string, fx: BudgetFx): number {
   return fx ? convertMinor(amount, fx.rate, minorPerMajor(from), minorPerMajor(to)) : amount;
+}
+
+/**
+ * Record a file a command rests on as platform evidence, once per project.
+ *
+ * A command that keeps only the hash of its file leaves the file with nowhere
+ * to go: the evidence store accepts bytes only for a hash the ledger already
+ * records as evidence, so the console's upload is refused and the record names
+ * a file nobody can ever supply. Registering it here is what lets the upload
+ * land. A hash already recorded on the project is not recorded twice.
+ */
+export function fileEvidence(ctx: EngineContext, input: { type: string; hash: string; description: string; linkedEntities?: EntityRef[] }): void {
+  if (findByHashInProject(ctx.ledger, ctx.projectId, input.hash)) return;
+  registerEvidence(ctx, { type: input.type, hash: input.hash, description: input.description.slice(0, 300), ...(input.linkedEntities ? { linkedEntities: input.linkedEntities } : {}) });
 }

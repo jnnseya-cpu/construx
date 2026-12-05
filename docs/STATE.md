@@ -37142,7 +37142,8 @@ limits.
 - **Live bank API.** No bank API connection is built: file mode only, as agreed,
   until a bank is named. That means no provider idempotency key and no signed
   callbacks.
-- **pain.002 status reports** are entered by hand, not imported as files.
+- **pain.002 status reports** — ~~entered by hand only~~ **imported as files**;
+  see "pain.002 import" below.
 - **Cut-off times.** Bank cut-off is checked as "execution date not past", not
   against the bank's intraday cut-off time.
 - **Batch scope.** Batches and statements are per project. A statement line for
@@ -37543,3 +37544,57 @@ alone. A `PaymentNotice` carries its application, not its cycle, so on a
 project with two payment cycles a notice on one would be read against the same
 cycle number of the other. The demo project has one cycle, and nothing in the
 tests has two. The new notice in default is matched by cycle id and number.
+
+## 2026-12 Treasury: pain.002 import, and files that could not be uploaded
+
+**pain.002 import.** `importStatusReport` in `domain/purchasing/treasury.ts`
+reads a payment status report (`parsePain002` in `bankfiles.ts`, any version
+from .03 on, DTDs and entities refused as for statements), finds the batch by
+the original message id (the batch reference, which is the pain.001 MsgId), and
+records each status through the existing `recordBankEvent`. So the rules are
+the ones a status entered by hand already follows: once per bank status id, a
+late report kept and ignored, a rejection with its reason code and text.
+- Every accepted code (ACTC, ACCP, ACSP, ACSC, ACWC, ACFC, ACWP, ACCC) means
+  accepted by the bank. ACSC is not settlement: settlement and returns still
+  come only from a statement. RJCT is rejected, CANC cancelled; PDNG and RCVD
+  change nothing and are reported as pending.
+- A status for the whole file (GrpSts, or a payment block's status with no
+  transactions listed) applies to every payment the report does not list. PART
+  applies to none.
+- A payment the report names that is not in the file, or a status code not
+  recognised, is reported and changes nothing. A report on a batch not yet sent
+  is refused; one about a file not on the project is refused
+  (`STATUS_REPORT_UNMATCHED`).
+- Route `POST /v1/projects/:projectId/payment-batches/status-reports`; "Import
+  a status report" on Purchasing once a batch has been sent, with a summary of
+  what was recorded and what was not acted on.
+
+**Defect fixed: files that could not be uploaded.** The evidence store accepts
+bytes only for a hash the ledger records as evidence. Several commands built in
+stages 3 to 5 and in site quality kept only the hash, so the console's upload of
+the file was refused (404) and the record named a file nobody could supply. The
+stage 4 and 5 browser checks put the failed upload down to the scratch server
+having no file store; that was wrong — it was this. One helper,
+`fileEvidence` in `domain/purchasing/commands.ts`, now records the file once per
+project for:
+- supplier bank details (where they came from, and how they were verified);
+- a batch's release confirmation and a bank status entered by hand (an imported
+  status report is carried in the request and is not recorded as a file);
+- the payment request document, and a failed notice service (a delivered
+  notice already recorded its file through the certificate);
+- earned value progress, its correction, and restatement evidence;
+- site quality captures (which had their own copy of this, now the helper).
+
+**Verified.**
+- `npm test` passes 8,995 tests, and typecheck is clean.
+- `tests/treasury.test.ts`: the import (per-payment statuses, a rejection's
+  reason, a re-sent file recorded once, a stranger payment not acted on, the
+  unsent batch, the unknown file, a DTD, permission), a whole-file pending and
+  rejection, and each file now held as evidence. `tests/earnedvalue.test.ts`:
+  progress and restatement files held.
+- **In a real browser,** with a file store configured: a batch prepared,
+  authorised and sent with its portal confirmation uploaded (it landed in the
+  store), then a pain.002 imported that rejected the payment with AC04 and named
+  a payment not in the file. The summary said "1 recorded … Not acted on:
+  STRANGER-1 (not in this file)", and the payment showed as rejected with AC04.
+  No failed requests and no page errors.

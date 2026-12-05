@@ -13,6 +13,7 @@ import * as treasury from '../src/domain/purchasing/treasury.ts';
 import * as cost from '../src/engines/cost.ts';
 import type { EngineContext } from '../src/engines/context.ts';
 import type { AuthContext } from '../src/identity/auth.ts';
+import { findByHash, findByHashInProject } from '../src/evidence/registry.ts';
 import { Platform } from '../src/platform.ts';
 import { authOf, seedDemoProject, type SeedResult } from '../src/seed.ts';
 
@@ -433,5 +434,60 @@ describe('CIS follows the money', () => {
     statement([`BTX-CIS-RTN,${e2e},CREDIT,420.00,GBP,${today()},AC04`]);
     assert.deepEqual(entries().map((entry) => entry.deductionMinor), [180_00, -180_00], 'the original stays; a reversal takes it back');
     assert.ok(entries()[1]!.reverses);
+  });
+});
+
+describe('pain.002 status reports', () => {
+  const report = (originalMessageId: string, messageId: string, body: string) =>
+    `<?xml version="1.0" encoding="UTF-8"?><Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.002.001.10"><CstmrPmtStsRpt>` +
+    `<GrpHdr><MsgId>${messageId}</MsgId><CreDtTm>2026-12-05T09:00:00</CreDtTm></GrpHdr>${body.replace('{ORIG}', `<OrgnlMsgId>${originalMessageId}</OrgnlMsgId><OrgnlMsgNmId>pain.001.001.09</OrgnlMsgNmId>`)}</CstmrPmtStsRpt></Document>`;
+  const tx = (e2e: string, status: string, statusId: string, reason = '') =>
+    `<TxInfAndSts><StsId>${statusId}</StsId><OrgnlEndToEndId>${e2e}</OrgnlEndToEndId><TxSts>${status}</TxSts>${reason ? `<StsRsnInf><Rsn><Cd>${reason}</Cd></Rsn><AddtlInf>Account closed</AddtlInf></StsRsnInf>` : ''}</TxInfAndSts>`;
+  const states = (id: string) => treasury.batches(as('qs')).find((entry) => entry.id === id)!.instructions.map((entry) => entry.state);
+
+  it('records each payment’s status from the file, a rejection with its reason, and a re-sent file once', () => {
+    const run = batch([{ payableId: (() => { const id = payableFor('SUP-NORTHSTONE', '2'); clear(id); return id; })(), amountMinor: 200_00 }, { payableId: (() => { const id = payableFor('SUP-CALDER', '3'); clear(id); return id; })(), amountMinor: 300_00 }]);
+    authorised(run.id);
+    refused(() => treasury.importStatusReport(as('qs'), { content: report(run.reference, 'PSR-A', `<OrgnlGrpInfAndSts>{ORIG}</OrgnlGrpInfAndSts>`) }, key()), 'STATUS_REPORT_MALFORMED');
+    refused(() => treasury.importStatusReport(as('qs'), { content: report(run.reference, 'PSR-A', `<OrgnlGrpInfAndSts>{ORIG}<GrpSts>ACCP</GrpSts></OrgnlGrpInfAndSts>`) }, key()), 'BATCH_STATE');
+    released(run.id);
+    const [a, b] = run.instructions;
+    const content = report(run.reference, 'PSR-B', `<OrgnlGrpInfAndSts>{ORIG}<GrpSts>PART</GrpSts></OrgnlGrpInfAndSts><OrgnlPmtInfAndSts><OrgnlPmtInfId>${run.reference}</OrgnlPmtInfId>${tx(a!.endToEndId, 'ACSC', 'S-1')}${tx(b!.endToEndId, 'RJCT', 'S-2', 'AC04')}${tx('NOT-OURS-001', 'ACCP', 'S-3')}</OrgnlPmtInfAndSts>`);
+    const imported = treasury.importStatusReport(as('qs'), { content }, key());
+    assert.deepEqual(imported.outcomes.map((entry) => `${entry.code}:${entry.outcome}`), ['ACSC:APPLIED', 'RJCT:APPLIED', 'ACCP:NOT_IN_FILE']);
+    assert.deepEqual(states(run.id), ['BANK_ACCEPTED', 'REJECTED'], 'accepted, not settled: settlement comes only from a statement');
+    assert.equal(imported.outcomes[1]!.reason, 'AC04: Account closed');
+    assert.deepEqual(treasury.importStatusReport(as('qs'), { content }, key()).outcomes.slice(0, 2).map((entry) => entry.outcome), ['DUPLICATE', 'DUPLICATE']);
+    refused(() => treasury.importStatusReport(as('qs'), { content: report('PAY-NOPE', 'PSR-C', `<OrgnlGrpInfAndSts>{ORIG}<GrpSts>ACCP</GrpSts></OrgnlGrpInfAndSts>`) }, key()), 'STATUS_REPORT_UNMATCHED');
+    refused(() => treasury.importStatusReport(as('qs'), { content: `<!DOCTYPE x [<!ENTITY e "x">]>${content}` }, key()), 'STATUS_REPORT_UNSAFE');
+    refused(() => treasury.importStatusReport(as('siteManager'), { content }, key()), 'ACCESS_DENIED');
+  });
+
+  it('applies a status for the whole file to every payment, and a pending one changes nothing', () => {
+    const run = batch([{ payableId: (() => { const id = payableFor('SUP-NORTHSTONE', '4'); clear(id); return id; })(), amountMinor: 400_00 }]);
+    authorised(run.id);
+    released(run.id);
+    const pending = treasury.importStatusReport(as('qs'), { content: report(run.reference, 'PSR-D', `<OrgnlGrpInfAndSts>{ORIG}<GrpSts>PDNG</GrpSts></OrgnlGrpInfAndSts>`) }, key());
+    assert.deepEqual(pending.outcomes.map((entry) => entry.outcome), ['PENDING']);
+    assert.deepEqual(states(run.id), ['SUBMITTED']);
+    const rejected = treasury.importStatusReport(as('qs'), { content: report(run.reference, 'PSR-E', `<OrgnlGrpInfAndSts>{ORIG}<GrpSts>RJCT</GrpSts><StsRsnInf><Rsn><Cd>FF01</Cd></Rsn></StsRsnInf></OrgnlGrpInfAndSts>`) }, key());
+    assert.deepEqual(rejected.outcomes.map((entry) => `${entry.outcome}:${entry.reason}`), ['APPLIED:FF01']);
+    assert.deepEqual(states(run.id), ['REJECTED']);
+  });
+});
+
+describe('files a treasury step rests on', () => {
+  it('are recorded as platform evidence, so their bytes can be uploaded: bank details, release, a bank status entered by hand, an invoice', () => {
+    const held = (hash: string) => findByHashInProject(platform.ledger, project, hash) !== undefined;
+    const batches = treasury.batches(as('qs'));
+    const release = batches.flatMap((entry) => entry.releases).at(-1)!;
+    assert.ok(held(release.evidenceHash), 'the release confirmation');
+    const manual = batches.flatMap((entry) => entry.instructions).flatMap((entry) => entry.history).find((entry) => entry.source === 'BANK_EVENT' && !String(entry.eventId ?? '').startsWith('pain002:'));
+    assert.ok(manual && held(String(manual.evidenceHash)), 'a bank status entered by hand');
+    const imported = batches.flatMap((entry) => entry.instructions).flatMap((entry) => entry.history).find((entry) => String(entry.eventId ?? '').startsWith('pain002:'));
+    assert.ok(imported && !held(String(imported.evidenceHash)), 'an imported report was carried in the request; there is no file to upload');
+    // Bank details are company records, proposed in the company's context; the upload route finds a file by tenancy.
+    assert.ok(findByHash(platform.ledger, seed.tenantId, evidence('email')), 'where bank details came from');
+    assert.ok(payments.paymentRequests(as('qs')).every((request) => held(request.document.hash)), 'every payment request document');
   });
 });

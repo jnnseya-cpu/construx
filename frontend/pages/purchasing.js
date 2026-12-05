@@ -116,7 +116,8 @@ export async function purchasing(root) {
     try {
       const result = await command(spec);
       if (result) {
-        if (done) toast(done);
+        // A string, or a function of the result giving [title, detail, tone] where the outcome is worth saying.
+        if (done) (typeof done === 'function' ? toast(...done(result)) : toast(done));
         await refresh();
       }
     } catch (error) {

@@ -118,6 +118,7 @@ export function treasuryMarkup(payables, treasury, remittances) {
         <div class="actions">
           ${canMake && treasury.payable.length && treasury.payingAccounts.length ? html`<button class="btn" data-prepare>Prepare a batch</button>` : ''}
           ${canOperate && treasury.payingAccounts.length ? html`<button class="btn quiet" data-statement>Import a bank statement</button>` : ''}
+          ${canOperate && treasury.batches.some((entry) => entry.status === 'RELEASED') ? html`<button class="btn quiet" data-status-report>Import a status report</button>` : ''}
           <button class="btn quiet" data-settlements-csv>Settlements for the ERP</button>
         </div>
       </div>
@@ -392,6 +393,27 @@ export function bindTreasury(root, { projectId, payables, treasury, run }) {
         ],
       },
       'Statement imported',
+    ),
+  );
+
+  root.querySelector('[data-status-report]')?.addEventListener('click', () =>
+    run(
+      {
+        title: 'Import a payment status report',
+        intent: 'The pain.002 file the bank sent about a payment file. Each payment’s status is recorded once, a rejection with its reason; a status for the whole file applies to every payment in it. Settlement still comes only from a statement.',
+        path: `/v1/projects/${projectId}/payment-batches/status-reports`,
+        submitLabel: 'Import',
+        fields: [{ name: 'content', label: 'The status report (pain.002 XML)', type: 'textarea', rows: 8, required: true }],
+      },
+      (result) => {
+        const count = (outcome) => result.outcomes.filter((entry) => entry.outcome === outcome).length;
+        const odd = result.outcomes.filter((entry) => entry.outcome === 'NOT_IN_FILE' || entry.outcome === 'UNRECOGNISED');
+        return [
+          `${result.reference}: ${count('APPLIED')} recorded, ${count('DUPLICATE')} already seen, ${count('STALE')} out of date, ${count('PENDING')} pending`,
+          odd.length ? `Not acted on: ${odd.map((entry) => `${entry.endToEndId} (${entry.outcome === 'NOT_IN_FILE' ? 'not in this file' : `status ${entry.code} not recognised`})`).join(', ')}` : '',
+          odd.length ? 'warn' : undefined,
+        ];
+      },
     ),
   );
 

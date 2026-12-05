@@ -15,6 +15,7 @@ import * as cost from '../src/engines/cost.ts';
 import { evmMetrics } from '../src/engines/maths/evm.ts';
 import type { EngineContext } from '../src/engines/context.ts';
 import type { AuthContext } from '../src/identity/auth.ts';
+import { findByHashInProject } from '../src/evidence/registry.ts';
 import { Platform } from '../src/platform.ts';
 import { authOf, seedDemoProject, type SeedResult } from '../src/seed.ts';
 
@@ -261,6 +262,10 @@ describe('a reporting period', () => {
     assert.ok(lines.some((line) => line.includes(',DISCRETE,')));
     refused(() => evm.evmPackCsv(as('owner'), `${project}:2026-12`), 'EVM_PERIOD_NOT_PUBLISHED');
     refused(() => evm.evmPackCsv(as('siteManager'), november), 'ACCESS_DENIED');
+  });
+
+  it('records progress and restatement files as platform evidence, so they can be uploaded', () => {
+    for (const label of ['survey', 'resurvey']) assert.ok(findByHashInProject(platform.ledger, project, ev(label)), label);
   });
 
   it('is refused without the module', () => {

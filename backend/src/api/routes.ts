@@ -22628,6 +22628,13 @@ export const ROUTES: Route[] = [
   },
   {
     method: 'POST',
+    pattern: '/v1/projects/:projectId/payment-batches/status-reports',
+    description: 'Import a pain.002 payment status report from the bank. It names the payment file it is about; each payment status is recorded as a bank status report exactly as one entered by hand — once per bank status id, a late one kept and ignored, a rejection with its reason — and a status for the whole file applies to every payment in it. Settlement and returns still come only from statements. Needs an Idempotency-Key',
+    schema: { type: 'object', required: ['content'], properties: { content: { type: 'string', minLength: 1, maxLength: 5242880 } }, additionalProperties: false },
+    handler: (platform, ctx) => purchasingTreasury.importStatusReport(projectContext(platform, ctx), body<{ content: string }>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
     pattern: '/v1/projects/:projectId/payment-batches/:batchId/instructions/:instructionId/reconcile',
     description: 'Reconcile a settled payment its own authoriser imported: a second person confirms the match. Needs If-Match and an Idempotency-Key',
     schema: { type: 'object', required: ['note'], properties: { note: { type: 'string', minLength: 3, maxLength: 1000 } }, additionalProperties: false },

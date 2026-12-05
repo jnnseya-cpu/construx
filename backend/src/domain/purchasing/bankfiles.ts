@@ -298,6 +298,73 @@ export function parseCamt053(text: string): ParsedStatement {
   return { ...(first(statement, 'Id') ? { statementId: first(statement, 'Id') } : {}), ...(accountIban ? { accountIban: accountIban.replace(/\s+/g, '') } : {}), ...(closingBalanceMinor !== undefined ? { closingBalanceMinor, closingBalanceDate, currency } : {}), entries };
 }
 
+export type StatusReportEntry = {
+  /** The bank's id for this status line, where it gives one. */
+  statusId?: string;
+  originalEndToEndId?: string;
+  originalInstructionId?: string;
+  /** The ISO 20022 status code as sent (ACSC, RJCT, PDNG, …). */
+  code: string;
+  reasonCode?: string;
+  reasonText?: string;
+};
+
+export type ParsedStatusReport = {
+  messageId: string;
+  originalMessageId: string;
+  /** Status of the whole original message, where the bank reports one. */
+  groupStatus?: { code: string; reasonCode?: string; reasonText?: string };
+  /** Per-payment statuses. Empty where the bank reports only the group. */
+  transactions: StatusReportEntry[];
+};
+
+/**
+ * A customer payment status report, pain.002 (any version from .03 on): what
+ * the bank says about the payments in one pain.001 it was sent.
+ *
+ * Read for the original message id, the group status and each transaction's
+ * status with its reason. What a status means for a payment is decided by the
+ * treasury, not here: this only reads what the bank said.
+ */
+export function parsePain002(text: string): ParsedStatusReport {
+  if (text.length > MAX_STATEMENT_BYTES) throw new DomainError('STATUS_REPORT_TOO_LARGE', 'A status report is at most 5 MB.', 413);
+  if (/<!DOCTYPE|<!ENTITY/i.test(text)) throw new DomainError('STATUS_REPORT_UNSAFE', 'The report declares a DTD or an entity. Bank status reports never need one, and it is refused.', 422);
+  const report = blocks(text, 'CstmrPmtStsRpt')[0];
+  if (!report || !/pain\.002/.test(text)) throw new DomainError('STATUS_REPORT_MALFORMED', 'This is not a pain.002 payment status report.', 422);
+  const messageId = first(report, 'GrpHdr', 'MsgId');
+  const original = blocks(report, 'OrgnlGrpInfAndSts')[0];
+  const originalMessageId = original ? first(original, 'OrgnlMsgId') : undefined;
+  if (!messageId || !originalMessageId) throw new DomainError('STATUS_REPORT_MALFORMED', 'The report names neither itself nor the payment file it is about (MsgId, OrgnlMsgId).', 422);
+  const reason = (fragment: string) => {
+    const info = blocks(fragment, 'StsRsnInf')[0];
+    if (!info) return {};
+    const reasonCode = first(info, 'Rsn', 'Cd') ?? first(info, 'Rsn', 'Prtry');
+    const reasonText = blocks(info, 'AddtlInf').map((line) => unescapeXml(line)).join(' ').slice(0, 400);
+    return { ...(reasonCode ? { reasonCode } : {}), ...(reasonText ? { reasonText } : {}) };
+  };
+  let group = first(original!, 'GrpSts') ? { code: first(original!, 'GrpSts')!, ...reason(original!) } : undefined;
+  const transactions: StatusReportEntry[] = [];
+  for (const information of blocks(report, 'OrgnlPmtInfAndSts')) {
+    const details = blocks(information, 'TxInfAndSts');
+    // A status for a whole payment block with no transactions listed is a
+    // status for the file (one block per file is what this platform sends):
+    // read it as the group's where the group gave none.
+    const blockCode = first(information, 'PmtInfSts');
+    if (details.length === 0 && blockCode && !group) group = { code: blockCode, ...reason(information) };
+    for (const detail of details) {
+      const code = first(detail, 'TxSts');
+      if (!code) throw new DomainError('STATUS_REPORT_MALFORMED', 'A transaction in the report carries no status (TxSts).', 422);
+      const statusId = first(detail, 'StsId');
+      const originalEndToEndId = first(detail, 'OrgnlEndToEndId');
+      const originalInstructionId = first(detail, 'OrgnlInstrId');
+      if (!originalEndToEndId && !originalInstructionId) throw new DomainError('STATUS_REPORT_MALFORMED', 'A transaction in the report names no original payment (OrgnlEndToEndId or OrgnlInstrId).', 422);
+      transactions.push({ ...(statusId ? { statusId } : {}), ...(originalEndToEndId ? { originalEndToEndId } : {}), ...(originalInstructionId ? { originalInstructionId } : {}), code, ...reason(detail) });
+    }
+  }
+  if (!group && transactions.length === 0) throw new DomainError('STATUS_REPORT_MALFORMED', 'The report gives no status for the file or for any payment in it.', 422);
+  return { messageId, originalMessageId, ...(group ? { groupStatus: group } : {}), transactions };
+}
+
 export const STATEMENT_CSV_COLUMNS = ['bankTransactionId', 'endToEndId', 'direction', 'amount', 'currency', 'valueDate', 'returnReason'] as const;
 
 /** The same facts as CSV, for a bank that exports nothing better. Amounts are in major units, unsigned; direction says which way. */

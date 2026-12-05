@@ -14,12 +14,13 @@ import {
   normaliseSortCode,
   pain001,
   parseCamt053,
+  parsePain002,
   parseStatementCsv,
   type CreditorAccount,
   type ParsedStatement,
   type StatementEntry,
 } from './bankfiles.ts';
-import { knownCurrency, payloadHash, replayedCreation, replayedTransition, requireKey, requireVersion, type CommandKey } from './commands.ts';
+import { fileEvidence, knownCurrency, payloadHash, replayedCreation, replayedTransition, requireKey, requireVersion, type CommandKey } from './commands.ts';
 import { parseCsv } from './erpimport.ts';
 import { IN_FLIGHT, SETTLED, payableBalances, payableReviews, recordCisForSettlement, reverseCisForSettlement, reviewOf, type PayableReview } from './payables.ts';
 
@@ -204,6 +205,7 @@ export function proposeBankDetails(
   const method = String(input.source?.method ?? '');
   if (!(method in SOURCE_METHODS)) throw new DomainError('TREASURY_FIELD_REQUIRED', `Say where the details came from: ${Object.keys(SOURCE_METHODS).join(', ')}.`, 422, [{ field: 'source.method', message: 'choose one' }]);
   const source = { method: method as keyof typeof SOURCE_METHODS, evidenceHash: evidence(input.source?.evidenceHash, 'source.evidenceHash'), note: text(input.source?.note, 'source.note', 3, 'Say who sent them and when.', 500) };
+  fileEvidence(ctx, { type: 'SUPPLIER_BANK_DETAILS_SOURCE', hash: source.evidenceHash, description: `Where ${partyId}'s bank details came from: ${source.note}` });
   let sealed: BankDetailsVersion['sealed'];
   let masked: string;
   let bic: string | undefined;
@@ -285,6 +287,7 @@ export function decideBankDetails(
     if (!(method in VERIFICATION_METHODS)) throw new DomainError('TREASURY_FIELD_REQUIRED', `Say how they were verified: ${Object.keys(VERIFICATION_METHODS).join(', ')}.`, 422, [{ field: 'method', message: 'choose one' }]);
     const contact = text(input.contact, 'contact', 5, 'Who you spoke to and the number or route you used — taken from your own records, not from the letter that brought the details.', 300);
     const decision = { by: ctx.auth.actorId, at, method: method as keyof typeof VERIFICATION_METHODS, contact, evidenceHash: evidence(input.evidenceHash, 'evidenceHash'), note };
+    fileEvidence(ctx, { type: 'SUPPLIER_BANK_DETAILS_VERIFICATION', hash: decision.evidenceHash, description: `Verification of ${partyId}'s bank details: ${note}` });
     versions = account.versions.map((entry) =>
       entry.version === target.version ? { ...entry, status: 'VERIFIED' as const, decision } : entry.status === 'VERIFIED' ? { ...entry, status: 'SUPERSEDED' as const } : entry,
     );
@@ -717,6 +720,7 @@ export function releaseBatch(
   stillPayable(ctx, batch, new Set(moving.map((entry) => entry.id)));
   const evidenceHash = evidence(input.evidenceHash, 'evidenceHash');
   const note = text(input.note, 'note', 3, 'Say what happened at the bank portal.', 1000);
+  fileEvidence(ctx, { type: 'PAYMENT_RELEASE', hash: evidenceHash, description: `${batch.reference} sent to the bank: ${note}`, linkedEntities: [batchRef(id)] });
   const ids = new Set(moving.map((entry) => entry.id));
   const next: PaymentBatch = {
     ...batch,
@@ -776,6 +780,8 @@ export function recordBankEvent(
   id: string,
   input: { instructionId: string; eventId: string; status: string; bankReference?: string; reason?: string; evidenceHash: string },
   idempotencyKey: string | undefined,
+  /** False where the evidence is the imported report itself, which the request carried and nobody uploads. */
+  fileToUpload = true,
 ): PaymentBatch & { outcome: 'APPLIED' | 'DUPLICATE' | 'STALE' } {
   requireModule(ctx.grantedModules, TREASURY_MODULE);
   authoriseAny(ctx, [['PAYMENT_APPLICATIONS', 'U'], ['PAYMENT_APPLICATIONS', 'A']], { dataSensitivity: 'COMMERCIAL_L3' });
@@ -791,6 +797,7 @@ export function recordBankEvent(
   const reason = input.reason ? text(input.reason, 'reason', 1, 'The bank’s reason.', 500) : undefined;
   if ((status === 'REJECTED' || status === 'FAILED') && !reason) throw new DomainError('TREASURY_FIELD_REQUIRED', 'Record the reason the bank gave.', 422, [{ field: 'reason', message: 'the bank’s reason' }]);
   const applies = BANK_TRANSITIONS[status].includes(instruction.state);
+  if (fileToUpload) fileEvidence(ctx, { type: 'BANK_STATUS_REPORT', hash: evidenceHash, description: `Bank status for ${instruction.endToEndId}: ${status.toLowerCase()}`, linkedEntities: [batchRef(id)] });
   const extra = { eventId, evidenceHash, ...(input.bankReference ? { bankReference: String(input.bankReference).slice(0, 200) } : {}), ...(reason ? { note: reason } : {}) };
   const updated: Instruction = applies
     ? step(instruction, status, ctx.auth.actorId, 'BANK_EVENT', extra)
@@ -803,6 +810,77 @@ export function recordBankEvent(
     reason: applies ? `${instruction.endToEndId}: bank reports ${status.toLowerCase().replace('_', ' ')}${reason ? ` (${reason})` : ''}` : `${instruction.endToEndId}: bank report ${status.toLowerCase()} arrived after ${instruction.state.toLowerCase()} and changes nothing`,
   });
   return { ...next, outcome: applies ? 'APPLIED' : 'STALE' };
+}
+
+/**
+ * What an ISO 20022 payment status means for an instruction. Every accepted
+ * status, settlement-completed included, is "accepted by the bank": settlement
+ * is proved by a statement and nothing else. Pending changes nothing.
+ */
+const PAIN002_STATUS: Record<string, BankEventStatus | 'PENDING'> = {
+  ACTC: 'BANK_ACCEPTED', ACCP: 'BANK_ACCEPTED', ACSP: 'BANK_ACCEPTED', ACSC: 'BANK_ACCEPTED', ACWC: 'BANK_ACCEPTED', ACFC: 'BANK_ACCEPTED', ACWP: 'BANK_ACCEPTED', ACCC: 'BANK_ACCEPTED',
+  RJCT: 'REJECTED',
+  CANC: 'CANCELLED',
+  PDNG: 'PENDING', RCVD: 'PENDING',
+};
+
+export type StatusReportOutcome = {
+  endToEndId: string;
+  code: string;
+  outcome: 'APPLIED' | 'DUPLICATE' | 'STALE' | 'PENDING' | 'NOT_IN_FILE' | 'UNRECOGNISED';
+  status?: string;
+  reason?: string;
+};
+
+/**
+ * Import a pain.002 payment status report for a batch's file. Each status is
+ * recorded through `recordBankEvent`, exactly as one entered by hand: once per
+ * bank status id, a stale one kept and ignored, a rejection with its reason.
+ * A status for the whole file applies to every payment in it. A payment the
+ * report names that is not in the file, or a status code not recognised, is
+ * reported and changes nothing.
+ */
+export function importStatusReport(
+  ctx: EngineContext,
+  input: { content: string },
+  idempotencyKey: string | undefined,
+): { batchId: string; reference: string; reportId: string; outcomes: StatusReportOutcome[] } {
+  requireModule(ctx.grantedModules, TREASURY_MODULE);
+  authoriseAny(ctx, [['PAYMENT_APPLICATIONS', 'U'], ['PAYMENT_APPLICATIONS', 'A']], { dataSensitivity: 'COMMERCIAL_L3' });
+  const key = requireKey(idempotencyKey);
+  const content = String(input.content ?? '');
+  const report = parsePain002(content);
+  const batch = batches(ctx).find((candidate) => candidate.reference === report.originalMessageId);
+  if (!batch) throw new DomainError('STATUS_REPORT_UNMATCHED', `The report is about payment file ${report.originalMessageId}, which is not a batch on this project.`, 404);
+  if (batch.releases.length === 0) throw new DomainError('BATCH_STATE', `${batch.reference} has not been sent to the bank, so the bank cannot have reported on it.`, 409);
+  const evidenceHash = hashState(content);
+  const outcomes: StatusReportOutcome[] = [];
+  const apply = (endToEndId: string, code: string, eventId: string, reasonCode?: string, reasonText?: string) => {
+    const mapped = PAIN002_STATUS[code];
+    if (!mapped) return outcomes.push({ endToEndId, code, outcome: 'UNRECOGNISED' });
+    if (mapped === 'PENDING') return outcomes.push({ endToEndId, code, outcome: 'PENDING' });
+    const reason = mapped === 'REJECTED' || reasonCode || reasonText ? [reasonCode, reasonText].filter(Boolean).join(': ') || 'The bank gave no reason code' : undefined;
+    const result = recordBankEvent(ctx, batch.id, { instructionId: endToEndId, eventId: `pain002:${eventId}`.slice(0, 200), status: mapped, bankReference: report.messageId, ...(reason ? { reason } : {}), evidenceHash }, `${key}:${eventId}`.slice(0, 200), false);
+    return outcomes.push({ endToEndId, code, outcome: result.outcome, status: mapped, ...(reason ? { reason } : {}) });
+  };
+  const own = new Map(batch.instructions.flatMap((entry) => [[entry.endToEndId, entry.endToEndId], [entry.id, entry.endToEndId]] as Array<[string, string]>));
+  for (const entry of report.transactions) {
+    const endToEndId = own.get(entry.originalEndToEndId ?? '') ?? own.get(entry.originalInstructionId ?? '');
+    const named = entry.originalEndToEndId ?? entry.originalInstructionId ?? '';
+    if (!endToEndId) {
+      outcomes.push({ endToEndId: named, code: entry.code, outcome: 'NOT_IN_FILE' });
+      continue;
+    }
+    apply(endToEndId, entry.code, `${report.messageId}/${entry.statusId ?? endToEndId}`, entry.reasonCode, entry.reasonText);
+  }
+  // A group status covers the payments the report does not list one by one.
+  if (report.groupStatus && report.groupStatus.code !== 'PART') {
+    const listed = new Set(outcomes.map((entry) => entry.endToEndId));
+    for (const instruction of batch.instructions.filter((entry) => !listed.has(entry.endToEndId))) {
+      apply(instruction.endToEndId, report.groupStatus.code, `${report.messageId}/GRP/${instruction.endToEndId}`, report.groupStatus.reasonCode, report.groupStatus.reasonText);
+    }
+  }
+  return { batchId: batch.id, reference: batch.reference, reportId: report.messageId, outcomes };
 }
 
 // --- Statements and reconciliation ----------------------------------------------------

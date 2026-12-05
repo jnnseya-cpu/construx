@@ -1,9 +1,8 @@
 import { decimal } from '../../core/decimal.ts';
 import { DomainError } from '../../core/errors.ts';
-import { authorise, registerEvidence, write, type EngineContext } from '../../engines/context.ts';
-import { findByHashInProject } from '../../evidence/registry.ts';
+import { authorise, write, type EngineContext } from '../../engines/context.ts';
 import { isCalendarDate } from '../dates.ts';
-import { payloadHash, type CommandKey } from '../purchasing/commands.ts';
+import { fileEvidence, payloadHash, type CommandKey } from '../purchasing/commands.ts';
 import { calibrationBlockedReason } from '../qualitycontrol.ts';
 
 /**
@@ -245,9 +244,7 @@ export function attachEvidence(ctx: EngineContext, inspectionId: string, input: 
   if (!evidence.zone) throw new DomainError('EVIDENCE_FIELD', 'Where it was captured: the zone or location.', 422, [{ field: 'zone', message: 'the zone' }]);
   // The file itself is supplied through the platform's evidence store, which
   // accepts bytes only for a hash the ledger already records as evidence.
-  if (!findByHashInProject(ctx.ledger, ctx.projectId, originalHash)) {
-    registerEvidence(ctx, { type: 'SITE_QUALITY_EVIDENCE', hash: originalHash, description: `${evidence.kind.toLowerCase()} for ${inspectionId} at ${evidence.zone}`, linkedEntities: [{ refType: 'SiteInspection', refId: inspectionId }] });
-  }
+  fileEvidence(ctx, { type: 'SITE_QUALITY_EVIDENCE', hash: originalHash, description: `${evidence.kind.toLowerCase()} for ${inspectionId} at ${evidence.zone}`, linkedEntities: [{ refType: 'SiteInspection', refId: inspectionId }] });
   write(ctx, { eventType: 'EVIDENCE_SUBMITTED', entity: evidenceRef(id), nextState: evidence as unknown as Record<string, unknown>, reason: `${evidence.kind.toLowerCase()} ${evidence.origin === 'IN_APP' ? 'captured in the app' : 'uploaded'} for ${inspectionId}${reusedFrom.length ? '; the same file is on other work' : ''}${similarTo.length ? '; a near match is on other work' : ''}` });
   return { evidence, created: true };
 }

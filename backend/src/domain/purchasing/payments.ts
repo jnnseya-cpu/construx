@@ -9,7 +9,7 @@ import { isCalendarDate } from '../dates.ts';
 import { minorPerMajor } from '../locale.ts';
 import { supplierForParty } from '../supplychain.ts';
 import { assertAuthority, EXACT_MATCH, registerInForce, type AuthorityDecision, type MatchingTolerances } from './authority.ts';
-import { knownCurrency, payloadHash, replayedCreation, replayedTransition, requireKey, requireVersion, type CommandKey } from './commands.ts';
+import { fileEvidence, knownCurrency, payloadHash, replayedCreation, replayedTransition, requireKey, requireVersion, type CommandKey } from './commands.ts';
 import { issuedRevision, orderOf, orders } from './orders.ts';
 import { acceptedByLine } from './receipts.ts';
 
@@ -344,6 +344,7 @@ export function intakeRequest(ctx: EngineContext, input: IntakeInput, channel: C
     createdBy: { key, hash },
     commands: {},
   };
+  fileEvidence(ctx, { type: 'PAYMENT_REQUEST_DOCUMENT', hash: document.hash, description: `${documentType.toLowerCase().replaceAll('_', ' ')} ${documentReference}: ${document.filename}`, linkedEntities: [ref(id)] });
   write(ctx, {
     eventType: 'PAYMENT_REQUEST_RECEIVED',
     entity: ref(id),
@@ -828,6 +829,8 @@ export function serveNotice(
   const contentHash = hashState(noticeContent(current));
   const base = { channel: input.channel, recipient, servedOn: input.servedOn, outcome: input.outcome, evidenceHash: input.evidenceHash, contentHash, by: ctx.auth.actorId, at: now() };
   if (input.outcome === 'FAILED') {
+    // The delivered path records its file through the certificate; a failed service records its own.
+    fileEvidence(ctx, { type: 'NOTICE_SERVICE_FAILED', hash: input.evidenceHash, description: `${current.reference}: failed service of the payment notice` });
     const exception: Exception = { code: 'NOTICE_SERVICE_FAILED', reason: `Service by ${input.channel.toLowerCase()} to ${recipient} failed${input.note ? `: ${input.note}` : ''}. The deadlines have not moved.`, dueOn: current.assessment.contract.dueDate, raisedAt: now() };
     const next: PaymentRequest = { ...current, notice: base, exceptions: [...current.exceptions, exception], commands: { ...current.commands, [key]: hash } };
     write(ctx, { eventType: 'NOTICE_SERVICE_FAILED', entity: ref(id), nextState: next as unknown as Record<string, unknown>, reason: `${current.reference}: payment notice service failed — escalated` });
