@@ -5,6 +5,7 @@ import * as structure from '../src/domain/structure.ts';
 import * as baseline from '../src/domain/evm/baseline.ts';
 import * as costs from '../src/domain/evm/costs.ts';
 import * as evm from '../src/domain/evm/periods.ts';
+import * as evmCosts from '../src/domain/evm/costs.ts';
 import * as planning from '../src/engines/planning.ts';
 import * as authority from '../src/domain/purchasing/authority.ts';
 import * as orders from '../src/domain/purchasing/orders.ts';
@@ -102,12 +103,25 @@ describe('forecast dates from the critical path', () => {
       { code: 'WP-1', name: 'Yard pavement', controlAccount: 'CA-1', costCodes: ['2.1'], method: 'UNITS', bacMinor: 100_000_00, units: { quantity: '1000', unit: 'm2' }, activityIds: [a, b], periods: [{ period: '2026-10', pvMinor: 50_000_00 }, { period: '2026-11', pvMinor: 50_000_00 }] },
       { code: 'WP-LINES', name: 'Lining', controlAccount: 'CA-1', costCodes: ['1.1'], method: 'ZERO_HUNDRED', bacMinor: 9_000_00, activityIds: [c, 'NOT-A-TASK'], periods: [{ period: '2026-12', pvMinor: 9_000_00 }] },
     ];
-    const drafted = baseline.draftBaseline(as('qs'), people(), draftInput(packages as never), key());
+    const rules = (rule: Record<string, string>) => ({ ...draftInput(packages as never), costRules: [rule] });
+    refused(() => baseline.draftBaseline(as('qs'), people(), rules({ costCode: '1.1', packageCode: 'WP-NOPE', from: '2026-11-15', reason: 'Lining crew moved to the yard' }) as never, key()), 'EVM_RULE_PACKAGE');
+    refused(() => baseline.draftBaseline(as('qs'), people(), rules({ costCode: '9.9', packageCode: 'WP-1', from: '2026-11-15', reason: 'Lining crew moved to the yard' }) as never, key()), 'EVM_COST_CODE_UNKNOWN');
+    refused(() => baseline.draftBaseline(as('qs'), people(), rules({ costCode: '1.1', packageCode: 'WP-1', from: 'mid-November', reason: 'Lining crew moved to the yard' }) as never, key()), 'EVM_RULE_DATE');
+    // From 15 November the site team's cost (1.1) is the pavement's, not the lining's.
+    const drafted = baseline.draftBaseline(as('qs'), people(), rules({ costCode: '1.1', packageCode: 'WP-1', from: '2026-11-15', reason: 'Lining crew moved to the yard' }) as never, key());
     const version = drafted.versions.at(-1)!;
     baseline.submitBaseline(as('qs', baselineVersion()), { hash: version.hash }, key());
     baseline.decideBaseline(ctxOf(controls, baselineVersion()), { decision: 'APPROVE', hash: version.hash, note: 'Programme linked' }, key());
     const november = evm.openPeriod(as('qs'), { period: '2026-11' }, key()).id;
-    const schedule = evm.preview(as('owner'), november).schedule!;
+    evmCosts.importCostPostings(as('qs'), { format: 'JSON', rows: [
+      { sourceLineId: 'GL-R1', postingDate: '2026-11-10', costCode: '1.1', amount: '300.00', currency: 'GBP' },
+      { sourceLineId: 'GL-R2', postingDate: '2026-11-20', costCode: '1.1', amount: '700.00', currency: 'GBP' },
+    ] }, key());
+    const shown = evm.preview(as('owner'), november);
+    assert.equal(shown.packages.find((entry) => entry.code === 'WP-LINES')!.metrics.acMinor, 300_00, 'before 15 November the code reaches the lining');
+    assert.equal(shown.packages.find((entry) => entry.code === 'WP-1')!.metrics.acMinor, 700_00, 'from 15 November the pavement');
+    assert.equal(baseline.packageForPosting(baseline.approvedBaseline(as('qs'))!, '1.1', '2026-11-15'), 'WP-1', 'in force on its own date');
+    const schedule = shown.schedule!;
     const pavement = schedule.find((entry) => entry.code === 'WP-1')!;
     assert.deepEqual([pavement.plannedFinish, pavement.forecastFinish, pavement.slipDays, pavement.critical], ['2026-11-30', '2026-12-25', 25, true]);
     const lining = schedule.find((entry) => entry.code === 'WP-LINES')!;

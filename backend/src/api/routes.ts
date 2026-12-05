@@ -22883,6 +22883,7 @@ export const ROUTES: Route[] = [
           },
         },
         change: { type: 'object', required: ['kind', 'reference', 'reason', 'effectivePeriod'], properties: { kind: { type: 'string', enum: ['VARIATION', 'PROGRAMME'] }, reference: { type: 'string', maxLength: 120 }, reason: { type: 'string', maxLength: 1000 }, effectivePeriod: { type: 'string', maxLength: 7 } }, additionalProperties: false },
+        costRules: { type: 'array', maxItems: 500, items: { type: 'object', required: ['costCode', 'packageCode', 'from', 'reason'], properties: { costCode: { type: 'string', maxLength: 40 }, packageCode: { type: 'string', maxLength: 40 }, from: { type: 'string', maxLength: 10 }, reason: { type: 'string', maxLength: 300 } }, additionalProperties: false } },
       },
       additionalProperties: false,
     },

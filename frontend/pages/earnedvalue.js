@@ -120,6 +120,7 @@ export async function earnedvalue(root) {
           rows: inForce.packages.map((entry) => [html`${entry.code}<div class="sub">${entry.name}</div>`, entry.controlAccount, register.methods[entry.method], entry.costCodes.join(' '), exact(entry.bacMinor, inForce.currency), entry.periods.map((period) => `${period.period} ${exact(period.pvMinor, inForce.currency)}`).join(' · ')]),
         })
       : html`<div style="padding:0 17px 15px">${notice('No baseline is approved yet. Draft one: control accounts, work packages with their earn rules, and time-phased budgets that add up to each package’s budget.', 'warn')}</div>`}
+    ${inForce?.costRules?.length ? html`<div class="sub" style="padding:0 17px 8px">Cost moves between packages: ${inForce.costRules.map((rule) => `${rule.costCode} to ${rule.packageCode} from ${rule.from} (${rule.reason})`).join(' · ')}</div>` : ''}
     ${inForce ? html`<div class="sub" style="padding:0 17px 14px">BAC ${exact(inForce.bacMinor, inForce.currency)}, management reserve ${exact(inForce.managementReserveMinor, inForce.currency)} held apart · ${inForce.scheduleRevision} · variance threshold ${inForce.varianceThresholdPercent}% · approved by ${nameOf.get(inForce.approval?.by) ?? 'another person'}${versions.filter((entry) => entry.status === 'SUPERSEDED').length ? ` · ${versions.filter((entry) => entry.status === 'SUPERSEDED').length} earlier version(s) kept` : ''}</div>` : ''}
   </div>`;
 
@@ -221,6 +222,7 @@ export async function earnedvalue(root) {
       value: (source?.packages ?? []).map((entry) => `${entry.code} | ${entry.name} | ${entry.controlAccount} | ${entry.costCodes.join(' ')} | ${entry.method} | ${(entry.bacMinor / 100).toFixed(2)} | ${entry.units ? `${entry.units.quantity} ${entry.units.unit}` : (entry.milestones ?? []).map((milestone) => `${milestone.id}:${milestone.name}:${milestone.weightPercent}`).join(';')}`).join('\n'),
       hint: `code | name | control account | cost codes | ${Object.keys(register.methods).join(', ')} | budget | for UNITS "1000 m2", for MILESTONES "M1:Sub-base:40;M2:Surface:60"`,
     },
+    { name: 'costRules', label: 'Cost moving between packages, one rule per row (optional)', type: 'textarea', rows: 2, value: (source?.costRules ?? []).map((rule) => `${rule.costCode} | ${rule.packageCode} | ${rule.from} | ${rule.reason}`).join('\n'), hint: 'cost code | package it reaches | from date (YYYY-MM-DD) | why — before that date the code reaches the package that lists it' },
     { name: 'phasing', label: 'Phasing, one package per row', type: 'textarea', rows: 4, required: true, value: (source?.packages ?? []).map((entry) => `${entry.code} | ${entry.periods.map((period) => `${period.period}:${(period.pvMinor / 100).toFixed(2)}`).join(' ')}`).join('\n'), hint: 'code | 2026-10:20000 2026-11:30000 … — the periods add up to the package budget' },
     ...(inForce
       ? [
@@ -244,6 +246,7 @@ export async function earnedvalue(root) {
         ...(method === 'UNITS' ? { units: { quantity: String(measure ?? '').split(/\s+/)[0], unit: String(measure ?? '').split(/\s+/).slice(1).join(' ') || 'unit' } } : {}),
         ...(method === 'MILESTONES' ? { milestones: String(measure ?? '').split(';').filter(Boolean).map((part) => { const [id, milestone, weightPercent] = part.split(':'); return { id, name: milestone, weightPercent }; }) } : {}),
       })),
+      ...(rows(values.costRules).length ? { costRules: rows(values.costRules).map(([costCode, packageCode, from, reason]) => ({ costCode, packageCode, from, reason })) } : {}),
       ...(inForce ? { change: { kind: values.changeKind, reference: values.changeReference, reason: values.changeReason, effectivePeriod: values.effectivePeriod } } : {}),
     };
   };

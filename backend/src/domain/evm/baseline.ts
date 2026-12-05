@@ -4,6 +4,7 @@ import { DomainError, ForbiddenError } from '../../core/errors.ts';
 import { authorise, authoriseAny, write, type EngineContext } from '../../engines/context.ts';
 import { approvedBudget } from '../../engines/cost.ts';
 import { requireModule } from '../../identity/modules.ts';
+import { isCalendarDate } from '../dates.ts';
 import { knownCurrency, payloadHash, replayedTransition, requireKey, requireVersion, type CommandKey } from '../purchasing/commands.ts';
 import { TREASURY_MODULE } from '../purchasing/treasury.ts';
 import { publishedCriteria } from '../sitequality/criteria.ts';
@@ -95,6 +96,12 @@ export type BaselineVersion = {
   managementReserveMinor: number;
   controlAccounts: ControlAccount[];
   packages: WorkPackage[];
+  /**
+   * Effective-dated allocation rules: from a date, a cost code's postings
+   * reach another package than the one that holds it. Approved with the
+   * baseline; a posting before the first rule's date follows the package map.
+   */
+  costRules?: CostRule[];
   bacMinor: number;
   change?: BaselineChange;
   preparedBy: string;
@@ -104,6 +111,15 @@ export type BaselineVersion = {
   returns: Array<{ by: string; at: string; note: string }>;
   approval?: { by: string; at: string; note: string };
 };
+
+export type CostRule = { costCode: string; packageCode: string; from: string; reason: string };
+
+/** The package a posting reaches: the latest rule for its cost code in force on its date, else the package that holds the code. */
+export function packageForPosting(baseline: Pick<BaselineVersion, 'packages' | 'costRules'>, costCode: string, date: string): string | undefined {
+  const rule = (baseline.costRules ?? []).filter((entry) => entry.costCode === costCode && entry.from <= date).sort((a, b) => a.from.localeCompare(b.from)).at(-1);
+  if (rule) return rule.packageCode;
+  return baseline.packages.find((entry) => entry.costCodes.includes(costCode))?.code;
+}
 
 export type EvmBaseline = { id: string; projectId: string; versions: BaselineVersion[]; createdBy: CommandKey; commands: Record<string, string> };
 
@@ -151,6 +167,7 @@ export type BaselineInput = {
     acceptance?: { planId: string; criteriaVersion: number; location: string; scope?: { kind: string; unitIds?: string[]; from?: string; to?: string }; checkpoints: Record<string, string[]> };
   }>;
   change?: { kind: string; reference: string; reason: string; effectivePeriod: string };
+  costRules?: Array<{ costCode: string; packageCode: string; from: string; reason: string }>;
 };
 
 /** Check a baseline as a whole. Every refusal names the package and the rule. */
@@ -237,7 +254,20 @@ function checked(ctx: EngineContext, people: Array<{ id: string; status: string 
   // Allocation completeness: every budgeted cost code reaches a package, or its cost could never be measured.
   const unmapped = budgetCodes.filter((costCode) => !mapped.has(costCode));
   if (unmapped.length > 0) throw invalid('EVM_ALLOCATION_INCOMPLETE', `Budget cost code(s) ${unmapped.join(', ')} are mapped to no work package.`, 'packages');
-  return { currency, scheduleRevision, varianceThresholdPercent, managementReserveMinor, controlAccounts: accounts, packages, bacMinor: packages.reduce((sum, entry) => sum + entry.bacMinor, 0) };
+  const codes = new Set(packages.map((entry) => entry.code));
+  const costRules: CostRule[] = (input.costRules ?? []).map((raw, index) => {
+    const at = `costRules[${index}]`;
+    const costCode = String(raw.costCode ?? '');
+    if (!budgetCodes.includes(costCode)) throw invalid('EVM_COST_CODE_UNKNOWN', `Rule ${index + 1} names cost code ${costCode}, which the approved budget does not hold.`, `${at}.costCode`);
+    const packageCode = String(raw.packageCode ?? '');
+    if (!codes.has(packageCode)) throw invalid('EVM_RULE_PACKAGE', `Rule ${index + 1} sends ${costCode} to ${packageCode}, which is not a package in this baseline.`, `${at}.packageCode`);
+    const from = String(raw.from ?? '');
+    if (!isCalendarDate(from)) throw invalid('EVM_RULE_DATE', `Rule ${index + 1} takes effect from a date, YYYY-MM-DD.`, `${at}.from`);
+    return { costCode, packageCode, from, reason: text(raw.reason, `${at}.reason`, 5, 'Say why the cost moves to that package from that date.', 300) };
+  });
+  const clash = costRules.find((rule, index) => costRules.findIndex((other) => other.costCode === rule.costCode && other.from === rule.from) !== index);
+  if (clash) throw invalid('EVM_RULE_TWICE', `Two rules send ${clash.costCode} somewhere from ${clash.from}; one cost reaches one package on a day.`, 'costRules');
+  return { currency, scheduleRevision, varianceThresholdPercent, managementReserveMinor, controlAccounts: accounts, packages, ...(costRules.length ? { costRules } : {}), bacMinor: packages.reduce((sum, entry) => sum + entry.bacMinor, 0) };
 }
 
 /** An earning rule checked against the package's method and the published criteria it names. */

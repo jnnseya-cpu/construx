@@ -9,7 +9,7 @@ import { budgetPosition } from '../purchasing/budget.ts';
 import { fileEvidence, payloadHash, replayedCreation, replayedTransition, requireKey, requireVersion, type CommandKey } from '../purchasing/commands.ts';
 import { csvCell, payableBalances, payableReviews } from '../purchasing/payables.ts';
 import { TREASURY_MODULE } from '../purchasing/treasury.ts';
-import { approvedBaseline, baselineRecord, EARN_METHODS, type BaselineVersion, type WorkPackage } from './baseline.ts';
+import { approvedBaseline, baselineRecord, EARN_METHODS, packageForPosting, type BaselineVersion, type WorkPackage } from './baseline.ts';
 import { postings, type Posting } from './costs.ts';
 import { earnedFromCredits } from '../sitequality/credits.ts';
 import { remainingForecast } from '../../engines/planning.ts';
@@ -188,8 +188,7 @@ function sum(list: EvmMetrics[], etcKnown: boolean): EvmMetrics {
 /** Everything a period's figures rest on, computed afresh. */
 function compute(ctx: EngineContext, baseline: BaselineVersion, statusDate: string, progress: Record<string, Progress>): Omit<Snapshot, 'revision' | 'hash'> {
   const period = statusDate.slice(0, 7);
-  const packageOf = new Map<string, string>();
-  for (const entry of baseline.packages) for (const costCode of entry.costCodes) packageOf.set(costCode, entry.code);
+
   const actual = new Map<string, number>();
   const suspense: Snapshot['suspense']['postings'] = [];
   const counted: string[] = [];
@@ -202,7 +201,8 @@ function compute(ctx: EngineContext, baseline: BaselineVersion, statusDate: stri
       continue;
     }
     counted.push(posting.id);
-    const code = packageOf.get(posting.costCode);
+    // The package the cost code reaches on the posting's date: an effective-dated rule, else the package map.
+    const code = packageForPosting(baseline, posting.costCode, posting.date);
     if (code) actual.set(code, (actual.get(code) ?? 0) + posting.amountMinor);
     else suspense.push({ id: posting.id, costCode: posting.costCode, amountMinor: posting.amountMinor, date: posting.date, ...(posting.sourceLineId ? { sourceLineId: posting.sourceLineId } : {}) });
   }

@@ -37316,8 +37316,8 @@ first blocked reporting it. Both now say so.
   the critical path" below.
 - **Close-out cost** — ~~the reported ETC~~ **approved**; see "Close-out cost
   at completion" below.
-- **Effective-dated mapping.** Cost-to-package mapping follows the period's
-  baseline version, not effective-dated allocation rules within a version.
+- **Effective-dated mapping** — ~~not built~~ **built**; see "Effective-dated
+  cost allocation" below.
 - **Certified work** — ~~not accrued~~ **accrued**; see "Certified work
   accrued to actual cost" below.
 - **EVM pack export.** ~~Not built~~ — **built as CSV:** `POST
@@ -37489,8 +37489,8 @@ position of each point from the caller; bar charts are unchanged.
   0.8889 and SPI 0.8000 on the pavement. No page errors.
 
 **Still not covered** from stage 5: period lengths other than calendar months,
-effective-dated cost mapping, and a PDF pack. (Certified-work accrual was built
-later; see below.)
+and a PDF pack. (Certified-work accrual and effective-dated cost mapping were
+built later; see below.)
 
 ## 2026-12 The payee's notice in default (HGCRA s.110B)
 
@@ -37953,3 +37953,30 @@ cost".
   - a commercial manager's approval clears the issue on resubmission.
 - **In a real browser:** the owner approved the £2,000 close-out cost on an open
   December period and the action cleared. No page errors.
+
+## 2026-12 Effective-dated cost allocation (earned value)
+
+A cost code reached the one package that listed it for the whole life of a
+baseline version. When work moved — a crew switched from one package to
+another mid-month — the only way to follow it was a new baseline version.
+- **Code:** `CostRule` and `packageForPosting(baseline, costCode, date)` in
+  `domain/evm/baseline.ts`. A baseline may carry `costRules`: cost code,
+  package it reaches, from date, reason. A posting dated on or after a rule's
+  date reaches the rule's package (the latest rule in force wins); before any
+  rule it reaches the package that lists the code. The period calculation in
+  `domain/evm/periods.ts` maps actual cost through it.
+- **Checks when drafted:** the cost code is in the approved budget
+  (`EVM_COST_CODE_UNKNOWN`), the package is in the baseline
+  (`EVM_RULE_PACKAGE`), the date is a calendar date (`EVM_RULE_DATE`), a reason
+  is given, and no two rules send one code somewhere from the same day
+  (`EVM_RULE_TWICE`). The rules are part of the version, so they are covered by
+  its hash and its approval: a rule changes only through an approved version.
+- **Screen:** "Cost moving between packages" on the baseline draft form (one rule
+  per row); the rules in force are listed under the baseline's packages.
+- **Tests:** `tests/evmschedule.test.ts` — refusals for an unknown package, an
+  unknown code and a non-date; postings either side of the rule's date land in
+  different packages; the rule is in force on its own date.
+- **In a real browser:** the draft form refused a rule to a package not in the
+  baseline with the field-level `EVM_RULE_PACKAGE` message, and accepted a rule
+  to a real package (the draft then stopped, correctly, on the change needing an
+  approved variation).
