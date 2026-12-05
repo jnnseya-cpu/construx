@@ -36968,8 +36968,8 @@ counts net certified per period plus the latest period's retention.
 - **A payee's default notice (s.110B)** — ~~not recorded~~ **built**; see
   "The payee's notice in default" below. Where an application stands as the
   notice (s.110B(4)) the application is still the notified sum, as before.
-- **Deadline escalation** shows on the screen and is not yet pushed to the
-  on-call alert.
+- **Deadline escalation** — routed to owners and delegates; see "Payment
+  deadlines routed to their owners" below.
 
 ## 2026-12 Purchase orders, payments and earned value — stage 4: payables, treasury, bank files, reconciliation
 
@@ -37162,8 +37162,8 @@ limits.
 - **Retention.** ~~Not built~~ — **built**; see "Retention we hold, and
   subcontract final accounts" below. The client-side retention register
   (`domain/retention.ts`) is unchanged.
-- **Deadlines.** Approaching and missed payment deadlines are shown, not pushed
-  to owners.
+- **Deadlines.** ~~Shown, not pushed~~ — **routed to owners**; see "Payment
+  deadlines routed to their owners" below.
 
 ## 2026-12 Purchase orders, payments and earned value — stage 5: earned value and the period close
 
@@ -37327,8 +37327,8 @@ first blocked reporting it. Both now say so.
   lineage; a figure that cannot be computed carries its reason, never a blank.
   Refused before publication (`EVM_PERIOD_NOT_PUBLISHED`). A PDF pack is not
   built.
-- **Deadlines.** Variance-action review dates are recorded, not pushed to the
-  owner.
+- **Deadlines.** Variance-action review dates are routed to their owner; see
+  "Payment deadlines routed to their owners" below.
 
 ## 2026-12 Site quality verification and earned value acceptance
 
@@ -37666,4 +37666,55 @@ still be released, and the follow-on record shows what it took on.
 
 **Not covered.** A release approved after the cycle's application was made does
 not change that application; approve releases before the cycle is assessed.
-Deadline routing is the next item.
+
+## 2026-12 Payment deadlines routed to their owners
+
+The specification's "route approaching and missed deadlines to owners/delegates
+with deduplicated delivery".
+- **The list:** `commercialDeadlines` in `domain/purchasing/deadlines.ts`. It
+  covers four kinds of deadline, each with its owner:
+  - **a held invoice or application line:** owned by whoever the hold named,
+    by the date it set;
+  - **an assessed subcontract application whose payment notice has not been
+    served:** owned by the profile's notice issuer, by the cycle's payment
+    notice date;
+  - **an unpaid payable:** owned by finance's reviewer once reviewed, and by
+    its approver until then, by the final date for payment;
+  - **a published earned value period's variance action:** owned by the person
+    it named, by its review date.
+- **The sweep:** `ops/paymentdeadlines.ts`, started in `main.ts` beside the
+  tender reminders, and not on a follower.
+  - **Approaching** (`PAYMENT_DEADLINE_LEAD_DAYS`, default 3): the owner is
+    told.
+  - **Missed:** the owner and the delegates are told.
+  - **One notice per deadline, per due date, per stage.** This is remembered in
+    the durable outbox, as the tender reminders are, so it survives a restart.
+    A date that moves is a new deadline.
+  - **Switches:** `PAYMENT_DEADLINE_ENABLED` and
+    `PAYMENT_DEADLINE_INTERVAL_MINUTES` (default 360).
+- **Delegates:** there is no out-of-office or cover model on the platform. The
+  delegates are the company's active commercial managers and owners: they are
+  copied when a deadline is missed and stand in when the owner is unnamed or no
+  longer active, so nothing is routed to nobody. A deadline with nobody to tell
+  is skipped and tried again, never recorded as sent.
+- **Notices:**
+  - `commercial.deadline_approaching` (warning, email and in-app);
+  - `commercial.deadline_missed` (critical, email and in-app, mandatory, so a
+    muted preference does not hide a missed statutory date).
+- **Screen:** "Deadlines" on **Purchasing**, shown only when something is
+  approaching or missed. It shows the owner, who is told, whether they have
+  been told, and whether the sweep is switched off. Route
+  `GET /v1/projects/:projectId/commercial-deadlines`.
+
+**Verified.**
+- `npm test` passes 9,003 tests, and typecheck is clean.
+- `tests/paymentdeadlines.test.ts` (3): the owners (notice issuer, approver,
+  the held line), the stages, permission; approaching told to the owner alone
+  and once; missed told to the owner and delegates and once; exactly one
+  approaching and one missed notice in the outbox; an unnamed owner routed to
+  the delegates and not to a QS.
+- `tests/notifications.test.ts`: the catalogue's counts move by the two events,
+  and the missed notice is named among the mandatory ones.
+- **In a real browser:** on the retention scenario, the Deadlines card showed
+  the unpaid payable's final date as missed, owned by the approver, with the
+  approver and the company owner to be told. No page errors.

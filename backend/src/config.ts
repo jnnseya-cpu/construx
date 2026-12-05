@@ -598,6 +598,17 @@ export const config = {
     tenderReminderLeadDays: num('TENDER_REMINDER_LEAD_DAYS', 5),
     tenderReminderIntervalMinutes: num('TENDER_REMINDER_INTERVAL_MINUTES', 360),
     /**
+     * The payment-deadline routing sweep (`ops/paymentdeadlines.ts`): held lines,
+     * payment notices, final dates for payment and variance reviews, each told to
+     * its owner `paymentDeadlineLeadDays` before it falls due and again, with the
+     * commercial delegates, once it is missed. One notice per deadline per stage,
+     * remembered in the outbox. Enabled by default for the reason the tender
+     * reminders are: a deadline nobody is told about is the failure it stops.
+     */
+    paymentDeadlineEnabled: bool('PAYMENT_DEADLINE_ENABLED', true),
+    paymentDeadlineLeadDays: num('PAYMENT_DEADLINE_LEAD_DAYS', 3),
+    paymentDeadlineIntervalMinutes: num('PAYMENT_DEADLINE_INTERVAL_MINUTES', 360),
+    /**
      * Whether the Grid Connection AI add-on's delivery routes are hard-gated on a
      * live entitlement and a named seat (spec §2, A01). The entitlement machinery —
      * the Platform-Admin grant, the verified provider status, the paid quantity and

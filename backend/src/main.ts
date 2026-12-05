@@ -27,6 +27,7 @@ import { startMarketingSchedule } from './site/visibility.ts';
 import { startAssurance } from './ops/assurance.ts';
 import { startConsistencySweep, stopConsistencySweep } from './ops/consistencysweep.ts';
 import { startTenderReminderSweep } from './ops/tenderreminders.ts';
+import { startPaymentDeadlineSweep } from './ops/paymentdeadlines.ts';
 import { armRepair, startRepair } from './ops/repair.ts';
 import { egressConfigured, startEgress } from './ops/otlp.ts';
 import { checkSelfReach, rememberSelfReach, type SelfReach } from './ops/selfreach.ts';
@@ -697,6 +698,7 @@ if (!follower) startConsistencySweep(platform);
 // notice uses. Primary only — a follower that also sent it would double every
 // reminder — and idempotent through the outbox, so a restart does not re-send.
 const tenderReminderTimer = follower ? (): void => undefined : startTenderReminderSweep(platform);
+const paymentDeadlineTimer = follower ? (): void => undefined : startPaymentDeadlineSweep(platform);
 
 // Auto-repair, bounded to restart and reroute. Handed a function rather than a
 // timer handle, so it can re-arm the real drain rather than clear one it could
@@ -882,6 +884,7 @@ const shutdown = (signal: string): void => {
   watchTimer();
   issueFilingTimer();
   tenderReminderTimer();
+  paymentDeadlineTimer();
   heartbeatTimer();
   backupTimer();
   snapshotTimer();

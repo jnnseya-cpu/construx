@@ -82,6 +82,27 @@ function parseReceiptLines(textValue) {
     });
 }
 
+const DEADLINE_STAGE = { MISSED: ['Missed', 'bad'], APPROACHING: ['Approaching', 'warn'], LATER: ['Later', 'neutral'] };
+
+/** Deadlines that belong to a named person, and whether the routing sweep has told them. Shown only where one is approaching or missed. */
+function deadlinesMarkup(deadlines) {
+  if (!deadlines || deadlines.error) return '';
+  const due = deadlines.deadlines.filter((entry) => entry.stage !== 'LATER');
+  if (due.length === 0) return '';
+  return html`<div class="card pad0" style="margin-top:14px">
+    <div style="padding:15px 17px 0"><h2>Deadlines</h2><div class="sub">Each is told to its owner ${deadlines.leadDays} day(s) before it falls due, and again with the commercial delegates if it is missed.${deadlines.sweepEnabled ? '' : ' The routing sweep is switched off on this deployment, so nobody is being told.'}</div></div>
+    ${table({
+      headers: ['Due', 'What', 'Owner', 'Told'],
+      rows: due.map((entry) => [
+        html`${badge(DEADLINE_STAGE[entry.stage][0], DEADLINE_STAGE[entry.stage][1])}<div class="sub">${date(entry.dueOn)}</div>`,
+        html`${deadlines.kinds[entry.kind]}<div class="sub">${entry.item}</div>`,
+        entry.ownerName ?? 'Unnamed — routed to the commercial delegates',
+        entry.told ? `Told: ${entry.routedTo.join(', ')}` : entry.routedTo.length ? `Next sweep tells ${entry.routedTo.join(', ')}` : 'Nobody on record to tell',
+      ]),
+    })}
+  </div>`;
+}
+
 export async function purchasing(root) {
   const projectId = state.session.projectId;
   const supplier = isSupplier();
@@ -97,11 +118,12 @@ export async function purchasing(root) {
   ]);
   // Payables are core; batches, statements and remittances are the Treasury & Earned Value module.
   const treasuryHeld = hasModule('TREASURY_EVM');
-  const [payables, treasury, remittances, retention] = await Promise.all([
+  const [payables, treasury, remittances, retention, deadlines] = await Promise.all([
     supplier ? Promise.resolve(null) : api.read(`/v1/projects/${projectId}/payables`, 'PAYMENT_APPLICATIONS', 'COMMERCIAL_L3').catch((error) => ({ error })),
     supplier || !treasuryHeld ? Promise.resolve(null) : api.read(`/v1/projects/${projectId}/payment-batches`, 'PAYMENT_APPLICATIONS', 'COMMERCIAL_L3').catch((error) => ({ error })),
     treasuryHeld ? api.get(`/v1/projects/${projectId}/remittances`).catch((error) => ({ error })) : Promise.resolve(null),
     supplier ? Promise.resolve(null) : api.read(`/v1/projects/${projectId}/retention-register`, 'PAYMENT_APPLICATIONS', 'COMMERCIAL_L3').catch((error) => ({ error })),
+    supplier ? Promise.resolve(null) : api.read(`/v1/projects/${projectId}/commercial-deadlines`, 'PAYMENT_APPLICATIONS', 'COMMERCIAL_L3').catch((error) => ({ error })),
   ]);
 
   if (orders.error && (!requisitions || requisitions.error)) {
@@ -237,6 +259,7 @@ export async function purchasing(root) {
           emptyDetail: 'Receipts are recorded on site against issued orders.',
         })}
       </div>
+      ${deadlinesMarkup(deadlines)}
       ${paymentsMarkup(payments, false)}
       ${retentionMarkup(retention)}
       ${treasuryMarkup(payables, treasury, remittances)}

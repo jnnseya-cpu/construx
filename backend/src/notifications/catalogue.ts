@@ -285,6 +285,12 @@ def('procurement.bid_rejected', 'Bid rejected', 'Bid outcome for {{item}}', 'INF
 // ignore. Default routing is email and in-app, which is what "send the reminder
 // email" asks for.
 def('tender.deadline_approaching', 'Tender deadline approaching', '{{reference}} closes in {{days}} — {{title}}', 'WARNING', [E, I]);
+// Payment and commercial deadlines routed to their owners: a held invoice line, a
+// payment notice, a final date for payment, a variance action review. Missed is
+// mandatory — it is money or a statutory position already lost, and the owner
+// and the commercial delegates are told whatever they have muted.
+def('commercial.deadline_approaching', 'Deadline approaching', '{{item}} is due {{when}} — {{project}}', 'WARNING', [E, I]);
+def('commercial.deadline_missed', 'Deadline missed', 'Missed: {{item}} was due {{when}} — {{project}}', 'CRITICAL', [E, I], MANDATORY);
 def('contract.created', 'Contract created', 'Contract created: {{item}}', 'INFO', [I]);
 def('contract.pending_signature', 'Contract pending signature', 'Signature needed: {{item}}', 'WARNING', [E, I, P]);
 def('contract.signed', 'Contract signed', 'Contract signed: {{item}}', 'SUCCESS', [E, I]);

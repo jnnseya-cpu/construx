@@ -115,6 +115,8 @@ import * as purchasingPayments from '../domain/purchasing/payments.ts';
 import * as purchasingErp from '../domain/purchasing/erpimport.ts';
 import * as purchasingPayables from '../domain/purchasing/payables.ts';
 import * as retentionLiability from '../domain/purchasing/retentionliability.ts';
+import * as commercialDeadlines from '../domain/purchasing/deadlines.ts';
+import { deadlineRecipients, routedMarks } from '../ops/paymentdeadlines.ts';
 import * as purchasingTreasury from '../domain/purchasing/treasury.ts';
 import * as evmBaseline from '../domain/evm/baseline.ts';
 import * as evmCosts from '../domain/evm/costs.ts';
@@ -22376,6 +22378,34 @@ export const ROUTES: Route[] = [
         { format: chosen, projectId, userId: actor.actorId },
         { pdf: (d, r) => platform.exports.toPdf(d, r), docx: (d, r) => platform.exports.toDocx(d, r) },
       );
+    },
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/commercial-deadlines',
+    readOnly: true,
+    description: 'The payment and commercial deadlines that belong to a named person — held lines, payment notices, final dates for payment, variance reviews — each with its owner, whether it is approaching or missed, who the routing sweep tells, and whether it has told them',
+    handler: (platform, ctx) => {
+      const engine = projectContext(platform, ctx);
+      const today = new Date().toISOString().slice(0, 10);
+      const marks = routedMarks(platform);
+      const names = new Map(platform.users(engine.tenantId).map((user) => [user.id, user.name]));
+      return {
+        leadDays: config.ops.paymentDeadlineLeadDays,
+        sweepEnabled: config.ops.paymentDeadlineEnabled && config.ops.paymentDeadlineIntervalMinutes > 0,
+        kinds: commercialDeadlines.DEADLINE_KINDS,
+        deadlines: commercialDeadlines.commercialDeadlines(engine).map((deadline) => {
+          const stage = commercialDeadlines.deadlineStage(deadline.dueOn, today, config.ops.paymentDeadlineLeadDays);
+          const routedTo = stage === 'LATER' ? [] : deadlineRecipients(platform, engine.tenantId, deadline, stage).map((person) => person.name);
+          return {
+            ...deadline,
+            ...(deadline.ownerId ? { ownerName: names.get(deadline.ownerId) ?? 'a former member' } : {}),
+            stage,
+            routedTo,
+            told: stage !== 'LATER' && marks.has(`${deadline.key}|${deadline.dueOn}|${stage}`),
+          };
+        }),
+      };
     },
   },
   {
