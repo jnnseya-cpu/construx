@@ -16,6 +16,7 @@ import * as cost from '../src/engines/cost.ts';
 import type { EngineContext } from '../src/engines/context.ts';
 import type { AuthContext } from '../src/identity/auth.ts';
 import { Platform } from '../src/platform.ts';
+import { criteriaToRows, rowsToCriteria } from '../../frontend/lib/criteriarows.js';
 import { authOf, seedDemoProject, type SeedResult } from '../src/seed.ts';
 
 /**
@@ -124,6 +125,30 @@ describe('criteria and references', () => {
       criterion('POUR-1', 'POUR', { componentType: 'Concrete', comparison: 'TEST_RECORD', requiredRecords: ['cube test'] }),
       criterion('FINAL-1', 'FINAL', { componentType: 'Foundation', comparison: 'DOCUMENT', requiredRecords: ['as-built survey'] }),
     ]);
+  });
+
+  it('writes criteria as rows on the screen and reads them back to exactly the same set', () => {
+    for (const planId of [trayPlan, foundationPlan]) {
+      const published = criteria.publishedCriteria(as('qaqc'), planId)!.criteria;
+      const rows = criteriaToRows(published);
+      assert.deepEqual(rowsToCriteria(rows), published, 'nothing lost or invented on the way round');
+    }
+    const tray = criteriaToRows(criteria.publishedCriteria(as('qaqc'), trayPlan)!.criteria);
+    assert.match(tray.tolerances, /^TRAY-2 \| 1\.5 \| m \| 1\.45 \| 1\.55$/);
+    // A redraft from the rows is accepted by the server as the same criteria.
+    const redrafted = criteria.draftCriteria(as('constructionManager', v('InspectionCriteria', trayPlan)), trayPlan, { criteria: rowsToCriteria({ ...tray, criteria: tray.criteria.replace('Bracket spacing', 'Bracket spacing, centre to centre') }) as never, precedence: ['CHANGE', 'SPECIFICATION', 'DRAWING', 'MODEL'] }, key());
+    assert.equal(redrafted.versions.at(-1)!.criteria.find((entry) => entry.id === 'TRAY-2')!.observation, 'Bracket spacing, centre to centre');
+    assert.deepEqual(redrafted.versions.at(-1)!.criteria.find((entry) => entry.id === 'TRAY-2')!.expected, { value: '1.5', unit: 'm', lower: '1.45', upper: '1.55' });
+    const lot = { id: 'POUR-9', stageReference: 'POUR', trade: 'Concrete', componentType: 'Slab', observation: 'Cube strength at 28 days', comparison: 'TEST_RECORD', requiredViews: [], requiredRecords: ['cube test', 'delivery ticket'], risk: 'HIGH', sampling: { lotSize: 50, minimumRecords: 3 }, freshnessDays: 40, inspectorRole: 'QAQC', mandatory: false, beforeConcealment: false, witnessWaiverAllowed: true, references: [{ container: 'SPEC-03', kind: 'SPECIFICATION', pointer: 'clause 4.2' }, { container: 'DWG-S-200', kind: 'DRAWING', pointer: 'grid C' }] };
+    const lotRows = criteriaToRows([lot]);
+    assert.match(lotRows.criteria, /\| optional, waiver$/);
+    assert.deepEqual(rowsToCriteria(lotRows), [lot], 'lot plans, flags and several references survive the round trip');
+    // What cannot be read as rows is refused by row, before anything is sent.
+    assert.throws(() => rowsToCriteria({ ...tray, criteria: 'TRAY-1 | TRAY-INSTALL | too few' }), /Criteria, row 1: expected/);
+    assert.throws(() => rowsToCriteria({ ...tray, references: 'TRAY-9 | DWG-E-100 | DRAWING | grid B' }), /References, row 1: TRAY-9 is not a criterion above/);
+    assert.throws(() => rowsToCriteria({ ...tray, criteria: `${tray.criteria.split('\n')[0]}, sometimes` }), /"sometimes" is not a flag/);
+    assert.throws(() => rowsToCriteria({ ...tray, criteria: `${tray.criteria}\n${tray.criteria.split('\n')[0]}` }), /TRAY-1 is written twice/);
+    assert.throws(() => rowsToCriteria({ criteria: '', tolerances: '', sampling: '', references: '' }), /at least one criterion/);
   });
 
   it('uses only the revision authorised for construction, excluding the draft, and blocks on an unresolved conflict', () => {

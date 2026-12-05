@@ -37458,7 +37458,8 @@ time against the 90% target.
 - **Benchmark.** No validation set exists, so the agent's accuracy is reported
   from live decisions only, and no provider call has been made from this
   environment.
-- **Criteria authoring.** Criteria are drafted as JSON in a form field.
+- **Criteria authoring** — ~~JSON in a form field~~ **rows**; see "Inspection
+  criteria written as rows" below.
 
 ## 2026-12 Earned value: S-curve and period pack
 
@@ -38092,3 +38093,30 @@ statement.
   released payment from one account: the import read "2 projects reconciled: 2
   settled, 0 returned, 0 to review. 1 line no project claims (BTX-FEE)", and
   both payments read RECONCILED on their own projects. No page errors.
+
+## 2026-12 Inspection criteria written as rows
+
+Criteria were drafted as JSON in a text box — every bracket and quote by hand,
+by the quality lead.
+- **Code:** `frontend/lib/criteriarows.js` — `criteriaToRows` and
+  `rowsToCriteria`. The dialog on Site quality now has four short tables:
+  criteria (one row each: id, stage, trade, component, what is checked,
+  comparison, views, records, risk, freshness, inspector role, flags
+  `optional` / `before-concealment` / `waiver`), tolerances for measured
+  criteria, lot plans, and the documents each criterion rests on — the row form
+  the earned value baseline already uses. A new version starts from the
+  published one, written as rows. The server validates exactly as before; the
+  converter only refuses what it cannot read as rows, naming the table and row
+  (too few columns, an unknown flag, a criterion written twice, a tolerance or
+  reference for a criterion that is not there).
+- **Tests:** `tests/sitequality.test.ts` — both published criteria sets go to
+  rows and back unchanged; a set with a lot plan, flags and two references
+  likewise; a redraft from edited rows is accepted by the server with its
+  tolerance intact; each row refusal.
+- **In a real browser:** the dialog opened with the published tray criteria as
+  rows (TRAY-2's tolerance `1.5 | m | 1.45 | 1.55`), refused an added
+  three-column row as "Criteria, row 3: expected …", and saved an edited
+  observation as the new draft.
+- **Observed, not changed (rule 11):** signing in as the construction manager,
+  the landing overview requests `/commercial-overview` and gets 403, before any
+  page is chosen. It does not come from Site quality.

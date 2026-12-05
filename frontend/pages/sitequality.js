@@ -1,5 +1,6 @@
 import { api } from '../lib/api.js';
 import { command } from '../lib/command.js';
+import { CRITERIA_COLUMNS, CRITERION_FLAGS, REFERENCE_COLUMNS, SAMPLING_COLUMNS, TOLERANCE_COLUMNS, criteriaToRows, rowsToCriteria } from '../lib/criteriarows.js';
 import { badge, date, exact, html, notice, render, table, toast } from '../lib/ui.js';
 import { can, state } from '../app.js';
 
@@ -196,6 +197,7 @@ export async function sitequality(root) {
       const example = current
         ? current.criteria
         : entry.stages.map((stage) => ({ id: `${stage.reference}-1`, stageReference: stage.reference, trade: 'Trade', componentType: 'Component', observation: 'What is checked', comparison: 'VISUAL', requiredViews: ['overall'], requiredRecords: [], risk: 'MEDIUM', freshnessDays: 30, inspectorRole: 'QAQC', mandatory: true, beforeConcealment: false, witnessWaiverAllowed: false, references: [{ container: register.documents[0] ?? 'DOC-REF', kind: 'DRAWING', pointer: 'sheet / grid / clause' }] }));
+      const written = criteriaToRows(example);
       run(
         {
           title: `Criteria for ${entry.reference}`,
@@ -204,10 +206,13 @@ export async function sitequality(root) {
           submitLabel: 'Save the draft',
           ...(entry.criteria ? { ifMatch: entry.criteria.version } : {}),
           fields: [
-            { name: 'criteria', label: 'Criteria (JSON)', type: 'textarea', rows: 14, required: true, value: JSON.stringify(example, null, 2) },
+            { name: 'criteria', label: 'Criteria, one per row', type: 'textarea', rows: 6, required: true, value: written.criteria, hint: `${CRITERIA_COLUMNS}. Flags: ${Object.entries(CRITERION_FLAGS).map(([flag, meaning]) => `${flag} (${meaning})`).join(', ')}` },
+            { name: 'tolerances', label: 'Tolerances, measured criteria only', type: 'textarea', rows: 2, value: written.tolerances, hint: `${TOLERANCE_COLUMNS} — 10 | mm | 8 | 12` },
+            { name: 'sampling', label: 'Lot plans (optional)', type: 'textarea', rows: 2, value: written.sampling, hint: SAMPLING_COLUMNS },
+            { name: 'references', label: 'Documents each criterion rests on', type: 'textarea', rows: 3, required: true, value: written.references, hint: `${REFERENCE_COLUMNS}. Documents in the CDE: ${register.documents.join(', ') || 'none deposited yet'}` },
             { name: 'precedence', label: 'Order of precedence, first prevailing', type: 'text', required: true, value: (current ? entry.criteria.versions.at(-1).precedence : ['CHANGE', 'SPECIFICATION', 'DRAWING', 'MODEL']).join(', ') },
           ],
-          transform: (values) => ({ criteria: JSON.parse(values.criteria), precedence: list(values.precedence) }),
+          transform: (values) => ({ criteria: rowsToCriteria(values), precedence: list(values.precedence) }),
         },
         'Criteria drafted',
       );
