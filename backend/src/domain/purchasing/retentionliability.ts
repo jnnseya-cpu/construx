@@ -4,7 +4,7 @@ import { authorise, authoriseAny, write, type EngineContext } from '../../engine
 import { assertNotFuture, isCalendarDate } from '../dates.ts';
 import { fileEvidence, payloadHash, replayedCreation, replayedTransition, requireKey, requireVersion, type CommandKey } from './commands.ts';
 import { csvCell, payables } from './payables.ts';
-import { paymentRequests, type PaymentRequest } from './payments.ts';
+import { paymentContractOf, paymentRequests, type PaymentRequest } from './payments.ts';
 
 /**
  * The retention we hold on our subcontractors, as a liability, and the close
@@ -115,8 +115,9 @@ function amount(value: unknown, field: string): number {
 }
 
 function subcontractOf(ctx: EngineContext, contractId: string) {
-  const record = ctx.ledger.get({ refType: 'Subcontract', refId: contractId });
-  if (!record || record.projectId !== ctx.projectId) throw new DomainError('SUBCONTRACT_NOT_FOUND', 'No such subcontract on this project.', 404);
+  const contract = paymentContractOf(ctx, contractId);
+  if (!contract) throw new DomainError('SUBCONTRACT_NOT_FOUND', 'No such subcontract, or order for construction operations, on this project.', 404);
+  const record = { state: { reference: contract.reference, supplierPartyId: contract.supplierPartyId } };
   const profile = ctx.ledger.get({ refType: 'ContractPaymentProfile', refId: contractId });
   if (!profile) throw new DomainError('CONTRACT_PROFILE_REQUIRED', 'The subcontract has no payment profile, so no retention is held under it here.', 409);
   return { record, profile: profile.state as { retentionPercent: string; retentionCapPercent?: string } };
@@ -187,7 +188,7 @@ function position(ctx: EngineContext, contractId: string, requests: PaymentReque
 export function retentionRegister(ctx: EngineContext) {
   authorise(ctx, 'PAYMENT_APPLICATIONS', 'R', { dataSensitivity: 'COMMERCIAL_L3' });
   const requests = paymentRequests(ctx);
-  const contracts = ctx.ledger.list(ctx.projectId, 'ContractPaymentProfile').map((record) => record.refId).filter((id) => ctx.ledger.get({ refType: 'Subcontract', refId: id })?.projectId === ctx.projectId);
+  const contracts = ctx.ledger.list(ctx.projectId, 'ContractPaymentProfile').map((record) => record.refId).filter((id) => paymentContractOf(ctx, id) !== undefined);
   const positions = contracts.map((id) => {
     const entry = position(ctx, id, requests);
     if (entry.finalAccount?.status === 'CLOSED') return { ...entry, surviving: null };

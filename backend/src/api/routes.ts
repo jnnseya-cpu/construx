@@ -1923,6 +1923,8 @@ const ORDER_SCHEMA: Schema = {
   required: ['orderType', 'supplierPartyId', 'terms', 'tax', 'lines'],
   properties: {
     orderType: { type: 'string', enum: ['GOODS', 'SERVICES', 'MEASURED_WORK', 'MILESTONE', 'CALL_OFF'] },
+    // A contract for construction operations (HGCRA s.104): paid by application and notice on a payment cycle, as a subcontract is.
+    constructionOperations: { type: 'boolean' },
     supplierPartyId: { type: 'string', minLength: 1, maxLength: 200 },
     terms: {
       type: 'object',

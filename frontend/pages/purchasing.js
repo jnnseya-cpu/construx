@@ -362,6 +362,7 @@ export async function purchasing(root) {
         fields: [
           { name: 'supplierPartyId', label: 'Supplier', type: 'select', required: true, options: supplierOptions },
           { name: 'orderType', label: 'Order type', type: 'select', required: true, options: [{ value: 'GOODS', label: 'Goods' }, { value: 'SERVICES', label: 'Services' }, { value: 'MEASURED_WORK', label: 'Measured work' }, { value: 'MILESTONE', label: 'Milestone payments' }] },
+          { name: 'constructionOperations', label: 'For construction operations — paid by application and notice under the Construction Act, not by invoice matching (not for supply-only goods)', type: 'checkbox', required: false },
           { name: 'paymentTermsDays', label: 'Payment terms (days)', type: 'number', value: 30, required: true },
           { name: 'deliveryTerms', label: 'Delivery terms', type: 'text', required: true },
           { name: 'treatment', label: 'Tax', type: 'select', required: true, options: [{ value: 'STANDARD', label: 'Standard rate' }, { value: 'REDUCED', label: 'Reduced rate' }, { value: 'ZERO', label: 'Zero rated' }, { value: 'EXEMPT', label: 'Exempt' }, { value: 'REVERSE_CHARGE', label: 'Domestic reverse charge' }] },
@@ -371,6 +372,7 @@ export async function purchasing(root) {
         transform: (values) => ({
           supplierPartyId: values.supplierPartyId,
           orderType: values.orderType,
+          ...(values.constructionOperations ? { constructionOperations: true } : {}),
           terms: { paymentTermsDays: Number(values.paymentTermsDays), deliveryTerms: values.deliveryTerms },
           tax: { treatment: values.treatment, ...(values.ratePercent ? { ratePercent: String(values.ratePercent) } : {}) },
           lines: parseOrderLines(values.lines, reqs),

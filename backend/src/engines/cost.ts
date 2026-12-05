@@ -449,6 +449,15 @@ export function generatePaymentSchedule(
 ): { cycleId: string; periods: ReturnType<typeof generatePaymentCycle> } {
   authorise(ctx, 'PAYMENT_APPLICATIONS', 'C', { lifecyclePhase: currentPhase(ctx), dataSensitivity: 'COMMERCIAL_L3' });
 
+  // A downstream cycle is what a supplier applies on: it belongs to a subcontract
+  // or an order for construction operations on this project, or to nothing.
+  if (input.direction === 'DOWNSTREAM') {
+    const subcontract = ctx.ledger.get({ refType: 'Subcontract', refId: input.contractId });
+    const order = ctx.ledger.get({ refType: 'PurchaseOrder', refId: input.contractId });
+    const belongs = (subcontract && subcontract.projectId === ctx.projectId) || (order && order.projectId === ctx.projectId && order.state.constructionOperations === true);
+    if (!belongs) throw new DomainError('CONTRACT_NOT_FOUND', 'A downstream payment cycle is for a subcontract, or an order for construction operations, on this project.', 404);
+  }
+
   const periods = generatePaymentCycle(input.startDate, input.cycles, input.terms);
   const cycleId = ulid();
 

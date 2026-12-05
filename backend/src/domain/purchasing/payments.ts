@@ -160,6 +160,27 @@ export function approvedRetentionReleaseMinor(ctx: EngineContext, contractId: st
     .reduce((total, record) => total + Number(record.state.amountMinor ?? 0), 0);
 }
 
+/**
+ * What an application is made under: an executed subcontract, or an issued
+ * purchase order for construction operations. One lookup, so a payment profile,
+ * an application, its assessment, notices, retention and the final account
+ * treat both the same way.
+ */
+export type PaymentContract = { contractId: string; kind: 'SUBCONTRACT' | 'PURCHASE_ORDER'; reference: string; supplierPartyId: string; valueMinor: number; live: boolean };
+
+export function paymentContractOf(ctx: EngineContext, contractId: string): PaymentContract | undefined {
+  const subcontract = ctx.ledger.get({ refType: 'Subcontract', refId: contractId });
+  if (subcontract && subcontract.projectId === ctx.projectId) {
+    return { contractId, kind: 'SUBCONTRACT', reference: String(subcontract.state.reference ?? contractId), supplierPartyId: String(subcontract.state.supplierPartyId ?? ''), valueMinor: Number(subcontract.state.valueMinor ?? 0), live: subcontract.state.status === 'EXECUTED' };
+  }
+  const order = ctx.ledger.get({ refType: 'PurchaseOrder', refId: contractId });
+  if (order && order.projectId === ctx.projectId && order.state.constructionOperations === true) {
+    const issued = (order.state.revisions as Array<{ status: string; totalMinor: number }>).filter((revision) => revision.status === 'ISSUED').at(-1);
+    return { contractId, kind: 'PURCHASE_ORDER', reference: String(order.state.number ?? contractId), supplierPartyId: String(order.state.supplierPartyId ?? ''), valueMinor: issued?.totalMinor ?? 0, live: Boolean(issued) && ['ISSUED', 'ACKNOWLEDGED'].includes(String(order.state.status)) };
+  }
+  return undefined;
+}
+
 export function paymentRequests(ctx: EngineContext): PaymentRequest[] {
   return ctx.ledger.list(ctx.projectId, 'PaymentRequest').map((record) => record.state as unknown as PaymentRequest);
 }
@@ -276,15 +297,16 @@ export function intakeRequest(ctx: EngineContext, input: IntakeInput, channel: C
 
   if (input.contract) {
     basis = 'CONTRACT';
-    const subcontract = ctx.ledger.get({ refType: 'Subcontract', refId: String(input.contract.contractId) });
+    const subcontract = paymentContractOf(ctx, String(input.contract.contractId));
     const cycle = ctx.ledger.get({ refType: 'PaymentCycle', refId: String(input.contract.cycleId) });
     const cycleNumber = Number(input.contract.cycleNumber);
-    if (!subcontract || subcontract.projectId !== ctx.projectId) issues.push('No such subcontract on this project.');
-    else if (subcontract.state.supplierPartyId !== supplierPartyId) issues.push('The subcontract is with another supplier.');
-    else if (subcontract.state.status !== 'EXECUTED') issues.push('The subcontract has not been executed.');
-    if (!cycle || cycle.state.contractId !== input.contract.contractId || cycle.state.direction !== 'DOWNSTREAM') issues.push('No downstream payment cycle for that subcontract.');
+    const noun = subcontract?.kind === 'PURCHASE_ORDER' ? 'order' : 'subcontract';
+    if (!subcontract) issues.push('No such subcontract, or order for construction operations, on this project.');
+    else if (subcontract.supplierPartyId !== supplierPartyId) issues.push(`The ${noun} is with another supplier.`);
+    else if (!subcontract.live) issues.push(subcontract.kind === 'PURCHASE_ORDER' ? 'The order is not issued, or is closed.' : 'The subcontract has not been executed.');
+    if (!cycle || cycle.state.contractId !== input.contract.contractId || cycle.state.direction !== 'DOWNSTREAM') issues.push(`No downstream payment cycle for that ${noun}.`);
     else if (!(cycle.state.periods as Array<{ cycleNumber: number }>).some((period) => period.cycleNumber === cycleNumber)) issues.push(`The payment cycle has no period ${cycleNumber}.`);
-    contract = { contractId: String(input.contract.contractId), reference: String(subcontract?.state.reference ?? input.contract.contractId), cycleId: String(input.contract.cycleId), cycleNumber };
+    contract = { contractId: String(input.contract.contractId), reference: subcontract?.reference ?? String(input.contract.contractId), cycleId: String(input.contract.cycleId), cycleNumber };
     // After the final account closes, only retention is still paid under the subcontract.
     if (documentType !== 'RETENTION_REQUEST' && ctx.ledger.get({ refType: 'SubcontractFinalAccount', refId: `${ctx.projectId}:${contract.contractId}` })?.state.status === 'CLOSED') {
       issues.push(`The final account of ${contract.reference} is closed; only a retention request is paid under it now.`);
@@ -322,6 +344,7 @@ export function intakeRequest(ctx: EngineContext, input: IntakeInput, channel: C
       const known = ctx.ledger.get({ refType: 'PurchaseOrder', refId: String(line.orderId) });
       if (!known || known.projectId !== ctx.projectId) issues.push(`Line ${index + 1}: no such order on this project.`);
       else if (known.state.supplierPartyId !== supplierPartyId) issues.push(`Line ${index + 1}: the order is with another supplier.`);
+      else if (known.state.constructionOperations === true) issues.push(`Line ${index + 1}: ${String(known.state.number ?? 'the order')} is for construction operations. It is paid by application on its payment cycle, with the Act's notices, not by invoice matching.`);
       return { lineId: `I${index + 1}`, orderId: String(line.orderId), orderLineId: String(line.orderLineId ?? ''), quantity, rate, amountMinor: amountMinor(quantity, rate, minorPerMajor(currency)) };
     });
     claimedMinor = orderLines.reduce((sum, line) => sum + line.amountMinor, 0);
@@ -480,8 +503,8 @@ export function setContractProfile(
   input: { contractId: string; jurisdiction: string; contractVersion: string; noticeIssuerId: string; serviceChannel: string; recipient: string; retentionPercent: string; retentionCapPercent?: string; reviewNote: string },
 ): ContractProfile {
   authorise(ctx, 'PAYMENT_APPLICATIONS', 'A', { dataSensitivity: 'COMMERCIAL_L3' });
-  const subcontract = ctx.ledger.get({ refType: 'Subcontract', refId: String(input.contractId) });
-  if (!subcontract || subcontract.projectId !== ctx.projectId) throw new DomainError('CONTRACT_NOT_FOUND', 'No such subcontract on this project.', 404);
+  const subcontract = paymentContractOf(ctx, String(input.contractId));
+  if (!subcontract) throw new DomainError('CONTRACT_NOT_FOUND', 'No such subcontract, or order for construction operations, on this project.', 404);
   if (!['ENGLAND_WALES', 'SCOTLAND', 'NORTHERN_IRELAND'].includes(input.jurisdiction)) throw new DomainError('PROFILE_JURISDICTION', 'England and Wales, Scotland, or Northern Ireland.', 422, [{ field: 'jurisdiction', message: 'choose one' }]);
   if (!['EMAIL', 'POST', 'HAND', 'PORTAL'].includes(input.serviceChannel)) throw new DomainError('PROFILE_CHANNEL', 'Notices are served by email, post, hand or the portal, as the contract allows.', 422, [{ field: 'serviceChannel', message: 'choose one' }]);
   if (!people.some((person) => person.id === input.noticeIssuerId && person.status === 'ACTIVE')) throw new DomainError('PROFILE_ISSUER', 'The notice issuer is an active person in the company.', 422, [{ field: 'noticeIssuerId', message: 'an active person' }]);
@@ -503,7 +526,7 @@ export function setContractProfile(
     setAt: now(),
     reviewNote: text(input.reviewNote, 'reviewNote', 10, 'Say who reviewed the payment terms and against what.', 1000),
   };
-  write(ctx, { eventType: 'CONTRACT_PAYMENT_PROFILE_SET', entity: { refType: 'ContractPaymentProfile', refId: profile.contractId }, nextState: profile as unknown as Record<string, unknown>, reason: `Payment profile v${profile.version} for ${String(subcontract.state.reference)}: ${profile.contractVersion}` });
+  write(ctx, { eventType: 'CONTRACT_PAYMENT_PROFILE_SET', entity: { refType: 'ContractPaymentProfile', refId: profile.contractId }, nextState: profile as unknown as Record<string, unknown>, reason: `Payment profile v${profile.version} for ${subcontract.reference}: ${profile.contractVersion}` });
   return profile;
 }
 
@@ -521,7 +544,7 @@ function assessContract(
   input: { lines?: Array<{ lineId: string; acceptedCumulativeMinor?: number; reason?: string; variationId?: string }>; retentionReleasedMinor?: number; advanceRecoveryMinor?: number; deductions?: Array<{ amountMinor: number; reason: string }> },
 ): ContractAssessment {
   const contract = request.contract!;
-  const subcontract = ctx.ledger.require({ refType: 'Subcontract', refId: contract.contractId });
+  const subcontract = paymentContractOf(ctx, contract.contractId)!;
   const decisions = new Map((input.lines ?? []).map((line) => [line.lineId, line]));
   const lines = request.contractLines!.map((claim) => {
     const decision = decisions.get(claim.lineId);
@@ -551,7 +574,7 @@ function assessContract(
   let retentionHeldMinor = percentMinor(workMinor + variationsMinor + materialsMinor, profile.retentionPercent);
   let retentionCapped = false;
   if (profile.retentionCapPercent) {
-    const cap = percentMinor(Number(subcontract.state.valueMinor ?? 0), profile.retentionCapPercent);
+    const cap = percentMinor(subcontract.valueMinor, profile.retentionCapPercent);
     if (retentionHeldMinor > cap) {
       retentionHeldMinor = cap;
       retentionCapped = true;
@@ -966,15 +989,17 @@ export function creditReview(ctx: EngineContext): Array<{ orderId: string; numbe
 /** Executed subcontracts and their downstream payment periods: what an application is made against. */
 function payableContracts(ctx: EngineContext, partyId?: string) {
   const cycles = ctx.ledger.list(ctx.projectId, 'PaymentCycle').filter((record) => record.state.direction === 'DOWNSTREAM');
-  return ctx.ledger
-    .list(ctx.projectId, 'Subcontract')
-    .filter((record) => record.state.status === 'EXECUTED' && (partyId === undefined || record.state.supplierPartyId === partyId))
-    .map((record) => ({
-      contractId: record.refId,
-      reference: String(record.state.reference ?? record.refId),
-      supplierPartyId: String(record.state.supplierPartyId ?? ''),
+  const ids = [...ctx.ledger.list(ctx.projectId, 'Subcontract'), ...ctx.ledger.list(ctx.projectId, 'PurchaseOrder')].map((record) => record.refId);
+  return ids
+    .map((id) => paymentContractOf(ctx, id))
+    .filter((contract): contract is PaymentContract => Boolean(contract?.live) && (partyId === undefined || contract!.supplierPartyId === partyId))
+    .map((contract) => ({
+      contractId: contract.contractId,
+      reference: contract.reference,
+      supplierPartyId: contract.supplierPartyId,
+      kind: contract.kind,
       cycles: cycles
-        .filter((cycle) => cycle.state.contractId === record.refId)
+        .filter((cycle) => cycle.state.contractId === contract.contractId)
         .map((cycle) => ({ cycleId: cycle.refId, periods: (cycle.state.periods as Array<{ cycleNumber: number; dueDate: string }>).map(({ cycleNumber, dueDate }) => ({ cycleNumber, dueDate })) })),
     }));
 }

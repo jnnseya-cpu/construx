@@ -36961,9 +36961,8 @@ counts net certified per period plus the latest period's retention.
   approved £2,425.00, which is 25 m³ at £97. No page errors.
 
 **Not covered:**
-- **Construction Act notices on purchase orders.** A supply-only order is not a
-  construction contract; an order for construction operations would need its
-  own payment profile and cycle.
+- **Construction Act notices on purchase orders** — ~~not built~~ **built**;
+  see "Orders for construction operations" below.
 - **CIS and VAT validation** is finance review, in stage 4, using the existing
   `cis.ts`.
 - **A payee's default notice (s.110B)** — ~~not recorded~~ **built**; see
@@ -37758,3 +37757,42 @@ quarantine without a certificate.
 - **In a real browser,** on a seeded server: the QS registered a safety-critical
   item and linked it to an issued order line offered from the project's orders.
   The disagreement section was shown. No failed requests and no page errors.
+
+## 2026-12 Orders for construction operations
+
+A purchase order for construction operations (HGCRA s.104) is a construction
+contract, and the Act's payment regime applies to it. It is now paid exactly as
+a subcontract is, through the same machinery rather than a second one.
+- **The flag:** `constructionOperations` on an order, set when it is drafted
+  ("For construction operations" on the order form). Refused on a goods order:
+  supply without installation is excluded by s.105(2)(d)
+  (`ORDER_CONSTRUCTION_OPERATIONS`).
+- **One lookup:** `paymentContractOf` in `domain/purchasing/payments.ts` answers
+  "what is this application made under" for an executed subcontract or an
+  issued construction-operations order. It is used by:
+  - the payment profile;
+  - application intake;
+  - the assessment (the retention cap is a share of the order's issued value);
+  - the contracts offered to suppliers;
+  - the retention register and the final account.
+- **No invoice matching:** an invoice matched against a construction-operations
+  order is received with an issue saying it is paid by application on its
+  payment cycle.
+- **Payment cycles: a door that was missing.** No console door generated a
+  downstream payment cycle, for a subcontract or for anything else; only the
+  seed did. "Set up a payment cycle" on Purchasing now does, with the statutory
+  terms. A downstream cycle must belong to a subcontract or a
+  construction-operations order on the project (`CONTRACT_NOT_FOUND`).
+
+**Verified.**
+- `npm test` passes 9,010 tests, and typecheck is clean.
+- `tests/constructionorders.test.ts` (4): goods refused; a measured-work order
+  approved and issued, given a downstream cycle and a profile, and offered to
+  the supplier as an order; a matched invoice against it flagged; an
+  application against it assessed with 3% retention (£10,000 less £300 is
+  £9,700) and certified by a served notice. Served after period 1's deadline,
+  the Act makes the application the notified sum and names the late notice; the
+  £300 appears in the retention register under the order number.
+- **In a real browser:** "Set up a payment cycle" offered the live
+  subcontracts, and set one up. The order form offers the construction
+  operations flag. No failed requests and no page errors.

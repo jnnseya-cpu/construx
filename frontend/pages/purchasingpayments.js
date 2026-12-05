@@ -96,6 +96,7 @@ export function paymentsMarkup(register, supplier) {
         <div class="actions">
           ${canEnter ? html`<button class="btn quiet" data-pay-invoice>Enter an invoice</button><button class="btn quiet" data-pay-application>Enter an application</button><button class="btn quiet" data-pay-import>Import from the ERP</button>` : ''}
           ${canApprove ? html`<button class="btn quiet" data-pay-profile>Set a subcontract's payment profile</button>` : ''}
+          ${can('PAYMENT_APPLICATIONS', 'C') && register.contracts?.length ? html`<button class="btn quiet" data-pay-cycle>Set up a payment cycle</button>` : ''}
         </div>
       </div>
       ${table({
@@ -178,7 +179,7 @@ export function bindPayments(root, { projectId, register, orders, run, supplier,
         submitLabel: 'Submit',
         fields: [
           ...supplierField,
-          { name: 'contract', label: 'Subcontract and period', type: 'select', required: true, options: contracts.flatMap((contract) => contract.cycles.flatMap((cycle) => cycle.periods.map((period) => ({ value: `${contract.contractId}|${cycle.cycleId}|${period.cycleNumber}`, label: `${contract.reference} — period ${period.cycleNumber}, due ${period.dueDate}` })))) },
+          { name: 'contract', label: 'Subcontract or construction order, and period', type: 'select', required: true, options: contracts.flatMap((contract) => contract.cycles.flatMap((cycle) => cycle.periods.map((period) => ({ value: `${contract.contractId}|${cycle.cycleId}|${period.cycleNumber}`, label: `${contract.reference} — period ${period.cycleNumber}, due ${period.dueDate}` })))) },
           { name: 'documentType', label: 'Document', type: 'select', required: true, options: [{ value: 'INTERIM_APPLICATION', label: 'Interim application' }, { value: 'FINAL_ACCOUNT', label: 'Final account' }, { value: 'RETENTION_REQUEST', label: 'Retention request' }, { value: 'INVOICE', label: 'Tax invoice for a certified period' }] },
           { name: 'documentReference', label: 'Your reference', type: 'text', required: true },
           { name: 'documentDate', label: 'Dated', type: 'date', value: today(), required: true },
@@ -219,6 +220,34 @@ export function bindPayments(root, { projectId, register, orders, run, supplier,
     );
   });
 
+  root.querySelector('[data-pay-cycle]')?.addEventListener('click', () =>
+    run(
+      {
+        title: 'Set up a payment cycle',
+        intent: 'The periods a subcontractor, or the supplier on a construction order, applies in, with the statutory dates the Act runs from: the due date, the payment notice, the pay less notice and the final date for payment.',
+        path: `/v1/projects/${projectId}/cost/payment-cycle`,
+        submitLabel: 'Set up',
+        fields: [
+          { name: 'contractId', label: 'Subcontract or construction order', type: 'select', required: true, options: contracts.map((contract) => ({ value: contract.contractId, label: `${contract.reference}${contract.kind === 'PURCHASE_ORDER' ? ' (order)' : ''}` })) },
+          { name: 'startDate', label: 'First period starts', type: 'date', required: true },
+          { name: 'cycles', label: 'Number of monthly periods', type: 'number', value: 12, required: true },
+          { name: 'applicationDayOfMonth', label: 'Application day of the month', type: 'number', value: 25, required: true },
+          { name: 'paymentNoticeDays', label: 'Payment notice, days after the due date', type: 'number', value: 5, required: true },
+          { name: 'payLessNoticeDaysBeforeFinal', label: 'Pay less notice, days before the final date', type: 'number', value: 7, required: true },
+          { name: 'finalDateDays', label: 'Final date for payment, days after the due date', type: 'number', value: 30, required: true },
+        ],
+        transform: (values) => ({
+          contractId: values.contractId,
+          startDate: values.startDate,
+          cycles: Number(values.cycles),
+          direction: 'DOWNSTREAM',
+          terms: { applicationDayOfMonth: Number(values.applicationDayOfMonth), paymentNoticeDays: Number(values.paymentNoticeDays), payLessNoticeDaysBeforeFinal: Number(values.payLessNoticeDaysBeforeFinal), finalDateDays: Number(values.finalDateDays) },
+        }),
+      },
+      'Payment cycle set up',
+    ),
+  );
+
   root.querySelector('[data-pay-profile]')?.addEventListener('click', () =>
     run(
       {
@@ -227,7 +256,7 @@ export function bindPayments(root, { projectId, register, orders, run, supplier,
         path: (values) => `/v1/projects/${projectId}/subcontracts/${values.contractId}/payment-profile`,
         submitLabel: 'Set',
         fields: [
-          { name: 'contractId', label: 'Subcontract', type: 'select', required: true, options: contracts.map((contract) => ({ value: contract.contractId, label: contract.reference })) },
+          { name: 'contractId', label: 'Subcontract or construction order', type: 'select', required: true, options: contracts.map((contract) => ({ value: contract.contractId, label: `${contract.reference}${contract.kind === 'PURCHASE_ORDER' ? ' (order)' : ''}` })) },
           { name: 'jurisdiction', label: 'Jurisdiction', type: 'select', required: true, options: [{ value: 'ENGLAND_WALES', label: 'England and Wales' }, { value: 'SCOTLAND', label: 'Scotland' }, { value: 'NORTHERN_IRELAND', label: 'Northern Ireland' }] },
           { name: 'contractVersion', label: 'Form and version', type: 'text', required: true },
           { name: 'noticeIssuerId', label: 'Who issues payment notices', type: 'select', required: true, options: people.filter((person) => person.status === 'ACTIVE').map((person) => ({ value: person.id, label: person.name })) },

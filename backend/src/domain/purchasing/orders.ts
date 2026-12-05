@@ -102,6 +102,12 @@ export type PurchaseOrder = {
   draftReference: string;
   status: 'DRAFT' | 'PENDING_APPROVAL' | 'APPROVED' | 'ISSUED' | 'ACKNOWLEDGED' | 'CLOSED' | 'CANCELLED';
   orderType: OrderType;
+  /**
+   * A contract for construction operations (HGCRA s.104). Such an order is paid
+   * by application and notice on a payment cycle, under a payment profile, as a
+   * subcontract is — not by invoice matching — so the Act's notices apply.
+   */
+  constructionOperations?: boolean;
   supplierPartyId: string;
   supplierId: string;
   supplierName: string;
@@ -119,6 +125,7 @@ export type PurchaseOrder = {
 
 export type OrderInput = {
   orderType: string;
+  constructionOperations?: boolean;
   supplierPartyId: string;
   terms: { paymentTermsDays: number; deliveryTerms: string; notes?: string };
   tax: { treatment: string; ratePercent?: string };
@@ -305,6 +312,10 @@ export function createOrder(ctx: EngineContext, input: OrderInput, idempotencyKe
   const lines = orderLines(ctx, input.lines, currency, undefined);
   const tax = taxOf(input.tax);
   const framework = orderType === 'CALL_OFF' ? frameworkOf(ctx, input.framework, supplier.supplierId) : undefined;
+  if (input.constructionOperations === true && orderType === 'GOODS') {
+    // s.105(2)(d): making and delivering materials, without installing them, is not a construction operation.
+    throw new DomainError('ORDER_CONSTRUCTION_OPERATIONS', 'A supply-only goods order is not a contract for construction operations. Order supply-and-fix as services, measured work or milestones.', 422, [{ field: 'constructionOperations', message: 'not for goods' }]);
+  }
   const sequence = all.length + 1;
   const id = ulid();
   const order: PurchaseOrder = {
@@ -313,6 +324,7 @@ export function createOrder(ctx: EngineContext, input: OrderInput, idempotencyKe
     draftReference: `Draft order ${String(sequence).padStart(4, '0')}`,
     status: 'DRAFT',
     orderType: orderType as OrderType,
+    ...(input.constructionOperations === true ? { constructionOperations: true } : {}),
     supplierPartyId: String(input.supplierPartyId),
     supplierId: supplier.supplierId,
     supplierName: supplier.legalName,
