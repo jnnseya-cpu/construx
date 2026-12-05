@@ -79,7 +79,9 @@ export async function earnedvalue(root) {
     try {
       const result = await command(spec);
       if (result) {
-        toast(done);
+        // A string, or a function of the result giving [title, detail, tone].
+        if (typeof done === 'function') toast(...done(result));
+        else toast(done);
         await refresh();
       }
     } catch (error) {
@@ -156,7 +158,7 @@ export async function earnedvalue(root) {
         </div>
         <div class="actions">
           ${inForce && !current && canPrepare ? html`<button class="btn" data-open>Open a period</button>` : ''}
-          ${inForce && canPrepare ? html`<button class="btn quiet" data-accrue>Accrue receipts</button><button class="btn quiet" data-costs>Import cost postings</button>` : ''}
+          ${inForce && canPrepare ? html`<button class="btn quiet" data-accrue>Accrue receipts</button><button class="btn quiet" data-accrue-certified>Accrue certified work</button><button class="btn quiet" data-costs>Import cost postings</button>` : ''}
         </div>
       </div>
       ${baselineCard}
@@ -265,6 +267,16 @@ export async function earnedvalue(root) {
   root.querySelector('[data-accrue]')?.addEventListener('click', () =>
     run({ title: 'Accrue receipts', intent: 'What site accepted to this date and has not been accrued, at the order rates. Nothing is accrued twice.', path: `/v1/projects/${projectId}/evm/costs/accrue`, submitLabel: 'Accrue', fields: [{ name: 'asOf', label: 'To', type: 'date', required: true, value: new Date().toISOString().slice(0, 10) }] }, 'Receipts accrued'),
   );
+  root.querySelector('[data-accrue-certified]')?.addEventListener('click', () =>
+    run(
+      { title: 'Accrue certified work', intent: 'Each certified application’s movement in gross value, on the cost code its payment profile names, until the ERP bill naming the payment request replaces it. Nothing is accrued twice.', path: `/v1/projects/${projectId}/evm/costs/accrue-certified`, submitLabel: 'Accrue', fields: [{ name: 'asOf', label: 'To', type: 'date', required: true, value: new Date().toISOString().slice(0, 10) }] },
+      (result) => [
+        `${result.accrued} certificate movement(s) accrued`,
+        result.skipped.length ? `Not accrued: ${result.skipped.map((entry) => `${entry.reference} — ${entry.reason}`).join('; ')}` : '',
+        result.skipped.length ? 'warn' : undefined,
+      ],
+    ),
+  );
   root.querySelector('[data-costs]')?.addEventListener('click', () =>
     run(
       {
@@ -272,7 +284,7 @@ export async function earnedvalue(root) {
         intent: 'Each ledger line is recognised once. Amounts net of recoverable tax. A line naming a receipt replaces that receipt’s accrual; a cost code no package holds goes to suspense.',
         path: `/v1/projects/${projectId}/evm/costs/import`,
         submitLabel: 'Import',
-        fields: [{ name: 'csv', label: 'CSV', type: 'textarea', rows: 6, required: true, hint: 'sourceLineId,postingDate,costCode,amount,currency,description,replacesReceipt' }],
+        fields: [{ name: 'csv', label: 'CSV', type: 'textarea', rows: 6, required: true, hint: 'sourceLineId,postingDate,costCode,amount,currency,description,replacesReceipt — replacesReceipt names the receipt, or for certified work the payment request (PR-0001)' }],
         transform: (values) => ({ format: 'CSV', csv: values.csv }),
       },
       'Postings imported',

@@ -7,6 +7,7 @@ import * as authority from '../src/domain/purchasing/authority.ts';
 import { billsFromCsv, importBills } from '../src/domain/purchasing/erpimport.ts';
 import * as orders from '../src/domain/purchasing/orders.ts';
 import * as payments from '../src/domain/purchasing/payments.ts';
+import * as evmCosts from '../src/domain/evm/costs.ts';
 import * as receipts from '../src/domain/purchasing/receipts.ts';
 import * as retention from '../src/domain/purchasing/retentionliability.ts';
 import * as requisitions from '../src/domain/purchasing/requisitions.ts';
@@ -201,5 +202,22 @@ describe('an order for construction operations', () => {
     assert.ok(position.findings.some((finding) => finding.authority === 'HGCRA 1996 s.110A(2)'), 'the late notice is named');
     const held = retention.retentionRegister(as('qs')).contracts.find((entry) => entry.contractId === works.id)!;
     assert.deepEqual([held.contractReference, held.heldMinor], [works.number, 300_00]);
+  });
+
+  it('accrues certified work once, on the cost code its profile names, until the ERP bill replaces it', () => {
+    platform.setModuleGrant({ moduleId: 'TREASURY_EVM', tenantId: seed.tenantId, status: 'ACTIVE', reason: 'Earned value on the depot', decidedBy: seed.users.operator!.id });
+    const before = evmCosts.accrueCertifiedWork(as('qs'), { asOf: today() });
+    assert.equal(before.accrued, 0);
+    assert.ok(before.skipped.some((entry) => entry.reason.includes('names no accrual cost code')), 'reported, not guessed');
+    refused(() => payments.setContractProfile(as('owner'), people(), { contractId: works.id, jurisdiction: 'ENGLAND_WALES', contractVersion: 'Purchase order terms for construction works, rev 3', noticeIssuerId: commercial.actorId, serviceChannel: 'EMAIL', recipient: 'Calder commercial manager', retentionPercent: '3', accrualCostCode: '9.9', reviewNote: 'Accrual added to the reviewed terms' }), 'PROFILE_COST_CODE');
+    payments.setContractProfile(as('owner'), people(), { contractId: works.id, jurisdiction: 'ENGLAND_WALES', contractVersion: 'Purchase order terms for construction works, rev 3', noticeIssuerId: commercial.actorId, serviceChannel: 'EMAIL', recipient: 'Calder commercial manager', retentionPercent: '3', accrualCostCode: '2.1', reviewNote: 'Accrual added to the reviewed terms' });
+    const accrued = evmCosts.accrueCertifiedWork(as('qs'), { asOf: today() });
+    assert.deepEqual([accrued.accrued, accrued.totalMinor], [1, 10_000_00], 'the gross certified, not the £9,700 net of retention');
+    assert.equal(evmCosts.accrueCertifiedWork(as('qs'), { asOf: today() }).accrued, 0, 'nothing twice');
+    const reference = payments.paymentRequests(as('qs')).find((request) => request.contract?.contractId === works.id)!.reference;
+    const replaced = evmCosts.importCostPostings(as('qs'), { format: 'JSON', rows: [{ sourceLineId: 'GL-CO-1', postingDate: today(), costCode: '2.1', amount: '10000.00', currency: 'GBP', replacesReceipt: reference }] }, key());
+    assert.deepEqual([replaced.outcomes[0]!.outcome, replaced.outcomes[0]!.reversedAccrualMinor], ['RECOGNISED', 10_000_00]);
+    const net = evmCosts.postings(as('qs')).filter((entry) => entry.receiptId === reference).reduce((sum, entry) => sum + entry.amountMinor, 0);
+    assert.equal(net, 10_000_00, 'actual cost moved once');
   });
 });

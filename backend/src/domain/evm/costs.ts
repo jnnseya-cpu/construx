@@ -10,6 +10,7 @@ import { minorFromBank } from '../purchasing/bankfiles.ts';
 import { allocate, budgetFx, inBudget, knownCurrency, requireKey, type BudgetFx } from '../purchasing/commands.ts';
 import { parseCsv } from '../purchasing/erpimport.ts';
 import { orderOf } from '../purchasing/orders.ts';
+import { paymentRequests } from '../purchasing/payments.ts';
 import { receipts } from '../purchasing/receipts.ts';
 import { TREASURY_MODULE } from '../purchasing/treasury.ts';
 import { approvedBaseline } from './baseline.ts';
@@ -25,7 +26,12 @@ import { approvedBaseline } from './baseline.ts';
  * - **Accruals** come from what site accepted: each receipt line, at its order
  *   rate, split over the order line's cost codes. A return accrues the
  *   negative.
- * - **An ERP bill that replaces an accrual** names the receipt. The accrual is
+ * - **Certified work** accrues too, where the contract's payment profile names
+ *   the cost code it is recognised on: each certificate's movement in gross
+ *   value (work, variations, materials — retention is a liability, not a
+ *   saving), once, on the day the notice was served.
+ * - **An ERP bill that replaces an accrual** names the receipt, or for
+ *   certified work the payment request. The accrual is
  *   reversed by a linked posting in the same import and the bill posted, so
  *   actual cost moves only by any difference (EVM02). Paying the bill moves
  *   cash, never cost and never earned value.
@@ -133,6 +139,54 @@ export function accrueReceipts(ctx: EngineContext, input: { asOf: string }): { a
   }
   for (const entry of planned) post(ctx, entry, 'COST_ACCRUAL_RECORDED');
   return { accrued: planned.length, totalMinor: planned.reduce((sum, entry) => sum + entry.amountMinor, 0) };
+}
+
+/**
+ * Accrue certified work up to a date: for every certified application under a
+ * contract whose payment profile names an accrual cost code, the movement in
+ * gross certified value since the certificate before it. A second run accrues
+ * nothing twice. A contract with no accrual cost code is reported, not guessed.
+ */
+export function accrueCertifiedWork(ctx: EngineContext, input: { asOf: string }): { accrued: number; totalMinor: number; skipped: Array<{ reference: string; reason: string }> } {
+  requireModule(ctx.grantedModules, TREASURY_MODULE);
+  authoriseAny(ctx, [['BUDGET_COST', 'C'], ['BUDGET_COST', 'A']], { dataSensitivity: 'COMMERCIAL_L3' });
+  const asOf = String(input.asOf ?? '');
+  if (!isCalendarDate(asOf)) throw new DomainError('EVM_FIELD_REQUIRED', 'Accrue to a date, YYYY-MM-DD.', 422, [{ field: 'asOf', message: 'YYYY-MM-DD' }]);
+  const target = reportingCurrency(ctx);
+  const known = new Set(postings(ctx).map((entry) => entry.sourceLineId).filter(Boolean));
+  const certified = paymentRequests(ctx)
+    .filter((request) => request.basis === 'CONTRACT' && request.assessment?.contract && request.notice?.outcome === 'DELIVERED' && request.contract)
+    .sort((a, b) => a.contract!.cycleNumber - b.contract!.cycleNumber);
+  const gross = (request: (typeof certified)[number]) => request.assessment!.contract!.workMinor + request.assessment!.contract!.variationsMinor + request.assessment!.contract!.materialsMinor;
+  const planned: NewPosting[] = [];
+  const skipped: Array<{ reference: string; reason: string }> = [];
+  for (const request of certified) {
+    if (request.notice!.servedOn > asOf) continue;
+    const profile = ctx.ledger.get({ refType: 'ContractPaymentProfile', refId: request.contract!.contractId })?.state as { accrualCostCode?: string } | undefined;
+    const costCode = profile?.accrualCostCode;
+    const sourceLineId = `certified:${request.id}:${costCode ?? ''}`;
+    if (!costCode) {
+      skipped.push({ reference: request.reference, reason: `${request.contract!.reference}'s payment profile names no accrual cost code` });
+      continue;
+    }
+    if (known.has(sourceLineId)) continue;
+    const before = certified.filter((other) => other.contract!.contractId === request.contract!.contractId && other.contract!.cycleNumber < request.contract!.cycleNumber).at(-1);
+    const movement = gross(request) - (before ? gross(before) : 0);
+    if (movement === 0) continue;
+    const fx = budgetFx(ctx, request.currency, target, request.notice!.servedOn);
+    planned.push({
+      costCode,
+      amountMinor: inBudget(movement, request.currency, target, fx),
+      date: request.notice!.servedOn,
+      kind: 'ACCRUAL',
+      sourceLineId,
+      receiptId: request.reference,
+      description: `Certified work: ${request.reference} ${request.contract!.reference} period ${request.contract!.cycleNumber}`,
+      ...(fx ? { transaction: { currency: request.currency, amountMinor: movement, fx } } : {}),
+    });
+  }
+  for (const entry of planned) post(ctx, entry, 'COST_ACCRUAL_RECORDED');
+  return { accrued: planned.length, totalMinor: planned.reduce((sum, entry) => sum + entry.amountMinor, 0), skipped };
 }
 
 export const POSTING_COLUMNS = ['sourceLineId', 'postingDate', 'costCode', 'amount', 'currency', 'description', 'replacesReceipt'] as const;

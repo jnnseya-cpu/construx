@@ -22515,6 +22515,7 @@ export const ROUTES: Route[] = [
         recipient: { type: 'string', minLength: 3, maxLength: 300 },
         retentionPercent: { type: 'string', minLength: 1, maxLength: 10 },
         retentionCapPercent: { type: 'string', maxLength: 10 },
+        accrualCostCode: { type: 'string', maxLength: 40 },
         reviewNote: { type: 'string', minLength: 10, maxLength: 1000 },
       },
       additionalProperties: false,
@@ -22919,6 +22920,13 @@ export const ROUTES: Route[] = [
       additionalProperties: false,
     },
     handler: (platform, ctx) => evmCosts.importCostPostings(projectContext(platform, ctx), body<Parameters<typeof evmCosts.importCostPostings>[1]>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/evm/costs/accrue-certified',
+    description: 'Accrue certified work to a date: each certified application’s movement in gross value, once, on the cost code its payment profile names, until the ERP bill naming the payment request replaces it. Contracts with no accrual cost code are reported, not guessed',
+    schema: { type: 'object', required: ['asOf'], properties: { asOf: { type: 'string', maxLength: 10 } }, additionalProperties: false },
+    handler: (platform, ctx) => evmCosts.accrueCertifiedWork(projectContext(platform, ctx), body<{ asOf: string }>(ctx)),
   },
   {
     method: 'POST',

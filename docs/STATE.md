@@ -37318,7 +37318,8 @@ first blocked reporting it. Both now say so.
   is the ETC a package reports; there is no separate close-out record.
 - **Effective-dated mapping.** Cost-to-package mapping follows the period's
   baseline version, not effective-dated allocation rules within a version.
-- **Certified work** does not raise an accrual automatically; receipts do.
+- **Certified work** — ~~not accrued~~ **accrued**; see "Certified work
+  accrued to actual cost" below.
 - **EVM pack export.** ~~Not built~~ — **built as CSV:** `POST
   .../evm/periods/:period/export` and "Export pack" on each published period.
   The latest revision's figures, one row per package plus the totals and the
@@ -37489,8 +37490,8 @@ position of each point from the caller; bar charts are unchanged.
 
 **Still not covered** from stage 5: period lengths other than calendar months,
 programme critical-path dates, a separate close-out cost record,
-effective-dated cost mapping, accrual raised from certified work, and a PDF
-pack.
+effective-dated cost mapping, and a PDF pack. (Certified-work accrual was built
+later; see below.)
 
 ## 2026-12 The payee's notice in default (HGCRA s.110B)
 
@@ -37854,3 +37855,32 @@ supplier page load. Recorded under rule 11.
     step the If-Match defect had blocked.
 
   No failed requests apart from the three pre-existing supplier shell reads.
+
+## 2026-12 Certified work accrued to actual cost
+
+The specification's "certified work may trigger accrual under policy".
+- **The policy, per contract:** a payment profile can name the cost code
+  certified work accrues to (`accrualCostCode`, checked against the approved
+  budget). A contract without one is not accrued and is reported, never guessed
+  onto a code.
+- **The accrual:** `accrueCertifiedWork` in `domain/evm/costs.ts`
+  (`POST …/evm/costs/accrue-certified`; "Accrue certified work" on Earned
+  value).
+  - **What is posted:** for every application certified by a served notice on
+    or before the date, the movement in gross certified value (work, variations
+    and materials) since the certificate before it.
+  - **When and how:** posted on the day the notice was served, once (by its
+    source line), in the reporting currency at the approved rate.
+  - **Gross, not net:** retention is a liability, not a saving.
+- **Replacement:** an ERP posting that names the payment request in
+  `replacesReceipt` reverses that accrual and posts the bill, exactly as a
+  receipt accrual is replaced. Actual cost moves once.
+
+**Verified.**
+- `npm test` passes 9,014 tests, and typecheck is clean.
+- `tests/constructionorders.test.ts`: a certified application with no accrual
+  cost code reported, not accrued; an unknown cost code refused; £10,000
+  accrued once as gross (not the £9,700 net of retention); the ERP bill
+  replacing it with actual cost moved once.
+- **In a real browser:** "Accrue certified work" ran on the earned value
+  scenario and reported what it accrued. No failed requests.

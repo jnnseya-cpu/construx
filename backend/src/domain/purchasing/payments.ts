@@ -3,7 +3,7 @@ import { addDecimal, amountMinor, compareDecimal, decimal, percentMinor, percent
 import { DomainError, ForbiddenError } from '../../core/errors.ts';
 import { ulid } from '../../core/ids.ts';
 import { authorise, write, type EngineContext } from '../../engines/context.ts';
-import { certifyApplication, paymentCycleFacts, submitApplication } from '../../engines/cost.ts';
+import { approvedBudget, certifyApplication, paymentCycleFacts, submitApplication } from '../../engines/cost.ts';
 import { assessCycle } from '../../engines/maths/constructionAct.ts';
 import { isCalendarDate } from '../dates.ts';
 import { minorPerMajor } from '../locale.ts';
@@ -484,6 +484,8 @@ export type ContractProfile = {
   recipient: string;
   retentionPercent: string;
   retentionCapPercent?: string;
+  /** Where set, certified work under this contract accrues to actual cost on this cost code until the ERP bill replaces it. */
+  accrualCostCode?: string;
   version: number;
   setBy: string;
   setAt: string;
@@ -500,7 +502,7 @@ export type ContractProfile = {
 export function setContractProfile(
   ctx: EngineContext,
   people: Array<{ id: string; status: string }>,
-  input: { contractId: string; jurisdiction: string; contractVersion: string; noticeIssuerId: string; serviceChannel: string; recipient: string; retentionPercent: string; retentionCapPercent?: string; reviewNote: string },
+  input: { contractId: string; jurisdiction: string; contractVersion: string; noticeIssuerId: string; serviceChannel: string; recipient: string; retentionPercent: string; retentionCapPercent?: string; accrualCostCode?: string; reviewNote: string },
 ): ContractProfile {
   authorise(ctx, 'PAYMENT_APPLICATIONS', 'A', { dataSensitivity: 'COMMERCIAL_L3' });
   const subcontract = paymentContractOf(ctx, String(input.contractId));
@@ -511,6 +513,12 @@ export function setContractProfile(
   const retentionPercent = decimal(input.retentionPercent, 'retentionPercent', { places: 3, allowZero: true });
   if (compareDecimal(retentionPercent, '20') > 0) throw new DomainError('PROFILE_RETENTION', 'Retention above 20% is not a retention.', 422, [{ field: 'retentionPercent', message: 'at most 20%' }]);
   const retentionCapPercent = input.retentionCapPercent ? decimal(input.retentionCapPercent, 'retentionCapPercent', { places: 3 }) : undefined;
+  const accrualCostCode = input.accrualCostCode ? String(input.accrualCostCode).trim() : undefined;
+  if (accrualCostCode) {
+    const budget = approvedBudget(ctx);
+    const codes = ((budget?.state.byCostCode as Array<{ costCode: string }> | undefined) ?? []).map((entry) => entry.costCode);
+    if (!codes.includes(accrualCostCode)) throw new DomainError('PROFILE_COST_CODE', `${accrualCostCode} is not a cost code in the approved budget.`, 422, [{ field: 'accrualCostCode', message: 'a budget cost code' }]);
+  }
   const previous = ctx.ledger.get({ refType: 'ContractPaymentProfile', refId: String(input.contractId) });
   const profile: ContractProfile = {
     contractId: String(input.contractId),
@@ -521,6 +529,7 @@ export function setContractProfile(
     recipient: text(input.recipient, 'recipient', 3, 'Who notices are served on, as the contract names them.', 300),
     retentionPercent,
     ...(retentionCapPercent ? { retentionCapPercent } : {}),
+    ...(accrualCostCode ? { accrualCostCode } : {}),
     version: (Number(previous?.state.version ?? 0)) + 1,
     setBy: ctx.auth.actorId,
     setAt: now(),
