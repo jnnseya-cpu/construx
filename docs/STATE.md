@@ -36857,3 +36857,116 @@ existing change feed and webhooks.
   not counted in the budget position; receipts are.
 - **A variation** is named in a revision's reason, not linked to the variation
   register.
+
+## 2026-12 Purchase orders, payments and earned value — stage 3: invoices, applications, notices
+
+Built in the core platform (`domain/purchasing/payments.ts`, `erpimport.ts`;
+the payments cards on **Purchasing**; routes under
+`/v1/projects/:projectId/payment-requests` and
+`/subcontracts/:contractId/payment-profile`).
+
+**Intake.** Five document types are received: invoice, credit note, interim
+application, final account and retention request. They come from the
+supplier's own sign-in (its own documents only), by hand, or from the ERP as a
+JSON or documented CSV file (one row per line, grouped by `sourceEventId`).
+- **Acknowledged at once.** Every document is acknowledged when it arrives;
+  what is missing is recorded as issues beside it, and it waits there rather
+  than being lost.
+- **One document, one request** (AP01). A document already received (same
+  supplier, type and reference compared on letters and digits, or the same
+  checksum, or the same ERP id) adds a source to the existing request. A re-sent
+  file adds nothing.
+- **Invoices supporting an application.** A tax invoice against a subcontract
+  period supports that application's obligation and creates no second one.
+
+**Order basis: three-way match.** Each invoice line is matched to its order line
+and to what site accepted. The tolerances come from the delegation of authority
+(quantity %, price %, amount per line; zero, the default, is exact; at most 25%)
+and are approved with it.
+- **No double billing.** Quantity already invoiced (net of credit notes) cannot
+  be invoiced again.
+- **Holds (AP04).** What does not match is held, with a reason, an owner (the
+  order's buyer) and a deadline; the rest proceeds.
+- **Price variance** against the order rate is recorded on each line.
+- **Resolving a hold.** A held line is re-matched once more is received and goes
+  for approval on its own, or it is disallowed with the reason.
+- **Credit review.** A line billed for more than is now accepted, after a
+  return, appears for credit review.
+
+**Contract basis: cumulative assessment** (AP02).
+- **The formula.** Work, approved variations and eligible materials, less
+  retention held (capped where the profile sets a cap), plus retention released,
+  less advance recovery and deductions (each with its reason).
+- **Due now** is that cumulative figure less the cumulative entitlement of the
+  last certified period. Cash already paid is reported beside it and changes
+  nothing.
+- **Variations.** A variation is paid only once it is instructed or valued
+  against that subcontract, and never above its valuation; otherwise it is
+  disallowed with the reason.
+- **Negative balances** go to recovery review, not payment.
+- **The payment profile** (jurisdiction, form and version, notice issuer,
+  service channel and recipient, retention and its cap) is required before
+  assessment. Each assessment keeps the profile version it used.
+
+**Approval.** By somebody other than the assessor, holding a `PAYMENT_APPROVAL`
+limit (new) for the amount, against the hash of the exact assessment. Approval
+creates an obligation: amount, currency, due date (the order's payment terms
+from the invoice date, or the payment cycle's due date) and basis. Requests can
+also be returned or rejected.
+
+**Notices and the operative obligation.** These run through the existing
+payment-cycle engine, not a second one.
+- **The application.** The assessor's first assessment creates the
+  `PaymentApplication` on the cycle (`submitApplication`), so the person who
+  certifies is a different person by the engine's existing rule.
+- **Service.** Only the issuer the profile names serves the notice. A delivered
+  notice certifies the application (`certifyApplication`) on the date served:
+  the certificate and the `PaymentNotice` the statutory maths reads. A failed
+  service is an escalated exception and moves no deadline.
+- **What is owed** comes from the existing `assessCycle`, under the profile's
+  jurisdiction calendar. With no effective pay less notice it is the notified
+  sum, whatever the assessment says (AP03). A lower assessment shows as a
+  discrepancy with an escalation.
+- **The effective payment basis** is recorded by the contract administrator, and
+  never below the notified sum.
+- **Retention.** The certificate records retention as this period's movement, so
+  the existing retention register, which sums certificates, stays right.
+- **The notice PDF** sets out the sum, the dates and the line-by-line basis.
+
+**Defect fixed.** The stage-1 budget position summed each application's
+retention across periods, but an application's retention is cumulative. It now
+counts net certified per period plus the latest period's retention.
+
+**Events:** `PAYMENT_REQUEST_*`, `PAYABLE_APPROVED` (PayableApproved),
+`NOTICE_SERVED` (NoticeServed), `NOTICE_SERVICE_FAILED`,
+`PAYMENT_BASIS_RECORDED` and `CONTRACT_PAYMENT_PROFILE_SET`.
+
+**Verified.**
+- `npm test` passes 8,927 tests, and typecheck is clean.
+- `tests/paymentrequests.test.ts` (15) covers AP01–AP04 exactly as the
+  specification states them, including AP02's £22,250 and AP03's £25,000
+  against £20,000. It also covers:
+  - supplier scope;
+  - the tolerance (1% inside 2%) and no re-invoicing;
+  - two-person approval and stale hashes;
+  - resolving a hold;
+  - credit review after a return;
+  - the profile being required;
+  - the notice issuer;
+  - failed service;
+  - the CSV parser.
+- **In a real browser,** on the demo project: after the receipt, the QS entered
+  Northstone's invoice by hand with its file, and assessed it; the owner
+  approved £2,425.00, which is 25 m³ at £97. No page errors.
+
+**Not covered:**
+- **Construction Act notices on purchase orders.** A supply-only order is not a
+  construction contract; an order for construction operations would need its
+  own payment profile and cycle.
+- **CIS and VAT validation** is finance review, in stage 4, using the existing
+  `cis.ts`.
+- **A payee's default notice (s.110B)** is not recorded as its own document. The
+  application stands as the notified sum by default, which is what the
+  statutory maths already applies.
+- **Deadline escalation** shows on the screen and is not yet pushed to the
+  on-call alert.

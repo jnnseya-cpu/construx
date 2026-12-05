@@ -175,20 +175,29 @@ function budgetInForce(ctx: EngineContext): BudgetState {
   return budget.state as unknown as BudgetState;
 }
 
-/** Net certified plus retention withheld, per contract, on downstream cycles only. */
+/**
+ * Net certified, plus retention withheld, per contract, on downstream cycles
+ * only. Certified sums are per period and add up; an application's retention
+ * is cumulative, so only the latest certified period's counts.
+ */
 function certifiedByContract(ctx: EngineContext): Map<string, number> {
   const cycles = new Map(ctx.ledger.list(ctx.projectId, 'PaymentCycle').map((record) => [record.refId, record.state]));
   const applications = new Map(ctx.ledger.list(ctx.projectId, 'PaymentApplication').map((record) => [record.refId, record.state]));
-  const totals = new Map<string, number>();
+  const certified = new Map<string, number>();
+  const latestRetention = new Map<string, { cycleNumber: number; retentionMinor: number }>();
   for (const certificate of ctx.ledger.list(ctx.projectId, 'PaymentCertificate')) {
     const application = applications.get(String(certificate.state.applicationId ?? ''));
     if (!application) continue;
     const cycle = cycles.get(String(application.cycleId ?? ''));
     if (!cycle || cycle.direction !== 'DOWNSTREAM') continue;
     const contractId = String(cycle.contractId ?? '');
-    const recognised = Number(certificate.state.certifiedMinor ?? 0) + Number(application.retentionMinor ?? 0);
-    totals.set(contractId, (totals.get(contractId) ?? 0) + recognised);
+    certified.set(contractId, (certified.get(contractId) ?? 0) + Number(certificate.state.certifiedMinor ?? 0));
+    const cycleNumber = Number(application.cycleNumber ?? 0);
+    const held = latestRetention.get(contractId);
+    if (!held || cycleNumber >= held.cycleNumber) latestRetention.set(contractId, { cycleNumber, retentionMinor: Number(application.retentionMinor ?? 0) });
   }
+  const totals = new Map<string, number>();
+  for (const [contractId, amount] of certified) totals.set(contractId, amount + (latestRetention.get(contractId)?.retentionMinor ?? 0));
   return totals;
 }
 

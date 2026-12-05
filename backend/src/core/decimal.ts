@@ -108,6 +108,11 @@ export function amountMinor(quantity: string, rate: string, minorPerMajor: numbe
   return safe(divideRounded(scaled(quantity) * scaled(rate) * BigInt(minorPerMajor), SCALE * SCALE));
 }
 
+/** A percentage of a decimal (2.5% of 140.000 is 3.5), exact to twelve places. */
+export function percentOfDecimal(value: string, percent: string): string {
+  return unscaled(divideRounded(scaled(value) * scaled(percent), SCALE * 100n));
+}
+
 /** `amount × part ÷ whole`, rounded once: the share of a line that a part quantity is. */
 export function proportionMinor(amount: number, part: string, whole: string): number {
   return safe(divideRounded(BigInt(amount) * scaled(part), scaled(whole)));

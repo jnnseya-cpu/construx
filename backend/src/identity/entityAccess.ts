@@ -443,6 +443,8 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   Requisition: { area: 'PROCUREMENT_AWARD', sensitivity: 'COMMERCIAL_L3' },
   PurchaseOrder: { area: 'PROCUREMENT_AWARD', sensitivity: 'COMMERCIAL_L3' },
   Receipt: { area: 'PROCUREMENT_AWARD' },
+  PaymentRequest: { area: 'PAYMENT_APPLICATIONS', sensitivity: 'COMMERCIAL_L3' },
+  ContractPaymentProfile: { area: 'PAYMENT_APPLICATIONS', sensitivity: 'COMMERCIAL_L3' },
   AuthorityRefusal: { area: 'BUDGET_COST' },
   ImsAcknowledgement: { area: 'MANAGEMENT_SYSTEM' },
   ImsAudit: { area: 'MANAGEMENT_SYSTEM' },

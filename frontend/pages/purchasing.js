@@ -3,6 +3,7 @@ import { command } from '../lib/command.js';
 import { today } from '../lib/enums.js';
 import { badge, date, exact, html, notice, render, statusTone, table, toast } from '../lib/ui.js';
 import { can, state } from '../app.js';
+import { bindPayments, paymentsMarkup } from './purchasingpayments.js';
 
 /**
  * Purchasing — requisitions, purchase orders, receipts and returns.
@@ -82,12 +83,15 @@ function parseReceiptLines(textValue) {
 export async function purchasing(root) {
   const projectId = state.session.projectId;
   const supplier = isSupplier();
-  const [requisitions, orders, receipts, position, suppliers] = await Promise.all([
+  const [requisitions, orders, receipts, position, suppliers, payments, people] = await Promise.all([
     supplier ? Promise.resolve(null) : api.read(`/v1/projects/${projectId}/requisitions`, 'PROCUREMENT_AWARD', 'COMMERCIAL_L3').catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/purchase-orders`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/receipts`).catch((error) => ({ error })),
     supplier ? Promise.resolve(null) : api.read(`/v1/projects/${projectId}/cost/budget-position`, 'BUDGET_COST', 'COMMERCIAL_L3').catch((error) => ({ error })),
     supplier ? Promise.resolve(null) : api.read('/v1/supply-chain', 'PROCUREMENT_AWARD').catch(() => ({ suppliers: [] })),
+    api.get(`/v1/projects/${projectId}/payment-requests`).catch((error) => ({ error })),
+    // The people a payment profile can name as notice issuer.
+    supplier ? Promise.resolve([]) : api.get('/v1/company/authority').then((register) => register.people).catch(() => []),
   ]);
 
   if (orders.error && (!requisitions || requisitions.error)) {
@@ -112,7 +116,7 @@ export async function purchasing(root) {
     }
   };
 
-  if (supplier) return supplierView(root, projectId, orders.orders ?? [], run);
+  if (supplier) return supplierView(root, projectId, orders.orders ?? [], run, payments);
 
   const reqs = requisitions?.requisitions ?? [];
   const allOrders = orders.orders ?? [];
@@ -222,8 +226,10 @@ export async function purchasing(root) {
           emptyDetail: 'Receipts are recorded on site against issued orders.',
         })}
       </div>
+      ${paymentsMarkup(payments, false)}
     `,
   );
+  bindPayments(root, { projectId, register: payments, orders: allOrders, run, supplier: false, suppliers: supplierOptions, people });
 
   const requisitionById = new Map(reqs.map((entry) => [entry.id, entry]));
   const orderById = new Map(allOrders.map((entry) => [entry.id, entry]));
@@ -471,7 +477,7 @@ export async function purchasing(root) {
 }
 
 /** A supplier's own issued orders, as sent, with what has been received and an acknowledgement to give. */
-function supplierView(root, projectId, orders, run) {
+function supplierView(root, projectId, orders, run, payments) {
   render(
     root,
     html`
@@ -493,8 +499,10 @@ function supplierView(root, projectId, orders, run) {
           emptyDetail: 'An order appears here when the buyer issues it.',
         })}
       </div>
+      ${paymentsMarkup(payments, true)}
     `,
   );
+  bindPayments(root, { projectId, register: payments, orders, run, supplier: true });
   const byId = new Map(orders.map((order) => [order.id, order]));
   root.querySelectorAll('[data-ack]').forEach((button) =>
     button.addEventListener('click', () => {

@@ -74,7 +74,7 @@ export async function authority(root) {
           <h1>Delegation of authority</h1>
           <div class="sub">Who may commit the company’s money, for what, up to how much and when. Prepared by one person, approved by another.</div>
         </div>
-        ${canEdit ? html`<div class="actions"><button class="btn" data-set-limit>Set a limit</button><button class="btn quiet" data-add-rate>Add an exchange rate</button></div>` : ''}
+        ${canEdit ? html`<div class="actions"><button class="btn" data-set-limit>Set a limit</button><button class="btn quiet" data-add-rate>Add an exchange rate</button><button class="btn quiet" data-matching>Set matching tolerances</button></div>` : ''}
       </div>
 
       ${register.inForce ? '' : notice('No delegation of authority is approved. Requisitions and purchase orders cannot be approved by anybody until one is; subcontract execution is decided by role alone until then.', 'warn')}
@@ -128,6 +128,7 @@ export async function authority(root) {
           empty: 'No version has been prepared yet',
           emptyDetail: 'The first version is prepared by the owner or an administrator and approved by another of them.',
         })}
+        <div class="metric-sub" style="margin-top:8px">Invoice matching: ${(register.inForce?.matching ?? { quantityPercent: '0', pricePercent: '0', amountMinor: 0 }).quantityPercent}% on quantity, ${(register.inForce?.matching ?? { pricePercent: '0' }).pricePercent}% on price${register.inForce?.matching?.amountMinor ? ` and ${exact(register.inForce.matching.amountMinor)} a line` : ''} — zero is an exact match.</div>
         <div class="metric-sub" style="margin-top:8px">Amounts converted for a limit in another currency use only a rate approved here, rounded once (${register.roundingPolicy.toLowerCase().replaceAll('_', ' ')}).</div>
       </div>
     `,
@@ -137,6 +138,8 @@ export async function authority(root) {
   const people = register.people.filter((person) => person.status === 'ACTIVE').map((person) => ({ value: person.id, label: person.name }));
   const delegations = () => (working?.delegations ?? []).map(({ id: _id, ...entry }) => entry);
   const fxRates = () => working?.fxRates ?? [];
+  // Kept on every change: a draft is the whole register, and dropping these would reset them to an exact match.
+  const matching = () => working?.matching ?? { quantityPercent: '0', pricePercent: '0', amountMinor: 0 };
   const reasonField = { name: 'reason', label: 'Why', type: 'textarea', required: true, hint: 'A new appointment, a revised policy, a board resolution. Recorded with the version.' };
 
   const submitDraft = async (title, fields, change) => {
@@ -184,7 +187,7 @@ export async function authority(root) {
         const kept = delegations().filter(
           (existing) => !(existing.userId === entry.userId && existing.action === entry.action && existing.currency === entry.currency && existing.effectiveFrom === entry.effectiveFrom),
         );
-        return { delegations: [...kept, entry], fxRates: fxRates() };
+        return { delegations: [...kept, entry], fxRates: fxRates(), matching: matching() };
       },
     ),
   );
@@ -202,6 +205,23 @@ export async function authority(root) {
       (values) => ({
         delegations: delegations(),
         fxRates: [...fxRates(), { base: values.base, quote: values.quote, rate: String(values.rate).trim(), asOf: values.asOf, source: values.source }],
+        matching: matching(),
+      }),
+    ),
+  );
+
+  root.querySelector('[data-matching]')?.addEventListener('click', () =>
+    submitDraft(
+      'Set invoice matching tolerances',
+      [
+        { name: 'quantityPercent', label: 'Quantity tolerance (%)', type: 'text', value: matching().quantityPercent, required: true },
+        { name: 'pricePercent', label: 'Price tolerance (%)', type: 'text', value: matching().pricePercent, required: true },
+        { name: 'amount', label: 'Amount tolerance per line (in GBP)', type: 'number', step: '0.01', value: matching().amountMinor / 100, required: true },
+      ],
+      (values) => ({
+        delegations: delegations(),
+        fxRates: fxRates(),
+        matching: { quantityPercent: String(values.quantityPercent).trim(), pricePercent: String(values.pricePercent).trim(), amountMinor: toMinor(values.amount, 'GBP') },
       }),
     ),
   );
@@ -211,6 +231,7 @@ export async function authority(root) {
       submitDraft('Remove a limit', [], () => ({
         delegations: (working?.delegations ?? []).filter((entry) => entry.id !== button.dataset.remove).map(({ id: _id, ...entry }) => entry),
         fxRates: fxRates(),
+        matching: matching(),
       })),
     ),
   );

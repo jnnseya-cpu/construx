@@ -31,6 +31,7 @@ export const DELEGATED_ACTIONS = {
   REQUISITION_APPROVAL: 'Approve a requisition, reserving its budget',
   PURCHASE_ORDER_APPROVAL: 'Approve a purchase order or its revision, committing its value',
   SUBCONTRACT_EXECUTION: 'Execute a subcontract, committing its value',
+  PAYMENT_APPROVAL: 'Approve a payment obligation — an invoice, an application or a final account — at its amount and basis',
 } as const;
 export type DelegatedAction = keyof typeof DELEGATED_ACTIONS;
 
@@ -54,6 +55,12 @@ export type AuthorityRegister = {
   status: 'DRAFT' | 'APPROVED' | 'SUPERSEDED' | 'WITHDRAWN';
   delegations: Delegation[];
   fxRates: FxRate[];
+  /**
+   * How far an invoice may differ from what was ordered and received before it
+   * stops matching: quantity and price as a percentage, and an absolute amount
+   * per line. Zero, the default, is an exact match.
+   */
+  matching: MatchingTolerances;
   reason: string;
   preparedBy: string;
   preparedAt: string;
@@ -65,12 +72,28 @@ export type AuthorityRegister = {
 
 export type AuthorityPerson = { id: string; status: string };
 
+export type MatchingTolerances = { quantityPercent: string; pricePercent: string; amountMinor: number };
+export const EXACT_MATCH: MatchingTolerances = { quantityPercent: '0', pricePercent: '0', amountMinor: 0 };
+
+function checkedTolerances(input: unknown): MatchingTolerances {
+  if (input === undefined || input === null) return EXACT_MATCH;
+  const value = input as Record<string, unknown>;
+  const percent = (raw: unknown, field: string) => {
+    const result = decimal(raw ?? '0', field, { places: 3, allowZero: true });
+    if (Number(result) > 25) throw new DomainError('AUTHORITY_TOLERANCE', 'A matching tolerance above 25% is not a tolerance.', 422, [{ field, message: 'at most 25%' }]);
+    return result;
+  };
+  const amountMinor = Number(value.amountMinor ?? 0);
+  if (!Number.isSafeInteger(amountMinor) || amountMinor < 0) throw new DomainError('AUTHORITY_TOLERANCE', 'An amount tolerance is a whole number of minor units, zero or more.', 422, [{ field: 'matching.amountMinor', message: 'zero or more' }]);
+  return { quantityPercent: percent(value.quantityPercent, 'matching.quantityPercent'), pricePercent: percent(value.pricePercent, 'matching.pricePercent'), amountMinor };
+}
+
 const governance = (ctx: EngineContext): string => `${ctx.tenantId}-governance`;
 const ref = (ctx: EngineContext, version: number) => ({ refType: 'AuthorityRegister', refId: `${ctx.tenantId}:v${version}` });
 
 /** Everything that defines a version, and nothing about who handled it. */
-const contentHash = (entry: Pick<AuthorityRegister, 'version' | 'delegations' | 'fxRates' | 'reason'>): string =>
-  hashState({ version: entry.version, delegations: entry.delegations, fxRates: entry.fxRates, reason: entry.reason });
+const contentHash = (entry: Pick<AuthorityRegister, 'version' | 'delegations' | 'fxRates' | 'reason' | 'matching'>): string =>
+  hashState({ version: entry.version, delegations: entry.delegations, fxRates: entry.fxRates, matching: entry.matching, reason: entry.reason });
 
 function versions(ctx: EngineContext): AuthorityRegister[] {
   return ctx.ledger
@@ -196,7 +219,7 @@ function checkedRates(input: unknown): FxRate[] {
 export function prepareRegister(
   ctx: EngineContext,
   people: AuthorityPerson[],
-  input: { delegations: unknown; fxRates?: unknown; reason: string },
+  input: { delegations: unknown; fxRates?: unknown; matching?: unknown; reason: string },
 ): AuthorityRegister {
   authorise(ctx, 'BUDGET_COST', 'R');
   requireGoverning(ctx, 'prepares');
@@ -207,7 +230,8 @@ export function prepareRegister(
   const fxRates = checkedRates(input.fxRates);
   const reason = text(input.reason, 'reason', 10, 'Say why the delegation is being set or changed — a new appointment, a revised policy, a board resolution.');
   const version = draft ? draft.version : (all.at(-1)?.version ?? 0) + 1;
-  const content = { version, delegations, fxRates, reason };
+  const matching = checkedTolerances(input.matching);
+  const content = { version, delegations, fxRates, matching, reason };
   const next: AuthorityRegister = {
     tenantId: ctx.tenantId,
     ...content,

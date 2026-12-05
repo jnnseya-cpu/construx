@@ -111,6 +111,8 @@ import * as procurement from '../domain/procurement.ts';
 import * as purchasingAuthority from '../domain/purchasing/authority.ts';
 import * as purchasingBudget from '../domain/purchasing/budget.ts';
 import * as purchasingOrders from '../domain/purchasing/orders.ts';
+import * as purchasingPayments from '../domain/purchasing/payments.ts';
+import * as purchasingErp from '../domain/purchasing/erpimport.ts';
 import * as purchasingReceipts from '../domain/purchasing/receipts.ts';
 import * as purchasingRegister from '../domain/purchasing/register.ts';
 import * as purchasingRequisitions from '../domain/purchasing/requisitions.ts';
@@ -1927,6 +1929,35 @@ const ORDER_SCHEMA: Schema = {
       additionalProperties: false,
     },
     lines: ORDER_LINES_SCHEMA,
+  },
+  additionalProperties: false,
+};
+
+/** A supplier document as received: what it is, whose, its file, and its lines against an order or a subcontract. */
+const PAYMENT_INTAKE_SCHEMA: Schema = {
+  type: 'object',
+  required: ['documentType', 'documentReference', 'documentDate', 'currency', 'document'],
+  properties: {
+    documentType: { type: 'string', enum: ['INVOICE', 'CREDIT_NOTE', 'INTERIM_APPLICATION', 'FINAL_ACCOUNT', 'RETENTION_REQUEST'] },
+    documentReference: { type: 'string', minLength: 1, maxLength: 120 },
+    documentDate: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+    supplierPartyId: { type: 'string', minLength: 1, maxLength: 200 },
+    currency: { type: 'string', minLength: 3, maxLength: 3 },
+    taxMinor: { type: 'integer', minimum: 0 },
+    document: { type: 'object', required: ['hash', 'filename'], properties: { hash: { type: 'string', minLength: 64, maxLength: 71 }, filename: { type: 'string', minLength: 1, maxLength: 300 } }, additionalProperties: false },
+    sourceEventId: { type: 'string', maxLength: 200 },
+    transportId: { type: 'string', maxLength: 200 },
+    lines: {
+      type: 'array',
+      maxItems: 200,
+      items: { type: 'object', required: ['orderId', 'orderLineId', 'quantity', 'rate'], properties: { orderId: { type: 'string', minLength: 1, maxLength: 100 }, orderLineId: { type: 'string', minLength: 1, maxLength: 200 }, quantity: { type: 'string', minLength: 1, maxLength: 30 }, rate: { type: 'string', minLength: 1, maxLength: 30 } }, additionalProperties: false },
+    },
+    contract: { type: 'object', required: ['contractId', 'cycleId', 'cycleNumber'], properties: { contractId: { type: 'string', minLength: 1, maxLength: 100 }, cycleId: { type: 'string', minLength: 1, maxLength: 100 }, cycleNumber: { type: 'integer', minimum: 1 } }, additionalProperties: false },
+    contractLines: {
+      type: 'array',
+      maxItems: 200,
+      items: { type: 'object', required: ['category', 'description', 'cumulativeMinor'], properties: { category: { type: 'string', enum: ['WORK', 'VARIATION', 'MATERIALS'] }, description: { type: 'string', minLength: 3, maxLength: 500 }, cumulativeMinor: { type: 'integer', minimum: 0 }, variationId: { type: 'string', maxLength: 100 } }, additionalProperties: false },
+    },
   },
   additionalProperties: false,
 };
@@ -10414,6 +10445,11 @@ export const ROUTES: Route[] = [
             additionalProperties: false,
           },
         },
+        matching: {
+          type: 'object',
+          properties: { quantityPercent: { type: 'string', maxLength: 10 }, pricePercent: { type: 'string', maxLength: 10 }, amountMinor: { type: 'integer', minimum: 0 } },
+          additionalProperties: false,
+        },
         reason: { type: 'string', minLength: 10, maxLength: 2000 },
       },
       additionalProperties: false,
@@ -10421,7 +10457,7 @@ export const ROUTES: Route[] = [
     handler: (platform, ctx) => {
       externalsRefused(platform, auth(ctx), 'the company\u2019s delegation of authority');
       const people = platform.users(auth(ctx).tenantId).map((user) => ({ id: user.id, status: user.status }));
-      return purchasingAuthority.prepareRegister(tenantContext(platform, ctx), people, body<{ delegations: unknown; fxRates?: unknown; reason: string }>(ctx));
+      return purchasingAuthority.prepareRegister(tenantContext(platform, ctx), people, body<{ delegations: unknown; fxRates?: unknown; matching?: unknown; reason: string }>(ctx));
     },
   },
   {
@@ -22217,6 +22253,140 @@ export const ROUTES: Route[] = [
     },
     handler: (platform, ctx) =>
       purchasingReceipts.recordReturn(projectContext(platform, ctx), { receiptId: ctx.params.receiptId as string, ...body<Omit<Parameters<typeof purchasingReceipts.recordReturn>[1], 'receiptId'>>(ctx) }, ctx.idempotencyKey),
+  },
+  // --- Payment requests: invoices, applications, notices ------------------------
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/payment-requests',
+    readOnly: true,
+    description: 'Payment requests on the project — invoices, credit notes, applications, final accounts and retention requests — with their match, assessment, approvals, notice and the sum the Act makes payable; a supplier sees its own',
+    handler: (platform, ctx) => purchasingPayments.paymentRegister(projectContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/payment-requests',
+    description: 'Receive a supplier document — by the supplier signed in, or entered by hand. Acknowledged at once even if incomplete; the same document received another way is kept as one request. Needs an Idempotency-Key',
+    schema: PAYMENT_INTAKE_SCHEMA,
+    handler: (platform, ctx) => {
+      const engine = projectContext(platform, ctx);
+      return purchasingPayments.intakeRequest(engine, body<purchasingPayments.IntakeInput>(ctx), engine.auth.roles.includes('SUPPLIER') ? 'PORTAL' : 'MANUAL', ctx.idempotencyKey);
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/payment-requests/import',
+    description: 'Import supplier bills from the ERP as JSON or CSV (one row per line, grouped by sourceEventId). Each is received like any other and deduplicated against copies received through the portal or by hand',
+    schema: {
+      type: 'object',
+      required: ['format'],
+      properties: { format: { type: 'string', enum: ['JSON', 'CSV'] }, bills: { type: 'array', maxItems: 500, items: PAYMENT_INTAKE_SCHEMA }, csv: { type: 'string', maxLength: 2000000 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => purchasingErp.importBills(projectContext(platform, ctx), body<Parameters<typeof purchasingErp.importBills>[1]>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/payment-requests/:requestId/assess',
+    description: 'Assess a request: an invoice is matched to its order and what site accepted within the company tolerances, each line accepted, disallowed or held; an application is assessed cumulatively by line. Needs If-Match and an Idempotency-Key',
+    schema: {
+      type: 'object',
+      properties: {
+        lines: {
+          type: 'array',
+          maxItems: 200,
+          items: {
+            type: 'object',
+            required: ['lineId'],
+            properties: { lineId: { type: 'string', minLength: 1, maxLength: 20 }, decision: { type: 'string', enum: ['ACCEPT', 'DISALLOW', 'HOLD'] }, reason: { type: 'string', maxLength: 1000 }, acceptedCumulativeMinor: { type: 'integer', minimum: 0 }, variationId: { type: 'string', maxLength: 100 } },
+            additionalProperties: false,
+          },
+        },
+        retentionReleasedMinor: { type: 'integer', minimum: 0 },
+        advanceRecoveryMinor: { type: 'integer', minimum: 0 },
+        deductions: { type: 'array', maxItems: 50, items: { type: 'object', required: ['amountMinor', 'reason'], properties: { amountMinor: { type: 'integer', minimum: 1 }, reason: { type: 'string', minLength: 10, maxLength: 1000 } }, additionalProperties: false } },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => purchasingPayments.assessRequest(projectContext(platform, ctx), ctx.params.requestId as string, body<Parameters<typeof purchasingPayments.assessRequest>[2]>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/payment-requests/:requestId/decision',
+    description: 'Approve, return or reject an assessment — by somebody other than the assessor, within a delegated payment approval limit, against the hash shown. Approval creates the obligation with its amount, currency, due date and basis. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['decision', 'note'], properties: { decision: { type: 'string', enum: ['APPROVE', 'RETURN', 'REJECT'] }, note: { type: 'string', minLength: 3, maxLength: 1000 }, hash: { type: 'string', maxLength: 100 } }, additionalProperties: false },
+    handler: (platform, ctx) => purchasingPayments.decideRequest(projectContext(platform, ctx), ctx.params.requestId as string, body<{ decision: 'APPROVE' | 'RETURN' | 'REJECT'; note: string; hash?: string }>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/payment-requests/:requestId/resolve-hold',
+    description: 'Resolve a line held at assessment: accepted once it matches (for approval on its own), or disallowed with the reason. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['lineId', 'outcome', 'reason'], properties: { lineId: { type: 'string', minLength: 1, maxLength: 20 }, outcome: { type: 'string', enum: ['ACCEPT', 'DISALLOW'] }, reason: { type: 'string', minLength: 10, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => purchasingPayments.resolveHold(projectContext(platform, ctx), ctx.params.requestId as string, body<{ lineId: string; outcome: 'ACCEPT' | 'DISALLOW'; reason: string }>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/payment-requests/:requestId/notice',
+    description: 'Record service of the payment notice for an approved application — by the issuer the payment profile names. Delivered certifies the application on the payment cycle on the date served; failed is escalated and moves no deadline. Needs If-Match and an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['channel', 'recipient', 'servedOn', 'outcome', 'evidenceHash'],
+      properties: { channel: { type: 'string', enum: ['EMAIL', 'POST', 'HAND', 'PORTAL'] }, recipient: { type: 'string', minLength: 3, maxLength: 300 }, servedOn: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' }, outcome: { type: 'string', enum: ['DELIVERED', 'FAILED'] }, evidenceHash: { type: 'string', minLength: 64, maxLength: 71 }, note: { type: 'string', maxLength: 1000 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => purchasingPayments.serveNotice(projectContext(platform, ctx), ctx.params.requestId as string, body<Parameters<typeof purchasingPayments.serveNotice>[2]>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/payment-requests/:requestId/payment-basis',
+    description: 'Record the effective payment basis where the assessment and the notified sum differ — never below the notified sum, which only an effective pay less notice reduces. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['operativeMinor', 'note'], properties: { operativeMinor: { type: 'integer', minimum: 0 }, note: { type: 'string', minLength: 10, maxLength: 2000 } }, additionalProperties: false },
+    handler: (platform, ctx) => purchasingPayments.recordPaymentBasis(projectContext(platform, ctx), ctx.params.requestId as string, body<{ operativeMinor: number; note: string }>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/payment-requests/:requestId/notice.pdf',
+    binary: true,
+    description: 'The payment notice of an approved application (PDF or DOCX): the sum due, the dates and the basis of calculation line by line',
+    schema: { type: 'object', properties: { format: { type: 'string', enum: ['PDF', 'DOCX'] } }, additionalProperties: false },
+    handler: (platform, ctx) => {
+      const projectId = ctx.params.projectId as string;
+      const actor = auth(ctx);
+      const engine = projectContext(platform, ctx);
+      const request = purchasingPayments.requestOf(engine, ctx.params.requestId as string);
+      const content = purchasingPayments.noticeDocument(engine, request.id, (minor) => formatMoney(minor, request.currency));
+      const chosen: RenderableFormat = body<{ format?: RenderableFormat }>(ctx).format ?? 'PDF';
+      const document = platform.exports.document(actor, projectId, { ...content, blocks: content.blocks as unknown as DocumentBlock[], audience: 'CLIENT', format: chosen, correlationId: ctx.correlationId });
+      return renderAndCharge(
+        platform.spendingWalletFor(actor, projectId).wallet,
+        document,
+        { format: chosen, projectId, userId: actor.actorId },
+        { pdf: (d, r) => platform.exports.toPdf(d, r), docx: (d, r) => platform.exports.toDocx(d, r) },
+      );
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/subcontracts/:contractId/payment-profile',
+    description: 'Set how a subcontract is paid, as its terms were reviewed: jurisdiction, form and version, the notice issuer, how and on whom notices are served, retention and any cap. Each assessment keeps the version it was made under',
+    schema: {
+      type: 'object',
+      required: ['jurisdiction', 'contractVersion', 'noticeIssuerId', 'serviceChannel', 'recipient', 'retentionPercent', 'reviewNote'],
+      properties: {
+        jurisdiction: { type: 'string', enum: ['ENGLAND_WALES', 'SCOTLAND', 'NORTHERN_IRELAND'] },
+        contractVersion: { type: 'string', minLength: 3, maxLength: 200 },
+        noticeIssuerId: { type: 'string', minLength: 1, maxLength: 200 },
+        serviceChannel: { type: 'string', enum: ['EMAIL', 'POST', 'HAND', 'PORTAL'] },
+        recipient: { type: 'string', minLength: 3, maxLength: 300 },
+        retentionPercent: { type: 'string', minLength: 1, maxLength: 10 },
+        retentionCapPercent: { type: 'string', maxLength: 10 },
+        reviewNote: { type: 'string', minLength: 10, maxLength: 1000 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => {
+      const people = platform.users(auth(ctx).tenantId).map((user) => ({ id: user.id, status: user.status }));
+      return purchasingPayments.setContractProfile(projectContext(platform, ctx), people, { contractId: ctx.params.contractId as string, ...body<Omit<Parameters<typeof purchasingPayments.setContractProfile>[2], 'contractId'>>(ctx) });
+    },
   },
   {
     method: 'GET',
