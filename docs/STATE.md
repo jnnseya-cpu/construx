@@ -37321,3 +37321,132 @@ first blocked reporting it. Both now say so.
   the API.
 - **Deadlines.** Variance-action review dates are recorded, not pushed to the
   owner.
+
+## 2026-12 Site quality verification and earned value acceptance
+
+The specification "Site Quality Verification and Earned Value Acceptance v1.0".
+Part of the private **Treasury & Earned Value** module (`TREASURY_EVM`).
+- **Code:** `domain/sitequality/` — `criteria.ts`, `references.ts`,
+  `evidence.ts`, `inspections.ts`, `credits.ts`, `agents.ts`, `register.ts`.
+  The earning rule lives on the work package in `domain/evm/baseline.ts`.
+- **Screen:** a **Site quality** page (QA desk, capture, measurement and audit
+  export in one place), visible to quality readers and to commercial readers.
+- **Routes:** `/v1/projects/:projectId/site-quality/...`,
+  `GET /v1/projects/:projectId/evm/acceptance` and
+  `/v1/projects/:projectId/evm/progress/...`.
+
+It builds on what exists rather than beside it: the ITP and NCR of
+`engines/quality.ts`, concessions and instrument calibration of
+`domain/qualitycontrol.ts`, the CDE's suitability codes for "authorised for
+construction", the platform evidence store, and the AI orchestrator.
+
+**Criteria.** A versioned criteria set per approved ITP. Each criterion names
+the stage, trade, component, observation, comparison (visual, measured, test
+record, document), the views and records that prove it, risk, sampling,
+freshness, inspector role, whether it is mandatory or before concealment,
+whether a witness may be waived, and the CDE documents it rests on. A tolerance
+is allowed only on a measured check. Somebody other than the drafter publishes
+it; publishing a stale draft is refused.
+
+**References.** Each reference resolves to the revision authorised for
+construction at the inspection date (PUBLISHED, A1/A2); drafts are excluded and
+named. A disagreement between documents is a reference conflict: it raises a
+design query (RFI) and blocks acceptance against that criterion until somebody
+other than its raiser rules which prevails.
+
+**Evidence.** Each capture carries its device id, so a re-sync is idempotent and
+different content under the same id is refused. The same file twice on one
+inspection is one item that arrived twice. The original file is recorded as
+platform evidence in the platform's hash spelling, so its bytes upload through
+the ordinary evidence route. The same file on other work, or a near-identical
+picture (perceptual hash within 6 bits), is flagged and does not count. A
+measurement is numeric only when its instrument is calibrated on the date or
+the photograph is registered to three or more anchors.
+
+**Inspections.** Opened for a stage at a location over named parcels (segments,
+units or a component). Refused while an earlier hold point there is unreleased.
+On submission the rules prepare a finding per criterion: location, asset,
+reuse, staleness and pre-cover exclusions; views, records and sampling; a
+measured interval against its tolerance (straddling is inconclusive, never a
+pass); test records; documents. A visual check is left inconclusive for the
+inspector. Findings are candidates, never decisions.
+
+**Decisions.** Signed criterion by criterion by a named person who did not open
+or submit the inspection and holds the criterion's inspector role. Refused
+while references are blocked or evidence is required. A measured or test check
+that is not a match needs a concession NCR to be accepted; a rejection needs an
+NCR; a witness is required unless the criterion allows a waiver. Parcels are
+accepted individually, or the whole lot is held. A hold point is released by
+somebody other than the signer. Revoking a decision posts linked reversals of
+every credit that rested on it.
+
+**Measurement and credit.** A progress proposal (by a person or an agent)
+names the package, checkpoint, scope, claimed and observed quantities and the
+inspections it rests on — by id or by the reference people read (SI-00001).
+Somebody else accepts the measurement, which posts an EV credit. Refused for
+scope outside the approved run, anything already credited, scope without signed
+quality acceptance on every criterion, under an open NCR, or past the 50/50
+start rule. Credits are append-only; a revocation is a reversal entry, never an
+edit. Earned value for an acceptance package comes only from credits, at the
+status date: orders, certificates and payments earn nothing. The period close
+reads it, refuses physical progress for such packages
+(`EVM_EARNED_FROM_ACCEPTANCE`) and keeps them out of the site verification
+queue.
+
+**Who sees what.** The acceptance position shows quantities to field and quality
+readers and adds earned value and the credit ledger only for a reader cleared
+for commercial figures. A commercial reader who does not read inspections sees
+the acceptance card alone, with the denial said, not an empty page. The audit
+manifest withholds the credit ledger from a reader without commercial
+clearance and says so.
+
+**Agents.** One governed task: inspection findings. A provider that can read
+photographs gets the bytes; its output is validated (unknown criteria,
+statuses, citations or assets dropped; no numbers and no pass/fail on a
+measured check) and appended as findings, never as decisions. An agent cannot
+sign, release, reject or accept: the attempt is recorded and refused. Without a
+multimodal provider the task is recorded as a manual fallback and the inspector
+reviews the evidence. Coverage counts a task as assisted only where valid
+agent output was consumed by a signed decision, and reports agreement,
+corrections, false passes, misses, escalation rate and capture-to-approval
+time against the 90% target.
+
+**Verified.**
+- `npm test` passes 8,980 tests, and typecheck is clean.
+- `tests/sitequality.test.ts` (18) covers both worked examples exactly — cable
+  tray 75 claimed, 70 observed, 60 accepted gives 60% and £12,000 with £4,000
+  in the period and 10 m held; foundation 25/40/35 gives 65% and £65,000 — and
+  duplicates, overlap, uncalibrated and straddling measurements, reuse,
+  pre-cover and hold points, revocation reversals, a partial parcel under an
+  NCR, no credit from commercial events, the period feed, agent validation and
+  fallback, evidence registration, reference lookup, and the money-free view.
+- **In a real browser,** on a seeded server: the site manager opened an
+  inspection, captured a photograph with a calibrated measurement (the file
+  uploaded), and submitted; the agent request fell back to the inspector, as
+  there is no multimodal provider here; QA/QC signed; the QS proposed 0–40 m by
+  reference; the construction manager accepted it and saw 40.00% and no money;
+  the QS saw £8,000.00. No page errors.
+
+**Defects fixed during the browser check.**
+- The captured file was never recorded as platform evidence, so its upload was
+  refused (404). It is now registered with the capture.
+- The QS could not reach the page; it is now in the navigation for commercial
+  readers too. A proposal naming an inspection by its reference was refused;
+  references now resolve.
+- The construction manager, who accepts measurement, could not see the
+  acceptance card because it carried money; it now shows them quantities only.
+
+**Not covered:**
+- **Offline capture.** No device-side queue; capture needs a connection. The
+  capture id makes a later re-sync safe, but nothing on the device holds it.
+- **Mobile screen.** Capture is the same page on a phone, not a dedicated
+  field app.
+- **Overlay.** No side-by-side image and drawing overlay, and no annotation.
+- **Perceptual hash.** Supplied by the client; the server does not compute it.
+- **Registration.** Checked as an anchor count, not by geometry.
+- **Agents.** Only the inspection agent is built. Capture, reference, quantity,
+  progress and workflow agents are not; their work is the rules and the people.
+- **Benchmark.** No validation set exists, so the agent's accuracy is reported
+  from live decisions only, and no provider call has been made from this
+  environment.
+- **Criteria authoring.** Criteria are drafted as JSON in a form field.

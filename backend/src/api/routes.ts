@@ -118,6 +118,12 @@ import * as purchasingTreasury from '../domain/purchasing/treasury.ts';
 import * as evmBaseline from '../domain/evm/baseline.ts';
 import * as evmCosts from '../domain/evm/costs.ts';
 import * as evmPeriods from '../domain/evm/periods.ts';
+import * as sqCriteria from '../domain/sitequality/criteria.ts';
+import * as sqReferences from '../domain/sitequality/references.ts';
+import * as sqInspections from '../domain/sitequality/inspections.ts';
+import * as sqCredits from '../domain/sitequality/credits.ts';
+import * as sqAgents from '../domain/sitequality/agents.ts';
+import * as sqRegister from '../domain/sitequality/register.ts';
 import * as purchasingReceipts from '../domain/purchasing/receipts.ts';
 import * as purchasingRegister from '../domain/purchasing/register.ts';
 import * as purchasingRequisitions from '../domain/purchasing/requisitions.ts';
@@ -22712,6 +22718,18 @@ export const ROUTES: Route[] = [
               periods: { type: 'array', minItems: 1, maxItems: 240, items: { type: 'object', required: ['period', 'pvMinor'], properties: { period: { type: 'string', maxLength: 7 }, pvMinor: { type: 'integer', minimum: 0 } }, additionalProperties: false } },
               units: { type: 'object', required: ['quantity', 'unit'], properties: { quantity: { type: 'string', maxLength: 30 }, unit: { type: 'string', maxLength: 20 } }, additionalProperties: false },
               milestones: { type: 'array', maxItems: 100, items: { type: 'object', required: ['id', 'name', 'weightPercent'], properties: { id: { type: 'string', maxLength: 40 }, name: { type: 'string', maxLength: 200 }, weightPercent: { type: 'string', maxLength: 12 } }, additionalProperties: false } },
+              acceptance: {
+                type: 'object',
+                required: ['planId', 'criteriaVersion', 'location', 'checkpoints'],
+                properties: {
+                  planId: { type: 'string', maxLength: 100 },
+                  criteriaVersion: { type: 'integer', minimum: 1 },
+                  location: { type: 'string', maxLength: 200 },
+                  scope: { type: 'object', required: ['kind'], properties: { kind: { type: 'string', enum: ['UNITS', 'SEGMENTS'] }, unitIds: { type: 'array', maxItems: 20000, items: { type: 'string', maxLength: 100 } }, from: { type: 'string', maxLength: 30 }, to: { type: 'string', maxLength: 30 } }, additionalProperties: false },
+                  checkpoints: { type: 'object' },
+                },
+                additionalProperties: false,
+              },
             },
             additionalProperties: false,
           },
@@ -22865,6 +22883,217 @@ export const ROUTES: Route[] = [
     description: 'Approve a proposed restatement — somebody other than its proposer. The original revision stays; the new one carries its lineage. Needs If-Match and an Idempotency-Key',
     schema: { type: 'object', required: ['hash', 'note'], properties: { hash: { type: 'string', maxLength: 80 }, note: { type: 'string', minLength: 3, maxLength: 1000 } }, additionalProperties: false },
     handler: (platform, ctx) => evmPeriods.approveRestatement(projectContext(platform, ctx), `${ctx.params.projectId}:${ctx.params.period}`, body<{ hash: string; note: string }>(ctx), ctx.idempotencyKey),
+  },
+  // --- Site quality verification and earned value acceptance ------------------
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/site-quality',
+    readOnly: true,
+    description: 'Inspection plans with their published criteria, site inspections with their evidence, findings, signed decisions, hold releases and revocations, and reference conflicts with their design queries (Treasury & Earned Value module)',
+    handler: (platform, ctx) => sqRegister.siteQualityRegister(projectContext(platform, ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/site-quality/coverage',
+    readOnly: true,
+    description: 'How much eligible digital assessment work an agent did — counted only where valid output was consumed by a signed decision — by trade, check type and team, with manual fallbacks, corrected suggestions, false passes and misses',
+    handler: (platform, ctx) => sqAgents.coverageReport(projectContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/site-quality/export',
+    binary: true,
+    description: 'The audit manifest as JSON: every signed decision with its criteria version, references, evidence hashes, NCRs, hold release and revocation, and for a reader cleared for commercial figures the credit ledger',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => ({ bytes: Buffer.from(JSON.stringify(sqRegister.auditManifest(projectContext(platform, ctx)), null, 2), 'utf8'), contentType: 'application/json; charset=utf-8', filename: `site-quality-${new Date().toISOString().slice(0, 10)}.json` }),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/site-quality/plans/:planId/criteria',
+    description: 'Draft the next version of an approved inspection plan’s criteria: what is checked, how compared, tolerance and unit for a measured check only, required views and records, risk, sampling, freshness, inspector role and the CDE documents each rests on. If-Match once drafted; needs an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['criteria', 'precedence'],
+      properties: {
+        criteria: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 300,
+          items: {
+            type: 'object',
+            required: ['id', 'stageReference', 'trade', 'componentType', 'observation', 'comparison', 'risk', 'freshnessDays', 'inspectorRole', 'references'],
+            properties: {
+              id: { type: 'string', maxLength: 40 }, stageReference: { type: 'string', maxLength: 40 }, trade: { type: 'string', maxLength: 80 }, componentType: { type: 'string', maxLength: 120 }, observation: { type: 'string', maxLength: 1000 },
+              comparison: { type: 'string', enum: Object.keys(sqCriteria.COMPARISONS) },
+              expected: { type: 'object', required: ['value', 'unit', 'lower', 'upper'], properties: { value: { type: 'string', maxLength: 30 }, unit: { type: 'string', maxLength: 20 }, lower: { type: 'string', maxLength: 30 }, upper: { type: 'string', maxLength: 30 } }, additionalProperties: false },
+              requiredViews: { type: 'array', maxItems: 30, items: { type: 'string', maxLength: 120 } },
+              requiredRecords: { type: 'array', maxItems: 30, items: { type: 'string', maxLength: 120 } },
+              risk: { type: 'string', enum: ['LOW', 'MEDIUM', 'HIGH'] },
+              sampling: { type: 'object', required: ['lotSize', 'minimumRecords'], properties: { lotSize: { type: 'integer', minimum: 1 }, minimumRecords: { type: 'integer', minimum: 1 } }, additionalProperties: false },
+              freshnessDays: { type: 'integer', minimum: 0, maximum: 3650 },
+              inspectorRole: { type: 'string', maxLength: 60 },
+              mandatory: { type: 'boolean' },
+              beforeConcealment: { type: 'boolean' },
+              witnessWaiverAllowed: { type: 'boolean' },
+              references: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'object', required: ['container', 'kind', 'pointer'], properties: { container: { type: 'string', maxLength: 120 }, kind: { type: 'string', enum: [...sqCriteria.REFERENCE_KINDS] }, pointer: { type: 'string', maxLength: 200 } }, additionalProperties: false } },
+            },
+            additionalProperties: false,
+          },
+        },
+        precedence: { type: 'array', minItems: 1, maxItems: 9, items: { type: 'string', enum: [...sqCriteria.REFERENCE_KINDS] } },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => sqCriteria.draftCriteria(projectContext(platform, ctx), ctx.params.planId as string, body<{ criteria: sqCriteria.CriterionInput[]; precedence: string[] }>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/site-quality/plans/:planId/criteria/publish',
+    description: 'Publish the drafted criteria, against the hash of what was read — by somebody other than their author. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['hash', 'note'], properties: { hash: { type: 'string', maxLength: 80 }, note: { type: 'string', minLength: 3, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => sqCriteria.publishCriteria(projectContext(platform, ctx), ctx.params.planId as string, body<{ hash: string; note: string }>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/site-quality/conflicts',
+    description: 'Record that two authorised references disagree: raises a design query and blocks every criterion resting on either until it is ruled on. Needs an Idempotency-Key',
+    schema: { type: 'object', required: ['containers', 'description', 'discipline'], properties: { containers: { type: 'array', minItems: 2, maxItems: 10, items: { type: 'string', maxLength: 120 } }, description: { type: 'string', minLength: 10, maxLength: 2000 }, discipline: { type: 'string', maxLength: 40 } }, additionalProperties: false },
+    handler: (platform, ctx) => sqReferences.raiseConflict(projectContext(platform, ctx), body<{ containers: string[]; description: string; discipline: string }>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/site-quality/conflicts/:conflictId/resolve',
+    description: 'Rule on a reference conflict under the contract’s order of precedence — by somebody other than who raised it. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['prevailing', 'reason'], properties: { prevailing: { type: 'string', maxLength: 120 }, reason: { type: 'string', minLength: 10, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => sqReferences.resolveConflict(projectContext(platform, ctx), ctx.params.conflictId as string, body<{ prevailing: string; reason: string }>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/site-quality/inspections',
+    description: 'Open an inspection of an ITP stage at a location over identified parcels; refused while an earlier hold point there is unreleased. Needs an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['planId', 'stageReference', 'location', 'parcels'],
+      properties: {
+        planId: { type: 'string', maxLength: 100 }, stageReference: { type: 'string', maxLength: 40 }, location: { type: 'string', maxLength: 200 }, lot: { type: 'string', maxLength: 80 }, assetRef: { type: 'string', maxLength: 120 }, packageCode: { type: 'string', maxLength: 40 }, reinspectionOf: { type: 'string', maxLength: 200 },
+        parcels: { type: 'array', minItems: 1, maxItems: 500, items: { type: 'object', required: ['id'], properties: { id: { type: 'string', maxLength: 80 }, unitIds: { type: 'array', maxItems: 5000, items: { type: 'string', maxLength: 100 } }, segment: { type: 'object', required: ['from', 'to'], properties: { from: { type: 'string', maxLength: 30 }, to: { type: 'string', maxLength: 30 } }, additionalProperties: false } }, additionalProperties: false } },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => sqInspections.openInspection(projectContext(platform, ctx), body<Parameters<typeof sqInspections.openInspection>[1]>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/site-quality/inspections/:inspectionId/evidence',
+    description: 'Add a capture to an inspection being captured: original and derivative hashes, in-app or uploaded, device capture time, zone, asset, optional GPS, views and records, and measurement or test metadata. Idempotent by the device’s capture id; the same file twice is one item of evidence',
+    schema: {
+      type: 'object',
+      required: ['captureId', 'originalHash', 'kind', 'origin', 'capturedAt', 'zone', 'declaredStage'],
+      properties: {
+        captureId: { type: 'string', maxLength: 64 }, originalHash: HASH_FIELD, derivativeHashes: { type: 'array', maxItems: 10, items: HASH_FIELD },
+        kind: { type: 'string', enum: ['PHOTO', 'VIDEO', 'DOCUMENT', 'TEST_RECORD', 'SURVEY', 'SCAN'] },
+        origin: { type: 'string', enum: ['IN_APP', 'UPLOAD'] },
+        capturedAt: { type: 'string', maxLength: 40 }, zone: { type: 'string', maxLength: 200 }, assetRef: { type: 'string', maxLength: 120 }, declaredStage: { type: 'string', maxLength: 60 },
+        gps: { type: 'object', required: ['lat', 'lng', 'accuracyM'], properties: { lat: { type: 'number' }, lng: { type: 'number' }, accuracyM: { type: 'number' } }, additionalProperties: false },
+        views: { type: 'array', maxItems: 30, items: { type: 'string', maxLength: 120 } }, records: { type: 'array', maxItems: 30, items: { type: 'string', maxLength: 120 } },
+        preCover: { type: 'boolean' }, perceptualHash: { type: 'string', maxLength: 16 },
+        measurement: { type: 'object', required: ['value', 'unit', 'uncertainty'], properties: { value: { type: 'string', maxLength: 30 }, unit: { type: 'string', maxLength: 20 }, uncertainty: { type: 'string', maxLength: 30 }, datum: { type: 'string', maxLength: 120 }, instrumentId: { type: 'string', maxLength: 100 }, registration: { type: 'object', properties: { coordinateSystem: { type: 'string', maxLength: 120 }, transformation: { type: 'string', maxLength: 200 }, anchors: { type: 'array', maxItems: 100, items: { type: 'string', maxLength: 100 } }, coveragePercent: { type: 'string', maxLength: 10 }, residual: { type: 'string', maxLength: 30 }, algorithmVersion: { type: 'string', maxLength: 60 } }, additionalProperties: false } }, additionalProperties: false },
+        testRecord: { type: 'object', required: ['name', 'result', 'signedBy', 'testedOn'], properties: { name: { type: 'string', maxLength: 200 }, result: { type: 'string', enum: ['PASS', 'FAIL'] }, signedBy: { type: 'string', maxLength: 200 }, testedOn: { type: 'string', maxLength: 10 }, instrumentId: { type: 'string', maxLength: 100 }, values: { type: 'string', maxLength: 2000 } }, additionalProperties: false },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => sqInspections.addEvidence(projectContext(platform, ctx), `${ctx.params.projectId}:${ctx.params.inspectionId}`, body<Parameters<typeof sqInspections.addEvidence>[2]>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/site-quality/inspections/:inspectionId/submit',
+    description: 'Submit the evidence and run the deterministic rules for each criterion: references, required views and records, freshness, location, asset, reuse, sampling, and measured intervals against tolerance. Missing evidence goes back to the submitter. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['note'], properties: { note: { type: 'string', minLength: 3, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => sqInspections.submitInspection(projectContext(platform, ctx), `${ctx.params.projectId}:${ctx.params.inspectionId}`, body<{ note: string }>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/site-quality/inspections/:inspectionId/analyse',
+    description: 'Ask the inspection agent to read the photographs and propose findings for the inspector. Its output is validated before anyone sees it; with no model able to read the files, the inspection carries on with the rules and the inspector, and the fallback is recorded',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => sqAgents.analyseWithAgent(projectContext(platform, ctx), `${ctx.params.projectId}:${ctx.params.inspectionId}`, platform.evidence),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/site-quality/inspections/:inspectionId/decide',
+    description: 'Sign the quality decision criterion by criterion — accepted for identified parcels, rejected (raising the NCR), held, or allowed as not applicable — against the analysis shown, by somebody other than the submitter holding the inspector role. A measured or tested criterion that is not a match is accepted only under an approved concession. Needs If-Match and an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['analysisHash', 'outcomes'],
+      properties: {
+        analysisHash: { type: 'string', maxLength: 80 },
+        outcomes: { type: 'array', minItems: 1, maxItems: 300, items: { type: 'object', required: ['criterionId', 'outcome', 'reason'], properties: { criterionId: { type: 'string', maxLength: 40 }, outcome: { type: 'string', enum: ['ACCEPTED', 'REJECTED', 'HELD', 'NOT_APPLICABLE_ALLOWED'] }, reason: { type: 'string', maxLength: 1000 }, parcels: { type: 'array', maxItems: 500, items: { type: 'string', maxLength: 80 } }, concessionNcrId: { type: 'string', maxLength: 100 } }, additionalProperties: false } },
+        lotHold: { type: 'boolean' },
+        witness: { type: 'object', properties: { attended: { type: 'boolean' }, name: { type: 'string', maxLength: 200 }, waived: { type: 'boolean' }, reason: { type: 'string', maxLength: 1000 } }, additionalProperties: false },
+        ncr: { type: 'object', required: ['description', 'severity', 'proposedAction', 'evidenceHash'], properties: { description: { type: 'string', maxLength: 2000 }, severity: { type: 'string', enum: ['MINOR', 'MAJOR', 'CRITICAL'] }, proposedAction: { type: 'string', maxLength: 2000 }, evidenceHash: HASH_FIELD }, additionalProperties: false },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => sqInspections.decideInspection(projectContext(platform, ctx), `${ctx.params.projectId}:${ctx.params.inspectionId}`, body<sqInspections.DecisionInput>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/site-quality/inspections/:inspectionId/hold-release',
+    description: 'Release the hold point at this location over accepted work — by somebody other than the inspector. Later stages there can then be inspected. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['basis', 'evidenceHash'], properties: { basis: { type: 'string', minLength: 5, maxLength: 1000 }, evidenceHash: HASH_FIELD }, additionalProperties: false },
+    handler: (platform, ctx) => sqInspections.releaseHold(projectContext(platform, ctx), `${ctx.params.projectId}:${ctx.params.inspectionId}`, body<{ basis: string; evidenceHash: string }>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/site-quality/inspections/:inspectionId/revoke',
+    description: 'Revoke a quality acceptance when the work fails later: earned value resting on it is reversed by linked entries, and the original decision stays. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 10, maxLength: 1000 }, ncrId: { type: 'string', maxLength: 100 } }, additionalProperties: false },
+    handler: (platform, ctx) => sqInspections.revokeAcceptance(projectContext(platform, ctx), `${ctx.params.projectId}:${ctx.params.inspectionId}`, body<{ reason: string; ncrId?: string }>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/evm/acceptance',
+    readOnly: true,
+    description: 'Per acceptance-based work package: claimed, observed, quality- and measurement-accepted, held and rejected quantities with reasons, percentage complete and earned value, the credit ledger and every progress proposal',
+    handler: (platform, ctx) => sqCredits.acceptancePosition(projectContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/evm/progress',
+    description: 'Propose an increment of progress for measurement review — units, segments or a checkpoint — with the claimed and observed quantities and the inspections it rests on. Needs an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['packageCode', 'checkpoint', 'inspectionIds', 'basis'],
+      properties: { packageCode: { type: 'string', maxLength: 40 }, checkpoint: { type: 'string', maxLength: 40 }, unitIds: { type: 'array', maxItems: 5000, items: { type: 'string', maxLength: 100 } }, segments: { type: 'array', maxItems: 500, items: { type: 'object', required: ['from', 'to'], properties: { from: { type: 'string', maxLength: 30 }, to: { type: 'string', maxLength: 30 } }, additionalProperties: false } }, claimedQuantity: { type: 'string', maxLength: 30 }, observedQuantity: { type: 'string', maxLength: 30 }, inspectionIds: { type: 'array', minItems: 1, maxItems: 100, items: { type: 'string', maxLength: 200 } }, basis: { type: 'string', maxLength: 1000 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => sqCredits.proposeProgress(projectContext(platform, ctx), body<Parameters<typeof sqCredits.proposeProgress>[1]>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/evm/progress/:proposalId/accept-measurement',
+    description: 'Sign the exact units or segments accepted, the achievement date and what is held or rejected, and post the earned value credit — refused for anything outside scope, already credited, without signed unrevoked quality acceptance, or under an open NCR. By somebody other than the proposer. Needs If-Match and an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['achievementDate', 'note'],
+      properties: { unitIds: { type: 'array', maxItems: 5000, items: { type: 'string', maxLength: 100 } }, segments: { type: 'array', maxItems: 500, items: { type: 'object', required: ['from', 'to'], properties: { from: { type: 'string', maxLength: 30 }, to: { type: 'string', maxLength: 30 } }, additionalProperties: false } }, achievementDate: { type: 'string', maxLength: 10 }, held: { type: 'object', required: ['quantity', 'reason'], properties: { quantity: { type: 'string', maxLength: 30 }, reason: { type: 'string', maxLength: 1000 } }, additionalProperties: false }, rejected: { type: 'object', required: ['quantity', 'reason'], properties: { quantity: { type: 'string', maxLength: 30 }, reason: { type: 'string', maxLength: 1000 } }, additionalProperties: false }, note: { type: 'string', maxLength: 1000 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => sqCredits.acceptMeasurement(projectContext(platform, ctx), ctx.params.proposalId as string, body<Parameters<typeof sqCredits.acceptMeasurement>[2]>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/evm/progress/:proposalId/reject',
+    description: 'Reject a progress proposal: nothing is credited and the reason is kept. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => sqCredits.rejectProposal(projectContext(platform, ctx), ctx.params.proposalId as string, body<{ reason: string }>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/evm/progress/:proposalId/revoke',
+    description: 'Revoke an accepted measurement with the reason and the decision it rests on: its credit is reversed by a linked entry. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['reason', 'decisionRef'], properties: { reason: { type: 'string', minLength: 10, maxLength: 1000 }, decisionRef: { type: 'string', maxLength: 200 } }, additionalProperties: false },
+    handler: (platform, ctx) => sqCredits.revokeMeasurement(projectContext(platform, ctx), ctx.params.proposalId as string, body<{ reason: string; decisionRef: string }>(ctx), ctx.idempotencyKey),
   },
   {
     method: 'GET',

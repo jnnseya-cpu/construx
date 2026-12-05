@@ -11,6 +11,7 @@ import { payableBalances, payableReviews } from '../purchasing/payables.ts';
 import { TREASURY_MODULE } from '../purchasing/treasury.ts';
 import { approvedBaseline, baselineRecord, EARN_METHODS, type BaselineVersion, type WorkPackage } from './baseline.ts';
 import { postings, type Posting } from './costs.ts';
+import { earnedFromCredits } from '../sitequality/credits.ts';
 
 /**
  * The earned value reporting period: progress in, review, director's sign-off,
@@ -142,7 +143,12 @@ function baselineFor(ctx: EngineContext, version: number): BaselineVersion {
 
 // --- The arithmetic -------------------------------------------------------------------
 
-function earned(entry: WorkPackage, progress: Progress | undefined, pvMinor: number): { evMinor: number; basis: string } {
+function earned(ctx: EngineContext, entry: WorkPackage, progress: Progress | undefined, pvMinor: number, statusDate: string): { evMinor: number; basis: string } {
+  if (entry.acceptance) {
+    // Earned only from signed quality and measurement acceptance, never from reported progress.
+    const { evMinor, quantity } = earnedFromCredits(ctx, entry, statusDate);
+    return { evMinor, basis: entry.method === 'UNITS' ? `${quantity} of ${entry.units!.quantity} ${entry.units!.unit} accepted` : `${quantity}% of weighted checkpoints accepted` };
+  }
   switch (entry.method) {
     case 'UNITS': {
       const done = progress?.quantityToDate ?? '0';
@@ -194,7 +200,7 @@ function compute(ctx: EngineContext, baseline: BaselineVersion, statusDate: stri
   }
   const packages: PackageResult[] = baseline.packages.map((entry) => {
     const pv = entry.periods.filter((candidate) => candidate.period <= period).reduce((total, candidate) => total + candidate.pvMinor, 0);
-    const { evMinor, basis } = earned(entry, progress[entry.code], pv);
+    const { evMinor, basis } = earned(ctx, entry, progress[entry.code], pv, statusDate);
     return {
       code: entry.code,
       name: entry.name,
@@ -243,7 +249,7 @@ function issuesOf(ctx: EngineContext, record: EvmPeriod, baseline: BaselineVersi
   for (const entry of baseline.packages) {
     const progress = record.progress[entry.code];
     if (!progress || progress.carriedForward) issues.push({ code: 'PROGRESS_NOT_UPDATED', ref: entry.code, detail: `${entry.code}: no progress reported for ${record.period}${progress ? '; last period’s is carried forward' : ''}.` });
-    else if (PHYSICAL.has(entry.method) && !progress.verification) issues.push({ code: 'PROGRESS_UNVERIFIED', ref: entry.code, detail: `${entry.code}: progress not yet verified on site.` });
+    else if (PHYSICAL.has(entry.method) && !entry.acceptance && !progress.verification) issues.push({ code: 'PROGRESS_UNVERIFIED', ref: entry.code, detail: `${entry.code}: progress not yet verified on site.` });
     if (progress?.correction) issues.push({ code: 'EV_REDUCED', ref: entry.code, detail: `${entry.code}: earned value reduced — ${progress.correction.reason}` });
   }
   const snapshot = compute(ctx, baseline, record.statusDate, record.progress);
@@ -291,6 +297,13 @@ function checkedProgress(ctx: EngineContext, baseline: BaselineVersion, previous
   const note = text(input.note, 'note', 3, 'Say what the progress rests on.');
   const progress: Progress = { packageCode: entry.code, etcMinor, note, submittedBy: ctx.auth.actorId, submittedAt: now() };
   let reduced = false;
+  if (entry.acceptance) {
+    // Earned from the credit ledger: only the estimate to complete is reported here.
+    if (input.quantityToDate !== undefined || input.milestonesAchieved !== undefined || input.started !== undefined || input.finished !== undefined) {
+      throw new DomainError('EVM_EARNED_FROM_ACCEPTANCE', `${entry.code} earns only from accepted measurement. Report its estimate to complete here; progress is accepted through inspection and measurement.`, 422, [{ field: 'packageCode', message: 'estimate to complete only' }]);
+    }
+    return progress;
+  }
   if (entry.method === 'UNITS') {
     progress.quantityToDate = decimal(input.quantityToDate, 'quantityToDate', { places: 6, allowZero: true });
     if (previous?.quantityToDate && compareDecimal(progress.quantityToDate, previous.quantityToDate) < 0) reduced = true;
@@ -574,7 +587,7 @@ export function verificationQueue(ctx: EngineContext): { period: string | null; 
   if (!open) return { period: null, version: null, items: [] };
   const baseline = baselineFor(ctx, open.baselineVersion);
   const items = Object.values(open.progress)
-    .filter((progress) => !progress.carriedForward && !progress.verification)
+    .filter((progress) => !progress.carriedForward && !progress.verification && !baseline.packages.find((candidate) => candidate.code === progress.packageCode)?.acceptance)
     .map((progress) => {
       const entry = baseline.packages.find((candidate) => candidate.code === progress.packageCode)!;
       const measure =

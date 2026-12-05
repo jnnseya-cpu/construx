@@ -6,6 +6,7 @@ import { approvedBudget } from '../../engines/cost.ts';
 import { requireModule } from '../../identity/modules.ts';
 import { knownCurrency, payloadHash, replayedTransition, requireKey, requireVersion, type CommandKey } from '../purchasing/commands.ts';
 import { TREASURY_MODULE } from '../purchasing/treasury.ts';
+import { publishedCriteria } from '../sitequality/criteria.ts';
 
 /**
  * The performance measurement baseline: control accounts, the work packages
@@ -30,6 +31,37 @@ export const EARN_METHODS = {
 export type EarnMethod = keyof typeof EARN_METHODS;
 
 export type ControlAccount = { code: string; name: string; ownerId: string };
+
+/**
+ * A package that earns only from accepted measurement (the site quality
+ * acceptance layer): the inspection plan and published criteria version it is
+ * judged against, where it is, what scope can earn (identified units, or a
+ * segment of a measured run), and which criteria each earning checkpoint needs
+ * accepted. Frozen with the baseline.
+ */
+export type AcceptanceRule = {
+  planId: string;
+  criteriaVersion: number;
+  location: string;
+  scope?: { kind: 'UNITS'; unitIds: string[] } | { kind: 'SEGMENTS'; from: string; to: string };
+  checkpoints: Record<string, string[]>;
+};
+
+/** The checkpoints each earn rule earns at. */
+export function checkpointsFor(entry: { method: EarnMethod; milestones?: Array<{ id: string }> }): string[] {
+  switch (entry.method) {
+    case 'UNITS':
+      return ['COMPLETE'];
+    case 'MILESTONES':
+      return (entry.milestones ?? []).map((milestone) => milestone.id);
+    case 'ZERO_HUNDRED':
+      return ['FINISH'];
+    case 'FIFTY_FIFTY':
+      return ['START', 'FINISH'];
+    case 'LEVEL_OF_EFFORT':
+      return [];
+  }
+}
 export type WorkPackage = {
   code: string;
   name: string;
@@ -42,6 +74,7 @@ export type WorkPackage = {
   periods: Array<{ period: string; pvMinor: number }>;
   units?: { quantity: string; unit: string };
   milestones?: Array<{ id: string; name: string; weightPercent: string }>;
+  acceptance?: AcceptanceRule;
 };
 
 export type BaselineChange = {
@@ -115,6 +148,7 @@ export type BaselineInput = {
     periods: Array<{ period: string; pvMinor: number }>;
     units?: { quantity: string; unit: string };
     milestones?: Array<{ id: string; name: string; weightPercent: string }>;
+    acceptance?: { planId: string; criteriaVersion: number; location: string; scope?: { kind: string; unitIds?: string[]; from?: string; to?: string }; checkpoints: Record<string, string[]> };
   }>;
   change?: { kind: string; reference: string; reason: string; effectivePeriod: string };
 };
@@ -183,6 +217,7 @@ function checked(ctx: EngineContext, people: Array<{ id: string; status: string 
       const total = milestones.reduce((sum, milestone) => addDecimal(sum, milestone.weightPercent), '0');
       if (compareDecimal(total, '100') !== 0) throw invalid('EVM_MILESTONE_WEIGHTS', `${code}: the milestone weights add up to ${total}%, not 100%.`, `${at}.milestones`);
     }
+    const acceptance = raw.acceptance ? checkedAcceptance(ctx, code, at, { method, milestones, units }, raw.acceptance) : undefined;
     return {
       code,
       name: text(raw.name, `${at}.name`, 2, 'Each work package has a name.', 200),
@@ -194,6 +229,7 @@ function checked(ctx: EngineContext, people: Array<{ id: string; status: string 
       periods,
       ...(units ? { units } : {}),
       ...(milestones ? { milestones } : {}),
+      ...(acceptance ? { acceptance } : {}),
     };
   });
   if (packages.length === 0 || packages.length > 500) throw invalid('EVM_PACKAGES', 'A baseline has between one and 500 work packages.', 'packages');
@@ -202,6 +238,50 @@ function checked(ctx: EngineContext, people: Array<{ id: string; status: string 
   const unmapped = budgetCodes.filter((costCode) => !mapped.has(costCode));
   if (unmapped.length > 0) throw invalid('EVM_ALLOCATION_INCOMPLETE', `Budget cost code(s) ${unmapped.join(', ')} are mapped to no work package.`, 'packages');
   return { currency, scheduleRevision, varianceThresholdPercent, managementReserveMinor, controlAccounts: accounts, packages, bacMinor: packages.reduce((sum, entry) => sum + entry.bacMinor, 0) };
+}
+
+/** An earning rule checked against the package's method and the published criteria it names. */
+function checkedAcceptance(
+  ctx: EngineContext,
+  code: string,
+  at: string,
+  entry: { method: EarnMethod; milestones?: Array<{ id: string }>; units?: { quantity: string; unit: string } },
+  raw: NonNullable<BaselineInput['packages'][number]['acceptance']>,
+): AcceptanceRule {
+  if (entry.method === 'LEVEL_OF_EFFORT') throw invalid('EVM_ACCEPTANCE_NOT_ALLOWED', `${code} is level of effort; it earns as planned, not from accepted measurement.`, `${at}.acceptance`);
+  const planId = String(raw.planId ?? '');
+  const criteriaVersion = Number(raw.criteriaVersion);
+  const published = publishedCriteria(ctx, planId, criteriaVersion);
+  if (!published || published.status !== 'PUBLISHED') throw invalid('EVM_ACCEPTANCE_CRITERIA', `${code}: criteria version ${raw.criteriaVersion} of that plan is not the published one.`, `${at}.acceptance.criteriaVersion`);
+  const known = new Set(published.criteria.map((criterion) => criterion.id));
+  const expected = checkpointsFor(entry);
+  const checkpoints: Record<string, string[]> = {};
+  for (const checkpoint of expected) {
+    const ids = [...new Set((raw.checkpoints?.[checkpoint] ?? []).map(String))];
+    if (ids.length === 0) throw invalid('EVM_ACCEPTANCE_CHECKPOINT', `${code}: checkpoint ${checkpoint} names no criterion to be accepted.`, `${at}.acceptance.checkpoints`);
+    const unknown = ids.filter((id) => !known.has(id));
+    if (unknown.length) throw invalid('EVM_ACCEPTANCE_CRITERIA', `${code}: ${unknown.join(', ')} are not criteria of that version.`, `${at}.acceptance.checkpoints`);
+    checkpoints[checkpoint] = ids;
+  }
+  const extra = Object.keys(raw.checkpoints ?? {}).filter((checkpoint) => !expected.includes(checkpoint));
+  if (extra.length) throw invalid('EVM_ACCEPTANCE_CHECKPOINT', `${code}: ${entry.method} earns at ${expected.join(', ')}, not ${extra.join(', ')}.`, `${at}.acceptance.checkpoints`);
+  const location = text(raw.location, `${at}.acceptance.location`, 1, 'Where the package is: site, area or level, grid or chainage, lot.', 200);
+  let scope: AcceptanceRule['scope'];
+  if (entry.method === 'UNITS') {
+    const planned = entry.units!.quantity;
+    if (raw.scope?.kind === 'UNITS') {
+      const unitIds = [...new Set((raw.scope.unitIds ?? []).map(String))];
+      if (unitIds.length !== (raw.scope.unitIds ?? []).length) throw invalid('EVM_ACCEPTANCE_SCOPE', `${code}: unit ids are unique.`, `${at}.acceptance.scope`);
+      if (compareDecimal(String(unitIds.length), planned) !== 0) throw invalid('EVM_ACCEPTANCE_SCOPE', `${code}: ${unitIds.length} unit ids for a planned ${planned} ${entry.units!.unit}.`, `${at}.acceptance.scope`);
+      scope = { kind: 'UNITS', unitIds };
+    } else if (raw.scope?.kind === 'SEGMENTS') {
+      const from = decimal(raw.scope.from, `${at}.acceptance.scope.from`, { places: 6, allowZero: true, allowNegative: true });
+      const to = decimal(raw.scope.to, `${at}.acceptance.scope.to`, { places: 6, allowZero: true, allowNegative: true });
+      if (compareDecimal(addDecimal(from, planned), to) !== 0) throw invalid('EVM_ACCEPTANCE_SCOPE', `${code}: ${from} to ${to} is not the planned ${planned} ${entry.units!.unit}.`, `${at}.acceptance.scope`);
+      scope = { kind: 'SEGMENTS', from, to };
+    } else throw invalid('EVM_ACCEPTANCE_SCOPE', `${code} earns by units; name the unit ids or the measured run (from and to).`, `${at}.acceptance.scope`);
+  }
+  return { planId, criteriaVersion, location, ...(scope ? { scope } : {}), checkpoints };
 }
 
 /** What a change moves, package by package and period by period. */

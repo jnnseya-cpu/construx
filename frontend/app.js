@@ -218,6 +218,8 @@ export const NAV = [
       { id: 'purchasing', label: 'Purchasing', area: 'PROCUREMENT_AWARD', alsoArea: ['FIELD_EXECUTION', 'SUPPLIER_SUBMISSION'], icon: 'clipboard' },
       // Earned value by work package and the period close: the Treasury & Earned Value module.
       { id: 'earnedvalue', label: 'Earned value', area: 'BUDGET_COST', alsoArea: ['FIELD_EXECUTION'], module: 'TREASURY_EVM', icon: 'chart' },
+      // Site evidence to signed quality decisions to accepted earned value: the same module.
+      { id: 'sitequality', label: 'Site quality', area: 'QUALITY_COMMISSIONING', alsoArea: ['BUDGET_COST'], module: 'TREASURY_EVM', icon: 'checklist' },
       // A design change is raised by the design team and valued by the
       // commercial one. Gating on contracts alone meant the half of the screen
       // that starts the process was unreachable by the people who start it.
