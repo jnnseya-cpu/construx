@@ -32,6 +32,7 @@ export const DELEGATED_ACTIONS = {
   PURCHASE_ORDER_APPROVAL: 'Approve a purchase order or its revision, committing its value',
   SUBCONTRACT_EXECUTION: 'Execute a subcontract, committing its value',
   PAYMENT_APPROVAL: 'Approve a payment obligation — an invoice, an application or a final account — at its amount and basis',
+  PAYMENT_RELEASE: 'Authorise a payment batch for release to the bank, or accept a bank settlement that differs from its instruction',
 } as const;
 export type DelegatedAction = keyof typeof DELEGATED_ACTIONS;
 

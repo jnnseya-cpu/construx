@@ -36,7 +36,7 @@ export const CSV_COLUMNS = [
 ] as const;
 
 /** RFC 4180 fields: quoted, with doubled quotes inside. */
-function parseCsv(text: string): string[][] {
+export function parseCsv(text: string): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = '';

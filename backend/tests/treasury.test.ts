@@ -1,0 +1,401 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { before, describe, it } from 'node:test';
+import * as structure from '../src/domain/structure.ts';
+import * as authority from '../src/domain/purchasing/authority.ts';
+import { normaliseIban, parseCamt053 } from '../src/domain/purchasing/bankfiles.ts';
+import * as orders from '../src/domain/purchasing/orders.ts';
+import * as payables from '../src/domain/purchasing/payables.ts';
+import * as payments from '../src/domain/purchasing/payments.ts';
+import * as receipts from '../src/domain/purchasing/receipts.ts';
+import * as requisitions from '../src/domain/purchasing/requisitions.ts';
+import * as treasury from '../src/domain/purchasing/treasury.ts';
+import * as cost from '../src/engines/cost.ts';
+import type { EngineContext } from '../src/engines/context.ts';
+import type { AuthContext } from '../src/identity/auth.ts';
+import { Platform } from '../src/platform.ts';
+import { authOf, seedDemoProject, type SeedResult } from '../src/seed.ts';
+
+/**
+ * Purchasing, stage 4: payables cleared by finance, and the Treasury & Earned
+ * Value module — bank details verified by a second person, batches locked
+ * against open balances and authorised by somebody else, ISO 20022 files,
+ * statements reconciled line by line, returns that reopen what came back.
+ */
+
+let platform: Platform;
+let seed: SeedResult;
+let project: string;
+let commercial: AuthContext;
+let finance: AuthContext;
+let authoriser: AuthContext;
+let sequence = 0;
+const key = () => `treasury-key-${++sequence}-${Date.now()}`;
+const today = () => new Date().toISOString().slice(0, 10);
+const evidence = (label: string) => createHash('sha256').update(label).digest('hex');
+const ctxOf = (auth: AuthContext, version?: number, projectId = project): EngineContext => platform.context(auth, projectId, { source: 'WEB', ...(version === undefined ? {} : { expectedVersion: version }) });
+const as = (who: string, version?: number) => ctxOf(seed.users[who]!.auth, version);
+const company = (auth: AuthContext, version?: number) => ctxOf(auth, version, `${seed.tenantId}-governance`);
+const v = (refType: string, id: string) => platform.ledger.get({ refType, refId: id })!.version;
+const refused = (fn: () => unknown, code: string) => assert.throws(fn, (error: { code?: string }) => error.code === code, `expected ${code}`);
+const withoutMfa = (auth: AuthContext): AuthContext => ({ ...auth, mfaSatisfied: false });
+
+let quote = 0;
+/** An order for `quantity` tonnes at £100, all of it received, invoiced, assessed and approved: a payable of quantity × £100. */
+function payableFor(partyId: string, quantity: string): string {
+  const requisition = requisitions.createRequisition(as('qs'), {
+    currency: 'GBP', scope: 'Type 1 sub-base', need: 'Sub-base for the yard in week 3', deliveryLocation: 'Gate 1', deliveryDate: '2027-02-01', supplierPartyId: partyId, quoteReference: `Q-T-${++quote}`,
+    lines: [{ description: 'Type 1 sub-base', quantity, unit: 't', rate: '100', allocations: [{ costCode: '2.1', percent: '100' }] }],
+  }, key());
+  requisitions.submitRequisition(as('qs', v('Requisition', requisition.id)), requisition.id, key());
+  requisitions.decideRequisition(ctxOf(commercial, v('Requisition', requisition.id)), requisition.id, { decision: 'APPROVE', note: 'Within budget' }, key());
+  let order = orders.createOrder(as('qs'), {
+    orderType: 'GOODS', supplierPartyId: partyId, terms: { paymentTermsDays: 30, deliveryTerms: 'Delivered to gate 1' }, tax: { treatment: 'STANDARD', ratePercent: '20' },
+    lines: [{ requisitionId: requisition.id, requisitionLineId: 'L1', quantity, rate: '100', deliveryDate: '2027-02-01' }],
+  }, key());
+  orders.submitOrder(as('qs', v('PurchaseOrder', order.id)), order.id, key());
+  orders.decideOrder(ctxOf(commercial, v('PurchaseOrder', order.id)), order.id, { decision: 'APPROVE', note: 'Fine', hash: orders.approvalHash(orders.orderOf(as('qs'), order.id))! }, key());
+  order = orders.issueOrder(as('qs', v('PurchaseOrder', order.id)), order.id, { recipient: 'Orders desk', channel: 'EMAIL' }, key());
+  const line = order.revisions[0]!.lines[0]!.lineId;
+  receipts.recordReceipt(as('constructionManager'), { orderId: order.id, deliveryReference: `DN-T-${quote}`, receivedOn: today(), lines: [{ lineId: line, acceptedQuantity: quantity, inspection: 'PASSED' }], evidence: [{ hash: evidence(`ticket ${quote}`), description: 'Delivery ticket' }] }, key());
+  const invoice = payments.intakeRequest(as('qs'), {
+    documentType: 'INVOICE', documentReference: `INV-T-${quote}`, documentDate: today(), supplierPartyId: partyId, currency: 'GBP', taxMinor: Number(quantity) * 20_00,
+    document: { hash: evidence(`invoice ${quote}`), filename: `INV-T-${quote}.pdf` }, lines: [{ orderId: order.id, orderLineId: line, quantity, rate: '100' }],
+  }, 'MANUAL', key());
+  const assessed = payments.assessRequest(as('qs', v('PaymentRequest', invoice.id)), invoice.id, {}, key());
+  const approved = payments.decideRequest(ctxOf(commercial, v('PaymentRequest', invoice.id)), invoice.id, { decision: 'APPROVE', note: 'Checked', hash: assessed.assessment!.hash }, key());
+  return approved.obligations[0]!.id;
+}
+
+function clear(payableId: string, route: 'CONSTRUX' | 'ERP' = 'CONSTRUX', erpLiabilityId = `AP-${payableId.slice(-8)}`) {
+  const payable = payables.payableOf(ctxOf(finance), payableId);
+  return payables.reviewPayable(ctxOf(finance, payable.reviewVersion), payableId, { decision: 'ACCEPT', note: 'Bill on the ERP, coding and supplier checked', approvalHash: payable.approval.hash, erpLiabilityId, vatMinor: 0, route }, key());
+}
+
+function open(payableId: string) {
+  return payables.payableOf(ctxOf(finance), payableId);
+}
+
+let account: string;
+function batch(allocations: Array<{ payableId: string; amountMinor: number }>) {
+  return treasury.prepareBatch(as('qs'), { payingAccountId: account, executionDate: today(), allocations }, key());
+}
+function authorised(batchId: string, who = authoriser) {
+  const prepared = treasury.batches(as('qs')).find((entry) => entry.id === batchId)!;
+  return treasury.authoriseBatch(ctxOf(who, v('PaymentBatch', batchId)), batchId, { snapshotHash: prepared.snapshotHash, fundsConfirmed: true, fundsNote: 'Balance checked on the portal this morning', note: 'Payees and amounts checked' }, key());
+}
+function released(batchId: string, outcome: 'SUBMITTED' | 'UNKNOWN' = 'SUBMITTED') {
+  return treasury.releaseBatch(as('qs', v('PaymentBatch', batchId)), batchId, { outcome, evidenceHash: evidence(`portal ${batchId} ${outcome} ${sequence}`), note: outcome === 'SUBMITTED' ? 'Uploaded and approved on the bank portal' : 'Portal timed out on upload' }, key());
+}
+const csv = (rows: string[]) => ['bankTransactionId,endToEndId,direction,amount,currency,valueDate,returnReason', ...rows].join('\n');
+function statement(rows: string[], who = 'qs', closingBalance?: { amountMinor: number; date: string }) {
+  return treasury.importStatement(as(who), { payingAccountId: account, format: 'CSV', content: csv(rows), ...(closingBalance ? { closingBalance } : {}) }, key());
+}
+
+before(async () => {
+  platform = new Platform();
+  seed = await seedDemoProject(platform);
+  const gov = platform.context(seed.users.admin!.auth, `${seed.tenantId}-governance`, { source: 'WEB' });
+  const portfolioId = String(platform.ledger.listByTenant(seed.tenantId, 'Portfolio')[0]!.state.id);
+  project = structure.createProject(gov, {
+    portfolioId, name: 'Stage four yard', sectorType: 'TRANSPORT', assetType: 'Depot yard', location: { continentCode: 'EU', countryCode: 'GB', city: 'Derby' },
+    contractValueMinor: 2_000_000_00, currency: 'GBP', plannedStart: '2026-06-01', plannedCompletion: '2027-12-17', startingPhase: 'CONSTRUCTION', startingPhaseReason: 'Contract awarded elsewhere; joins the lifecycle on site',
+  }).projectId;
+  cost.approveBudget(as('owner'), { version: 'B1', byCostCode: [{ costCode: '2.1', description: 'External works', budgetMinor: 1_500_000_00 }], contingencyMinor: 0, managementReserveMinor: 0, tenderMarginPercent: 8 });
+  commercial = authOf(platform, platform.createUser({ tenantId: seed.tenantId, name: 'Comfort Adeyemi', email: 'cm4@meridian.example', roles: ['COMMERCIAL_MANAGER'] }).id);
+  finance = authOf(platform, platform.createUser({ tenantId: seed.tenantId, name: 'Priya Nair', email: 'ap4@meridian.example', roles: ['COMMERCIAL_MANAGER'] }).id);
+  authoriser = authOf(platform, platform.createUser({ tenantId: seed.tenantId, name: 'Tomasz Wolak', email: 'fd4@meridian.example', roles: ['COMMERCIAL_MANAGER'] }).id);
+  const people = platform.users(seed.tenantId).map((user) => ({ id: user.id, status: user.status }));
+  const draft = authority.prepareRegister(company(seed.users.owner!.auth), people, {
+    delegations: [
+      ...['REQUISITION_APPROVAL', 'PURCHASE_ORDER_APPROVAL', 'PAYMENT_APPROVAL'].map((action) => ({ userId: commercial.actorId, action, currency: 'GBP', limitMinor: 1_000_000_00, effectiveFrom: '2026-01-01' })),
+      { userId: authoriser.actorId, action: 'PAYMENT_RELEASE', currency: 'GBP', limitMinor: 50_000_00, effectiveFrom: '2026-01-01' },
+      { userId: finance.actorId, action: 'PAYMENT_RELEASE', currency: 'GBP', limitMinor: 1_000_00, effectiveFrom: '2026-01-01' },
+    ],
+    reason: 'Purchasing, payment and release delegation for the yard',
+  });
+  authority.approveRegister(company(seed.users.admin!.auth), { version: draft.version, hash: draft.hash, note: 'Checked against the board minute' });
+});
+
+describe('bank file formats', () => {
+  it('checks an IBAN by its check digits and length', () => {
+    assert.equal(normaliseIban('gb82 west 1234 5698 7654 32'), 'GB82WEST12345698765432');
+    refused(() => normaliseIban('GB82WEST12345698765433'), 'BANK_DETAILS_INVALID');
+    refused(() => normaliseIban('GB82WEST1234569876543'), 'BANK_DETAILS_INVALID');
+  });
+
+  it('reads a camt.053 statement and refuses one that declares a DTD', () => {
+    const xml = `<?xml version="1.0"?><Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08"><BkToCstmrStmt><Stmt><Id>ST-1</Id>
+      <Acct><Id><IBAN>GB29NWBK60161331926819</IBAN></Id></Acct>
+      <Bal><Tp><CdOrPrtry><Cd>CLBD</Cd></CdOrPrtry></Tp><Amt Ccy="GBP">12500.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>2026-12-05</Dt></Dt></Bal>
+      <Ntry><Amt Ccy="GBP">4000.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts><ValDt><Dt>2026-12-05</Dt></ValDt><AcctSvcrRef>BTX-1</AcctSvcrRef>
+        <NtryDtls><TxDtls><Refs><AcctSvcrRef>BTX-1</AcctSvcrRef><EndToEndId>PAY-000001-001</EndToEndId></Refs></TxDtls></NtryDtls></Ntry>
+      <Ntry><Amt Ccy="GBP">99.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts><Cd>PDNG</Cd></Sts><ValDt><Dt>2026-12-05</Dt></ValDt><AcctSvcrRef>BTX-2</AcctSvcrRef></Ntry>
+      </Stmt></BkToCstmrStmt></Document>`;
+    const parsed = parseCamt053(xml);
+    assert.equal(parsed.accountIban, 'GB29NWBK60161331926819');
+    assert.equal(parsed.closingBalanceMinor, 12_500_00);
+    assert.deepEqual(parsed.entries, [{ bankTransactionId: 'BTX-1', endToEndId: 'PAY-000001-001', direction: 'DEBIT', amountMinor: 4_000_00, currency: 'GBP', valueDate: '2026-12-05' }], 'a pending entry is not settlement');
+    refused(() => parseCamt053(`<!DOCTYPE x [<!ENTITY e SYSTEM "file:///etc/passwd">]>${xml}`), 'STATEMENT_UNSAFE');
+  });
+});
+
+describe('the module', () => {
+  it('is private: treasury is refused without it, and the ERP route still works', () => {
+    refused(() => treasury.bankAccounts(company(finance)), 'MODULE_NOT_GRANTED');
+    refused(() => treasury.treasuryRegister(as('qs')), 'MODULE_NOT_GRANTED');
+    const payableId = payableFor('SUP-NORTHSTONE', '10');
+    refused(() => clear(payableId, 'CONSTRUX'), 'MODULE_NOT_GRANTED');
+    const cleared = clear(payableId, 'ERP', 'AP-ERP-1');
+    assert.equal(cleared.route, 'ERP');
+    platform.setModuleGrant({ moduleId: 'TREASURY_EVM', tenantId: seed.tenantId, status: 'ACTIVE', reason: 'Treasury test', decidedBy: seed.users.operator!.id });
+  });
+});
+
+describe('finance review', () => {
+  let payableId: string;
+  it('is by somebody other than the payment approver, against the approval it was shown', () => {
+    payableId = payableFor('SUP-NORTHSTONE', '20');
+    const payable = open(payableId);
+    assert.equal(payable.state, 'NOT_REVIEWED');
+    refused(() => payables.reviewPayable(ctxOf(commercial), payableId, { decision: 'ACCEPT', note: 'Mine', approvalHash: payable.approval.hash, erpLiabilityId: 'AP-1', route: 'ERP' }, key()), 'FINANCE_SAME_PERSON');
+    refused(() => payables.reviewPayable(ctxOf(finance), payableId, { decision: 'ACCEPT', note: 'Fine', approvalHash: 'sha256:old', erpLiabilityId: 'AP-1', route: 'ERP' }, key()), 'FINANCE_APPROVAL_STALE');
+    refused(() => payables.reviewPayable(ctxOf(finance), payableId, { decision: 'ACCEPT', note: 'Fine', approvalHash: payable.approval.hash, erpLiabilityId: 'AP-ERP-1', route: 'ERP' }, key()), 'FINANCE_ERP_LIABILITY_TAKEN');
+    refused(() => payables.reviewPayable(ctxOf(finance), payableId, { decision: 'ACCEPT', note: 'Fine', approvalHash: payable.approval.hash, erpLiabilityId: 'AP-2', vatMinor: 999_999_00, route: 'ERP' }, key()), 'FINANCE_VAT_EXCEEDS_INVOICE');
+  });
+
+  it('derives the CIS deduction from the verification on file, never from an asserted rate', () => {
+    const payable = open(payableId);
+    const review = payables.reviewPayable(ctxOf(finance), payableId, { decision: 'ACCEPT', note: 'Labour-only element confirmed with site', approvalHash: payable.approval.hash, erpLiabilityId: 'AP-2', vatMinor: 400_00, cis: { applies: true, materialsMinor: 500_00 }, route: 'ERP' }, key());
+    assert.equal(review.obligationMinor, 2_000_00);
+    assert.equal(review.cis.status, 'UNVERIFIED', 'nobody recorded a verification on this project, so the higher rate');
+    assert.equal(review.cis.labourMinor, 1_500_00, 'materials and VAT are never deducted from');
+    assert.equal(review.cis.deductionMinor, 450_00);
+    assert.equal(review.cashMinor, 2_000_00 + 400_00 - 450_00);
+  });
+
+  it('settles an ERP-route payable from the ERP’s file once per settlement reference, never past what is open', () => {
+    const file = (amount: string, ref: string) => ['erpLiabilityId,settlementRef,amount,currency,paidOn', `AP-2,${ref},${amount},GBP,${today()}`].join('\n');
+    assert.equal(payables.importErpSettlements(ctxOf(finance), { format: 'CSV', csv: file('1000.00', 'ERP-PAY-1') }, key()).outcomes[0]!.outcome, 'RECORDED');
+    assert.equal(payables.importErpSettlements(ctxOf(finance), { format: 'CSV', csv: file('1000.00', 'ERP-PAY-1') }, key()).outcomes[0]!.outcome, 'DUPLICATE');
+    const over = payables.importErpSettlements(ctxOf(finance), { format: 'CSV', csv: file('5000.00', 'ERP-PAY-2') }, key()).outcomes[0]!;
+    assert.equal(over.outcome, 'REFUSED');
+    assert.equal(open(payableId).settledMinor, 1_000_00);
+    assert.equal(open(payableId).state, 'PART_PAID');
+    const exported = payables.payablesCsv(ctxOf(finance));
+    assert.match(exported.split('\r\n')[0]!, /^erpLiabilityId,payableId/);
+    assert.ok(exported.includes('AP-2,'));
+  });
+});
+
+describe('supplier bank details', () => {
+  it('are recorded by one person and verified by another, with a second factor; reads never show the account', () => {
+    platform.setModuleGrant({ moduleId: 'TREASURY_EVM', tenantId: seed.tenantId, status: 'ACTIVE', reason: 'Treasury test', decidedBy: seed.users.operator!.id });
+    refused(() => treasury.proposeBankDetails(company(seed.users.qs!.auth), { supplierPartyId: 'SUP-NORTHSTONE', accountName: 'Northstone Civils Ltd', scheme: 'IBAN', currency: 'GBP', iban: 'GB82WEST12345698765433', source: { method: 'SUPPLIER_LETTER', evidenceHash: evidence('letter'), note: 'Letter from their FD' } }, key()), 'BANK_DETAILS_INVALID');
+    treasury.proposeBankDetails(company(seed.users.qs!.auth), { supplierPartyId: 'SUP-NORTHSTONE', accountName: 'Northstone Civils Ltd', scheme: 'GB', currency: 'GBP', sortCode: '20-00-00', accountNumber: '55779911', source: { method: 'SUPPLIER_LETTER', evidenceHash: evidence('letter'), note: 'Letter from their FD, 1 December' } }, key());
+    const ref = `${seed.tenantId}:SUP-NORTHSTONE`;
+    const decide = (auth: AuthContext) => treasury.decideBankDetails(company(auth, v('SupplierBankAccount', ref)), 'SUP-NORTHSTONE', { version: 1, decision: 'VERIFY', method: 'CALL_BACK_TO_KNOWN_CONTACT', contact: 'Their FD on the number in our 2024 subcontract file', evidenceHash: evidence('call note'), note: 'Confirmed sort code and account by phone' }, key());
+    refused(() => decide(seed.users.qs!.auth), 'ACCESS_DENIED');
+    refused(() => decide(withoutMfa(finance)), 'STRONG_AUTH_REQUIRED');
+    const verified = decide(finance);
+    assert.equal(verified.versions[0]!.status, 'VERIFIED');
+    assert.equal(treasury.currentBeneficiary(as('qs'), 'SUP-NORTHSTONE')!.masked, '20-••-•• ••••9911');
+    const read = JSON.stringify(treasury.bankAccounts(company(finance)));
+    assert.ok(!read.includes('55779911') && !read.includes('sealed'), 'the account number never leaves the server on a read');
+
+    treasury.proposeBankDetails(company(seed.users.qs!.auth), { supplierPartyId: 'SUP-CALDER', accountName: 'Calder Construction Ltd', scheme: 'IBAN', currency: 'GBP', iban: 'GB33BUKB20201555555555', bic: 'BUKBGB22', source: { method: 'ONBOARDING_FORM', evidenceHash: evidence('form'), note: 'Onboarding form, signed' } }, key());
+    treasury.decideBankDetails(company(finance, v('SupplierBankAccount', `${seed.tenantId}:SUP-CALDER`)), 'SUP-CALDER', { version: 1, decision: 'VERIFY', method: 'CONFIRMATION_OF_PAYEE', contact: 'CoP full match returned by our bank', evidenceHash: evidence('cop'), note: 'Full match' }, key());
+  });
+
+  it('the company’s paying account is registered by the owner or an administrator', () => {
+    refused(() => treasury.registerPayingAccount(company(finance), { name: 'Main', debtorName: 'Meridian Build Ltd', iban: 'GB29NWBK60161331926819', bic: 'NWBKGB2L', currency: 'GBP' }, key()), 'TREASURY_GOVERNANCE');
+    account = treasury.registerPayingAccount(company(seed.users.owner!.auth), { name: 'Main', debtorName: 'Meridian Build Ltd', iban: 'GB29NWBK60161331926819', bic: 'NWBKGB2L', currency: 'GBP' }, key()).id;
+  });
+});
+
+describe('batches', () => {
+  let p1: string;
+  let p2: string;
+  it('lock amounts against open balances: two batches never consume the same balance (PAY03)', () => {
+    p1 = payableFor('SUP-NORTHSTONE', '100');
+    p2 = payableFor('SUP-CALDER', '30');
+    refused(() => batch([{ payableId: p1, amountMinor: 1 }]), 'PAYABLE_NOT_PAYABLE');
+    clear(p1);
+    clear(p2);
+    const first = batch([{ payableId: p1, amountMinor: 4_000_00 }]);
+    assert.equal(first.instructions[0]!.state, 'RESERVED');
+    assert.equal(open(p1).openMinor, 6_000_00);
+    refused(() => batch([{ payableId: p1, amountMinor: 6_000_01 }]), 'PAYMENT_OVER_ALLOCATION');
+    const second = batch([{ payableId: p1, amountMinor: 6_000_00 }]);
+    refused(() => batch([{ payableId: p1, amountMinor: 1 }]), 'PAYMENT_OVER_ALLOCATION');
+    treasury.cancelBatch(as('qs', v('PaymentBatch', second.id)), second.id, { reason: 'Paying the rest next week' }, key());
+    assert.equal(open(p1).openMinor, 6_000_00, 'a cancelled batch hands its reservation back');
+    refused(() => treasury.cancelBatch(as('qs', v('PaymentBatch', second.id)), second.id, { reason: 'Again' }, key()), 'BATCH_STATE');
+  });
+
+  it('is authorised by somebody else, with a second factor, within a release limit (PAY01)', () => {
+    const [first] = treasury.batches(as('qs')).filter((entry) => entry.status === 'PREPARED');
+    refused(() => authorised(first!.id, seed.users.qs!.auth), 'ACCESS_DENIED');
+    const maker = authOf(platform, platform.createUser({ tenantId: seed.tenantId, name: 'Self Authoriser', email: 'self4@meridian.example', roles: ['COMMERCIAL_MANAGER'] }).id);
+    const own = treasury.prepareBatch(ctxOf(maker), { payingAccountId: account, executionDate: today(), allocations: [{ payableId: p2, amountMinor: 1_000_00 }] }, key());
+    refused(() => authorised(own.id, maker), 'TREASURY_SAME_PERSON');
+    treasury.cancelBatch(ctxOf(maker, v('PaymentBatch', own.id)), own.id, { reason: 'Prepared to test separation' }, key());
+    refused(() => authorised(first!.id, withoutMfa(authoriser)), 'STRONG_AUTH_REQUIRED');
+    refused(() => authorised(first!.id, finance), 'AUTHORITY_LIMIT_EXCEEDED');
+    assert.ok(platform.ledger.listByTenant(seed.tenantId, 'AuthorityRefusal').some((record) => record.state.subject === first!.reference), 'the refusal is on the record');
+    const done = authorised(first!.id);
+    assert.equal(done.status, 'AUTHORISED');
+    assert.equal(done.instructions[0]!.state, 'AUTHORISED');
+  });
+
+  it('produces an ISO 20022 file that downloads identically every time', () => {
+    const [first] = treasury.batches(as('qs')).filter((entry) => entry.status === 'AUTHORISED');
+    const one = treasury.bankFile(as('qs'), first!.id);
+    const two = treasury.bankFile(as('qs'), first!.id);
+    assert.ok(one.bytes.equals(two.bytes));
+    const xml = one.bytes.toString('utf8');
+    assert.match(xml, /pain\.001\.001\.09/);
+    assert.match(xml, new RegExp(`<EndToEndId>${first!.instructions[0]!.endToEndId}</EndToEndId>`));
+    assert.match(xml, /<InstdAmt Ccy="GBP">4000\.00<\/InstdAmt>/);
+    assert.match(xml, /<MmbId>200000<\/MmbId>.*<Id>55779911<\/Id>/s, 'the account is opened only into the file');
+    assert.match(xml, /<BtchBookg>false<\/BtchBookg>/);
+    assert.equal(platform.ledger.listByTenant(seed.tenantId, 'BankFileDownload').length, 2, 'each download is recorded');
+    assert.ok(!JSON.stringify(treasury.treasuryRegister(as('qs'))).includes('55779911'));
+  });
+
+  it('stops a release when the beneficiary changes after clearance, until finance clears it again (PAY01)', () => {
+    const calderBatch = batch([{ payableId: p2, amountMinor: 3_000_00 }]);
+    authorised(calderBatch.id);
+    const ref = `${seed.tenantId}:SUP-CALDER`;
+    treasury.proposeBankDetails(company(seed.users.qs!.auth, v('SupplierBankAccount', ref)), { supplierPartyId: 'SUP-CALDER', accountName: 'Calder Construction Ltd', scheme: 'IBAN', currency: 'GBP', iban: 'GB82WEST12345698765432', bic: 'WESTGB22', source: { method: 'SUPPLIER_EMAIL', evidenceHash: evidence('email'), note: 'Email saying they changed bank' } }, key());
+    assert.equal(treasury.currentBeneficiary(as('qs'), 'SUP-CALDER')!.version, 1, 'a proposal changes nothing until verified');
+    treasury.decideBankDetails(company(finance, v('SupplierBankAccount', ref)), 'SUP-CALDER', { version: 2, decision: 'VERIFY', method: 'CALL_BACK_TO_KNOWN_CONTACT', contact: 'Calder accounts on the number from the 2023 framework file', evidenceHash: evidence('call 2'), note: 'Change of bank confirmed' }, key());
+    refused(() => released(calderBatch.id), 'BENEFICIARY_OR_CLEARANCE_CHANGED');
+    assert.equal(open(p2).beneficiaryCurrent, false);
+    refused(() => batch([{ payableId: p2, amountMinor: 1_00 }]), 'PAYABLE_NOT_PAYABLE');
+    treasury.cancelBatch(as('qs', v('PaymentBatch', calderBatch.id)), calderBatch.id, { reason: 'Beneficiary changed after authorisation' }, key());
+    const renewed = clear(p2, 'CONSTRUX', 'AP-CALDER-1');
+    assert.equal(renewed.beneficiary!.version, 2);
+    assert.equal(renewed.round, 2);
+  });
+});
+
+describe('the bank', () => {
+  it('a timed-out upload stays reserved and is retried with the same reference; repeated callbacks and statements post once (PAY02)', () => {
+    const [first] = treasury.batches(as('qs')).filter((entry) => entry.status === 'AUTHORISED');
+    const e2e = first!.instructions[0]!.endToEndId;
+    let after = released(first!.id, 'UNKNOWN');
+    assert.equal(after.instructions[0]!.state, 'UNKNOWN');
+    assert.equal(open(after.instructions[0]!.allocations[0]!.payableId).inFlightMinor, 4_000_00, 'still reserved');
+    after = released(first!.id, 'SUBMITTED');
+    assert.equal(after.instructions[0]!.endToEndId, e2e, 'the same end-to-end reference');
+    const event = { instructionId: e2e, eventId: 'PSR-1', status: 'BANK_ACCEPTED', evidenceHash: evidence('psr') };
+    assert.equal(treasury.recordBankEvent(as('qs'), first!.id, event, key()).outcome, 'APPLIED');
+    assert.equal(treasury.recordBankEvent(as('qs'), first!.id, event, key()).outcome, 'DUPLICATE');
+    const settled = statement([`BTX-100,${e2e},DEBIT,4000.00,GBP,${today()},`]);
+    assert.equal(settled.lines[0]!.outcome, 'SETTLED');
+    refused(() => statement([`BTX-100,${e2e},DEBIT,4000.00,GBP,${today()},`]), 'STATEMENT_ALREADY_IMPORTED');
+    const repeated = statement([`BTX-100,${e2e},DEBIT,4000.00,GBP,${today()},`, `BTX-OTHER,,DEBIT,12.00,GBP,${today()},`]);
+    assert.deepEqual(repeated.lines.map((line) => line.outcome), ['DUPLICATE', 'UNRELATED']);
+    const instruction = treasury.batches(as('qs')).find((entry) => entry.id === first!.id)!.instructions[0]!;
+    assert.equal(instruction.state, 'RECONCILED', 'imported by somebody other than the authoriser');
+    assert.equal(instruction.history.filter((entry) => entry.state === 'SETTLED').length, 1, 'one settlement posting');
+    assert.equal(open(instruction.allocations[0]!.payableId).settledMinor, 4_000_00);
+    const late = treasury.recordBankEvent(as('qs'), first!.id, { ...event, eventId: 'PSR-2', status: 'REJECTED', reason: 'Late report' }, key());
+    assert.equal(late.outcome, 'STALE', 'a contradicting report after settlement changes nothing');
+  });
+
+  it('£4,000 settled against £10,000 leaves £6,000; returned, it is £10,000 again with the original kept (PAY04)', () => {
+    const [first] = treasury.batches(as('qs')).filter((entry) => entry.instructions[0]!.state === 'RECONCILED');
+    const instruction = first!.instructions[0]!;
+    const payableId = instruction.allocations[0]!.payableId;
+    assert.equal(open(payableId).openMinor, 6_000_00);
+    assert.equal(open(payableId).state, 'PART_PAID');
+    const back = statement([`BTX-RTN-1,${instruction.endToEndId},CREDIT,4000.00,GBP,${today()},AC04`]);
+    assert.equal(back.lines[0]!.outcome, 'RETURNED');
+    const after = open(payableId);
+    assert.equal(after.openMinor, 10_000_00);
+    assert.equal(after.settledMinor, 0);
+    assert.equal(after.returnedMinor, 4_000_00);
+    assert.equal(after.needsClearance, true, 'paid again only with renewed clearance');
+    const kept = treasury.batches(as('qs')).find((entry) => entry.id === first!.id)!.instructions[0]!;
+    assert.equal(kept.state, 'RETURNED');
+    assert.equal(kept.settlement!.bankTransactionId, 'BTX-100', 'the original payment stays in the history');
+    assert.equal(kept.return!.reason, 'AC04');
+    refused(() => batch([{ payableId, amountMinor: 10_000_00 }]), 'PAYABLE_NOT_PAYABLE');
+    clear(payableId);
+    const reissue = batch([{ payableId, amountMinor: 10_000_00 }]);
+    assert.deepEqual(reissue.instructions[0]!.reissueOf, [kept.id], 'linked to the payment it replaces');
+  });
+
+  it('progresses instructions independently when the bank takes only part of a batch (PAY03)', () => {
+    const reissue = treasury.batches(as('qs')).find((entry) => entry.status === 'PREPARED')!;
+    treasury.cancelBatch(as('qs', v('PaymentBatch', reissue.id)), reissue.id, { reason: 'Combined into the month-end run' }, key());
+    const p3 = payableFor('SUP-NORTHSTONE', '5');
+    clear(p3);
+    const calder = payables.payables(ctxOf(finance)).find((entry) => entry.supplierPartyId === 'SUP-CALDER' && entry.state === 'UNPAID')!;
+    const run = batch([{ payableId: p3, amountMinor: 500_00 }, { payableId: calder.id, amountMinor: 3_000_00 }]);
+    assert.equal(run.count, 2);
+    authorised(run.id);
+    released(run.id);
+    const [north, cald] = run.instructions;
+    treasury.recordBankEvent(as('qs'), run.id, { instructionId: cald!.endToEndId, eventId: 'PSR-REJ', status: 'REJECTED', reason: 'AC01 account identifier incorrect', evidenceHash: evidence('rej') }, key());
+    statement([`BTX-200,${north!.endToEndId},DEBIT,500.00,GBP,${today()},`]);
+    const states = treasury.batches(as('qs')).find((entry) => entry.id === run.id)!.instructions.map((entry) => entry.state);
+    assert.deepEqual(states, ['RECONCILED', 'REJECTED']);
+    assert.equal(open(calder.id).openMinor, 3_000_00, 'the rejected payment’s amount is open again');
+    assert.equal(open(calder.id).needsClearance, true);
+    assert.equal(open(p3).state, 'PAID');
+  });
+
+  it('sends a mismatch to somebody other than the importer; a short settlement needs a release limit and the rest stays open', () => {
+    const p4 = payableFor('SUP-NORTHSTONE', '8');
+    clear(p4);
+    const run = batch([{ payableId: p4, amountMinor: 800_00 }]);
+    authorised(run.id);
+    released(run.id);
+    const e2e = run.instructions[0]!.endToEndId;
+    const imported = statement([`BTX-300,${e2e},DEBIT,750.00,GBP,${today()},`]);
+    const line = imported.lines[0]!;
+    assert.equal(line.outcome, 'EXCEPTION');
+    assert.match(line.exception!.reason, /amount is 75000, not 80000/);
+    refused(() => treasury.resolveStatementLine(as('qs', v('BankStatement', imported.id)), imported.id, line.entryId, { decision: 'SETTLE', reason: 'Bank deducted a fee from the payment' }, key()), 'ACCESS_DENIED');
+    refused(() => treasury.resolveStatementLine(ctxOf(commercial, v('BankStatement', imported.id)), imported.id, line.entryId, { decision: 'SETTLE', reason: 'Bank deducted a fee from the payment' }, key()), 'AUTHORITY_MISSING');
+    const resolved = treasury.resolveStatementLine(ctxOf(authoriser, v('BankStatement', imported.id)), imported.id, line.entryId, { decision: 'SETTLE', reason: 'Bank deducted a £50 charge in transit; supplier informed' }, key());
+    assert.equal(resolved.lines[0]!.exception!.status, 'RESOLVED');
+    assert.equal(open(p4).settledMinor, 750_00);
+    assert.equal(open(p4).openMinor, 50_00, 'the shortfall stays open');
+  });
+
+  it('refuses authorisation the last statement shows cannot be funded', () => {
+    statement([], 'qs', { amountMinor: 100_00, date: today() });
+    const p5 = payableFor('SUP-NORTHSTONE', '3');
+    clear(p5);
+    const run = batch([{ payableId: p5, amountMinor: 300_00 }]);
+    refused(() => authorised(run.id), 'FUNDS_INSUFFICIENT');
+  });
+});
+
+describe('remittances', () => {
+  it('a supplier sees its own settled payments, a returned one marked returned, and nobody else’s (SEC01)', () => {
+    const northstone = authOf(platform, platform.createUser({ tenantId: seed.tenantId, name: 'Northstone accounts', email: 'ar4@northstone.example', roles: ['SUPPLIER'], partyId: 'SUP-NORTHSTONE' }).id);
+    const calder = authOf(platform, platform.createUser({ tenantId: seed.tenantId, name: 'Calder accounts', email: 'ar4@calder.example', roles: ['SUPPLIER'], partyId: 'SUP-CALDER' }).id);
+    const own = treasury.remittances(ctxOf(northstone));
+    assert.ok(own.length >= 2);
+    assert.ok(own.every((entry) => entry.supplierPartyId === 'SUP-NORTHSTONE'));
+    assert.ok(own.some((entry) => entry.status === 'RETURNED' && entry.returnedOn));
+    assert.deepEqual(treasury.remittances(ctxOf(calder)), [], 'Calder was never paid, and sees none of Northstone’s');
+    refused(() => treasury.treasuryRegister(ctxOf(calder)), 'ACCESS_DENIED');
+    refused(() => payables.payables(ctxOf(calder)), 'ACCESS_DENIED');
+  });
+
+  it('exports settlements for the ERP and takes its postings back against the end-to-end reference', () => {
+    const exported = treasury.settlementsCsv(ctxOf(finance));
+    assert.match(exported, /^erpLiabilityId,endToEndId/);
+    const paid = treasury.batches(as('qs')).flatMap((entry) => entry.instructions).find((entry) => entry.state === 'RECONCILED' && entry.amountMinor === 500_00)!;
+    const row = ['erpLiabilityId,settlementRef,amount,currency,paidOn,endToEndId', `${paid.allocations[0]!.erpLiabilityId},ERP-SET-9,500.00,GBP,${today()},${paid.endToEndId}`].join('\n');
+    assert.equal(payables.importErpSettlements(ctxOf(finance), { format: 'CSV', csv: row }, key()).outcomes[0]!.outcome, 'CONFIRMED');
+    assert.equal(payables.importErpSettlements(ctxOf(finance), { format: 'CSV', csv: row }, key()).outcomes[0]!.outcome, 'DUPLICATE');
+    assert.ok(treasury.settlementsCsv(ctxOf(finance)).includes('ERP-SET-9'));
+  });
+});

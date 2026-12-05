@@ -1224,6 +1224,30 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('NOTICE_SERVICE_FAILED', 'PaymentRequest', 'UPDATE', 'COMMERCIAL'),
   def('PAYMENT_BASIS_RECORDED', 'PaymentRequest', 'UPDATE', 'COMMERCIAL'),
   def('CONTRACT_PAYMENT_PROFILE_SET', 'ContractPaymentProfile', 'UPDATE', 'COMMERCIAL', { creates: true }),
+  // Payables: an approved obligation cleared by finance — somebody other than
+  // its approver — for the ERP or for CONSTRUX treasury. Settlements from the
+  // ERP are recorded once per ERP settlement reference.
+  def('PAYABLE_REVIEWED', 'PayableReview', 'UPDATE', 'COMMERCIAL', { creates: true }),
+  def('PAYABLE_SETTLEMENT_IMPORTED', 'PayableReview', 'IMPORT', 'COMMERCIAL'),
+  // Treasury (the Treasury & Earned Value module). Bank details are recorded by
+  // one person and verified by another; a batch is prepared by one and
+  // authorised by another; settlement and return are proved by a statement.
+  def('SUPPLIER_BANK_DETAILS_PROPOSED', 'SupplierBankAccount', 'UPDATE', 'COMMERCIAL', { creates: true }),
+  def('SUPPLIER_BANK_DETAILS_VERIFIED', 'SupplierBankAccount', 'APPROVE', 'COMMERCIAL'),
+  def('SUPPLIER_BANK_DETAILS_REJECTED', 'SupplierBankAccount', 'REJECT', 'COMMERCIAL'),
+  def('PAYING_ACCOUNT_REGISTERED', 'TreasurySettings', 'UPDATE', 'COMMERCIAL', { creates: true }),
+  def('PAYMENT_BATCH_PREPARED', 'PaymentBatch', 'CREATE', 'COMMERCIAL'),
+  def('PAYMENT_BATCH_AUTHORISED', 'PaymentBatch', 'APPROVE', 'COMMERCIAL'),
+  def('PAYMENT_BATCH_RELEASED', 'PaymentBatch', 'ISSUE', 'COMMERCIAL'),
+  def('PAYMENT_BATCH_CANCELLED', 'PaymentBatch', 'UPDATE', 'COMMERCIAL'),
+  def('BANK_FILE_DOWNLOADED', 'BankFileDownload', 'CREATE', 'COMMERCIAL'),
+  def('PAYMENT_INSTRUCTION_UPDATED', 'PaymentBatch', 'UPDATE', 'COMMERCIAL'),
+  def('PAYMENT_SETTLED', 'PaymentBatch', 'UPDATE', 'COMMERCIAL'),
+  def('PAYMENT_RETURNED', 'PaymentBatch', 'UPDATE', 'COMMERCIAL'),
+  def('PAYMENT_RECONCILED', 'PaymentBatch', 'UPDATE', 'COMMERCIAL'),
+  def('PAYMENT_ERP_POSTING_CONFIRMED', 'PaymentBatch', 'UPDATE', 'COMMERCIAL'),
+  def('BANK_STATEMENT_IMPORTED', 'BankStatement', 'IMPORT', 'COMMERCIAL'),
+  def('BANK_STATEMENT_LINE_RESOLVED', 'BankStatement', 'UPDATE', 'COMMERCIAL'),
   def('SUBCONTRACT_ASSEMBLED', 'Subcontract', 'CREATE', 'PROCUREMENT'),
   def('SUBCONTRACT_EXECUTED', 'Subcontract', 'APPROVE', 'PROCUREMENT', { requiresEvidence: true }),
   def('COMMITMENT_RAISED', 'Commitment', 'CREATE', 'PROCUREMENT'),

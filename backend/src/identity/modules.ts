@@ -265,6 +265,26 @@ export const MODULES = {
       customerSelfActivation: false,
     },
   },
+  TREASURY_EVM: {
+    name: 'CONSTRUX Treasury & Earned Value',
+    summary:
+      'Paying suppliers from CONSTRUX and proving it: supplier bank details verified by a second person, payment ' +
+      'batches locked against open balances and authorised by somebody other than the maker within a delegated limit, ' +
+      'ISO 20022 bank files, bank statements reconciled line by line, returns that reopen exactly what came back, and ' +
+      'remittances. With it, earned value by work package and the reporting-period close.',
+    restricted:
+      `Released company by company. ${BILLED}`,
+    /** Charged monthly on the subscription (`billing/modules.ts`). */
+    billed: true,
+    registry: {
+      moduleKey: 'construx.treasury.evm',
+      productCode: 'construx',
+      visibility: 'restricted',
+      requires: ['construx.core'],
+      eligibilityPolicy: 'explicit_tenant_grant',
+      customerSelfActivation: false,
+    },
+  },
 } as const;
 
 export type ModuleId = keyof typeof MODULES;

@@ -89,6 +89,9 @@ export const NAV = [
       // by anybody who reads budgets; prepared and approved by the owner or an
       // administrator, two different people, which the API enforces.
       { id: 'authority', label: 'Delegation of authority', area: 'BUDGET_COST', icon: 'scale', tenantScoped: true, hostOnly: true },
+      // Supplier bank details and the company's paying accounts: the master data
+      // treasury pays from. Recorded by one person, verified by another.
+      { id: 'treasury', label: 'Supplier bank details', area: 'PAYMENT_APPLICATIONS', module: 'TREASURY_EVM', icon: 'coins', tenantScoped: true, hostOnly: true },
       // The group above the companies: directory, usage, statement, roles.
       // Shown only to a person holding a group role; the route refuses
       // everybody else by name, so this is a courtesy rather than a control.

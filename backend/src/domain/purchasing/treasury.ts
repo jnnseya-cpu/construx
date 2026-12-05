@@ -1,0 +1,1235 @@
+import { hashState } from '../../core/canonical.ts';
+import { DomainError, ForbiddenError } from '../../core/errors.ts';
+import { ulid } from '../../core/ids.ts';
+import { authorise, authoriseAny, write, type EngineContext } from '../../engines/context.ts';
+import { decrypt, enabled as envelopeEnabled, encrypt } from '../../evidence/envelope.ts';
+import { governs } from '../../identity/auth.ts';
+import { requireModule } from '../../identity/modules.ts';
+import { isCalendarDate } from '../dates.ts';
+import { assertAuthority, type AuthorityDecision } from './authority.ts';
+import {
+  normaliseAccountNumber,
+  normaliseBic,
+  normaliseIban,
+  normaliseSortCode,
+  pain001,
+  parseCamt053,
+  parseStatementCsv,
+  type CreditorAccount,
+  type ParsedStatement,
+  type StatementEntry,
+} from './bankfiles.ts';
+import { knownCurrency, payloadHash, replayedCreation, replayedTransition, requireKey, requireVersion, type CommandKey } from './commands.ts';
+import { parseCsv } from './erpimport.ts';
+import { IN_FLIGHT, SETTLED, payableBalances, payableReviews, reviewOf, type PayableReview } from './payables.ts';
+
+/**
+ * Treasury: paying suppliers from CONSTRUX, and proving the money landed.
+ *
+ * The private Treasury & Earned Value module. The chain, and who may do each step:
+ *
+ * 1. **Bank details** are company master data. One person records them from
+ *    where they came (the supplier's letter, the onboarding form); a second
+ *    person verifies them by a route that does not trust that source — a call
+ *    back to a number already on file — with strong authentication. Nothing a
+ *    supplier attaches to an invoice ever changes them. A new verified version
+ *    replaces the old, and every clearance and authorisation that relied on the
+ *    old one stops working.
+ * 2. **A batch** (the treasury maker) locks amounts against payables' open
+ *    balances, net of what other batches already hold, in one write, so two
+ *    batches can never spend the same balance. The beneficiary version, amounts,
+ *    references, date and control totals are frozen into a snapshot hash.
+ * 3. **Authorisation** is by somebody else, with strong authentication, within
+ *    a delegated `PAYMENT_RELEASE` limit, against that hash; the beneficiaries,
+ *    clearances, execution date and funds are checked again. It produces the
+ *    ISO 20022 file, and the file's hash is kept: a redownload is regenerated
+ *    and proved byte-identical, with the same references.
+ * 4. **Release** records the bank portal upload and its evidence. An upload
+ *    that timed out is UNKNOWN — still reserved, and retried with the same
+ *    end-to-end references, which is what lets the bank refuse a duplicate.
+ * 5. **Bank status** moves each instruction on its own. Acceptance is still in
+ *    flight; only a statement line proves settlement.
+ * 6. **Reconciliation** matches each statement line by end-to-end reference,
+ *    amount, currency, account and value date; anything else goes to an
+ *    independent reviewer. A repeated statement is recognised by the bank's
+ *    transaction id and posts nothing twice. A return reopens exactly what came
+ *    back; the original payment and its remittance stay in the history.
+ */
+
+export const TREASURY_MODULE = 'TREASURY_EVM' as const;
+
+const now = () => new Date().toISOString();
+const today = () => now().slice(0, 10);
+const governance = (ctx: EngineContext): string => `${ctx.tenantId}-governance`;
+const HASH = /^(sha256:)?[a-f0-9]{64}$/i;
+
+/** How many days after the requested execution date a value date still reconciles: banks settle on the next business day, not always the same one. */
+export const VALUE_DATE_WINDOW_DAYS = 5;
+
+function text(value: unknown, field: string, min: number, message: string, max = 2000): string {
+  const result = String(value ?? '').trim();
+  if (result.length < min || result.length > max) throw new DomainError('TREASURY_FIELD_REQUIRED', message, 422, [{ field, message }]);
+  return result;
+}
+
+function evidence(value: unknown, field: string): string {
+  const hash = String(value ?? '');
+  if (!HASH.test(hash)) throw new DomainError('TREASURY_EVIDENCE_REQUIRED', 'Attach the evidence; it is kept by its SHA-256.', 422, [{ field, message: 'the evidence' }]);
+  return hash;
+}
+
+function requireStrongAuth(ctx: EngineContext, act: string): void {
+  if (!ctx.auth.mfaSatisfied) throw new ForbiddenError(`${act} needs a sign-in completed with a second factor. Sign in again with your authenticator.`, 'STRONG_AUTH_REQUIRED');
+}
+
+// --- Sealing account numbers ------------------------------------------------------
+
+/**
+ * Account identifiers are sealed with the tenancy's evidence key where one is
+ * configured (AES-256-GCM, bound to the tenancy), and are never returned by any
+ * read: screens show the last four characters. They are opened only to write
+ * the bank file.
+ */
+function seal(tenantId: string, value: string): string {
+  return envelopeEnabled() ? `sealed:${encrypt(tenantId, Buffer.from(value, 'utf8')).toString('base64')}` : `plain:${value}`;
+}
+
+function unseal(tenantId: string, value: string): string {
+  if (value.startsWith('sealed:')) return decrypt(tenantId, Buffer.from(value.slice(7), 'base64')).toString('utf8');
+  if (value.startsWith('plain:')) return value.slice(6);
+  throw new DomainError('BANK_DETAILS_UNREADABLE', 'A stored account identifier is in no known form.', 500);
+}
+
+const mask = (value: string): string => `••••${value.slice(-4)}`;
+
+// --- Supplier bank details ----------------------------------------------------------
+
+export const SOURCE_METHODS = {
+  SUPPLIER_LETTER: 'A letter on the supplier’s headed paper',
+  ONBOARDING_FORM: 'The supplier onboarding form',
+  SUPPLIER_EMAIL: 'An email from the supplier',
+} as const;
+
+export const VERIFICATION_METHODS = {
+  CALL_BACK_TO_KNOWN_CONTACT: 'A call back to a number already on file, not one given with the new details',
+  CONFIRMATION_OF_PAYEE: 'A Confirmation of Payee check returned a full match',
+  BANK_CONFIRMATION: 'The supplier’s bank confirmed the account in writing',
+} as const;
+
+export type BankDetailsVersion = {
+  version: number;
+  scheme: 'GB' | 'IBAN';
+  accountName: string;
+  currency: string;
+  masked: string;
+  sealed: { sortCode?: string; accountNumber?: string; iban?: string };
+  bic?: string;
+  status: 'PROPOSED' | 'VERIFIED' | 'REJECTED' | 'SUPERSEDED';
+  source: { method: keyof typeof SOURCE_METHODS; evidenceHash: string; note: string };
+  proposedBy: string;
+  proposedAt: string;
+  decision?: { by: string; at: string; method?: keyof typeof VERIFICATION_METHODS; contact?: string; evidenceHash?: string; note: string };
+};
+
+export type SupplierBankAccount = {
+  id: string;
+  supplierPartyId: string;
+  supplierName: string;
+  versions: BankDetailsVersion[];
+  createdBy: CommandKey;
+  commands: Record<string, string>;
+};
+
+const bankRef = (tenantId: string, partyId: string) => ({ refType: 'SupplierBankAccount', refId: `${tenantId}:${partyId}` });
+
+function bankAccountOf(ctx: EngineContext, partyId: string): SupplierBankAccount | undefined {
+  const record = ctx.ledger.get(bankRef(ctx.tenantId, partyId));
+  return record && record.tenantId === ctx.tenantId ? (record.state as unknown as SupplierBankAccount) : undefined;
+}
+
+/** The verified bank details in force for a supplier, without the account identifiers. */
+export function currentBeneficiary(ctx: EngineContext, partyId: string): { version: number; masked: string; accountName: string; currency: string } | undefined {
+  const account = bankAccountOf(ctx, partyId);
+  const current = account?.versions.filter((entry) => entry.status === 'VERIFIED').at(-1);
+  return current ? { version: current.version, masked: current.masked, accountName: current.accountName, currency: current.currency } : undefined;
+}
+
+function publicVersion(entry: BankDetailsVersion): Omit<BankDetailsVersion, 'sealed'> {
+  const { sealed: _sealed, ...rest } = entry;
+  return rest;
+}
+
+/** Every supplier's bank details, masked. */
+export function bankAccounts(ctx: EngineContext) {
+  requireModule(ctx.grantedModules, TREASURY_MODULE);
+  authorise(ctx, 'PAYMENT_APPLICATIONS', 'R', { dataSensitivity: 'COMMERCIAL_L3' });
+  const suppliers = ctx.ledger.listByTenant(ctx.tenantId, 'Supplier').map((record) => ({ partyId: String(record.state.partyId), legalName: String(record.state.legalName) }));
+  return {
+    accounts: ctx.ledger.listByTenant(ctx.tenantId, 'SupplierBankAccount').map((record) => {
+      const account = record.state as unknown as SupplierBankAccount;
+      return { id: account.id, supplierPartyId: account.supplierPartyId, supplierName: account.supplierName, version: record.version, versions: account.versions.map(publicVersion), current: currentBeneficiary(ctx, account.supplierPartyId) ?? null };
+    }),
+    suppliers,
+    sourceMethods: SOURCE_METHODS,
+    verificationMethods: VERIFICATION_METHODS,
+  };
+}
+
+/**
+ * Record bank details for a supplier, as received. They are not used until a
+ * second person verifies them.
+ */
+export function proposeBankDetails(
+  ctx: EngineContext,
+  input: { supplierPartyId: string; accountName: string; scheme: string; currency: string; iban?: string; bic?: string; sortCode?: string; accountNumber?: string; source: { method: string; evidenceHash: string; note: string } },
+  idempotencyKey: string | undefined,
+): SupplierBankAccount {
+  requireModule(ctx.grantedModules, TREASURY_MODULE);
+  authoriseAny(ctx, [['PAYMENT_APPLICATIONS', 'U'], ['PAYMENT_APPLICATIONS', 'A']], { dataSensitivity: 'COMMERCIAL_L3' });
+  const key = requireKey(idempotencyKey);
+  const hash = payloadHash('bank.propose', input);
+  const partyId = String(input.supplierPartyId ?? '');
+  const existing = bankAccountOf(ctx, partyId);
+  if (existing) {
+    if (replayedTransition(existing.commands, key, hash)) return existing;
+    requireVersion(ctx, bankRef(ctx.tenantId, partyId));
+  }
+  const supplier = ctx.ledger.listByTenant(ctx.tenantId, 'Supplier').find((record) => record.state.partyId === partyId);
+  if (!supplier) throw new DomainError('SUPPLIER_UNKNOWN', 'That supplier is not on the company’s supply chain register.', 422, [{ field: 'supplierPartyId', message: 'a registered supplier' }]);
+  if (existing?.versions.some((entry) => entry.status === 'PROPOSED')) {
+    throw new DomainError('BANK_DETAILS_PENDING', 'Bank details for this supplier are already waiting to be verified. Verify or reject them first.', 409);
+  }
+  const accountName = text(input.accountName, 'accountName', 2, 'The name on the account, as the bank holds it.', 140);
+  const currency = knownCurrency(input.currency);
+  const method = String(input.source?.method ?? '');
+  if (!(method in SOURCE_METHODS)) throw new DomainError('TREASURY_FIELD_REQUIRED', `Say where the details came from: ${Object.keys(SOURCE_METHODS).join(', ')}.`, 422, [{ field: 'source.method', message: 'choose one' }]);
+  const source = { method: method as keyof typeof SOURCE_METHODS, evidenceHash: evidence(input.source?.evidenceHash, 'source.evidenceHash'), note: text(input.source?.note, 'source.note', 3, 'Say who sent them and when.', 500) };
+  let sealed: BankDetailsVersion['sealed'];
+  let masked: string;
+  let bic: string | undefined;
+  let scheme: BankDetailsVersion['scheme'];
+  if (input.scheme === 'GB') {
+    if (currency !== 'GBP') throw new DomainError('BANK_DETAILS_INVALID', 'A sort code and account number take sterling. Use an IBAN for other currencies.', 422, [{ field: 'currency', message: 'GBP' }]);
+    const sortCode = normaliseSortCode(input.sortCode);
+    const accountNumber = normaliseAccountNumber(input.accountNumber);
+    sealed = { sortCode: seal(ctx.tenantId, sortCode), accountNumber: seal(ctx.tenantId, accountNumber) };
+    masked = `${sortCode.slice(0, 2)}-••-•• ${mask(accountNumber)}`;
+    scheme = 'GB';
+  } else if (input.scheme === 'IBAN') {
+    const iban = normaliseIban(input.iban);
+    bic = input.bic ? normaliseBic(input.bic) : undefined;
+    sealed = { iban: seal(ctx.tenantId, iban) };
+    masked = `${iban.slice(0, 2)} ${mask(iban)}`;
+    scheme = 'IBAN';
+  } else throw new DomainError('BANK_DETAILS_INVALID', 'A UK sort code and account number, or an IBAN.', 422, [{ field: 'scheme', message: 'GB or IBAN' }]);
+
+  const version: BankDetailsVersion = {
+    version: (existing?.versions.length ?? 0) + 1,
+    scheme,
+    accountName,
+    currency,
+    masked,
+    sealed,
+    ...(bic ? { bic } : {}),
+    status: 'PROPOSED',
+    source,
+    proposedBy: ctx.auth.actorId,
+    proposedAt: now(),
+  };
+  const next: SupplierBankAccount = {
+    id: existing?.id ?? ulid(),
+    supplierPartyId: partyId,
+    supplierName: String(supplier.state.legalName),
+    versions: [...(existing?.versions ?? []), version],
+    createdBy: existing?.createdBy ?? { key, hash },
+    commands: { ...(existing?.commands ?? {}), [key]: hash },
+  };
+  write(ctx, {
+    projectId: governance(ctx),
+    eventType: 'SUPPLIER_BANK_DETAILS_PROPOSED',
+    entity: bankRef(ctx.tenantId, partyId),
+    nextState: next as unknown as Record<string, unknown>,
+    reason: `Bank details v${version.version} for ${next.supplierName} recorded from ${SOURCE_METHODS[source.method].toLowerCase()}; not used until verified`,
+  });
+  return next;
+}
+
+/**
+ * Verify or reject proposed bank details. A different person from the one who
+ * recorded them, with strong authentication, by a route that does not rely on
+ * the source the details came from.
+ */
+export function decideBankDetails(
+  ctx: EngineContext,
+  partyId: string,
+  input: { version: number; decision: 'VERIFY' | 'REJECT'; method?: string; contact?: string; evidenceHash?: string; note: string },
+  idempotencyKey: string | undefined,
+): SupplierBankAccount {
+  requireModule(ctx.grantedModules, TREASURY_MODULE);
+  authorise(ctx, 'PAYMENT_APPLICATIONS', 'A', { dataSensitivity: 'COMMERCIAL_L3' });
+  const key = requireKey(idempotencyKey);
+  const hash = payloadHash('bank.decide', { partyId, ...input });
+  const account = bankAccountOf(ctx, partyId);
+  if (!account) throw new DomainError('BANK_DETAILS_NOT_FOUND', 'No bank details are recorded for that supplier.', 404);
+  if (replayedTransition(account.commands, key, hash)) return account;
+  requireVersion(ctx, bankRef(ctx.tenantId, partyId));
+  requireStrongAuth(ctx, 'Verifying bank details');
+  const target = account.versions.find((entry) => entry.version === Number(input.version));
+  if (!target || target.status !== 'PROPOSED') throw new DomainError('BANK_DETAILS_STATE', `Version ${input.version} is not waiting to be verified.`, 409);
+  if (target.proposedBy === ctx.auth.actorId) throw new ForbiddenError('The person who recorded bank details does not also verify them.', 'BANK_DETAILS_SAME_PERSON');
+  const note = text(input.note, 'note', 3, 'Say what you did.', 1000);
+  const at = now();
+  let versions: BankDetailsVersion[];
+  if (input.decision === 'VERIFY') {
+    const method = String(input.method ?? '');
+    if (!(method in VERIFICATION_METHODS)) throw new DomainError('TREASURY_FIELD_REQUIRED', `Say how they were verified: ${Object.keys(VERIFICATION_METHODS).join(', ')}.`, 422, [{ field: 'method', message: 'choose one' }]);
+    const contact = text(input.contact, 'contact', 5, 'Who you spoke to and the number or route you used — taken from your own records, not from the letter that brought the details.', 300);
+    const decision = { by: ctx.auth.actorId, at, method: method as keyof typeof VERIFICATION_METHODS, contact, evidenceHash: evidence(input.evidenceHash, 'evidenceHash'), note };
+    versions = account.versions.map((entry) =>
+      entry.version === target.version ? { ...entry, status: 'VERIFIED' as const, decision } : entry.status === 'VERIFIED' ? { ...entry, status: 'SUPERSEDED' as const } : entry,
+    );
+  } else if (input.decision === 'REJECT') {
+    versions = account.versions.map((entry) => (entry.version === target.version ? { ...entry, status: 'REJECTED' as const, decision: { by: ctx.auth.actorId, at, note } } : entry));
+  } else throw new DomainError('TREASURY_FIELD_REQUIRED', 'Verify or reject.', 422, [{ field: 'decision', message: 'choose one' }]);
+  const next: SupplierBankAccount = { ...account, versions, commands: { ...account.commands, [key]: hash } };
+  write(ctx, {
+    projectId: governance(ctx),
+    eventType: input.decision === 'VERIFY' ? 'SUPPLIER_BANK_DETAILS_VERIFIED' : 'SUPPLIER_BANK_DETAILS_REJECTED',
+    entity: bankRef(ctx.tenantId, partyId),
+    nextState: next as unknown as Record<string, unknown>,
+    reason:
+      input.decision === 'VERIFY'
+        ? `Bank details v${target.version} for ${account.supplierName} verified (${VERIFICATION_METHODS[input.method as keyof typeof VERIFICATION_METHODS].toLowerCase()}); earlier clearances and unreleased authorisations to this supplier now need renewing`
+        : `Bank details v${target.version} for ${account.supplierName} rejected: ${note}`,
+  });
+  return next;
+}
+
+function creditorAccount(ctx: EngineContext, partyId: string, version: number): { name: string; account: CreditorAccount } {
+  const entry = bankAccountOf(ctx, partyId)?.versions.find((candidate) => candidate.version === version);
+  if (!entry) throw new DomainError('BANK_DETAILS_NOT_FOUND', 'The bank details a payment was frozen against are missing.', 500);
+  const account: CreditorAccount =
+    entry.scheme === 'GB'
+      ? { scheme: 'GB', sortCode: unseal(ctx.tenantId, entry.sealed.sortCode!), accountNumber: unseal(ctx.tenantId, entry.sealed.accountNumber!) }
+      : { scheme: 'IBAN', iban: unseal(ctx.tenantId, entry.sealed.iban!), ...(entry.bic ? { bic: entry.bic } : {}) };
+  return { name: entry.accountName, account };
+}
+
+// --- Paying accounts ------------------------------------------------------------------
+
+export type PayingAccount = {
+  id: string;
+  name: string;
+  debtorName: string;
+  ibanSealed: string;
+  masked: string;
+  bic: string;
+  currency: string;
+  registeredBy: string;
+  registeredAt: string;
+};
+
+type TreasurySettings = { id: string; accounts: PayingAccount[]; createdBy: CommandKey; commands: Record<string, string> };
+const settingsRef = (tenantId: string) => ({ refType: 'TreasurySettings', refId: `${tenantId}:treasury` });
+
+function settings(ctx: EngineContext): TreasurySettings | undefined {
+  const record = ctx.ledger.get(settingsRef(ctx.tenantId));
+  return record ? (record.state as unknown as TreasurySettings) : undefined;
+}
+
+function payingAccountOf(ctx: EngineContext, id: string): PayingAccount {
+  const account = settings(ctx)?.accounts.find((entry) => entry.id === id);
+  if (!account) throw new DomainError('PAYING_ACCOUNT_NOT_FOUND', 'No such paying account. The owner or an administrator registers the company’s accounts.', 404);
+  return account;
+}
+
+export function payingAccounts(ctx: EngineContext): Array<Omit<PayingAccount, 'ibanSealed'> & { closingBalance: { amountMinor: number; asOf: string } | null }> {
+  requireModule(ctx.grantedModules, TREASURY_MODULE);
+  authorise(ctx, 'PAYMENT_APPLICATIONS', 'R', { dataSensitivity: 'COMMERCIAL_L3' });
+  return (settings(ctx)?.accounts ?? []).map(({ ibanSealed: _sealed, ...rest }) => ({ ...rest, closingBalance: latestBalance(ctx, rest.id) }));
+}
+
+/** Register one of the company's own accounts to pay from. The owner or an administrator only. */
+export function registerPayingAccount(ctx: EngineContext, input: { name: string; debtorName: string; iban: string; bic: string; currency: string }, idempotencyKey: string | undefined): Omit<PayingAccount, 'ibanSealed'> {
+  requireModule(ctx.grantedModules, TREASURY_MODULE);
+  if (!governs(ctx.auth, 'OWNER', 'ENTERPRISE_ADMIN')) throw new ForbiddenError('Only the owner or an administrator registers the accounts the company pays from.', 'TREASURY_GOVERNANCE');
+  const key = requireKey(idempotencyKey);
+  const hash = payloadHash('treasury.account', input);
+  const current = settings(ctx);
+  if (current && replayedTransition(current.commands, key, hash)) {
+    const { ibanSealed: _sealed, ...rest } = current.accounts.at(-1)!;
+    return rest;
+  }
+  const iban = normaliseIban(input.iban);
+  const account: PayingAccount = {
+    id: ulid(),
+    name: text(input.name, 'name', 2, 'What the company calls this account.', 80),
+    debtorName: text(input.debtorName, 'debtorName', 2, 'The account holder’s name, as the bank holds it.', 140),
+    ibanSealed: seal(ctx.tenantId, iban),
+    masked: `${iban.slice(0, 2)} ${mask(iban)}`,
+    bic: normaliseBic(input.bic),
+    currency: knownCurrency(input.currency),
+    registeredBy: ctx.auth.actorId,
+    registeredAt: now(),
+  };
+  if (current?.accounts.some((entry) => unseal(ctx.tenantId, entry.ibanSealed) === iban)) throw new DomainError('PAYING_ACCOUNT_EXISTS', 'That account is already registered.', 409);
+  const next: TreasurySettings = { id: current?.id ?? ulid(), accounts: [...(current?.accounts ?? []), account], createdBy: current?.createdBy ?? { key, hash }, commands: { ...(current?.commands ?? {}), [key]: hash } };
+  write(ctx, { projectId: governance(ctx), eventType: 'PAYING_ACCOUNT_REGISTERED', entity: settingsRef(ctx.tenantId), nextState: next as unknown as Record<string, unknown>, reason: `Paying account ${account.name} (${account.masked}, ${account.currency}) registered` });
+  const { ibanSealed: _sealed, ...rest } = account;
+  return rest;
+}
+
+// --- Batches and instructions -------------------------------------------------------
+
+export type InstructionState = 'RESERVED' | 'AUTHORISED' | 'SUBMITTED' | 'BANK_ACCEPTED' | 'SETTLED' | 'RECONCILED' | 'UNKNOWN' | 'FAILED' | 'REJECTED' | 'CANCELLED' | 'RETURNED';
+
+export type InstructionAllocation = { payableId: string; requestReference: string; documentReference: string; erpLiabilityId: string; amountMinor: number; reviewVersion: number };
+
+export type Instruction = {
+  id: string;
+  endToEndId: string;
+  supplierPartyId: string;
+  supplierName: string;
+  beneficiary: { version: number; masked: string; accountName: string };
+  amountMinor: number;
+  remittance: string;
+  allocations: InstructionAllocation[];
+  /** The earlier instructions, failed or returned, that this one pays again. */
+  reissueOf?: string[];
+  state: InstructionState;
+  history: Array<{ state: InstructionState; at: string; by: string; source: string; note?: string; eventId?: string; bankReference?: string; bankTransactionId?: string; evidenceHash?: string; ignored?: boolean }>;
+  settlement?: { bankTransactionId: string; amountMinor: number; valueDate: string; statementId?: string; at: string; allocations: Array<{ payableId: string; amountMinor: number }> };
+  return?: { bankTransactionId: string; amountMinor: number; valueDate: string; reason: string; statementId: string; at: string };
+  reconciledBy?: string;
+  erpSettlements?: Array<{ erpLiabilityId: string; settlementRef: string; amountMinor: number; by: string; at: string }>;
+};
+
+export type PaymentBatch = {
+  id: string;
+  reference: string;
+  projectId: string;
+  payingAccountId: string;
+  payingAccountMasked: string;
+  currency: string;
+  executionDate: string;
+  controlSumMinor: number;
+  count: number;
+  snapshotHash: string;
+  status: 'PREPARED' | 'AUTHORISED' | 'RELEASED' | 'CANCELLED';
+  preparedBy: string;
+  preparedAt: string;
+  note: string;
+  authorisation?: { by: string; at: string; authority: AuthorityDecision; funds: { basis: 'STATEMENT' | 'ATTESTED'; closingBalanceMinor?: number; asOf?: string; note?: string }; fileHash: string; fileName: string; createdAt: string };
+  releases: Array<{ by: string; at: string; outcome: 'SUBMITTED' | 'UNKNOWN'; evidenceHash: string; note: string; instructionIds: string[] }>;
+  cancellation?: { by: string; at: string; reason: string };
+  bankEvents: string[];
+  instructions: Instruction[];
+  createdBy: CommandKey;
+  commands: Record<string, string>;
+};
+
+const batchRef = (id: string) => ({ refType: 'PaymentBatch', refId: id });
+
+export function batches(ctx: EngineContext): PaymentBatch[] {
+  return ctx.ledger.list(ctx.projectId, 'PaymentBatch').map((record) => record.state as unknown as PaymentBatch);
+}
+
+function batchOf(ctx: EngineContext, id: string): PaymentBatch {
+  const record = ctx.ledger.get(batchRef(id));
+  if (!record || record.projectId !== ctx.projectId) throw new DomainError('PAYMENT_BATCH_NOT_FOUND', 'No such payment batch on this project.', 404);
+  return record.state as unknown as PaymentBatch;
+}
+
+const TERMINAL = new Set<InstructionState>(['RECONCILED', 'FAILED', 'REJECTED', 'CANCELLED', 'RETURNED']);
+
+function snapshotOf(batch: Omit<PaymentBatch, 'snapshotHash' | 'status' | 'authorisation' | 'releases' | 'bankEvents' | 'commands' | 'createdBy' | 'cancellation'>): string {
+  return hashState({
+    id: batch.id,
+    reference: batch.reference,
+    payingAccountId: batch.payingAccountId,
+    currency: batch.currency,
+    executionDate: batch.executionDate,
+    controlSumMinor: batch.controlSumMinor,
+    count: batch.count,
+    instructions: batch.instructions.map((entry) => ({ id: entry.id, endToEndId: entry.endToEndId, supplierPartyId: entry.supplierPartyId, beneficiary: entry.beneficiary, amountMinor: entry.amountMinor, remittance: entry.remittance, allocations: entry.allocations })),
+  });
+}
+
+const step = (instruction: Instruction, state: InstructionState, by: string, source: string, extra: Partial<Instruction['history'][number]> = {}): Instruction => ({
+  ...instruction,
+  state,
+  history: [...instruction.history, { state, at: now(), by, source, ...extra }],
+});
+
+/** Why a payable cannot be paid through CONSTRUX right now, or nothing. */
+function payability(ctx: EngineContext, review: PayableReview | undefined, lastFailureAt: string | undefined): string | undefined {
+  if (!review || review.status !== 'ACCEPTED') return 'it has not been cleared by finance';
+  if (review.route !== 'CONSTRUX') return 'it is cleared to be paid through the ERP';
+  if (lastFailureAt && lastFailureAt > review.reviewedAt) return 'a payment of it failed or came back after it was cleared; finance renews the clearance first';
+  const current = currentBeneficiary(ctx, review.supplierPartyId);
+  if (!current) return `${review.supplierName} has no verified bank details`;
+  if (current.version !== review.beneficiary?.version) return `${review.supplierName}’s bank details changed after it was cleared; finance re-verifies it first`;
+  return undefined;
+}
+
+/**
+ * Prepare a batch: lock amounts against payables' open balances, one
+ * instruction per supplier (credits netted), frozen into a snapshot.
+ */
+export function prepareBatch(
+  ctx: EngineContext,
+  input: { payingAccountId: string; executionDate: string; allocations: Array<{ payableId: string; amountMinor: number }>; note?: string },
+  idempotencyKey: string | undefined,
+): PaymentBatch {
+  requireModule(ctx.grantedModules, TREASURY_MODULE);
+  authoriseAny(ctx, [['PAYMENT_APPLICATIONS', 'C'], ['PAYMENT_APPLICATIONS', 'A']], { dataSensitivity: 'COMMERCIAL_L3' });
+  const key = requireKey(idempotencyKey);
+  const hash = payloadHash('batch.prepare', input);
+  const replay = replayedCreation(batches(ctx), key, hash);
+  if (replay) return replay;
+
+  const account = payingAccountOf(ctx, String(input.payingAccountId ?? ''));
+  const executionDate = String(input.executionDate ?? '');
+  if (!isCalendarDate(executionDate)) throw new DomainError('TREASURY_FIELD_REQUIRED', 'The date the bank is asked to pay, YYYY-MM-DD.', 422, [{ field: 'executionDate', message: 'YYYY-MM-DD' }]);
+  if (executionDate < today()) throw new DomainError('BATCH_EXECUTION_DATE_PASSED', 'A payment cannot be asked for on a date already gone.', 422, [{ field: 'executionDate', message: 'today or later' }]);
+  const requested = Array.isArray(input.allocations) ? input.allocations : [];
+  if (requested.length === 0 || requested.length > 500) throw new DomainError('BATCH_EMPTY', 'A batch pays between one and 500 payables.', 422, [{ field: 'allocations', message: 'at least one' }]);
+
+  // Amounts per payable, summed if a payable is named twice.
+  const wanted = new Map<string, number>();
+  for (const entry of requested) {
+    const amount = Number(entry.amountMinor);
+    if (!Number.isSafeInteger(amount) || amount === 0) throw new DomainError('TREASURY_FIELD_REQUIRED', 'Each amount is a whole number of minor units, not zero.', 422, [{ field: 'allocations.amountMinor', message: 'not zero' }]);
+    wanted.set(String(entry.payableId), (wanted.get(String(entry.payableId)) ?? 0) + amount);
+  }
+  // Read and checked in the same synchronous step as the write below: nothing
+  // else can allocate the same balance in between.
+  const balances = payableBalances(ctx);
+  const allBatches = batches(ctx);
+  const bySupplier = new Map<string, { review: PayableReview; amount: number; reviewVersion: number; reissueOf: string[] }[]>();
+  for (const [payableId, amount] of wanted) {
+    const review = reviewOf(ctx, payableId);
+    const balance = balances.get(payableId) ?? { inFlightMinor: 0, settledMinor: 0, returnedMinor: 0 };
+    if (!review) throw new DomainError('PAYABLE_NOT_PAYABLE', `Payable ${payableId} has not been cleared by finance.`, 409);
+    const blocked = payability(ctx, review, balance.lastFailureAt);
+    if (blocked) throw new DomainError('PAYABLE_NOT_PAYABLE', `${review.requestReference} cannot be paid: ${blocked}.`, 409);
+    if (review.currency !== account.currency) throw new DomainError('BATCH_CURRENCY', `${review.requestReference} is in ${review.currency}; this account pays ${account.currency}.`, 422);
+    const open = review.cashMinor - balance.settledMinor - balance.inFlightMinor;
+    if (Math.sign(amount) !== Math.sign(open) || Math.abs(amount) > Math.abs(open)) {
+      throw new DomainError('PAYMENT_OVER_ALLOCATION', `${review.requestReference} has ${open} open after what other batches already hold; ${amount} cannot be allocated to it.`, 409);
+    }
+    const reissueOf = allBatches.flatMap((batch) => batch.instructions.filter((entry) => (entry.state === 'RETURNED' || entry.state === 'FAILED' || entry.state === 'REJECTED') && entry.allocations.some((allocation) => allocation.payableId === payableId)).map((entry) => entry.id));
+    const group = bySupplier.get(review.supplierPartyId) ?? [];
+    group.push({ review, amount, reviewVersion: ctx.ledger.get({ refType: 'PayableReview', refId: payableId })!.version, reissueOf });
+    bySupplier.set(review.supplierPartyId, group);
+  }
+
+  const id = ulid();
+  const reference = `PAY-${String(ctx.ledger.listByTenant(ctx.tenantId, 'PaymentBatch').length + 1).padStart(6, '0')}`;
+  const instructions: Instruction[] = [...bySupplier.entries()].map(([partyId, group], index) => {
+    const amountMinor = group.reduce((sum, entry) => sum + entry.amount, 0);
+    const supplierName = group[0]!.review.supplierName;
+    if (amountMinor <= 0) throw new DomainError('BATCH_INSTRUCTION_NOT_POSITIVE', `The credits for ${supplierName} are more than what is paid to them; nothing is sent.`, 422);
+    const beneficiary = currentBeneficiary(ctx, partyId)!;
+    const endToEndId = `${reference}-${String(index + 1).padStart(3, '0')}`;
+    const reissueOf = [...new Set(group.flatMap((entry) => entry.reissueOf))];
+    return {
+      id: ulid(),
+      endToEndId,
+      supplierPartyId: partyId,
+      supplierName,
+      beneficiary: { version: beneficiary.version, masked: beneficiary.masked, accountName: beneficiary.accountName },
+      amountMinor,
+      remittance: `${endToEndId} ${group.map((entry) => entry.review.documentReference).join(' ')}`.slice(0, 140),
+      allocations: group.map((entry) => ({ payableId: entry.review.id, requestReference: entry.review.requestReference, documentReference: entry.review.documentReference, erpLiabilityId: entry.review.erpLiabilityId, amountMinor: entry.amount, reviewVersion: entry.reviewVersion })),
+      ...(reissueOf.length ? { reissueOf } : {}),
+      state: 'RESERVED',
+      history: [{ state: 'RESERVED', at: now(), by: ctx.auth.actorId, source: 'PREPARE' }],
+    };
+  });
+  const body = {
+    id,
+    reference,
+    projectId: ctx.projectId,
+    payingAccountId: account.id,
+    payingAccountMasked: account.masked,
+    currency: account.currency,
+    executionDate,
+    controlSumMinor: instructions.reduce((sum, entry) => sum + entry.amountMinor, 0),
+    count: instructions.length,
+    preparedBy: ctx.auth.actorId,
+    preparedAt: now(),
+    note: input.note ? text(input.note, 'note', 0, 'A note on the batch.', 500) : '',
+    instructions,
+  };
+  const batch: PaymentBatch = { ...body, snapshotHash: snapshotOf(body), status: 'PREPARED', releases: [], bankEvents: [], createdBy: { key, hash }, commands: {} };
+  write(ctx, { eventType: 'PAYMENT_BATCH_PREPARED', entity: batchRef(id), nextState: batch as unknown as Record<string, unknown>, reason: `${reference}: ${batch.count} payment(s), ${batch.controlSumMinor} ${batch.currency}, for ${executionDate}` });
+  return batch;
+}
+
+function latestBalance(ctx: EngineContext, payingAccountId: string): { amountMinor: number; asOf: string } | null {
+  const statements = ctx.ledger
+    .listByTenant(ctx.tenantId, 'BankStatement')
+    .map((record) => record.state as unknown as BankStatement)
+    .filter((statement) => statement.payingAccountId === payingAccountId && statement.closingBalanceMinor !== undefined && statement.closingBalanceDate)
+    .sort((a, b) => b.closingBalanceDate!.localeCompare(a.closingBalanceDate!) || b.importedAt.localeCompare(a.importedAt));
+  return statements[0] ? { amountMinor: statements[0].closingBalanceMinor!, asOf: statements[0].closingBalanceDate! } : null;
+}
+
+/** Everything that must still hold for an instruction to go to the bank: the same clearance, the same verified beneficiary. */
+function stillPayable(ctx: EngineContext, batch: PaymentBatch, instructionIds: Set<string>): void {
+  const problems: string[] = [];
+  for (const instruction of batch.instructions.filter((entry) => instructionIds.has(entry.id))) {
+    const current = currentBeneficiary(ctx, instruction.supplierPartyId);
+    if (!current || current.version !== instruction.beneficiary.version) problems.push(`${instruction.supplierName}’s bank details changed after this batch was prepared`);
+    for (const allocation of instruction.allocations) {
+      const record = ctx.ledger.get({ refType: 'PayableReview', refId: allocation.payableId });
+      const review = record?.state as unknown as PayableReview | undefined;
+      if (!record || record.version !== allocation.reviewVersion || review?.status !== 'ACCEPTED') problems.push(`the clearance of ${allocation.requestReference} changed after this batch was prepared`);
+    }
+  }
+  if (problems.length > 0) {
+    throw new DomainError('BENEFICIARY_OR_CLEARANCE_CHANGED', `Not released: ${[...new Set(problems)].join('; ')}. Cancel this batch; finance renews the clearance and a new batch is prepared and authorised.`, 409);
+  }
+}
+
+/**
+ * Authorise a batch for release: somebody other than its maker, signed in with
+ * a second factor, within a `PAYMENT_RELEASE` limit, against the snapshot they
+ * were shown. Produces the bank file.
+ */
+export function authoriseBatch(
+  ctx: EngineContext,
+  id: string,
+  input: { snapshotHash: string; fundsConfirmed?: boolean; fundsNote?: string; note: string },
+  idempotencyKey: string | undefined,
+): PaymentBatch {
+  requireModule(ctx.grantedModules, TREASURY_MODULE);
+  authorise(ctx, 'PAYMENT_APPLICATIONS', 'A', { dataSensitivity: 'COMMERCIAL_L3' });
+  const key = requireKey(idempotencyKey);
+  const hash = payloadHash('batch.authorise', { id, ...input });
+  const batch = batchOf(ctx, id);
+  if (replayedTransition(batch.commands, key, hash)) return batch;
+  requireVersion(ctx, batchRef(id));
+  if (batch.status !== 'PREPARED') throw new DomainError('BATCH_STATE', `${batch.reference} is ${batch.status.toLowerCase()}, not waiting for authorisation.`, 409);
+  if (batch.preparedBy === ctx.auth.actorId) throw new ForbiddenError('The person who prepared a batch does not authorise it.', 'TREASURY_SAME_PERSON');
+  requireStrongAuth(ctx, 'Authorising a payment batch');
+  if (input.snapshotHash !== batch.snapshotHash) throw new DomainError('BATCH_SNAPSHOT_STALE', `What you were shown is not ${batch.reference} as it stands. Reload it.`, 412);
+  if (batch.executionDate < today()) throw new DomainError('BATCH_EXECUTION_DATE_PASSED', `${batch.reference} asks the bank to pay on ${batch.executionDate}, which has gone. Cancel it and prepare it again.`, 409);
+  const note = text(input.note, 'note', 3, 'Say what you checked.', 1000);
+  stillPayable(ctx, batch, new Set(batch.instructions.map((entry) => entry.id)));
+  const balance = latestBalance(ctx, batch.payingAccountId);
+  let funds: NonNullable<PaymentBatch['authorisation']>['funds'];
+  if (balance) {
+    const committed = batches(ctx)
+      .filter((other) => other.id !== batch.id && other.payingAccountId === batch.payingAccountId && (other.status === 'AUTHORISED' || other.status === 'RELEASED'))
+      .flatMap((other) => other.instructions)
+      .filter((entry) => entry.state === 'AUTHORISED' || entry.state === 'SUBMITTED' || entry.state === 'BANK_ACCEPTED' || entry.state === 'UNKNOWN')
+      .reduce((sum, entry) => sum + entry.amountMinor, 0);
+    if (balance.amountMinor - committed < batch.controlSumMinor) {
+      throw new DomainError('FUNDS_INSUFFICIENT', `The last statement (${balance.asOf}) shows ${balance.amountMinor}, ${committed} of which is already committed to authorised payments; ${batch.controlSumMinor} is more than what is left.`, 409);
+    }
+    funds = { basis: 'STATEMENT', closingBalanceMinor: balance.amountMinor, asOf: balance.asOf };
+  } else {
+    if (input.fundsConfirmed !== true) throw new DomainError('FUNDS_UNCONFIRMED', 'No statement for this account has been imported, so confirm you have checked the funds are there.', 422, [{ field: 'fundsConfirmed', message: 'confirm the funds' }]);
+    funds = { basis: 'ATTESTED', note: text(input.fundsNote, 'fundsNote', 3, 'Say how you checked the funds.', 500) };
+  }
+  // Last: an authority refusal is recorded, so nothing else may fail after it.
+  const authority = assertAuthority(ctx, { action: 'PAYMENT_RELEASE', amountMinor: batch.controlSumMinor, currency: batch.currency, on: today(), subject: batch.reference });
+  const createdAt = now();
+  const content = bankFileContent(ctx, batch, createdAt);
+  const authorisation = { by: ctx.auth.actorId, at: createdAt, authority, funds, fileHash: hashState(content), fileName: `${batch.reference}.pain.001.xml`, createdAt };
+  const next: PaymentBatch = {
+    ...batch,
+    status: 'AUTHORISED',
+    authorisation,
+    instructions: batch.instructions.map((entry) => step(entry, 'AUTHORISED', ctx.auth.actorId, 'AUTHORISE', { note })),
+    commands: { ...batch.commands, [key]: hash },
+  };
+  write(ctx, { eventType: 'PAYMENT_BATCH_AUTHORISED', entity: batchRef(id), nextState: next as unknown as Record<string, unknown>, reason: `${batch.reference} authorised for release: ${batch.controlSumMinor} ${batch.currency}: ${note}` });
+  return next;
+}
+
+function bankFileContent(ctx: EngineContext, batch: PaymentBatch, createdAt: string): string {
+  const account = payingAccountOf(ctx, batch.payingAccountId);
+  return pain001({
+    messageId: batch.reference,
+    createdAt,
+    initiatingParty: account.debtorName,
+    debtorName: account.debtorName,
+    debtorIban: unseal(ctx.tenantId, account.ibanSealed),
+    debtorBic: account.bic,
+    currency: batch.currency,
+    executionDate: batch.executionDate,
+    instructions: batch.instructions.map((entry) => {
+      const creditor = creditorAccount(ctx, entry.supplierPartyId, entry.beneficiary.version);
+      return { instructionId: entry.endToEndId, endToEndId: entry.endToEndId, amountMinor: entry.amountMinor, creditorName: creditor.name, account: creditor.account, remittance: entry.remittance };
+    }),
+  });
+}
+
+/**
+ * The authorised bank file, regenerated from what was frozen and proved
+ * identical to what was authorised before it is handed over. Each download is
+ * recorded — who, when, and the hash they received.
+ */
+export function bankFile(ctx: EngineContext, id: string): { bytes: Buffer; contentType: string; filename: string } {
+  requireModule(ctx.grantedModules, TREASURY_MODULE);
+  authoriseAny(ctx, [['PAYMENT_APPLICATIONS', 'C'], ['PAYMENT_APPLICATIONS', 'A']], { dataSensitivity: 'COMMERCIAL_L3' });
+  const batch = batchOf(ctx, id);
+  if (!batch.authorisation || (batch.status !== 'AUTHORISED' && batch.status !== 'RELEASED')) throw new DomainError('BATCH_STATE', `${batch.reference} has no authorised file.`, 409);
+  const content = bankFileContent(ctx, batch, batch.authorisation.createdAt);
+  if (hashState(content) !== batch.authorisation.fileHash) {
+    throw new DomainError('BANK_FILE_INTEGRITY', `${batch.reference}’s file no longer matches what was authorised. It is not released; cancel the batch and prepare it again.`, 409);
+  }
+  write(ctx, {
+    eventType: 'BANK_FILE_DOWNLOADED',
+    entity: { refType: 'BankFileDownload', refId: ulid() },
+    nextState: { batchId: batch.id, reference: batch.reference, fileHash: batch.authorisation.fileHash, by: ctx.auth.actorId, at: now() },
+    reason: `${batch.reference} bank file downloaded`,
+  });
+  return { bytes: Buffer.from(content, 'utf8'), contentType: 'application/xml; charset=utf-8', filename: batch.authorisation.fileName };
+}
+
+/**
+ * Record that the authorised file was uploaded to the bank — or that the
+ * upload's outcome is not known. An unknown submission stays reserved and is
+ * retried with the same references.
+ */
+export function releaseBatch(
+  ctx: EngineContext,
+  id: string,
+  input: { outcome: 'SUBMITTED' | 'UNKNOWN'; evidenceHash: string; note: string },
+  idempotencyKey: string | undefined,
+): PaymentBatch {
+  requireModule(ctx.grantedModules, TREASURY_MODULE);
+  authoriseAny(ctx, [['PAYMENT_APPLICATIONS', 'U'], ['PAYMENT_APPLICATIONS', 'A']], { dataSensitivity: 'COMMERCIAL_L3' });
+  const key = requireKey(idempotencyKey);
+  const hash = payloadHash('batch.release', { id, ...input });
+  const batch = batchOf(ctx, id);
+  if (replayedTransition(batch.commands, key, hash)) return batch;
+  requireVersion(ctx, batchRef(id));
+  if (batch.status !== 'AUTHORISED' && batch.status !== 'RELEASED') throw new DomainError('BATCH_STATE', `${batch.reference} is ${batch.status.toLowerCase()}; only an authorised batch is released.`, 409);
+  if (input.outcome !== 'SUBMITTED' && input.outcome !== 'UNKNOWN') throw new DomainError('TREASURY_FIELD_REQUIRED', 'Submitted, or not known.', 422, [{ field: 'outcome', message: 'choose one' }]);
+  const moving = batch.instructions.filter((entry) => entry.state === 'AUTHORISED' || (entry.state === 'UNKNOWN' && input.outcome === 'SUBMITTED'));
+  if (moving.length === 0) throw new DomainError('BATCH_STATE', `Nothing in ${batch.reference} is waiting to go to the bank.`, 409);
+  if (batch.executionDate < today()) throw new DomainError('BATCH_EXECUTION_DATE_PASSED', `${batch.reference} asks the bank to pay on ${batch.executionDate}, which has gone. Cancel what has not gone and prepare it again.`, 409);
+  stillPayable(ctx, batch, new Set(moving.map((entry) => entry.id)));
+  const evidenceHash = evidence(input.evidenceHash, 'evidenceHash');
+  const note = text(input.note, 'note', 3, 'Say what happened at the bank portal.', 1000);
+  const ids = new Set(moving.map((entry) => entry.id));
+  const next: PaymentBatch = {
+    ...batch,
+    status: 'RELEASED',
+    releases: [...batch.releases, { by: ctx.auth.actorId, at: now(), outcome: input.outcome, evidenceHash, note, instructionIds: [...ids] }],
+    instructions: batch.instructions.map((entry) => (ids.has(entry.id) ? step(entry, input.outcome, ctx.auth.actorId, 'RELEASE', { evidenceHash, note }) : entry)),
+    commands: { ...batch.commands, [key]: hash },
+  };
+  write(ctx, { eventType: 'PAYMENT_BATCH_RELEASED', entity: batchRef(id), nextState: next as unknown as Record<string, unknown>, reason: `${batch.reference}: ${ids.size} payment(s) ${input.outcome === 'SUBMITTED' ? 'submitted to the bank' : 'sent with no confirmation; held reserved'}: ${note}` });
+  return next;
+}
+
+/** Cancel a batch before anything in it has gone to the bank. What it held returns to the open balances. */
+export function cancelBatch(ctx: EngineContext, id: string, input: { reason: string }, idempotencyKey: string | undefined): PaymentBatch {
+  requireModule(ctx.grantedModules, TREASURY_MODULE);
+  authoriseAny(ctx, [['PAYMENT_APPLICATIONS', 'U'], ['PAYMENT_APPLICATIONS', 'A']], { dataSensitivity: 'COMMERCIAL_L3' });
+  const key = requireKey(idempotencyKey);
+  const hash = payloadHash('batch.cancel', { id, ...input });
+  const batch = batchOf(ctx, id);
+  if (replayedTransition(batch.commands, key, hash)) return batch;
+  requireVersion(ctx, batchRef(id));
+  if (batch.status !== 'PREPARED' && batch.status !== 'AUTHORISED') {
+    throw new DomainError('BATCH_STATE', `${batch.reference} has gone to the bank. A payment there is cancelled by the bank, and recorded when it confirms.`, 409);
+  }
+  const reason = text(input.reason, 'reason', 5, 'Say why it is cancelled.', 500);
+  const next: PaymentBatch = {
+    ...batch,
+    status: 'CANCELLED',
+    cancellation: { by: ctx.auth.actorId, at: now(), reason },
+    instructions: batch.instructions.map((entry) => step(entry, 'CANCELLED', ctx.auth.actorId, 'CANCEL', { note: reason })),
+    commands: { ...batch.commands, [key]: hash },
+  };
+  write(ctx, { eventType: 'PAYMENT_BATCH_CANCELLED', entity: batchRef(id), nextState: next as unknown as Record<string, unknown>, reason: `${batch.reference} cancelled before release: ${reason}` });
+  return next;
+}
+
+export const BANK_EVENTS = ['BANK_ACCEPTED', 'REJECTED', 'FAILED', 'UNKNOWN', 'CANCELLED'] as const;
+type BankEventStatus = (typeof BANK_EVENTS)[number];
+
+/** Which bank status reports move an instruction, from which states. Settlement and return come only from a statement. */
+const BANK_TRANSITIONS: Record<BankEventStatus, InstructionState[]> = {
+  BANK_ACCEPTED: ['SUBMITTED', 'UNKNOWN'],
+  REJECTED: ['SUBMITTED', 'UNKNOWN', 'BANK_ACCEPTED'],
+  FAILED: ['SUBMITTED', 'UNKNOWN', 'BANK_ACCEPTED'],
+  UNKNOWN: ['SUBMITTED'],
+  CANCELLED: ['SUBMITTED', 'UNKNOWN', 'BANK_ACCEPTED'],
+};
+
+/**
+ * A status the bank reported for one instruction. Recorded once per bank event
+ * id however often it is reported; a report that arrives after the statement
+ * has proved a later state is kept in the history and changes nothing — the
+ * statement is the authority.
+ */
+export function recordBankEvent(
+  ctx: EngineContext,
+  id: string,
+  input: { instructionId: string; eventId: string; status: string; bankReference?: string; reason?: string; evidenceHash: string },
+  idempotencyKey: string | undefined,
+): PaymentBatch & { outcome: 'APPLIED' | 'DUPLICATE' | 'STALE' } {
+  requireModule(ctx.grantedModules, TREASURY_MODULE);
+  authoriseAny(ctx, [['PAYMENT_APPLICATIONS', 'U'], ['PAYMENT_APPLICATIONS', 'A']], { dataSensitivity: 'COMMERCIAL_L3' });
+  requireKey(idempotencyKey);
+  const batch = batchOf(ctx, id);
+  const eventId = text(input.eventId, 'eventId', 1, 'The bank’s own id for this status report.', 200);
+  if (batch.bankEvents.includes(eventId)) return { ...batch, outcome: 'DUPLICATE' };
+  const instruction = batch.instructions.find((entry) => entry.id === input.instructionId || entry.endToEndId === input.instructionId);
+  if (!instruction) throw new DomainError('INSTRUCTION_NOT_FOUND', `No instruction ${input.instructionId} in ${batch.reference}.`, 404);
+  if (!(BANK_EVENTS as readonly string[]).includes(input.status)) throw new DomainError('TREASURY_FIELD_REQUIRED', `A bank status is one of ${BANK_EVENTS.join(', ')}. Settlement and returns are proved by a statement.`, 422, [{ field: 'status', message: 'choose one' }]);
+  const status = input.status as BankEventStatus;
+  const evidenceHash = evidence(input.evidenceHash, 'evidenceHash');
+  const reason = input.reason ? text(input.reason, 'reason', 1, 'The bank’s reason.', 500) : undefined;
+  if ((status === 'REJECTED' || status === 'FAILED') && !reason) throw new DomainError('TREASURY_FIELD_REQUIRED', 'Record the reason the bank gave.', 422, [{ field: 'reason', message: 'the bank’s reason' }]);
+  const applies = BANK_TRANSITIONS[status].includes(instruction.state);
+  const extra = { eventId, evidenceHash, ...(input.bankReference ? { bankReference: String(input.bankReference).slice(0, 200) } : {}), ...(reason ? { note: reason } : {}) };
+  const updated: Instruction = applies
+    ? step(instruction, status, ctx.auth.actorId, 'BANK_EVENT', extra)
+    : { ...instruction, history: [...instruction.history, { state: status, at: now(), by: ctx.auth.actorId, source: 'BANK_EVENT', ignored: true, ...extra }] };
+  const next: PaymentBatch = { ...batch, bankEvents: [...batch.bankEvents, eventId], instructions: batch.instructions.map((entry) => (entry.id === instruction.id ? updated : entry)) };
+  write(ctx, {
+    eventType: 'PAYMENT_INSTRUCTION_UPDATED',
+    entity: batchRef(id),
+    nextState: next as unknown as Record<string, unknown>,
+    reason: applies ? `${instruction.endToEndId}: bank reports ${status.toLowerCase().replace('_', ' ')}${reason ? ` (${reason})` : ''}` : `${instruction.endToEndId}: bank report ${status.toLowerCase()} arrived after ${instruction.state.toLowerCase()} and changes nothing`,
+  });
+  return { ...next, outcome: applies ? 'APPLIED' : 'STALE' };
+}
+
+// --- Statements and reconciliation ----------------------------------------------------
+
+export type StatementLine = StatementEntry & {
+  entryId: string;
+  outcome: 'SETTLED' | 'RETURNED' | 'DUPLICATE' | 'UNRELATED' | 'EXCEPTION';
+  batchId?: string;
+  instructionId?: string;
+  exception?: { code: string; reason: string; status: 'OPEN' | 'RESOLVED'; resolution?: { decision: string; by: string; at: string; reason: string; authority?: AuthorityDecision } };
+};
+
+export type BankStatement = {
+  id: string;
+  payingAccountId: string;
+  format: 'CAMT053' | 'CSV';
+  contentHash: string;
+  bankStatementId?: string;
+  closingBalanceMinor?: number;
+  closingBalanceDate?: string;
+  lines: StatementLine[];
+  importedBy: string;
+  importedAt: string;
+  createdBy: CommandKey;
+  commands: Record<string, string>;
+};
+
+const statementRef = (id: string) => ({ refType: 'BankStatement', refId: id });
+
+export function statements(ctx: EngineContext): BankStatement[] {
+  return ctx.ledger.list(ctx.projectId, 'BankStatement').map((record) => record.state as unknown as BankStatement);
+}
+
+const addDays = (date: string, days: number): string => {
+  const value = new Date(`${date}T00:00:00Z`);
+  value.setUTCDate(value.getUTCDate() + days);
+  return value.toISOString().slice(0, 10);
+};
+
+/**
+ * Spread a settled amount over an instruction's allocations: credits netted in
+ * full, then each payable in order until the amount runs out. What is short
+ * stays open on the later payables.
+ */
+function spread(instruction: Instruction, amountMinor: number): Array<{ payableId: string; amountMinor: number }> {
+  const credits = instruction.allocations.filter((entry) => entry.amountMinor < 0).reduce((sum, entry) => sum + entry.amountMinor, 0);
+  let left = amountMinor - credits;
+  return instruction.allocations.map((allocation) => {
+    if (allocation.amountMinor < 0) return { payableId: allocation.payableId, amountMinor: allocation.amountMinor };
+    const part = Math.min(allocation.amountMinor, Math.max(0, left));
+    left -= part;
+    return { payableId: allocation.payableId, amountMinor: part };
+  });
+}
+
+/**
+ * Import a bank statement for a paying account and reconcile it.
+ *
+ * Each debit is matched to an instruction by its end-to-end reference, then
+ * checked: amount, currency, account and value date. A full match settles the
+ * instruction; anything else is an exception for somebody else to review. A
+ * credit carrying the end-to-end reference of a settled payment is that payment
+ * coming back. A transaction already seen on an earlier statement — a repeated
+ * file, a repeated callback — posts nothing.
+ */
+export function importStatement(
+  ctx: EngineContext,
+  input: { payingAccountId: string; format: 'CAMT053' | 'CSV'; content: string; closingBalance?: { amountMinor: number; date: string } },
+  idempotencyKey: string | undefined,
+): BankStatement {
+  requireModule(ctx.grantedModules, TREASURY_MODULE);
+  authoriseAny(ctx, [['PAYMENT_APPLICATIONS', 'U'], ['PAYMENT_APPLICATIONS', 'A']], { dataSensitivity: 'COMMERCIAL_L3' });
+  const key = requireKey(idempotencyKey);
+  const hash = payloadHash('statement.import', input);
+  const replay = replayedCreation(statements(ctx), key, hash);
+  if (replay) return replay;
+  const account = payingAccountOf(ctx, String(input.payingAccountId ?? ''));
+  const content = String(input.content ?? '');
+  let parsed: ParsedStatement;
+  if (input.format === 'CAMT053') parsed = parseCamt053(content);
+  else if (input.format === 'CSV') {
+    parsed = parseStatementCsv(content, parseCsv);
+    if (input.closingBalance) {
+      const amount = Number(input.closingBalance.amountMinor);
+      if (!Number.isSafeInteger(amount) || !isCalendarDate(String(input.closingBalance.date))) throw new DomainError('TREASURY_FIELD_REQUIRED', 'A closing balance is a whole number of minor units on a date.', 422, [{ field: 'closingBalance', message: 'amount and date' }]);
+      parsed = { ...parsed, closingBalanceMinor: amount, closingBalanceDate: String(input.closingBalance.date), currency: account.currency };
+    }
+  } else throw new DomainError('TREASURY_FIELD_REQUIRED', 'camt.053 or CSV.', 422, [{ field: 'format', message: 'choose one' }]);
+  if (parsed.accountIban && parsed.accountIban !== unseal(ctx.tenantId, account.ibanSealed)) {
+    throw new DomainError('STATEMENT_ACCOUNT_MISMATCH', `This statement is for another account, not ${account.name} (${account.masked}).`, 422);
+  }
+  if (parsed.currency && parsed.currency !== account.currency) throw new DomainError('STATEMENT_ACCOUNT_MISMATCH', `This statement is in ${parsed.currency}; ${account.name} is in ${account.currency}.`, 422);
+  const contentHash = hashState(content);
+  const earlier = ctx.ledger.listByTenant(ctx.tenantId, 'BankStatement').map((record) => record.state as unknown as BankStatement).filter((statement) => statement.payingAccountId === account.id);
+  if (earlier.some((statement) => statement.contentHash === contentHash)) throw new DomainError('STATEMENT_ALREADY_IMPORTED', 'This exact statement has already been imported.', 409);
+  const seen = new Set(earlier.flatMap((statement) => statement.lines.map((line) => `${line.direction}:${line.bankTransactionId}`)));
+
+  const statementId = ulid();
+  const importedAt = now();
+  // Working copies of this project's batches, updated as lines are matched.
+  const working = new Map(batches(ctx).filter((batch) => batch.payingAccountId === account.id).map((batch) => [batch.id, batch]));
+  // Per batch: its state once the debits are applied, and once the credits are.
+  const touched = new Map<string, { afterSettled?: PaymentBatch; batch: PaymentBatch; settled: string[]; returned: string[] }>();
+  const find = (endToEndId: string | undefined) => {
+    if (!endToEndId) return undefined;
+    for (const batch of working.values()) {
+      const instruction = batch.instructions.find((entry) => entry.endToEndId === endToEndId);
+      if (instruction) return { batch, instruction };
+    }
+    return undefined;
+  };
+  const save = (batch: PaymentBatch, instruction: Instruction, kind: 'settled' | 'returned') => {
+    const next = { ...batch, instructions: batch.instructions.map((entry) => (entry.id === instruction.id ? instruction : entry)) };
+    working.set(batch.id, next);
+    const record = touched.get(batch.id) ?? { batch: next, settled: [], returned: [] };
+    record.batch = next;
+    if (kind === 'settled') record.afterSettled = next;
+    record[kind].push(instruction.endToEndId);
+    touched.set(batch.id, record);
+  };
+
+  // Debits first: a payment and its return on the same statement are read in that order.
+  const ordered = [...parsed.entries].sort((a, b) => (a.direction === b.direction ? 0 : a.direction === 'DEBIT' ? -1 : 1));
+  const lines: StatementLine[] = ordered.map((entry, index): StatementLine => {
+    const entryId = `${statementId}:${index + 1}`;
+    const exception = (code: string, reason: string, match?: { batch: PaymentBatch; instruction: Instruction }): StatementLine => ({
+      ...entry,
+      entryId,
+      outcome: 'EXCEPTION',
+      ...(match ? { batchId: match.batch.id, instructionId: match.instruction.id } : {}),
+      exception: { code, reason, status: 'OPEN' },
+    });
+    if (seen.has(`${entry.direction}:${entry.bankTransactionId}`)) return { ...entry, entryId, outcome: 'DUPLICATE' };
+    seen.add(`${entry.direction}:${entry.bankTransactionId}`);
+    const match = find(entry.endToEndId);
+    // Not one of this project's payments from this account: another project's, or not ours at all.
+    if (!match) return { ...entry, entryId, outcome: 'UNRELATED' };
+    const { batch, instruction } = match;
+    if (entry.direction === 'DEBIT') {
+      if (SETTLED.has(instruction.state) || instruction.state === 'RETURNED') {
+        return exception('DUPLICATE_DEBIT', `${instruction.endToEndId} was already settled by ${instruction.settlement?.bankTransactionId}; a second debit for it may be a duplicate payment. Raise it with the bank.`, match);
+      }
+      if (!['SUBMITTED', 'BANK_ACCEPTED', 'UNKNOWN'].includes(instruction.state)) {
+        return exception('CONTRADICTS_STATUS', `The bank paid ${instruction.endToEndId}, which is recorded as ${instruction.state.toLowerCase()}. The statement is the authority; review what happened.`, match);
+      }
+      const problems: string[] = [];
+      if (entry.amountMinor !== instruction.amountMinor) problems.push(`the amount is ${entry.amountMinor}, not ${instruction.amountMinor}`);
+      if (entry.currency !== batch.currency) problems.push(`the currency is ${entry.currency}, not ${batch.currency}`);
+      if (entry.valueDate < batch.executionDate || entry.valueDate > addDays(batch.executionDate, VALUE_DATE_WINDOW_DAYS)) problems.push(`the value date ${entry.valueDate} is outside ${batch.executionDate} to ${addDays(batch.executionDate, VALUE_DATE_WINDOW_DAYS)}`);
+      if (problems.length > 0) return exception('MISMATCH', `${instruction.endToEndId}: ${problems.join('; ')}.`, match);
+      const settled = step(instruction, 'SETTLED', ctx.auth.actorId, 'STATEMENT', { bankTransactionId: entry.bankTransactionId });
+      const independent = batch.authorisation?.by !== ctx.auth.actorId;
+      const final: Instruction = {
+        ...(independent ? step(settled, 'RECONCILED', ctx.auth.actorId, 'STATEMENT', { bankTransactionId: entry.bankTransactionId }) : settled),
+        settlement: { bankTransactionId: entry.bankTransactionId, amountMinor: entry.amountMinor, valueDate: entry.valueDate, statementId, at: importedAt, allocations: instruction.allocations.map((allocation) => ({ payableId: allocation.payableId, amountMinor: allocation.amountMinor })) },
+        ...(independent ? { reconciledBy: ctx.auth.actorId } : {}),
+      };
+      save(batch, final, 'settled');
+      return { ...entry, entryId, outcome: 'SETTLED', batchId: batch.id, instructionId: instruction.id };
+    }
+    // A credit with our reference: the payment coming back.
+    if (!SETTLED.has(instruction.state)) return exception('RETURN_BEFORE_SETTLEMENT', `${instruction.endToEndId} came back but its payment has not been proved on a statement. Import the statement that shows the payment, then review this line.`, match);
+    if (entry.amountMinor !== instruction.settlement!.amountMinor) return exception('RETURN_AMOUNT', `${instruction.endToEndId} came back as ${entry.amountMinor}, but ${instruction.settlement!.amountMinor} was paid.`, match);
+    const returned: Instruction = {
+      ...step(instruction, 'RETURNED', ctx.auth.actorId, 'STATEMENT', { bankTransactionId: entry.bankTransactionId, note: entry.returnReason ?? 'Returned by the beneficiary’s bank' }),
+      return: { bankTransactionId: entry.bankTransactionId, amountMinor: entry.amountMinor, valueDate: entry.valueDate, reason: entry.returnReason ?? 'Returned by the beneficiary’s bank', statementId, at: importedAt },
+    };
+    save(batch, returned, 'returned');
+    return { ...entry, entryId, outcome: 'RETURNED', batchId: batch.id, instructionId: instruction.id };
+  });
+
+  // Debits were applied before credits, so the state after the debits is what the settlement event records.
+  for (const { afterSettled, batch, settled, returned } of touched.values()) {
+    if (afterSettled) write(ctx, { eventType: 'PAYMENT_SETTLED', entity: batchRef(batch.id), nextState: afterSettled as unknown as Record<string, unknown>, reason: `${batch.reference}: ${settled.join(', ')} settled on statement` });
+    if (returned.length > 0) write(ctx, { eventType: 'PAYMENT_RETURNED', entity: batchRef(batch.id), nextState: batch as unknown as Record<string, unknown>, reason: `${batch.reference}: ${returned.join(', ')} returned by the bank; the amounts are open again` });
+  }
+  const statement: BankStatement = {
+    id: statementId,
+    payingAccountId: account.id,
+    format: input.format,
+    contentHash,
+    ...(parsed.statementId ? { bankStatementId: parsed.statementId } : {}),
+    ...(parsed.closingBalanceMinor !== undefined ? { closingBalanceMinor: parsed.closingBalanceMinor, closingBalanceDate: parsed.closingBalanceDate } : {}),
+    lines,
+    importedBy: ctx.auth.actorId,
+    importedAt,
+    createdBy: { key, hash },
+    commands: {},
+  };
+  write(ctx, {
+    eventType: 'BANK_STATEMENT_IMPORTED',
+    entity: statementRef(statementId),
+    nextState: statement as unknown as Record<string, unknown>,
+    reason: `Statement for ${account.name}: ${lines.filter((line) => line.outcome === 'SETTLED').length} settled, ${lines.filter((line) => line.outcome === 'RETURNED').length} returned, ${lines.filter((line) => line.outcome === 'EXCEPTION').length} to review, ${lines.filter((line) => line.outcome === 'DUPLICATE').length} already seen`,
+  });
+  return statement;
+}
+
+/**
+ * Resolve a statement line that did not reconcile. Somebody other than the
+ * person who imported it. Settling for an amount other than the instruction's
+ * needs a `PAYMENT_RELEASE` limit covering it; the shortfall stays open.
+ */
+export function resolveStatementLine(
+  ctx: EngineContext,
+  statementId: string,
+  entryId: string,
+  input: { decision: 'SETTLE' | 'NOT_OURS'; reason: string },
+  idempotencyKey: string | undefined,
+): BankStatement {
+  requireModule(ctx.grantedModules, TREASURY_MODULE);
+  authorise(ctx, 'PAYMENT_APPLICATIONS', 'A', { dataSensitivity: 'COMMERCIAL_L3' });
+  const key = requireKey(idempotencyKey);
+  const hash = payloadHash('statement.resolve', { statementId, entryId, ...input });
+  const record = ctx.ledger.get(statementRef(statementId));
+  if (!record || record.projectId !== ctx.projectId) throw new DomainError('STATEMENT_NOT_FOUND', 'No such statement on this project.', 404);
+  const statement = record.state as unknown as BankStatement;
+  if (replayedTransition(statement.commands, key, hash)) return statement;
+  requireVersion(ctx, statementRef(statementId));
+  const line = statement.lines.find((entry) => entry.entryId === entryId);
+  if (!line?.exception || line.exception.status !== 'OPEN') throw new DomainError('STATEMENT_LINE_STATE', 'That line has nothing open to review.', 409);
+  if (statement.importedBy === ctx.auth.actorId) throw new ForbiddenError('A statement line that did not reconcile is reviewed by somebody other than the person who imported it.', 'RECONCILE_SAME_PERSON');
+  const reason = text(input.reason, 'reason', 10, 'Say what you found and on what evidence.', 1000);
+  const at = now();
+  let resolution: NonNullable<StatementLine['exception']>['resolution'];
+  let batchWrite: { batch: PaymentBatch; instruction: Instruction } | undefined;
+  if (input.decision === 'SETTLE') {
+    if (line.direction !== 'DEBIT' || !line.batchId || !line.instructionId) throw new DomainError('STATEMENT_LINE_STATE', 'Only a payment the bank made against one of this project’s instructions is settled from here.', 409);
+    const batch = batchOf(ctx, line.batchId);
+    const instruction = batch.instructions.find((entry) => entry.id === line.instructionId)!;
+    if (SETTLED.has(instruction.state) || instruction.state === 'RETURNED' || instruction.state === 'CANCELLED') {
+      throw new DomainError('STATEMENT_LINE_STATE', `${instruction.endToEndId} is ${instruction.state.toLowerCase()}; a second settlement is raised with the bank, not posted.`, 409);
+    }
+    if (line.currency !== batch.currency) throw new DomainError('STATEMENT_LINE_STATE', 'A payment in another currency is raised with the bank, not posted.', 409);
+    if (line.amountMinor > instruction.amountMinor) throw new DomainError('STATEMENT_LINE_STATE', `The bank paid ${line.amountMinor}, more than the ${instruction.amountMinor} instructed. The excess is recovered from the bank or the supplier, not posted.`, 409);
+    if (!IN_FLIGHT.has(instruction.state)) {
+      // A payment the bank made after reporting it failed: it may only settle what is still open.
+      const balances = payableBalances(ctx);
+      for (const allocation of instruction.allocations) {
+        const review = reviewOf(ctx, allocation.payableId)!;
+        const balance = balances.get(allocation.payableId) ?? { inFlightMinor: 0, settledMinor: 0, returnedMinor: 0 };
+        if (review.cashMinor - balance.settledMinor - balance.inFlightMinor < allocation.amountMinor) {
+          throw new DomainError('PAYMENT_OVER_ALLOCATION', `${allocation.requestReference} has since been paid another way; this debit is a duplicate to recover from the supplier.`, 409);
+        }
+      }
+    }
+    const authority = line.amountMinor !== instruction.amountMinor ? assertAuthority(ctx, { action: 'PAYMENT_RELEASE', amountMinor: line.amountMinor, currency: batch.currency, on: today(), subject: instruction.endToEndId }) : undefined;
+    resolution = { decision: 'SETTLE', by: ctx.auth.actorId, at, reason, ...(authority ? { authority } : {}) };
+    const settled = step(instruction, 'SETTLED', ctx.auth.actorId, 'REVIEW', { bankTransactionId: line.bankTransactionId, note: reason });
+    const independent = batch.authorisation?.by !== ctx.auth.actorId;
+    batchWrite = {
+      batch,
+      instruction: {
+        ...(independent ? step(settled, 'RECONCILED', ctx.auth.actorId, 'REVIEW', { bankTransactionId: line.bankTransactionId }) : settled),
+        settlement: { bankTransactionId: line.bankTransactionId, amountMinor: line.amountMinor, valueDate: line.valueDate, statementId, at, allocations: spread(instruction, line.amountMinor) },
+        ...(independent ? { reconciledBy: ctx.auth.actorId } : {}),
+      },
+    };
+  } else if (input.decision === 'NOT_OURS') {
+    resolution = { decision: 'NOT_OURS', by: ctx.auth.actorId, at, reason };
+  } else throw new DomainError('TREASURY_FIELD_REQUIRED', 'Settle it, or record that it is not ours.', 422, [{ field: 'decision', message: 'choose one' }]);
+
+  if (batchWrite) {
+    const { batch, instruction } = batchWrite;
+    const next = { ...batch, instructions: batch.instructions.map((entry) => (entry.id === instruction.id ? instruction : entry)) };
+    write(ctx, { eventType: 'PAYMENT_SETTLED', entity: batchRef(batch.id), nextState: next as unknown as Record<string, unknown>, reason: `${instruction.endToEndId} settled at ${line.amountMinor} on review: ${reason}` });
+  }
+  const next: BankStatement = {
+    ...statement,
+    lines: statement.lines.map((entry) => (entry.entryId === entryId ? { ...entry, outcome: input.decision === 'SETTLE' ? 'SETTLED' : 'UNRELATED', exception: { ...entry.exception!, status: 'RESOLVED', resolution } } : entry)),
+    commands: { ...statement.commands, [key]: hash },
+  };
+  write(ctx, { eventType: 'BANK_STATEMENT_LINE_RESOLVED', entity: statementRef(statementId), nextState: next as unknown as Record<string, unknown>, reason: `Statement line ${line.bankTransactionId} ${input.decision === 'SETTLE' ? 'settled' : 'recorded as not ours'} on review: ${reason}` });
+  return next;
+}
+
+/** Reconcile a settled payment that its own authoriser imported: a second person confirms it. */
+export function reconcileInstruction(ctx: EngineContext, id: string, instructionId: string, input: { note: string }, idempotencyKey: string | undefined): PaymentBatch {
+  requireModule(ctx.grantedModules, TREASURY_MODULE);
+  authoriseAny(ctx, [['PAYMENT_APPLICATIONS', 'U'], ['PAYMENT_APPLICATIONS', 'A']], { dataSensitivity: 'COMMERCIAL_L3' });
+  const key = requireKey(idempotencyKey);
+  const hash = payloadHash('instruction.reconcile', { id, instructionId, ...input });
+  const batch = batchOf(ctx, id);
+  if (replayedTransition(batch.commands, key, hash)) return batch;
+  requireVersion(ctx, batchRef(id));
+  const instruction = batch.instructions.find((entry) => entry.id === instructionId);
+  if (!instruction || instruction.state !== 'SETTLED') throw new DomainError('INSTRUCTION_STATE', 'Only a settled payment is reconciled.', 409);
+  if (batch.authorisation?.by === ctx.auth.actorId) throw new ForbiddenError('The person who authorised a payment does not also reconcile it.', 'RECONCILE_SAME_PERSON');
+  const note = text(input.note, 'note', 3, 'Say what you matched.', 1000);
+  const next: PaymentBatch = {
+    ...batch,
+    instructions: batch.instructions.map((entry) => (entry.id === instructionId ? { ...step(entry, 'RECONCILED', ctx.auth.actorId, 'RECONCILE', { note }), reconciledBy: ctx.auth.actorId } : entry)),
+    commands: { ...batch.commands, [key]: hash },
+  };
+  write(ctx, { eventType: 'PAYMENT_RECONCILED', entity: batchRef(id), nextState: next as unknown as Record<string, unknown>, reason: `${instruction.endToEndId} reconciled: ${note}` });
+  return next;
+}
+
+/**
+ * The ERP's posting of a payment CONSTRUX made, confirmed against it, so the
+ * bank's reference and the ERP's are kept together. True where recorded now,
+ * false where it already was.
+ */
+export function confirmErpSettlement(ctx: EngineContext, input: { endToEndId: string; erpLiabilityId: string; settlementRef: string; amountMinor: number }): boolean {
+  requireModule(ctx.grantedModules, TREASURY_MODULE);
+  const batch = batches(ctx).find((candidate) => candidate.instructions.some((entry) => entry.endToEndId === input.endToEndId));
+  const instruction = batch?.instructions.find((entry) => entry.endToEndId === input.endToEndId);
+  if (!batch || !instruction) throw new DomainError('INSTRUCTION_NOT_FOUND', `No payment ${input.endToEndId} on this project.`, 404);
+  if (!SETTLED.has(instruction.state)) throw new DomainError('INSTRUCTION_STATE', `${input.endToEndId} is ${instruction.state.toLowerCase()}; the ERP posts a payment once the bank has settled it.`, 409);
+  const allocation = instruction.allocations.find((entry) => entry.erpLiabilityId === input.erpLiabilityId);
+  if (!allocation) throw new DomainError('INSTRUCTION_STATE', `${input.endToEndId} does not pay ERP liability ${input.erpLiabilityId}.`, 409);
+  const settled = instruction.settlement!.allocations.find((entry) => entry.payableId === allocation.payableId)?.amountMinor ?? 0;
+  if (input.amountMinor !== settled) throw new DomainError('INSTRUCTION_STATE', `The ERP posted ${input.amountMinor} against ${input.erpLiabilityId}; the bank settled ${settled}.`, 409);
+  if (instruction.erpSettlements?.some((entry) => entry.erpLiabilityId === input.erpLiabilityId)) return false;
+  const updated: Instruction = { ...instruction, erpSettlements: [...(instruction.erpSettlements ?? []), { erpLiabilityId: input.erpLiabilityId, settlementRef: input.settlementRef, amountMinor: input.amountMinor, by: ctx.auth.actorId, at: now() }] };
+  const next = { ...batch, instructions: batch.instructions.map((entry) => (entry.id === instruction.id ? updated : entry)) };
+  write(ctx, { eventType: 'PAYMENT_ERP_POSTING_CONFIRMED', entity: batchRef(batch.id), nextState: next as unknown as Record<string, unknown>, reason: `${input.endToEndId}: ERP settlement ${input.settlementRef} posted against ${input.erpLiabilityId}` });
+  return true;
+}
+
+// --- Reading -------------------------------------------------------------------------
+
+/** The treasury view of a project: batches with their instructions, statements, and what can be paid. */
+export function treasuryRegister(ctx: EngineContext) {
+  requireModule(ctx.grantedModules, TREASURY_MODULE);
+  authorise(ctx, 'PAYMENT_APPLICATIONS', 'R', { dataSensitivity: 'COMMERCIAL_L3' });
+  const balances = payableBalances(ctx);
+  return {
+    batches: ctx.ledger.list(ctx.projectId, 'PaymentBatch').map((record) => {
+      const batch = record.state as unknown as PaymentBatch;
+      const { commands: _commands, createdBy: _createdBy, ...rest } = batch;
+      return { ...rest, version: record.version, complete: batch.instructions.every((entry) => TERMINAL.has(entry.state)) };
+    }),
+    statements: ctx.ledger.list(ctx.projectId, 'BankStatement').map((record) => {
+      const { commands: _commands, createdBy: _createdBy, ...rest } = record.state as unknown as BankStatement;
+      return { ...rest, version: record.version };
+    }),
+    payable: payableReviews(ctx)
+      .filter((review) => !payability(ctx, review, balances.get(review.id)?.lastFailureAt))
+      .map((review) => {
+        const balance = balances.get(review.id) ?? { inFlightMinor: 0, settledMinor: 0, returnedMinor: 0 };
+        return { payableId: review.id, requestReference: review.requestReference, supplierName: review.supplierName, currency: review.currency, openMinor: review.cashMinor - balance.settledMinor - balance.inFlightMinor, finalDate: review.finalDate };
+      })
+      .filter((entry) => entry.openMinor !== 0),
+    payingAccounts: payingAccounts(ctx),
+    bankEvents: BANK_EVENTS,
+    valueDateWindowDays: VALUE_DATE_WINDOW_DAYS,
+  };
+}
+
+export type Remittance = {
+  batchReference: string;
+  endToEndId: string;
+  supplierPartyId: string;
+  supplierName: string;
+  currency: string;
+  amountMinor: number;
+  valueDate: string;
+  status: 'PAID' | 'RETURNED';
+  returnedOn?: string;
+  lines: Array<{ requestReference: string; documentReference: string; paidMinor: number; cisDeductionMinor: number; vatMinor: number }>;
+};
+
+/**
+ * Remittance advice for what the bank has settled. A supplier sees its own; a
+ * returned payment keeps its remittance, marked returned, so the history the
+ * supplier was given is never rewritten.
+ */
+export function remittances(ctx: EngineContext): Remittance[] {
+  requireModule(ctx.grantedModules, TREASURY_MODULE);
+  const supplier = ctx.auth.roles.includes('SUPPLIER');
+  if (supplier) {
+    authorise(ctx, 'SUPPLIER_SUBMISSION', 'R');
+    if (!ctx.auth.partyId) throw new ForbiddenError('This sign-in is not linked to a supplier.', 'SUPPLIER_UNLINKED');
+  } else authorise(ctx, 'PAYMENT_APPLICATIONS', 'R', { dataSensitivity: 'COMMERCIAL_L3' });
+  const reviews = new Map(payableReviews(ctx).map((review) => [review.id, review]));
+  return batches(ctx).flatMap((batch) =>
+    batch.instructions
+      .filter((entry) => entry.settlement && (SETTLED.has(entry.state) || entry.state === 'RETURNED'))
+      .filter((entry) => !supplier || entry.supplierPartyId === ctx.auth.partyId)
+      .map((entry): Remittance => ({
+        batchReference: batch.reference,
+        endToEndId: entry.endToEndId,
+        supplierPartyId: entry.supplierPartyId,
+        supplierName: entry.supplierName,
+        currency: batch.currency,
+        amountMinor: entry.settlement!.amountMinor,
+        valueDate: entry.settlement!.valueDate,
+        status: entry.state === 'RETURNED' ? 'RETURNED' : 'PAID',
+        ...(entry.return ? { returnedOn: entry.return.valueDate } : {}),
+        lines: entry.settlement!.allocations.map((allocation) => {
+          const review = reviews.get(allocation.payableId);
+          const source = entry.allocations.find((candidate) => candidate.payableId === allocation.payableId)!;
+          return { requestReference: source.requestReference, documentReference: source.documentReference, paidMinor: allocation.amountMinor, cisDeductionMinor: review?.cis.deductionMinor ?? 0, vatMinor: review?.vatMinor ?? 0 };
+        }),
+      })),
+  );
+}
+
+export const SETTLEMENT_EXPORT_COLUMNS = ['erpLiabilityId', 'endToEndId', 'batchReference', 'bankTransactionId', 'valueDate', 'currency', 'amountMinor', 'state', 'erpSettlementRef', 'returnBankTransactionId', 'returnedOn'] as const;
+
+/** Every settled or returned payment, one row per ERP liability, for the ERP to post against. */
+export function settlementsCsv(ctx: EngineContext): string {
+  requireModule(ctx.grantedModules, TREASURY_MODULE);
+  authorise(ctx, 'PAYMENT_APPLICATIONS', 'R', { dataSensitivity: 'COMMERCIAL_L3' });
+  const rows = batches(ctx).flatMap((batch) =>
+    batch.instructions
+      .filter((entry) => entry.settlement)
+      .flatMap((entry) =>
+        entry.allocations.map((allocation) => [
+          allocation.erpLiabilityId,
+          entry.endToEndId,
+          batch.reference,
+          entry.settlement!.bankTransactionId,
+          entry.settlement!.valueDate,
+          batch.currency,
+          entry.settlement!.allocations.find((part) => part.payableId === allocation.payableId)?.amountMinor ?? 0,
+          entry.state,
+          entry.erpSettlements?.find((posting) => posting.erpLiabilityId === allocation.erpLiabilityId)?.settlementRef ?? '',
+          entry.return?.bankTransactionId ?? '',
+          entry.return?.valueDate ?? '',
+        ]),
+      ),
+  );
+  const cell = (value: unknown) => {
+    const text = String(value ?? '');
+    return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  };
+  return [SETTLEMENT_EXPORT_COLUMNS.join(','), ...rows.map((row) => row.map(cell).join(','))].join('\r\n') + '\r\n';
+}

@@ -2,8 +2,9 @@ import { api } from '../lib/api.js';
 import { command } from '../lib/command.js';
 import { today } from '../lib/enums.js';
 import { badge, date, exact, html, notice, render, statusTone, table, toast } from '../lib/ui.js';
-import { can, state } from '../app.js';
+import { can, hasModule, state } from '../app.js';
 import { bindPayments, paymentsMarkup } from './purchasingpayments.js';
+import { bindTreasury, supplierRemittancesMarkup, treasuryMarkup } from './purchasingtreasury.js';
 
 /**
  * Purchasing — requisitions, purchase orders, receipts and returns.
@@ -93,6 +94,13 @@ export async function purchasing(root) {
     // The people a payment profile can name as notice issuer.
     supplier ? Promise.resolve([]) : api.get('/v1/company/authority').then((register) => register.people).catch(() => []),
   ]);
+  // Payables are core; batches, statements and remittances are the Treasury & Earned Value module.
+  const treasuryHeld = hasModule('TREASURY_EVM');
+  const [payables, treasury, remittances] = await Promise.all([
+    supplier ? Promise.resolve(null) : api.read(`/v1/projects/${projectId}/payables`, 'PAYMENT_APPLICATIONS', 'COMMERCIAL_L3').catch((error) => ({ error })),
+    supplier || !treasuryHeld ? Promise.resolve(null) : api.read(`/v1/projects/${projectId}/payment-batches`, 'PAYMENT_APPLICATIONS', 'COMMERCIAL_L3').catch((error) => ({ error })),
+    treasuryHeld ? api.get(`/v1/projects/${projectId}/remittances`).catch((error) => ({ error })) : Promise.resolve(null),
+  ]);
 
   if (orders.error && (!requisitions || requisitions.error)) {
     render(
@@ -116,7 +124,7 @@ export async function purchasing(root) {
     }
   };
 
-  if (supplier) return supplierView(root, projectId, orders.orders ?? [], run, payments);
+  if (supplier) return supplierView(root, projectId, orders.orders ?? [], run, payments, remittances);
 
   const reqs = requisitions?.requisitions ?? [];
   const allOrders = orders.orders ?? [];
@@ -227,9 +235,11 @@ export async function purchasing(root) {
         })}
       </div>
       ${paymentsMarkup(payments, false)}
+      ${treasuryMarkup(payables, treasury, remittances)}
     `,
   );
   bindPayments(root, { projectId, register: payments, orders: allOrders, run, supplier: false, suppliers: supplierOptions, people });
+  bindTreasury(root, { projectId, payables, treasury, run });
 
   const requisitionById = new Map(reqs.map((entry) => [entry.id, entry]));
   const orderById = new Map(allOrders.map((entry) => [entry.id, entry]));
@@ -477,7 +487,7 @@ export async function purchasing(root) {
 }
 
 /** A supplier's own issued orders, as sent, with what has been received and an acknowledgement to give. */
-function supplierView(root, projectId, orders, run, payments) {
+function supplierView(root, projectId, orders, run, payments, remittances) {
   render(
     root,
     html`
@@ -500,6 +510,7 @@ function supplierView(root, projectId, orders, run, payments) {
         })}
       </div>
       ${paymentsMarkup(payments, true)}
+      ${supplierRemittancesMarkup(remittances)}
     `,
   );
   bindPayments(root, { projectId, register: payments, orders, run, supplier: true });

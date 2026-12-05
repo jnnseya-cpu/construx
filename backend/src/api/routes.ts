@@ -113,6 +113,8 @@ import * as purchasingBudget from '../domain/purchasing/budget.ts';
 import * as purchasingOrders from '../domain/purchasing/orders.ts';
 import * as purchasingPayments from '../domain/purchasing/payments.ts';
 import * as purchasingErp from '../domain/purchasing/erpimport.ts';
+import * as purchasingPayables from '../domain/purchasing/payables.ts';
+import * as purchasingTreasury from '../domain/purchasing/treasury.ts';
 import * as purchasingReceipts from '../domain/purchasing/receipts.ts';
 import * as purchasingRegister from '../domain/purchasing/register.ts';
 import * as purchasingRequisitions from '../domain/purchasing/requisitions.ts';
@@ -1974,6 +1976,8 @@ const EVIDENCE_ITEMS_SCHEMA: Schema = {
     additionalProperties: false,
   },
 };
+
+const HASH_FIELD: Schema = { type: 'string', pattern: '^(sha256:)?[a-fA-F0-9]{64}$' };
 
 export const ROUTES: Route[] = [
   // ------------------------------------------------------------------ health
@@ -22387,6 +22391,277 @@ export const ROUTES: Route[] = [
       const people = platform.users(auth(ctx).tenantId).map((user) => ({ id: user.id, status: user.status }));
       return purchasingPayments.setContractProfile(projectContext(platform, ctx), people, { contractId: ctx.params.contractId as string, ...body<Omit<Parameters<typeof purchasingPayments.setContractProfile>[2], 'contractId'>>(ctx) });
     },
+  },
+  // --- Payables: finance review, the ERP both ways (core) -----------------------
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/payables',
+    readOnly: true,
+    description: 'Approved payables on the project with their finance review, what is open, in flight, paid and returned, what is overdue past the final date for payment, and the ageing of what is unpaid',
+    handler: (platform, ctx) => {
+      const engine = projectContext(platform, ctx);
+      const list = purchasingPayables.payables(engine);
+      return { payables: list, ageing: purchasingPayables.ageing(list), treasury: engine.grantedModules.includes(purchasingTreasury.TREASURY_MODULE) };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/payables/:payableId/finance-review',
+    description: 'Clear a payable for payment, return it to the payment approver, or hold it — by somebody other than its approver. Clearing fixes the ERP liability, VAT, the CIS deduction from the verification on file, and the route. If-Match once reviewed; needs an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['decision', 'note'],
+      properties: {
+        decision: { type: 'string', enum: ['ACCEPT', 'RETURN', 'HOLD'] },
+        note: { type: 'string', minLength: 3, maxLength: 1000 },
+        approvalHash: { type: 'string', maxLength: 80 },
+        erpLiabilityId: { type: 'string', maxLength: 80 },
+        vatMinor: { type: 'integer', minimum: 0 },
+        cis: { type: 'object', properties: { applies: { type: 'boolean' }, materialsMinor: { type: 'integer', minimum: 0 }, reason: { type: 'string', maxLength: 500 } }, additionalProperties: false },
+        route: { type: 'string', enum: ['CONSTRUX', 'ERP'] },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => purchasingPayables.reviewPayable(projectContext(platform, ctx), ctx.params.payableId as string, body<purchasingPayables.ReviewInput>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/payables/export.csv',
+    binary: true,
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    description: 'Cleared payables as CSV for the ERP and as an AP ageing report: ERP liability, supplier, document, obligation, VAT, CIS, cash, paid, in flight, open, due and final dates, days late, as at today',
+    handler: (platform, ctx) => ({ bytes: Buffer.from(purchasingPayables.payablesCsv(projectContext(platform, ctx)), 'utf8'), contentType: 'text/csv; charset=utf-8', filename: `payables-${new Date().toISOString().slice(0, 10)}.csv` }),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/payables/settlements/import',
+    description: 'Import settlements from the ERP (CSV or JSON): a payable cleared for the ERP route is settled once per ERP settlement reference; a payment CONSTRUX made is confirmed against its end-to-end reference. One bad row refuses itself. Needs an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['format'],
+      properties: {
+        format: { type: 'string', enum: ['CSV', 'JSON'] },
+        csv: { type: 'string', maxLength: 2000000 },
+        rows: {
+          type: 'array',
+          maxItems: 1000,
+          items: {
+            type: 'object',
+            required: ['erpLiabilityId', 'settlementRef', 'amount', 'currency', 'paidOn'],
+            properties: { erpLiabilityId: { type: 'string', maxLength: 80 }, settlementRef: { type: 'string', maxLength: 120 }, amount: { type: 'string', maxLength: 30 }, currency: { type: 'string', maxLength: 3 }, paidOn: { type: 'string', maxLength: 10 }, endToEndId: { type: 'string', maxLength: 35 } },
+            additionalProperties: false,
+          },
+        },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => purchasingPayables.importErpSettlements(projectContext(platform, ctx), body<Parameters<typeof purchasingPayables.importErpSettlements>[1]>(ctx), ctx.idempotencyKey),
+  },
+  // --- Treasury: the Treasury & Earned Value module --------------------------
+  {
+    method: 'GET',
+    pattern: '/v1/company/supplier-bank-accounts',
+    readOnly: true,
+    description: 'Supplier bank details, masked: each version, where it came from, who recorded it and who verified it and how (Treasury & Earned Value module)',
+    handler: (platform, ctx) => {
+      externalsRefused(platform, auth(ctx), 'supplier bank details');
+      return purchasingTreasury.bankAccounts(tenantContext(platform, ctx));
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/company/supplier-bank-accounts',
+    description: 'Record bank details for a supplier as received, with the evidence. Not used until a second person verifies them. If-Match where the supplier already has details; needs an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['supplierPartyId', 'accountName', 'scheme', 'currency', 'source'],
+      properties: {
+        supplierPartyId: { type: 'string', minLength: 1, maxLength: 200 },
+        accountName: { type: 'string', minLength: 2, maxLength: 140 },
+        scheme: { type: 'string', enum: ['GB', 'IBAN'] },
+        currency: { type: 'string', minLength: 3, maxLength: 3 },
+        iban: { type: 'string', maxLength: 50 },
+        bic: { type: 'string', maxLength: 11 },
+        sortCode: { type: 'string', maxLength: 10 },
+        accountNumber: { type: 'string', maxLength: 12 },
+        source: { type: 'object', required: ['method', 'evidenceHash', 'note'], properties: { method: { type: 'string', enum: Object.keys(purchasingTreasury.SOURCE_METHODS) }, evidenceHash: HASH_FIELD, note: { type: 'string', minLength: 3, maxLength: 500 } }, additionalProperties: false },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => {
+      externalsRefused(platform, auth(ctx), 'supplier bank details');
+      const result = purchasingTreasury.proposeBankDetails(tenantContext(platform, ctx), body<Parameters<typeof purchasingTreasury.proposeBankDetails>[1]>(ctx), ctx.idempotencyKey);
+      return { ...result, versions: result.versions.map(({ sealed: _sealed, ...rest }) => rest) };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/company/supplier-bank-accounts/:partyId/decision',
+    description: 'Verify or reject proposed bank details: somebody other than who recorded them, signed in with a second factor, by a route that does not rely on where the details came from. Verifying replaces the version before; clearances and unreleased authorisations that relied on it stop working. Needs If-Match and an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['version', 'decision', 'note'],
+      properties: {
+        version: { type: 'integer', minimum: 1 },
+        decision: { type: 'string', enum: ['VERIFY', 'REJECT'] },
+        method: { type: 'string', enum: Object.keys(purchasingTreasury.VERIFICATION_METHODS) },
+        contact: { type: 'string', maxLength: 300 },
+        evidenceHash: HASH_FIELD,
+        note: { type: 'string', minLength: 3, maxLength: 1000 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => {
+      externalsRefused(platform, auth(ctx), 'supplier bank details');
+      const result = purchasingTreasury.decideBankDetails(tenantContext(platform, ctx), ctx.params.partyId as string, body<Parameters<typeof purchasingTreasury.decideBankDetails>[2]>(ctx), ctx.idempotencyKey);
+      return { ...result, versions: result.versions.map(({ sealed: _sealed, ...rest }) => rest) };
+    },
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/company/paying-accounts',
+    readOnly: true,
+    description: 'The company’s own accounts it pays from, masked, with the last closing balance a statement showed (Treasury & Earned Value module)',
+    handler: (platform, ctx) => {
+      externalsRefused(platform, auth(ctx), 'the company’s bank accounts');
+      return { accounts: purchasingTreasury.payingAccounts(tenantContext(platform, ctx)) };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/company/paying-accounts',
+    description: 'Register one of the company’s own accounts to pay from (the owner or an administrator). Needs an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['name', 'debtorName', 'iban', 'bic', 'currency'],
+      properties: { name: { type: 'string', minLength: 2, maxLength: 80 }, debtorName: { type: 'string', minLength: 2, maxLength: 140 }, iban: { type: 'string', minLength: 15, maxLength: 50 }, bic: { type: 'string', minLength: 8, maxLength: 11 }, currency: { type: 'string', minLength: 3, maxLength: 3 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => {
+      externalsRefused(platform, auth(ctx), 'the company’s bank accounts');
+      return purchasingTreasury.registerPayingAccount(tenantContext(platform, ctx), body<Parameters<typeof purchasingTreasury.registerPayingAccount>[1]>(ctx), ctx.idempotencyKey);
+    },
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/payment-batches',
+    readOnly: true,
+    description: 'Payment batches on the project with each instruction and its bank status history, imported statements with their reconciliation, and the payables that can be paid now (Treasury & Earned Value module)',
+    handler: (platform, ctx) => purchasingTreasury.treasuryRegister(projectContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/payment-batches',
+    description: 'Prepare a batch: amounts locked against payables’ open balances net of other batches, one instruction per supplier with credits netted, the verified beneficiary, references, date and control totals frozen into a snapshot hash. Needs an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['payingAccountId', 'executionDate', 'allocations'],
+      properties: {
+        payingAccountId: { type: 'string', minLength: 1, maxLength: 100 },
+        executionDate: { type: 'string', minLength: 10, maxLength: 10 },
+        allocations: { type: 'array', minItems: 1, maxItems: 500, items: { type: 'object', required: ['payableId', 'amountMinor'], properties: { payableId: { type: 'string', minLength: 1, maxLength: 100 }, amountMinor: { type: 'integer' } }, additionalProperties: false } },
+        note: { type: 'string', maxLength: 500 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => purchasingTreasury.prepareBatch(projectContext(platform, ctx), body<Parameters<typeof purchasingTreasury.prepareBatch>[1]>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/payment-batches/:batchId/authorise',
+    description: 'Authorise a batch for release: somebody other than its maker, signed in with a second factor, within a PAYMENT_RELEASE limit, against the snapshot hash; beneficiaries, clearances, date and funds checked again. Produces the ISO 20022 file. Needs If-Match and an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['snapshotHash', 'note'],
+      properties: { snapshotHash: { type: 'string', maxLength: 80 }, fundsConfirmed: { type: 'boolean' }, fundsNote: { type: 'string', maxLength: 500 }, note: { type: 'string', minLength: 3, maxLength: 1000 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => purchasingTreasury.authoriseBatch(projectContext(platform, ctx), ctx.params.batchId as string, body<Parameters<typeof purchasingTreasury.authoriseBatch>[2]>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/payment-batches/:batchId/bank-file',
+    binary: true,
+    description: 'The authorised ISO 20022 credit transfer file (pain.001.001.09), regenerated from what was frozen and proved identical to what was authorised; every download is recorded',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => purchasingTreasury.bankFile(projectContext(platform, ctx), ctx.params.batchId as string),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/payment-batches/:batchId/release',
+    description: 'Record the authorised file’s upload at the bank, with the portal evidence — or that the upload’s outcome is not known, which keeps the payments reserved for a retry with the same references. Refused if a beneficiary or clearance changed. Needs If-Match and an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['outcome', 'evidenceHash', 'note'],
+      properties: { outcome: { type: 'string', enum: ['SUBMITTED', 'UNKNOWN'] }, evidenceHash: HASH_FIELD, note: { type: 'string', minLength: 3, maxLength: 1000 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => purchasingTreasury.releaseBatch(projectContext(platform, ctx), ctx.params.batchId as string, body<Parameters<typeof purchasingTreasury.releaseBatch>[2]>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/payment-batches/:batchId/cancel',
+    description: 'Cancel a batch before it goes to the bank; what it held returns to the open balances. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 5, maxLength: 500 } }, additionalProperties: false },
+    handler: (platform, ctx) => purchasingTreasury.cancelBatch(projectContext(platform, ctx), ctx.params.batchId as string, body<Parameters<typeof purchasingTreasury.cancelBatch>[2]>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/payment-batches/:batchId/bank-events',
+    description: 'A status the bank reported for one payment — accepted, rejected, failed, unknown or cancelled — recorded once per bank event id; a report that arrives after a later state is kept and changes nothing. Settlement and returns come from statements. Needs an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['instructionId', 'eventId', 'status', 'evidenceHash'],
+      properties: { instructionId: { type: 'string', minLength: 1, maxLength: 100 }, eventId: { type: 'string', minLength: 1, maxLength: 200 }, status: { type: 'string', enum: [...purchasingTreasury.BANK_EVENTS] }, bankReference: { type: 'string', maxLength: 200 }, reason: { type: 'string', maxLength: 500 }, evidenceHash: HASH_FIELD },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => purchasingTreasury.recordBankEvent(projectContext(platform, ctx), ctx.params.batchId as string, body<Parameters<typeof purchasingTreasury.recordBankEvent>[2]>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/payment-batches/:batchId/instructions/:instructionId/reconcile',
+    description: 'Reconcile a settled payment its own authoriser imported: a second person confirms the match. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['note'], properties: { note: { type: 'string', minLength: 3, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => purchasingTreasury.reconcileInstruction(projectContext(platform, ctx), ctx.params.batchId as string, ctx.params.instructionId as string, body<{ note: string }>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/payment-batches/settlements.csv',
+    binary: true,
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    description: 'Settled and returned payments as CSV for the ERP to post: one row per ERP liability, with the bank transaction, end-to-end reference, value date and any ERP settlement reference already confirmed',
+    handler: (platform, ctx) => ({ bytes: Buffer.from(purchasingTreasury.settlementsCsv(projectContext(platform, ctx)), 'utf8'), contentType: 'text/csv; charset=utf-8', filename: `settlements-${new Date().toISOString().slice(0, 10)}.csv` }),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/bank-statements',
+    description: 'Import a bank statement (camt.053 or CSV) for a paying account and reconcile it line by line: matched by end-to-end reference, amount, currency, account and value date; a return reopens exactly what came back; a line already seen posts nothing; anything else is held for independent review. Needs an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['payingAccountId', 'format', 'content'],
+      properties: {
+        payingAccountId: { type: 'string', minLength: 1, maxLength: 100 },
+        format: { type: 'string', enum: ['CAMT053', 'CSV'] },
+        content: { type: 'string', minLength: 1, maxLength: 5242880 },
+        closingBalance: { type: 'object', required: ['amountMinor', 'date'], properties: { amountMinor: { type: 'integer' }, date: { type: 'string', maxLength: 10 } }, additionalProperties: false },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => purchasingTreasury.importStatement(projectContext(platform, ctx), body<Parameters<typeof purchasingTreasury.importStatement>[1]>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/bank-statements/:statementId/lines/:entryId/resolve',
+    description: 'Resolve a statement line that did not reconcile — settle it (a different amount needs a PAYMENT_RELEASE limit; the shortfall stays open) or record that it is not ours — by somebody other than who imported it. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['decision', 'reason'], properties: { decision: { type: 'string', enum: ['SETTLE', 'NOT_OURS'] }, reason: { type: 'string', minLength: 10, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => purchasingTreasury.resolveStatementLine(projectContext(platform, ctx), ctx.params.statementId as string, ctx.params.entryId as string, body<Parameters<typeof purchasingTreasury.resolveStatementLine>[3]>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/remittances',
+    readOnly: true,
+    description: 'Remittance advice for payments the bank has settled, line by line; a supplier sees its own, and a payment that came back stays listed, marked returned (Treasury & Earned Value module)',
+    handler: (platform, ctx) => ({ remittances: purchasingTreasury.remittances(projectContext(platform, ctx)) }),
   },
   {
     method: 'GET',

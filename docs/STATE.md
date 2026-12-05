@@ -36970,3 +36970,193 @@ counts net certified per period plus the latest period's retention.
   statutory maths already applies.
 - **Deadline escalation** shows on the screen and is not yet pushed to the
   on-call alert.
+
+## 2026-12 Purchase orders, payments and earned value — stage 4: payables, treasury, bank files, reconciliation
+
+Two parts, packaged as agreed:
+- **Payables — core.** `domain/purchasing/payables.ts`; the Payables card on
+  **Purchasing**; routes under `/v1/projects/:projectId/payables`.
+- **Treasury — the private module `TREASURY_EVM`, "CONSTRUX Treasury & Earned
+  Value"** (billed at the module price, £100 a month with one seat and £50 per
+  further seat). `domain/purchasing/treasury.ts` and `bankfiles.ts`; the
+  Payment batches card on **Purchasing** and a company page, **Supplier bank
+  details**; routes under `/v1/company/supplier-bank-accounts`,
+  `/v1/company/paying-accounts`, `/v1/projects/:projectId/payment-batches`,
+  `/bank-statements` and `/remittances`. Stage 5 (earned value) goes in the same
+  module.
+
+**Finance review** (`/payables/:payableId/finance-review`). A payable is an
+approved obligation. Somebody other than its payment approver accepts, holds or
+returns it, and accepting checks:
+- **the approved version**, by the approval hash the reviewer was shown;
+- **the operative obligation**: for a subcontract, if the notified sum differs
+  from what was approved, the contract administrator's recorded payment basis is
+  required first and is what is paid (AP03 carried through);
+- **the ERP liability id**, which no other cleared payable may hold;
+- **VAT**: none is paid to a supplier with no VAT number on the supply chain
+  register, and never more than the invoice charged;
+- **CIS**: deducted by default on a subcontract (a reason is needed to switch it
+  off), from the verification on file through the existing `cis.ts`
+  (`verificationFor`, `deductionFor`) — never from an asserted rate. No
+  verification means the 30% rate. Materials and VAT are excluded;
+- **coding**: each order line's cost code must still be in the approved budget;
+- **the route**: paid by the ERP, or through CONSTRUX treasury (module only, and
+  only to independently verified bank details, whose version is recorded).
+
+What is paid = obligation + VAT − CIS. A payable with money in flight is not
+reviewed again.
+
+**Balances are derived, never stored.** In flight, settled and returned are read
+from the instructions and ERP settlements each time. From them come the states
+(not reviewed, held, returned to approver, unpaid, in flight, part paid, paid,
+payment returned, credit), what is overdue past the final date for payment (in
+flight shown beside it, not inside it), and an ageing table.
+
+**The ERP both ways (core).** A CSV export of cleared payables doubles as the AP
+ageing report; supplier text that starts with a formula character is
+neutralised. A settlement import (CSV or JSON) settles ERP-route payables once
+per ERP settlement reference, never past what is open. A row with an end-to-end
+reference instead confirms the ERP's posting of a payment CONSTRUX made, keeping
+both references together.
+
+**Supplier bank details (module).** Company master data.
+- **Two people.** One person records the details with where they came from (a
+  letter, the onboarding form or an email) and the file itself. A different
+  person verifies them, signed in with a second factor (`mfaSatisfied`), by
+  call-back to a contact already on file, Confirmation of Payee, or written
+  bank confirmation.
+- **Only one proposal waits at a time.** Verifying replaces the old version,
+  which is kept.
+- **Validated.** IBANs by ISO 13616 check digits and country length; sort codes,
+  account numbers and BICs by format.
+- **Sealed.** Account identifiers are encrypted with the tenancy's evidence key
+  (AES-256-GCM via `evidence/envelope.ts`) where one is configured. No read
+  returns them; screens show the last four characters. They are opened only to
+  write the bank file.
+- **Paying accounts** are the company's own and are registered by the owner or
+  an administrator.
+
+**Batches.**
+- **Prepare** (C, or A). Amounts are locked against each payable's open balance,
+  net of every other batch, in one synchronous write, so two batches can never
+  consume the same balance (PAY03). There is one instruction per supplier, with
+  credits netted, and part payments are allowed. The beneficiary version,
+  amounts, end-to-end references (`PAY-000001-001`), date and control totals
+  are frozen into a snapshot hash.
+- **Refused** for a payable that is not cleared for CONSTRUX, or whose
+  beneficiary changed since clearance. Also refused where a payment of it failed
+  or came back after it was cleared: it needs renewed clearance. The reissue is
+  linked to the instruction it replaces.
+- **Authorise.** By somebody other than the maker, with a second factor, within
+  a new `PAYMENT_RELEASE` delegated limit, against the snapshot hash. The checks
+  are made again:
+  - the execution date is not past;
+  - beneficiaries and clearances are unchanged (PAY01);
+  - funds: against the last statement's closing balance, less other authorised
+    payments, or, with no statement, the authoriser confirms how they checked.
+
+  A refused limit is recorded as `AUTHORITY_REFUSED`.
+- **The file.** Authorisation produces an ISO 20022 pain.001.001.09 file,
+  booked per transaction. Its hash is kept. Each download regenerates the file,
+  proves it byte-identical with the same references, and records who downloaded
+  it.
+- **Release.** Recording the portal upload with its evidence is refused if a
+  beneficiary or clearance changed. "Not known" (a portal time-out) keeps the
+  payments reserved and is retried with the same references (PAY02).
+- **Cancel** before release returns the reservation to the open balances.
+
+**The bank's answers.**
+- **Status reports** (accepted, rejected, failed, unknown, cancelled) are
+  recorded once per bank event id, per instruction, so partial outcomes progress
+  independently (PAY03). A report that arrives after settlement is kept in the
+  history and changes nothing; the statement is the authority.
+- **Statements** (camt.053, from version .02 on, or CSV) are reconciled line by
+  line:
+  - **Matching.** A debit matches by end-to-end reference, then amount,
+    currency, account (the statement's IBAN must be the paying account's) and a
+    value date within five days of execution. Only booked entries are read.
+  - **Repeats post nothing.** A line already seen (by bank transaction id) or a
+    statement already imported posts nothing again (PAY02).
+  - **Reconciling.** An importer other than the authoriser reconciles at once.
+    Otherwise the payment settles and a second person reconciles it.
+  - **Returns.** A credit carrying a settled payment's reference is its return.
+    The amount is reopened and the original settlement kept (PAY04: £4,000
+    against £10,000 leaves £6,000, then £10,000 again).
+  - **Exceptions.** Anything else is held for somebody other than the importer.
+    Settling at a different amount needs a `PAYMENT_RELEASE` limit, and the
+    shortfall stays open.
+  - **Safety.** A statement that declares a DTD or an entity is refused.
+- **Remittances.** Each settled payment has a remittance advice, line by line
+  with VAT and CIS. A supplier sees only its own. A returned payment keeps its
+  remittance, marked returned.
+- **Settlements export.** Settlements export to CSV for the ERP, one row per
+  liability.
+
+**Events:**
+- payables: `PAYABLE_REVIEWED`, `PAYABLE_SETTLEMENT_IMPORTED`;
+- bank details and accounts: `SUPPLIER_BANK_DETAILS_PROPOSED`, `_VERIFIED`,
+  `_REJECTED`, `PAYING_ACCOUNT_REGISTERED`;
+- batches: `PAYMENT_BATCH_PREPARED`, `_AUTHORISED`, `_RELEASED`, `_CANCELLED`,
+  `BANK_FILE_DOWNLOADED`;
+- instructions: `PAYMENT_INSTRUCTION_UPDATED`, `PAYMENT_SETTLED`
+  (PaymentSettled), `PAYMENT_RETURNED` (PaymentReturned), `PAYMENT_RECONCILED`,
+  `PAYMENT_ERP_POSTING_CONFIRMED`;
+- statements: `BANK_STATEMENT_IMPORTED`, `BANK_STATEMENT_LINE_RESOLVED`.
+
+**Permissions.** No new role. Finance review and authorisation need
+`PAYMENT_APPLICATIONS` A at COMMERCIAL_L3. Preparation needs C or A. The
+clerical steps (upload, bank status, statements, ERP import) need U or A. Who
+holds them is separated by person, by the rules above, and by the delegated
+limits.
+
+**Verified.**
+- `npm test` passes 8,949 tests, and typecheck is clean.
+- `tests/treasury.test.ts` (19) covers PAY01–PAY04 as the specification states
+  them, plus:
+  - the module gate;
+  - finance-review separation, stale hashes, ERP liability uniqueness, VAT
+    limits and the CIS derivation (30% of labour with no verification);
+  - ERP settlement once per reference;
+  - bank-detail separation and the second factor, with masked reads;
+  - paying-account governance;
+  - the file's content and its identical redownload;
+  - mismatch review with a limit and the shortfall left open;
+  - the funds refusal;
+  - supplier-scoped remittances (SEC01);
+  - the camt.053 parser, including refusing a DTD.
+- **In a real browser,** against a seeded server with the module granted:
+  - the second commercial manager cleared Northstone's £10,000 invoice for
+    CONSTRUX;
+  - the QS prepared a £4,000 part payment;
+  - a third person authorised it, and the downloaded `PAY-000001.pain.001.xml`
+    carried £4,000.00 under `PAY-000001-001`;
+  - the QS recorded the upload and imported a CSV statement;
+  - the screen showed the payment Reconciled, the payable Part paid with £6,000
+    open, and the remittance.
+
+  The bank details page showed only masked numbers. No page errors. The one
+  failed request was the evidence-file upload, because that throwaway server
+  had no evidence store configured.
+
+**Not covered:**
+- **Live bank API.** No bank API connection is built: file mode only, as agreed,
+  until a bank is named. That means no provider idempotency key and no signed
+  callbacks.
+- **pain.002 status reports** are entered by hand, not imported as files.
+- **Cut-off times.** Bank cut-off is checked as "execution date not past", not
+  against the bank's intraday cut-off time.
+- **Batch scope.** Batches and statements are per project. A statement line for
+  another project's payment shows as "not ours" there and must be imported on
+  that project too. Company-wide payment runs are not built.
+- **CIS returns are not fed automatically.** Settlement does not record the CIS
+  payment for the monthly return: `cis.ts` has no reversal for a payment that
+  is later returned. The deduction is computed and shown on the payable and the
+  remittance; record the payment on the CIS page as before.
+- **Bank detail changes by suppliers.** A supplier cannot propose its own bank
+  details through its sign-in. Accounts payable records them from the
+  supplier's document.
+- **Retention.** The separate retention liability register and its release, and
+  final account close with reassignment of surviving liabilities, are not built
+  in this stage. The existing retention register is unchanged.
+- **Deadlines.** Approaching and missed payment deadlines are shown, not pushed
+  to owners.
