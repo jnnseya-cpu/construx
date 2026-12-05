@@ -152,6 +152,14 @@ const addDays = (date: string, days: number): string => {
   return d.toISOString().slice(0, 10);
 };
 
+/** Retention released on a subcontract and approved in the retention liability register, cumulative. */
+export function approvedRetentionReleaseMinor(ctx: EngineContext, contractId: string): number {
+  return ctx.ledger
+    .list(ctx.projectId, 'RetentionLiabilityRelease')
+    .filter((record) => record.state.contractId === contractId && record.state.status === 'APPROVED')
+    .reduce((total, record) => total + Number(record.state.amountMinor ?? 0), 0);
+}
+
 export function paymentRequests(ctx: EngineContext): PaymentRequest[] {
   return ctx.ledger.list(ctx.projectId, 'PaymentRequest').map((record) => record.state as unknown as PaymentRequest);
 }
@@ -277,6 +285,10 @@ export function intakeRequest(ctx: EngineContext, input: IntakeInput, channel: C
     if (!cycle || cycle.state.contractId !== input.contract.contractId || cycle.state.direction !== 'DOWNSTREAM') issues.push('No downstream payment cycle for that subcontract.');
     else if (!(cycle.state.periods as Array<{ cycleNumber: number }>).some((period) => period.cycleNumber === cycleNumber)) issues.push(`The payment cycle has no period ${cycleNumber}.`);
     contract = { contractId: String(input.contract.contractId), reference: String(subcontract?.state.reference ?? input.contract.contractId), cycleId: String(input.contract.cycleId), cycleNumber };
+    // After the final account closes, only retention is still paid under the subcontract.
+    if (documentType !== 'RETENTION_REQUEST' && ctx.ledger.get({ refType: 'SubcontractFinalAccount', refId: `${ctx.projectId}:${contract.contractId}` })?.state.status === 'CLOSED') {
+      issues.push(`The final account of ${contract.reference} is closed; only a retention request is paid under it now.`);
+    }
     if (documentType === 'INVOICE' || documentType === 'CREDIT_NOTE') {
       // A tax document against an application supports its obligation.
       const application = paymentRequests(ctx).find((entry) => entry.basis === 'CONTRACT' && entry.documentType !== 'INVOICE' && entry.documentType !== 'CREDIT_NOTE' && entry.contract?.contractId === contract!.contractId && entry.contract.cycleNumber === cycleNumber && entry.status !== 'REJECTED');
@@ -547,6 +559,11 @@ function assessContract(
   }
   const retentionReleasedMinor = minor(input.retentionReleasedMinor ?? 0, 'retentionReleasedMinor');
   if (retentionReleasedMinor > retentionHeldMinor) throw new DomainError('RETENTION_OVER_RELEASE', 'More retention is released than is held.', 422);
+  // Released retention is paid only once the retention register approved it.
+  const approvedRelease = approvedRetentionReleaseMinor(ctx, contract.contractId);
+  if (retentionReleasedMinor > approvedRelease) {
+    throw new DomainError('RETENTION_RELEASE_NOT_APPROVED', `${retentionReleasedMinor} of retention is released, but the retention register has approved ${approvedRelease} for ${contract.reference}. Propose the release there, against its trigger, for somebody else to approve.`, 422, [{ field: 'retentionReleasedMinor', message: `at most ${approvedRelease}` }]);
+  }
   const advanceRecoveryMinor = minor(input.advanceRecoveryMinor ?? 0, 'advanceRecoveryMinor');
   const deductions = (input.deductions ?? []).map((entry, index) => ({ amountMinor: minor(entry.amountMinor, `deductions[${index}].amountMinor`, false), reason: text(entry.reason, `deductions[${index}].reason`, 10, 'Say what each deduction is for and under which clause.', 1000) }));
   const cumulativeEntitlementMinor =
@@ -574,7 +591,10 @@ function assessContract(
   if (!applicationId) {
     const claimedWork = request.contractLines!.filter((line) => line.category !== 'VARIATION').reduce((total, line) => total + line.cumulativeMinor, 0);
     const claimedVariations = request.contractLines!.filter((line) => line.category === 'VARIATION').reduce((total, line) => total + line.cumulativeMinor, 0);
-    const claimedRetention = percentMinor(claimedWork + claimedVariations, profile.retentionPercent);
+    // Retention the register has approved for release is applied for with the claim: what is
+    // netted off is only what is still held, so certifying the release is not certifying more
+    // than was applied for.
+    const claimedRetention = Math.max(0, percentMinor(claimedWork + claimedVariations, profile.retentionPercent) - approvedRelease);
     applicationId = submitApplication(ctx, {
       cycleId: contract.cycleId,
       cycleNumber: contract.cycleNumber,

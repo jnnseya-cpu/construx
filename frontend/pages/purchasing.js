@@ -5,6 +5,7 @@ import { badge, date, exact, html, notice, render, statusTone, table, toast } fr
 import { can, hasModule, state } from '../app.js';
 import { bindPayments, paymentsMarkup } from './purchasingpayments.js';
 import { bindTreasury, supplierRemittancesMarkup, treasuryMarkup } from './purchasingtreasury.js';
+import { bindRetention, retentionMarkup } from './purchasingretention.js';
 
 /**
  * Purchasing — requisitions, purchase orders, receipts and returns.
@@ -96,10 +97,11 @@ export async function purchasing(root) {
   ]);
   // Payables are core; batches, statements and remittances are the Treasury & Earned Value module.
   const treasuryHeld = hasModule('TREASURY_EVM');
-  const [payables, treasury, remittances] = await Promise.all([
+  const [payables, treasury, remittances, retention] = await Promise.all([
     supplier ? Promise.resolve(null) : api.read(`/v1/projects/${projectId}/payables`, 'PAYMENT_APPLICATIONS', 'COMMERCIAL_L3').catch((error) => ({ error })),
     supplier || !treasuryHeld ? Promise.resolve(null) : api.read(`/v1/projects/${projectId}/payment-batches`, 'PAYMENT_APPLICATIONS', 'COMMERCIAL_L3').catch((error) => ({ error })),
     treasuryHeld ? api.get(`/v1/projects/${projectId}/remittances`).catch((error) => ({ error })) : Promise.resolve(null),
+    supplier ? Promise.resolve(null) : api.read(`/v1/projects/${projectId}/retention-register`, 'PAYMENT_APPLICATIONS', 'COMMERCIAL_L3').catch((error) => ({ error })),
   ]);
 
   if (orders.error && (!requisitions || requisitions.error)) {
@@ -236,11 +238,13 @@ export async function purchasing(root) {
         })}
       </div>
       ${paymentsMarkup(payments, false)}
+      ${retentionMarkup(retention)}
       ${treasuryMarkup(payables, treasury, remittances)}
     `,
   );
   bindPayments(root, { projectId, register: payments, orders: allOrders, run, supplier: false, suppliers: supplierOptions, people });
   bindTreasury(root, { projectId, payables, treasury, run });
+  bindRetention(root, { projectId, register: retention, run, people });
 
   const requisitionById = new Map(reqs.map((entry) => [entry.id, entry]));
   const orderById = new Map(allOrders.map((entry) => [entry.id, entry]));

@@ -1604,6 +1604,14 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('PAYMENT_NOTICE_ISSUED', 'PaymentNotice', 'ISSUE', 'COMMERCIAL', { requiresEvidence: true, creates: true }),
   def('PAY_LESS_NOTICE_ISSUED', 'PayLessNotice', 'ISSUE', 'COMMERCIAL', { requiresEvidence: true, creates: true }),
   def('PAYEE_DEFAULT_NOTICE_GIVEN', 'PayeeDefaultNotice', 'ISSUE', 'COMMERCIAL', { requiresEvidence: true, creates: true }),
+  // Retention we hold on subcontractors, as a liability, and the close of each subcontract's final account.
+  def('RETENTION_RELEASE_PROPOSED', 'RetentionLiabilityRelease', 'CREATE', 'COMMERCIAL', { creates: true }),
+  def('RETENTION_RELEASE_APPROVED', 'RetentionLiabilityRelease', 'APPROVE', 'COMMERCIAL'),
+  def('RETENTION_RELEASE_REJECTED', 'RetentionLiabilityRelease', 'REJECT', 'COMMERCIAL'),
+  // UPDATE that may create: a returned final account is proposed again on the same record.
+  def('SUBCONTRACT_FINAL_ACCOUNT_PROPOSED', 'SubcontractFinalAccount', 'UPDATE', 'COMMERCIAL', { creates: true }),
+  def('SUBCONTRACT_FINAL_ACCOUNT_CLOSED', 'SubcontractFinalAccount', 'APPROVE', 'COMMERCIAL'),
+  def('SUBCONTRACT_FINAL_ACCOUNT_RETURNED', 'SubcontractFinalAccount', 'REJECT', 'COMMERCIAL'),
   def('PAYMENT_CERTIFIED', 'PaymentCertificate', 'APPROVE', 'COMMERCIAL', { requiresEvidence: true, creates: true }),
   def('APPLICATION_CERTIFIED', 'PaymentApplication', 'APPROVE', 'COMMERCIAL'),
   def('LEDGER_ENTRY_POSTED', 'LedgerEntry', 'CREATE', 'COMMERCIAL'),

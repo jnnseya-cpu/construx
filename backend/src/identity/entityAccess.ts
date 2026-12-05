@@ -595,6 +595,8 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   ContraCharge: { area: 'PAYMENT_APPLICATIONS', sensitivity: 'COMMERCIAL_L3' },
   PayLessNotice: { area: 'PAYMENT_APPLICATIONS', sensitivity: 'COMMERCIAL_L3' },
   PayeeDefaultNotice: { area: 'PAYMENT_APPLICATIONS', sensitivity: 'COMMERCIAL_L3' },
+  RetentionLiabilityRelease: { area: 'PAYMENT_APPLICATIONS', sensitivity: 'COMMERCIAL_L3' },
+  SubcontractFinalAccount: { area: 'PAYMENT_APPLICATIONS', sensitivity: 'COMMERCIAL_L3' },
   PaymentCertificate: { area: 'PAYMENT_APPLICATIONS', sensitivity: 'COMMERCIAL_L3' },
   LedgerEntry: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
   // A break in the bid-to-CVR chain. It names the unattached records and the

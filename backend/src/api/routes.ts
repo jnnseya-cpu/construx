@@ -114,6 +114,7 @@ import * as purchasingOrders from '../domain/purchasing/orders.ts';
 import * as purchasingPayments from '../domain/purchasing/payments.ts';
 import * as purchasingErp from '../domain/purchasing/erpimport.ts';
 import * as purchasingPayables from '../domain/purchasing/payables.ts';
+import * as retentionLiability from '../domain/purchasing/retentionliability.ts';
 import * as purchasingTreasury from '../domain/purchasing/treasury.ts';
 import * as evmBaseline from '../domain/evm/baseline.ts';
 import * as evmCosts from '../domain/evm/costs.ts';
@@ -22376,6 +22377,89 @@ export const ROUTES: Route[] = [
         { pdf: (d, r) => platform.exports.toPdf(d, r), docx: (d, r) => platform.exports.toDocx(d, r) },
       );
     },
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/retention-register',
+    readOnly: true,
+    description: 'Retention held on each subcontract as a liability: withheld and released on certified assessments, releases proposed and approved against their triggers with evidence, what is approved and not yet certified, each final account and where its surviving liabilities were carried',
+    handler: (platform, ctx) => retentionLiability.retentionRegister(projectContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/retention-register/export',
+    binary: true,
+    description: 'The retention register as CSV, one row per subcontract, as of today',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => ({ bytes: Buffer.from(retentionLiability.retentionRegisterCsv(projectContext(platform, ctx)), 'utf8'), contentType: 'text/csv; charset=utf-8', filename: `retention-${new Date().toISOString().slice(0, 10)}.csv` }),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/retention-register/releases',
+    description: 'Propose releasing retention on a subcontract against a trigger that has happened — practical completion, the end of the defects period, making good, or a named clause — with its evidence. Somebody else approves it; only approved retention can be released in an assessment. Needs an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['contractId', 'trigger', 'triggeredOn', 'amountMinor', 'evidenceHash', 'note'],
+      properties: {
+        contractId: { type: 'string', minLength: 1, maxLength: 200 },
+        trigger: { type: 'string', enum: Object.keys(retentionLiability.RELEASE_TRIGGERS) },
+        triggeredOn: { type: 'string', maxLength: 10 },
+        clause: { type: 'string', maxLength: 300 },
+        amountMinor: { type: 'integer', minimum: 1 },
+        evidenceHash: HASH_FIELD,
+        note: { type: 'string', minLength: 3, maxLength: 1000 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => retentionLiability.proposeRetentionRelease(projectContext(platform, ctx), body<Parameters<typeof retentionLiability.proposeRetentionRelease>[1]>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/retention-register/releases/:releaseRef/decision',
+    description: 'Approve or reject a proposed retention release — somebody other than who proposed it. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['decision', 'note'], properties: { decision: { type: 'string', enum: ['APPROVE', 'REJECT'] }, note: { type: 'string', minLength: 3, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => retentionLiability.decideRetentionRelease(projectContext(platform, ctx), `${ctx.params.projectId}:${ctx.params.releaseRef}`, body<Parameters<typeof retentionLiability.decideRetentionRelease>[2]>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/subcontracts/:contractId/final-account',
+    description: 'Propose closing a subcontract’s final account at the agreed sum, with the agreed statement. The platform lists what survives — retention held, payables unpaid, claims undecided, a balance between agreed and certified — and each must be carried to a follow-on record (the retention register, accounts payable, another executed subcontract or an issued order) with an active owner. Needs an Idempotency-Key, and If-Match when proposing again after a return',
+    schema: {
+      type: 'object',
+      required: ['agreedMinor', 'evidenceHash', 'note'],
+      properties: {
+        agreedMinor: { type: 'integer', minimum: 0 },
+        evidenceHash: HASH_FIELD,
+        note: { type: 'string', minLength: 3, maxLength: 2000 },
+        carries: {
+          type: 'array',
+          maxItems: 500,
+          items: {
+            type: 'object',
+            required: ['liabilityId', 'followOn', 'ownerId', 'note'],
+            properties: {
+              liabilityId: { type: 'string', minLength: 1, maxLength: 200 },
+              followOn: { type: 'object', required: ['kind'], properties: { kind: { type: 'string', enum: Object.keys(retentionLiability.FOLLOW_ON_KINDS) }, refId: { type: 'string', maxLength: 200 } }, additionalProperties: false },
+              ownerId: { type: 'string', minLength: 1, maxLength: 200 },
+              note: { type: 'string', minLength: 3, maxLength: 500 },
+            },
+            additionalProperties: false,
+          },
+        },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => {
+      const people = platform.users(auth(ctx).tenantId).map((user) => ({ id: user.id, status: user.status }));
+      return retentionLiability.proposeFinalAccount(projectContext(platform, ctx), people, ctx.params.contractId as string, body<Parameters<typeof retentionLiability.proposeFinalAccount>[3]>(ctx), ctx.idempotencyKey);
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/subcontracts/:contractId/final-account/decision',
+    description: 'Close a proposed final account against the hash of what was shown, or return it — somebody other than who proposed it. Refused if what survives has changed since. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['decision', 'hash', 'note'], properties: { decision: { type: 'string', enum: ['CLOSE', 'RETURN'] }, hash: { type: 'string', maxLength: 100 }, note: { type: 'string', minLength: 3, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => retentionLiability.decideFinalAccount(projectContext(platform, ctx), ctx.params.contractId as string, body<Parameters<typeof retentionLiability.decideFinalAccount>[2]>(ctx), ctx.idempotencyKey),
   },
   {
     method: 'POST',

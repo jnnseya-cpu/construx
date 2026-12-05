@@ -37159,9 +37159,9 @@ limits.
 - **Bank detail changes by suppliers.** A supplier cannot propose its own bank
   details through its sign-in. Accounts payable records them from the
   supplier's document.
-- **Retention.** The separate retention liability register and its release, and
-  final account close with reassignment of surviving liabilities, are not built
-  in this stage. The existing retention register is unchanged.
+- **Retention.** ~~Not built~~ — **built**; see "Retention we hold, and
+  subcontract final accounts" below. The client-side retention register
+  (`domain/retention.ts`) is unchanged.
 - **Deadlines.** Approaching and missed payment deadlines are shown, not pushed
   to owners.
 
@@ -37598,3 +37598,72 @@ project for:
   a payment not in the file. The summary said "1 recorded … Not acted on:
   STRANGER-1 (not in this file)", and the payment showed as rejected with AC04.
   No failed requests and no page errors.
+
+## 2026-12 Retention we hold, and subcontract final accounts
+
+The specification's "separate retention liability register with trigger,
+approval, evidence and release" and "final account close and reassignment of
+surviving liabilities to approved follow-on records".
+- **Code:** `domain/purchasing/retentionliability.ts`. It is the other direction
+  from `domain/retention.ts`, which is retention a client holds on us.
+- **Screen:** "Retention we hold, and final accounts" on **Purchasing**.
+- **Routes:** `/v1/projects/:projectId/retention-register` (read, CSV export,
+  releases and their decision) and
+  `/subcontracts/:contractId/final-account` (propose, decision).
+- **Events:** `RETENTION_RELEASE_PROPOSED/APPROVED/REJECTED`
+  (`RetentionLiabilityRelease`) and `SUBCONTRACT_FINAL_ACCOUNT_PROPOSED/CLOSED/RETURNED`
+  (`SubcontractFinalAccount`), payment applications at COMMERCIAL_L3.
+
+**The register.** Per subcontract with a payment profile: held and released as
+the latest certified assessment states them (cumulative), what is approved and
+waiting, what is still owed, and what is approved and not yet certified.
+- **A release** is proposed against a trigger that has happened (practical
+  completion, end of the defects period, making good, or a named clause), dated
+  no later than today, with its evidence, by payment applications U or C. More
+  than is held, less what is approved or waiting, is refused.
+- **Approval** is by payment applications A, somebody other than the proposer.
+- **Only approved retention is paid.** The contract assessment refuses to release
+  more than the register approved (`RETENTION_RELEASE_NOT_APPROVED`). The
+  payment-cycle application nets off only the retention still held after
+  approved releases, so certifying a release is not certifying more than was
+  applied for — without this, the certificate was refused. Cash then moves
+  through the ordinary assessment, payable and treasury chain.
+
+**The final account.** Proposed at the agreed sum with the agreed statement.
+The platform lists what survives it, from the record:
+- retention still owed;
+- payables not fully paid;
+- claims not yet decided;
+- a balance between the agreed sum and what was certified, either way.
+
+Each must be carried, with an active owner and a note, to a follow-on record it
+may go to: the retention register (retention), accounts payable (payables), or
+another executed subcontract or an issued purchase order (anything). Nothing is
+left without a home (`FINAL_ACCOUNT_UNASSIGNED`). Somebody else closes it
+against the hash of what was shown; if what survives has changed since — a
+claim arrived, a payable was paid — closing is refused and it is returned and
+proposed again. After the close, intake marks anything but a retention request
+against that subcontract as an issue, retention carried to the register can
+still be released, and the follow-on record shows what it took on.
+
+**Verified.**
+- `npm test` passes 9,000 tests, and typecheck is clean.
+- `tests/retentionliability.test.ts` (4): held from certified assessments, the
+  refusals (over-release, future date, no evidence, no clause for another
+  trigger, permission), approval by somebody else, the assessment refusing an
+  unapproved release and certifying an approved one (£40,000 less £2,000 held
+  plus £1,000 released, against £38,000 before, is £1,000 now), the surviving
+  liabilities including a £1,000 final balance, each carry refusal, a stale
+  close after a new claim, return and re-proposal, the close, carried-in on the
+  follow-on subcontract, intake after the close, and the CSV.
+- **In a real browser,** on a seeded server: the QS proposed a £1,000 release
+  with the practical completion certificate; the commercial manager approved
+  it; the QS proposed the final account with the prefilled surviving
+  liabilities (retention to the register, the unpaid payable to accounts
+  payable); the commercial manager closed it. The register showed the account
+  closed, and the export read `SC-CLAD,…,200000,0,100000,0,200000,100000,CLOSED`.
+  No failed requests and no page errors.
+
+**Not covered.** A release approved after the cycle's application was made does
+not change that application; approve releases before the cycle is assessed.
+Deadline routing is the next item.
