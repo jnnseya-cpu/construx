@@ -451,6 +451,8 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   PaymentBatch: { area: 'PAYMENT_APPLICATIONS', sensitivity: 'COMMERCIAL_L3' },
   BankFileDownload: { area: 'PAYMENT_APPLICATIONS', sensitivity: 'COMMERCIAL_L3' },
   BankStatement: { area: 'PAYMENT_APPLICATIONS', sensitivity: 'COMMERCIAL_L3' },
+  EvmBaseline: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
+  EvmPeriod: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
   AuthorityRefusal: { area: 'BUDGET_COST' },
   ImsAcknowledgement: { area: 'MANAGEMENT_SYSTEM' },
   ImsAudit: { area: 'MANAGEMENT_SYSTEM' },

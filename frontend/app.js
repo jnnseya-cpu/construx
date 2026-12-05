@@ -216,6 +216,8 @@ export const NAV = [
       // Requisitions, purchase orders, receipts and returns. Site reaches it to
       // receive against issued orders; a supplier to see and acknowledge its own.
       { id: 'purchasing', label: 'Purchasing', area: 'PROCUREMENT_AWARD', alsoArea: ['FIELD_EXECUTION', 'SUPPLIER_SUBMISSION'], icon: 'clipboard' },
+      // Earned value by work package and the period close: the Treasury & Earned Value module.
+      { id: 'earnedvalue', label: 'Earned value', area: 'BUDGET_COST', alsoArea: ['FIELD_EXECUTION'], module: 'TREASURY_EVM', icon: 'chart' },
       // A design change is raised by the design team and valued by the
       // commercial one. Gating on contracts alone meant the half of the screen
       // that starts the process was unreachable by the people who start it.

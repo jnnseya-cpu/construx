@@ -115,6 +115,9 @@ import * as purchasingPayments from '../domain/purchasing/payments.ts';
 import * as purchasingErp from '../domain/purchasing/erpimport.ts';
 import * as purchasingPayables from '../domain/purchasing/payables.ts';
 import * as purchasingTreasury from '../domain/purchasing/treasury.ts';
+import * as evmBaseline from '../domain/evm/baseline.ts';
+import * as evmCosts from '../domain/evm/costs.ts';
+import * as evmPeriods from '../domain/evm/periods.ts';
 import * as purchasingReceipts from '../domain/purchasing/receipts.ts';
 import * as purchasingRegister from '../domain/purchasing/register.ts';
 import * as purchasingRequisitions from '../domain/purchasing/requisitions.ts';
@@ -22662,6 +22665,206 @@ export const ROUTES: Route[] = [
     readOnly: true,
     description: 'Remittance advice for payments the bank has settled, line by line; a supplier sees its own, and a payment that came back stays listed, marked returned (Treasury & Earned Value module)',
     handler: (platform, ctx) => ({ remittances: purchasingTreasury.remittances(projectContext(platform, ctx)) }),
+  },
+  // --- Earned value: the Treasury & Earned Value module ------------------------
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/evm',
+    readOnly: true,
+    description: 'Earned value by work package: the baseline and every version of it, each reporting period with every published revision and its lineage, the movement against the period before, and live figures for a period not yet published (Treasury & Earned Value module)',
+    handler: (platform, ctx) => evmPeriods.evmRegister(projectContext(platform, ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/evm/verification',
+    readOnly: true,
+    description: 'Progress reported in the open earned value period and waiting for site to verify it: the quantities or milestones and their evidence, without the money (Treasury & Earned Value module)',
+    handler: (platform, ctx) => evmPeriods.verificationQueue(projectContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/evm/baselines',
+    description: 'Draft the earned value baseline — control accounts, work packages, earn rules and time-phased budgets that add up — or, once one is approved, a change resting on an instructed variation or a programme baseline. If-Match once drafted; needs an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['currency', 'scheduleRevision', 'varianceThresholdPercent', 'controlAccounts', 'packages'],
+      properties: {
+        currency: { type: 'string', minLength: 3, maxLength: 3 },
+        scheduleRevision: { type: 'string', minLength: 1, maxLength: 120 },
+        varianceThresholdPercent: { type: 'string', maxLength: 10 },
+        managementReserveMinor: { type: 'integer', minimum: 0 },
+        controlAccounts: { type: 'array', minItems: 1, maxItems: 200, items: { type: 'object', required: ['code', 'name', 'ownerId'], properties: { code: { type: 'string', maxLength: 40 }, name: { type: 'string', maxLength: 200 }, ownerId: { type: 'string', maxLength: 100 } }, additionalProperties: false } },
+        packages: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 500,
+          items: {
+            type: 'object',
+            required: ['code', 'name', 'controlAccount', 'costCodes', 'method', 'bacMinor', 'periods'],
+            properties: {
+              code: { type: 'string', maxLength: 40 },
+              name: { type: 'string', maxLength: 200 },
+              controlAccount: { type: 'string', maxLength: 40 },
+              costCodes: { type: 'array', maxItems: 100, items: { type: 'string', maxLength: 40 } },
+              activityIds: { type: 'array', maxItems: 200, items: { type: 'string', maxLength: 100 } },
+              method: { type: 'string', enum: Object.keys(evmBaseline.EARN_METHODS) },
+              bacMinor: { type: 'integer', minimum: 1 },
+              periods: { type: 'array', minItems: 1, maxItems: 240, items: { type: 'object', required: ['period', 'pvMinor'], properties: { period: { type: 'string', maxLength: 7 }, pvMinor: { type: 'integer', minimum: 0 } }, additionalProperties: false } },
+              units: { type: 'object', required: ['quantity', 'unit'], properties: { quantity: { type: 'string', maxLength: 30 }, unit: { type: 'string', maxLength: 20 } }, additionalProperties: false },
+              milestones: { type: 'array', maxItems: 100, items: { type: 'object', required: ['id', 'name', 'weightPercent'], properties: { id: { type: 'string', maxLength: 40 }, name: { type: 'string', maxLength: 200 }, weightPercent: { type: 'string', maxLength: 12 } }, additionalProperties: false } },
+            },
+            additionalProperties: false,
+          },
+        },
+        change: { type: 'object', required: ['kind', 'reference', 'reason', 'effectivePeriod'], properties: { kind: { type: 'string', enum: ['VARIATION', 'PROGRAMME'] }, reference: { type: 'string', maxLength: 120 }, reason: { type: 'string', maxLength: 1000 }, effectivePeriod: { type: 'string', maxLength: 7 } }, additionalProperties: false },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => {
+      const people = platform.users(auth(ctx).tenantId).map((user) => ({ id: user.id, status: user.status }));
+      return evmBaseline.draftBaseline(projectContext(platform, ctx), people, body<evmBaseline.BaselineInput>(ctx), ctx.idempotencyKey);
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/evm/baselines/submit',
+    description: 'Submit the draft baseline for approval, against its hash. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['hash'], properties: { hash: { type: 'string', maxLength: 80 } }, additionalProperties: false },
+    handler: (platform, ctx) => evmBaseline.submitBaseline(projectContext(platform, ctx), body<{ hash: string }>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/evm/baselines/decision',
+    description: 'Approve and freeze the submitted baseline, or return it — by somebody other than who prepared it. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['decision', 'hash', 'note'], properties: { decision: { type: 'string', enum: ['APPROVE', 'RETURN'] }, hash: { type: 'string', maxLength: 80 }, note: { type: 'string', minLength: 3, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => evmBaseline.decideBaseline(projectContext(platform, ctx), body<Parameters<typeof evmBaseline.decideBaseline>[1]>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/evm/costs/import',
+    description: 'Import cost postings from the ERP (CSV or JSON), each recognised once by its ledger line id; a posting naming a receipt replaces that receipt’s accrual. Needs an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['format'],
+      properties: {
+        format: { type: 'string', enum: ['CSV', 'JSON'] },
+        csv: { type: 'string', maxLength: 4000000 },
+        rows: { type: 'array', maxItems: 2000, items: { type: 'object', required: ['sourceLineId', 'postingDate', 'costCode', 'amount', 'currency'], properties: { sourceLineId: { type: 'string', maxLength: 200 }, postingDate: { type: 'string', maxLength: 10 }, costCode: { type: 'string', maxLength: 40 }, amount: { type: 'string', maxLength: 30 }, currency: { type: 'string', maxLength: 3 }, description: { type: 'string', maxLength: 300 }, replacesReceipt: { type: 'string', maxLength: 100 } }, additionalProperties: false } },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => evmCosts.importCostPostings(projectContext(platform, ctx), body<Parameters<typeof evmCosts.importCostPostings>[1]>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/evm/costs/accrue',
+    description: 'Accrue what site has accepted to a date and not yet accrued, at the order rates, over the order lines’ cost codes; a return accrues the negative',
+    schema: { type: 'object', required: ['asOf'], properties: { asOf: { type: 'string', maxLength: 10 } }, additionalProperties: false },
+    handler: (platform, ctx) => evmCosts.accrueReceipts(projectContext(platform, ctx), body<{ asOf: string }>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/evm/periods',
+    description: 'Open the next reporting period against the approved baseline; last period’s progress is carried forward and flagged until updated. Needs an Idempotency-Key',
+    schema: { type: 'object', required: ['period'], properties: { period: { type: 'string', minLength: 7, maxLength: 7 } }, additionalProperties: false },
+    handler: (platform, ctx) => evmPeriods.openPeriod(projectContext(platform, ctx), body<{ period: string }>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/evm/periods/:period/progress',
+    description: 'Report a work package’s cumulative progress by its earn rule, with evidence and the estimate to complete; a reduction needs its reason and evidence. Needs If-Match and an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['packageCode', 'etcMinor', 'note'],
+      properties: {
+        packageCode: { type: 'string', maxLength: 40 },
+        quantityToDate: { type: 'string', maxLength: 30 },
+        milestonesAchieved: { type: 'array', maxItems: 100, items: { type: 'string', maxLength: 40 } },
+        started: { type: 'boolean' },
+        finished: { type: 'boolean' },
+        etcMinor: { type: 'integer', minimum: 0 },
+        evidenceHash: HASH_FIELD,
+        note: { type: 'string', minLength: 3, maxLength: 1000 },
+        correction: { type: 'object', required: ['reason', 'evidenceHash'], properties: { reason: { type: 'string', maxLength: 1000 }, evidenceHash: HASH_FIELD }, additionalProperties: false },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => evmPeriods.submitProgress(projectContext(platform, ctx), `${ctx.params.projectId}:${ctx.params.period}`, body<evmPeriods.ProgressInput>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/evm/periods/:period/verify',
+    description: 'Site verifies a package’s reported quantities or milestones — somebody other than who reported them. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['packageCode', 'note'], properties: { packageCode: { type: 'string', maxLength: 40 }, note: { type: 'string', minLength: 3, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => evmPeriods.verifyProgress(projectContext(platform, ctx), `${ctx.params.projectId}:${ctx.params.period}`, body<{ packageCode: string; note: string }>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/evm/periods/:period/submit',
+    description: 'Submit the period for review; missing and unverified progress, reductions and cost in suspense are flagged. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['note'], properties: { note: { type: 'string', minLength: 3, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => evmPeriods.submitPeriod(projectContext(platform, ctx), `${ctx.params.projectId}:${ctx.params.period}`, body<{ note: string }>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/evm/periods/:period/review',
+    description: 'Accept the submitted period, each open issue accepted as a provisional exception with an owner, or return it — by somebody other than the submitter. Needs If-Match and an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['decision', 'note'],
+      properties: {
+        decision: { type: 'string', enum: ['ACCEPT', 'RETURN'] },
+        note: { type: 'string', minLength: 3, maxLength: 1000 },
+        exceptions: { type: 'array', maxItems: 600, items: { type: 'object', required: ['code', 'ref', 'ownerId', 'note'], properties: { code: { type: 'string', enum: ['PROGRESS_NOT_UPDATED', 'PROGRESS_UNVERIFIED', 'EV_REDUCED', 'UNMAPPED_COSTS'] }, ref: { type: 'string', maxLength: 40 }, ownerId: { type: 'string', maxLength: 100 }, note: { type: 'string', maxLength: 1000 } }, additionalProperties: false } },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => {
+      const people = platform.users(auth(ctx).tenantId).map((user) => ({ id: user.id, status: user.status }));
+      return evmPeriods.reviewPeriod(projectContext(platform, ctx), people, `${ctx.params.projectId}:${ctx.params.period}`, body<Parameters<typeof evmPeriods.reviewPeriod>[3]>(ctx), ctx.idempotencyKey);
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/evm/periods/:period/publish',
+    description: 'Sign and publish the reviewed period against the hash of the figures shown, with a variance action for each package in breach — by somebody other than the reviewer. The period is then locked. Needs If-Match and an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['hash', 'note'],
+      properties: {
+        hash: { type: 'string', maxLength: 80 },
+        note: { type: 'string', minLength: 3, maxLength: 1000 },
+        varianceActions: { type: 'array', maxItems: 500, items: { type: 'object', required: ['packageCode', 'cause', 'impact', 'ownerId', 'action', 'reviewDate'], properties: { packageCode: { type: 'string', maxLength: 40 }, cause: { type: 'string', maxLength: 1000 }, impact: { type: 'string', maxLength: 1000 }, ownerId: { type: 'string', maxLength: 100 }, action: { type: 'string', maxLength: 1000 }, reviewDate: { type: 'string', maxLength: 10 } }, additionalProperties: false } },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => {
+      const people = platform.users(auth(ctx).tenantId).map((user) => ({ id: user.id, status: user.status }));
+      return evmPeriods.publishPeriod(projectContext(platform, ctx), people, `${ctx.params.projectId}:${ctx.params.period}`, body<Parameters<typeof evmPeriods.publishPeriod>[3]>(ctx), ctx.idempotencyKey);
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/evm/periods/:period/restatement',
+    description: 'Propose restating a published period with corrected progress and the costs now known to its status date, with the reason and evidence. Needs If-Match and an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['reason', 'evidenceHash'],
+      properties: {
+        reason: { type: 'string', minLength: 10, maxLength: 1000 },
+        evidenceHash: HASH_FIELD,
+        corrections: { type: 'array', maxItems: 500, items: { type: 'object', required: ['packageCode', 'etcMinor', 'note'], properties: { packageCode: { type: 'string', maxLength: 40 }, quantityToDate: { type: 'string', maxLength: 30 }, milestonesAchieved: { type: 'array', maxItems: 100, items: { type: 'string', maxLength: 40 } }, started: { type: 'boolean' }, finished: { type: 'boolean' }, etcMinor: { type: 'integer', minimum: 0 }, evidenceHash: HASH_FIELD, note: { type: 'string', maxLength: 1000 } }, additionalProperties: false } },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => evmPeriods.proposeRestatement(projectContext(platform, ctx), `${ctx.params.projectId}:${ctx.params.period}`, body<Parameters<typeof evmPeriods.proposeRestatement>[2]>(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/evm/periods/:period/restatement/approve',
+    description: 'Approve a proposed restatement — somebody other than its proposer. The original revision stays; the new one carries its lineage. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['hash', 'note'], properties: { hash: { type: 'string', maxLength: 80 }, note: { type: 'string', minLength: 3, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => evmPeriods.approveRestatement(projectContext(platform, ctx), `${ctx.params.projectId}:${ctx.params.period}`, body<{ hash: string; note: string }>(ctx), ctx.idempotencyKey),
   },
   {
     method: 'GET',

@@ -37160,3 +37160,161 @@ limits.
   in this stage. The existing retention register is unchanged.
 - **Deadlines.** Approaching and missed payment deadlines are shown, not pushed
   to owners.
+
+## 2026-12 Purchase orders, payments and earned value — stage 5: earned value and the period close
+
+Part of the private **Treasury & Earned Value** module (`TREASURY_EVM`).
+- **Code:** `domain/evm/baseline.ts`, `costs.ts` and `periods.ts`, and
+  `evmMetrics` in `engines/maths/evm.ts`.
+- **Screen:** an **Earned value** page, with a money-free **Progress to
+  verify** view for site.
+- **Routes:** under `/v1/projects/:projectId/evm`.
+
+The existing project-level `takeEVMSnapshot` and `calculateEVM` are unchanged
+for their current callers. `calculateEVM` reports a ratio of 1 for a zero
+denominator, which a dashboard may live with and a signed period may not. The
+governed figures use `evmMetrics`, which returns null with the reason.
+
+**Baseline.** One versioned record per project, made up of:
+- control accounts, each with an accountable person;
+- work packages, each with cost codes, programme activities, an earn rule, a
+  BAC and a time-phased plan.
+
+**Validation, all refused with the package named:**
+- the periods add up to the package BAC;
+- milestone weights add up to 100% exactly;
+- each budget cost code reaches exactly one package (allocation completeness);
+- codes are unique;
+- every owner is an active person.
+
+Management reserve is held apart from BAC.
+
+**Approval.** One person drafts and submits against the hash; somebody else
+approves (which freezes it) or returns it.
+
+**Changes.** Once a version is approved, a new one is a change. It must name an
+instructed variation or a programme baseline on the project, a reason and an
+effective period. Plan before that period cannot change. The per-package BAC
+and phasing delta is recorded, and earlier versions are kept as SUPERSEDED.
+
+**Earn rules:**
+- **UNITS:** verified quantity × budget rate, capped at BAC;
+- **MILESTONES:** accepted weights × BAC;
+- **0/100** and **50/50**;
+- **LEVEL_OF_EFFORT:** earned value follows planned value. It is disclosed, and
+  a discrete-only view excludes it.
+
+**Actual cost.** One source of truth: the existing `ActualCost` records, so the
+cost engine's snapshot and CVR agree with this module.
+- **ERP postings** (CSV/JSON) are recognised once per ledger line id.
+- **Receipt accruals.** `accrueReceipts` accrues what site accepted, at the
+  order rate, across the order line's cost codes, once per receipt line; a
+  return accrues the negative.
+- **Replacing an accrual.** A posting naming a receipt reverses that receipt's
+  accrual with a linked posting in the same import (EVM02: AC stays at £8,000
+  when the bill replaces the accrual). Paying the bill moves cash, never AC or
+  EV.
+- **Other currencies** convert at the delegation of authority's approved rate,
+  and both amounts and the rate are kept.
+- **Suspense.** A cost code no package holds goes to suspense.
+- **Cut-off.** Postings after the status date are not counted, and the screen
+  says how many.
+
+**The period.**
+- **Opening.** One period is open at a time, opened in order against the
+  approved baseline, with last period's progress carried forward and flagged.
+- **Progress.** Cumulative, with evidence for physical progress and a bottom-up
+  ETC. A reduction below what was published needs a reason and evidence.
+- **Site verification.** Site (FIELD_EXECUTION A) verifies quantities and
+  milestones from a view that carries no money. The verifier must be somebody
+  other than the reporter.
+- **Submit.** Flags `PROGRESS_NOT_UPDATED`, `PROGRESS_UNVERIFIED`, `EV_REDUCED`
+  and `UNMAPPED_COSTS`.
+- **Review.** By somebody other than the submitter. Accepting needs each issue
+  resolved or accepted as a provisional exception with an owner.
+- **Publish.** By somebody other than the reviewer, against the hash of the
+  figures shown. Every package whose CPI or SPI is below 1 by more than the
+  baseline's threshold needs a variance action (cause, impact, owner, action,
+  review date). Publishing re-checks that nothing has changed since review, then
+  locks the period.
+- **The snapshot** keeps the progress and posting ids it rests on, the baseline
+  version, the exceptions and the actions.
+- **Restatement** (EVM03) is proposed with a reason and evidence and approved by
+  somebody else against the hash of the restated figures. The original revision
+  stays; the new one carries its lineage. The next period's movement is then
+  measured against the restated revision, and says which revision it used.
+
+**Metrics** (`evmMetrics`): PV, EV, AC, CV, SV, CPI, SPI, approved ETC/EAC,
+trend EAC (AC + (BAC − EV) ÷ CPI), composite EAC, VAC for each, and TCPI
+against BAC and against EAC.
+- **Precision.** Ratios keep full precision, with a four-place display and their
+  numerator and denominator. Money is rounded once.
+- **Nulls** (EVM04) come with their reason: zero denominators, no ETC, a TCPI
+  target that cannot be met.
+- **Project indices** come from summed totals.
+- **Separate measures.** Open commitments and cash paid are shown beside earned
+  value, never inside it.
+
+**Events:**
+- baseline: `EVM_BASELINE_DRAFTED`, `_SUBMITTED`, `_RETURNED`, `_APPROVED`;
+- costs: `COST_POSTING_RECOGNISED` (CostPostingRecognised),
+  `COST_ACCRUAL_RECORDED`, `COST_ACCRUAL_REVERSED`;
+- periods: `EVM_PERIOD_OPENED`, `EVM_PROGRESS_REPORTED`,
+  `EVM_PROGRESS_VERIFIED`, `EVM_PERIOD_SUBMITTED`, `_RETURNED`, `_REVIEWED`,
+  `EVM_PERIOD_PUBLISHED` (EVMPeriodPublished), `EVM_RESTATEMENT_PROPOSED`,
+  `EVM_PERIOD_RESTATED`.
+
+**Permissions.** `BUDGET_COST` at COMMERCIAL_L3:
+- preparing needs C or A;
+- reporting needs U, C or A;
+- approving, reviewing and publishing need A.
+
+Separation is by person at every step.
+
+**Defect fixed during the browser check.** The console treats a file field as
+required unless it says `required: false`. Two optional evidence fields did not
+say so: progress on a level-of-effort package, and rejecting bank details. The
+first blocked reporting it. Both now say so.
+
+**Verified.**
+- `npm test` passes 8,959 tests, and typecheck is clean.
+- `tests/earnedvalue.test.ts` (10) covers EVM01 exactly (CPI 0.8889, SPI
+  0.8000, trend EAC £112,500, approved EAC £110,000, VAC −£10,000), both as a
+  calculation and as the discrete view of a published period. It also covers
+  EVM02 to EVM04, plus:
+  - the baseline validations;
+  - two-person baseline approval and the change rule;
+  - the issues, and review exceptions with owners;
+  - the variance action requirement and stale hashes;
+  - site's money-free queue;
+  - the module gate.
+- **In a real browser,** on a seeded server:
+  - the QS drafted the baseline through the form (pipe-separated packages and
+    phasing);
+  - a commercial manager approved it;
+  - the QS opened November and reported progress on both packages;
+  - the construction manager verified the pavement from the site view, which
+    showed "400 of 1000 m2" and no money;
+  - the QS submitted, the commercial manager reviewed, and the owner signed and
+    published with a variance action.
+
+  The published period showed CPI 0.8889 and trend EAC £112,500.00 for the
+  discrete view. No page errors. The one failed request was the evidence-file
+  upload on a server with no evidence store configured.
+
+**Not covered:**
+- **Charts.** S-curves and CPI/SPI trends are a table of published periods, not
+  a drawn chart.
+- **Period length.** Reporting periods are calendar months, and the status date
+  is the month end.
+- **Programme dates.** Forecast dates from the programme's critical path are not
+  connected. Activities are recorded on packages but not read.
+- **Close-out cost.** "Approved remaining close-out cost at verified completion"
+  is the ETC a package reports; there is no separate close-out record.
+- **Effective-dated mapping.** Cost-to-package mapping follows the period's
+  baseline version, not effective-dated allocation rules within a version.
+- **Certified work** does not raise an accrual automatically; receipts do.
+- **EVM pack export** (PDF/CSV) is not built; the figures are on screen and in
+  the API.
+- **Deadlines.** Variance-action review dates are recorded, not pushed to the
+  owner.

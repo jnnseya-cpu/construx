@@ -34,6 +34,7 @@ import { enterprise } from './enterprise.js';
 import { team } from './team.js';
 import { authority } from './authority.js';
 import { purchasing } from './purchasing.js';
+import { earnedvalue } from './earnedvalue.js';
 import { treasury } from './treasury.js';
 import { group } from './group.js';
 import { eventstore } from './eventstore.js';
@@ -88,6 +89,7 @@ export const PAGES = {
   team,
   authority,
   purchasing,
+  earnedvalue,
   treasury,
   group,
   pipeline,

@@ -171,3 +171,94 @@ export function sCurveDistribution(totalMinor: number, periods: number): number[
   if (periodValues.length > 0) periodValues[periodValues.length - 1] = (periodValues[periodValues.length - 1] as number) + drift;
   return periodValues;
 }
+
+// --- Governed earned value: ratios that say when they cannot be computed -----
+
+/**
+ * A ratio, or the reason there is none.
+ *
+ * `calculateEVM` above reports an index of 1 where its denominator is zero,
+ * which its existing callers rely on for a dashboard. A reporting period that a
+ * director signs cannot do that: "no cost recorded yet" is not "on budget". So
+ * the governed metrics return null with the reason, and keep the numerator and
+ * denominator so the figure can be checked by hand. `value` is at full
+ * precision; `display` is rounded to four places for the screen only.
+ */
+export type Ratio = { value: number; display: string; numerator: number; denominator: number } | { value: null; reason: string };
+
+function ratio(numerator: number, denominator: number, reason: string): Ratio {
+  if (denominator === 0) return { value: null, reason };
+  const value = numerator / denominator;
+  return { value, display: value.toFixed(4), numerator, denominator };
+}
+
+/** a + b × c ÷ d in integers, rounded once, half away from zero. */
+function plusScaled(a: number, b: number, c: number, d: number): number {
+  const numerator = BigInt(b) * BigInt(c);
+  const denominator = BigInt(d);
+  const negative = numerator < 0n !== denominator < 0n;
+  const n = numerator < 0n ? -numerator : numerator;
+  const m = denominator < 0n ? -denominator : denominator;
+  const quotient = (n + m / 2n) / m;
+  return a + Number(negative ? -quotient : quotient);
+}
+
+export type Metric = { valueMinor: number } | { valueMinor: null; reason: string };
+
+export type EvmMetrics = {
+  bacMinor: number;
+  pvMinor: number;
+  evMinor: number;
+  acMinor: number;
+  cvMinor: number;
+  svMinor: number;
+  cpi: Ratio;
+  spi: Ratio;
+  /** Bottom-up remaining cost, as approved. Null where none was given. */
+  etcMinor: number | null;
+  /** AC + approved ETC. */
+  approvedEac: Metric;
+  /** AC + (BAC − EV) ÷ CPI. */
+  trendEac: Metric;
+  /** AC + (BAC − EV) ÷ (CPI × SPI). */
+  compositeEac: Metric;
+  approvedVac: Metric;
+  trendVac: Metric;
+  /** (BAC − EV) ÷ (BAC − AC): the efficiency the remaining work needs to land on budget. */
+  tcpiBac: Ratio;
+  /** (BAC − EV) ÷ (approved EAC − AC): the efficiency the remaining work needs to land on the forecast. */
+  tcpiEac: Ratio;
+};
+
+/**
+ * Cumulative earned value metrics from summed inputs. Called once per work
+ * package and once for the project's totals — a project index is computed from
+ * the summed figures, never averaged from the packages' indices.
+ */
+export function evmMetrics(input: { bacMinor: number; pvMinor: number; evMinor: number; acMinor: number; etcMinor: number | null }): EvmMetrics {
+  const { bacMinor: bac, pvMinor: pv, evMinor: ev, acMinor: ac, etcMinor: etc } = input;
+  const cpi = ratio(ev, ac, 'No actual cost is recorded to the status date, so cost efficiency cannot be measured.');
+  const spi = ratio(ev, pv, 'Nothing was planned to the status date, so schedule efficiency cannot be measured.');
+  const noEv = 'Nothing has been earned yet, so a forecast from performance cannot be made.';
+  const trendEac: Metric = ev === 0 ? { valueMinor: null, reason: noEv } : ac === 0 ? { valueMinor: null, reason: 'No actual cost is recorded yet, so there is no cost performance to project.' } : { valueMinor: plusScaled(ac, bac - ev, ac, ev) };
+  const compositeEac: Metric =
+    ev === 0 ? { valueMinor: null, reason: noEv } : ac === 0 || pv === 0 ? { valueMinor: null, reason: 'Cost or schedule performance is unavailable, so the composite forecast is too.' } : { valueMinor: plusScaled(ac, bac - ev, ac * pv, ev * ev) };
+  const approvedEac: Metric = etc === null ? { valueMinor: null, reason: 'No approved estimate to complete has been given.' } : { valueMinor: ac + etc };
+  const vac = (eac: Metric): Metric => (eac.valueMinor === null ? eac : { valueMinor: bac - eac.valueMinor });
+  const remaining = bac - ev;
+  const tcpiBac: Ratio =
+    remaining <= 0
+      ? { value: null, reason: 'No budgeted work remains.' }
+      : bac - ac <= 0
+        ? { value: null, reason: 'The budget is already spent: no efficiency on the remaining work can bring it in at budget. The target is unachievable.' }
+        : ratio(remaining, bac - ac, '');
+  const tcpiEac: Ratio =
+    remaining <= 0
+      ? { value: null, reason: 'No budgeted work remains.' }
+      : approvedEac.valueMinor === null
+        ? { value: null, reason: approvedEac.reason }
+        : approvedEac.valueMinor - ac <= 0
+          ? { value: null, reason: 'The approved forecast leaves nothing to spend on the remaining work. The target is unachievable.' }
+          : ratio(remaining, approvedEac.valueMinor - ac, '');
+  return { bacMinor: bac, pvMinor: pv, evMinor: ev, acMinor: ac, cvMinor: ev - ac, svMinor: ev - pv, cpi, spi, etcMinor: etc, approvedEac, trendEac, compositeEac, approvedVac: vac(approvedEac), trendVac: vac(trendEac), tcpiBac, tcpiEac };
+}

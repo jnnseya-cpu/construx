@@ -183,7 +183,7 @@ export async function treasury(root) {
             { name: 'decision', label: 'Decision', type: 'select', required: true, options: [{ value: 'VERIFY', label: 'Verified — use them' }, { value: 'REJECT', label: 'Rejected — do not use them' }] },
             { name: 'method', label: 'How they were verified', type: 'select', options: Object.entries(register.verificationMethods).map(([value, label]) => ({ value, label })) },
             { name: 'contact', label: 'Who you spoke to and the number or route, from your own records', type: 'text' },
-            { name: 'evidenceHash', label: 'Your note of the call or the confirmation', type: 'file' },
+            { name: 'evidenceHash', label: 'Your note of the call or the confirmation (to verify)', type: 'file', required: false },
             { name: 'note', label: 'What you did', type: 'textarea', required: true },
           ],
           transform: (values) => ({
