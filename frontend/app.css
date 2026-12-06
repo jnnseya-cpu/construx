@@ -2126,3 +2126,14 @@ input:focus, select:focus, textarea:focus {
 .viewer-pin { position: absolute; transform: translate(-50%, -50%); min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; font: 600 11px/20px var(--sans); text-align: center; color: var(--core-black); background: var(--orange); box-shadow: 0 0 0 2px var(--core-black); }
 .viewer-pin.note { background: var(--brand-cyan); }
 .viewer-pin.pending { background: var(--text); }
+
+/* Site capture (pages/capture.js): one column, thumb-sized targets, for a phone at the work face. Existing tokens only. */
+.capture-app { max-width: 640px; }
+.capture-card { display: grid; gap: 10px; margin-bottom: 12px; }
+.capture-title { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 17px; }
+.capture-views { display: flex; gap: 8px; flex-wrap: wrap; }
+.capture-views .btn { min-height: 40px; }
+.capture-check { display: flex; gap: 8px; align-items: center; min-height: 40px; }
+.capture-shoot { display: flex; justify-content: center; align-items: center; min-height: 56px; font-size: 17px; width: 100%; cursor: pointer; }
+.capture-shoot.is-busy { opacity: 0.6; pointer-events: none; }
+.capture-held { display: flex; justify-content: space-between; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }

@@ -47,8 +47,23 @@ import { hashFile } from './api.js';
  */
 
 const DB_NAME = 'construx-outbox';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE = 'operations';
+/**
+ * Domain commands held for signal: a site capture, kept as the very request the
+ * console would have sent, and replayed through the same endpoint, so every
+ * check the platform makes on a capture — the criteria, the open inspection,
+ * the device time, the reuse signals — runs on it when it lands. Only commands
+ * that are idempotent by an id in their body are held here, so a replay after a
+ * lost answer files nothing twice.
+ */
+const COMMANDS = 'commands';
+/**
+ * What the device keeps to work without signal: the open inspections a person
+ * may capture on, as last read. Project quality data, never commercial; cleared
+ * on sign-out with everything else here.
+ */
+const READS = 'reads';
 /**
  * Captured files, waiting for the record that names them.
  *
@@ -121,6 +136,12 @@ function open() {
         // one row, which is the same property the server's store has and for
         // the same reason.
         db.createObjectStore(FILES, { keyPath: 'hash' });
+      }
+      if (!db.objectStoreNames.contains(COMMANDS)) {
+        db.createObjectStore(COMMANDS, { keyPath: 'key' });
+      }
+      if (!db.objectStoreNames.contains(READS)) {
+        db.createObjectStore(READS, { keyPath: 'key' });
       }
     };
     request.onsuccess = () => resolve(request.result);
@@ -504,6 +525,105 @@ export async function clear() {
   const db = await open();
   await transact(db, 'readwrite', (store) => store.clear());
   await transact(db, 'readwrite', (store) => store.clear(), FILES);
+  await transact(db, 'readwrite', (store) => store.clear(), COMMANDS);
+  await transact(db, 'readwrite', (store) => store.clear(), READS);
   db.close();
   announce();
+}
+
+// --- Commands held for signal ------------------------------------------------
+
+/**
+ * Hold a command until there is signal. `key` is the id the command is
+ * idempotent by (a capture's `captureId`); holding the same key twice keeps one.
+ */
+export async function queueCommand({ key, projectId, path, body, label }) {
+  const db = await open();
+  await transact(db, 'readwrite', (store) => store.put({ key, projectId, path, body, label, queuedAt: new Date().toISOString(), status: 'WAITING' }), COMMANDS);
+  db.close();
+  announce();
+}
+
+/** Every held command, oldest first: the order they are sent in. */
+export async function pendingCommands() {
+  const db = await open();
+  const all = await transact(db, 'readonly', (store) => store.getAll(), COMMANDS);
+  db.close();
+  return [...all].sort((a, b) => (a.queuedAt < b.queuedAt ? -1 : 1));
+}
+
+/** Let go of a held command — only ever one the platform refused, by the person's choice. */
+export async function discardCommand(key) {
+  const db = await open();
+  await transact(db, 'readwrite', (store) => store.delete(key), COMMANDS);
+  db.close();
+  announce();
+}
+
+/** Statuses that mean the platform heard the command and said no: kept, shown, never retried. */
+const REFUSALS = new Set([400, 403, 404, 409, 413, 422]);
+
+/**
+ * Send every waiting command. Accepted ones are let go; a refusal is kept,
+ * marked with the platform's own reason, for the person to read and discard;
+ * anything else — no signal, a timeout, a server fault, an expired sign-in —
+ * leaves the command waiting for the next try. Never drops what it did not
+ * hear an answer to.
+ */
+export async function flushCommands(post) {
+  const held = (await pendingCommands()).filter((command) => command.status === 'WAITING');
+  let accepted = 0;
+  let refused = 0;
+  let waiting = 0;
+  const outcomes = [];
+  for (const command of held) {
+    try {
+      await post(command.path, command.body);
+      outcomes.push({ key: command.key, accepted: true });
+      accepted += 1;
+    } catch (error) {
+      if (REFUSALS.has(error?.status)) {
+        refused += 1;
+        outcomes.push({ key: command.key, refused: { status: error.status, code: error.code ?? 'REFUSED', message: error.message ?? 'Refused' } });
+      } else {
+        waiting += 1;
+      }
+    }
+  }
+  if (outcomes.length > 0) {
+    const db = await open();
+    await transact(
+      db,
+      'readwrite',
+      (store) => {
+        for (const outcome of outcomes) {
+          if (outcome.accepted) store.delete(outcome.key);
+          else {
+            const command = held.find((entry) => entry.key === outcome.key);
+            store.put({ ...command, status: 'REFUSED', refusal: outcome.refused, refusedAt: new Date().toISOString() });
+          }
+        }
+      },
+      COMMANDS,
+    );
+    db.close();
+    announce();
+  }
+  return { accepted, refused, waiting };
+}
+
+// --- What the device keeps to work without signal ------------------------------
+
+export async function remember(key, value) {
+  const db = await open();
+  await transact(db, 'readwrite', (store) => store.put({ key, value, at: new Date().toISOString() }), READS);
+  db.close();
+}
+
+/** What was last remembered under `key`, with when, or undefined. */
+export async function recall(key) {
+  const db = await open();
+  const found = await transact(db, 'readonly', (store) => store.get(key), READS);
+  db.close();
+  return found ?? undefined;
 }

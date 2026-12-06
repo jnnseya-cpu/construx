@@ -36,6 +36,7 @@ import { authority } from './authority.js';
 import { purchasing } from './purchasing.js';
 import { earnedvalue } from './earnedvalue.js';
 import { sitequality } from './sitequality.js';
+import { capture } from './capture.js';
 import { treasury } from './treasury.js';
 import { group } from './group.js';
 import { eventstore } from './eventstore.js';
@@ -92,6 +93,7 @@ export const PAGES = {
   purchasing,
   earnedvalue,
   sitequality,
+  capture,
   treasury,
   group,
   pipeline,

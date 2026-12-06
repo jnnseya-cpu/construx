@@ -88,4 +88,27 @@ export function buildId(frontendRoot: string): Promise<string> {
 /** Cleared between tests, which build several roots in one process. */
 export function resetBuildId(): void {
   computed = undefined;
+  modules = undefined;
+}
+
+let modules: Promise<string[]> | undefined;
+
+/**
+ * Every script module the console imports — its pages and its library — as
+ * the paths a browser requests them by. The service worker stores these when
+ * it installs, so the application opens with no signal on a device that has
+ * only ever loaded it once: a field app is opened at the work face, which is
+ * where the signal is not.
+ */
+export function shellModules(frontendRoot: string, sharedRoot?: string): Promise<string[]> {
+  modules ??= (async () => [
+    ...(await servableFiles(frontendRoot))
+      .map((path) => relative('', path).split(sep).join('/'))
+      // Its pages and library, and the type it is set in.
+      .filter((path) => /^(pages|lib)\/[^/]+\.js$/.test(path) || /^fonts\/[^/]+\.woff2$/.test(path))
+      .map((path) => `/${path}`),
+    // The vocabulary and metrics the console shares with the server, served from beside it.
+    ...(sharedRoot ? (await servableFiles(sharedRoot)).filter((path) => path.endsWith('.js')).map((path) => `/shared/${path.split(sep).join('/')}`) : []),
+  ])();
+  return modules;
 }

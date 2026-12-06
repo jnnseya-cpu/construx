@@ -58,11 +58,12 @@ let wasOffline = false;
 
 /** How many operations and files this device is still holding. */
 async function waiting() {
-  const [operations, files] = await Promise.all([
+  const [operations, files, commands] = await Promise.all([
     outbox.pending().catch(() => []),
     outbox.pendingFiles().catch(() => []),
+    outbox.pendingCommands().catch(() => []),
   ]);
-  return { operations: operations.length, files: files.length };
+  return { operations: operations.length + commands.filter((command) => command.status === 'WAITING').length, files: files.length };
 }
 
 /** The sentence, given the connection state and what is queued. */

@@ -52,6 +52,18 @@ before(async () => {
 
 after(() => server.close());
 
+describe('the service worker holds what a launch with no signal needs', () => {
+  it('stores every page and library module, the shared vocabulary and the fonts when it installs', async () => {
+    const worker = await get('/sw.js');
+    assert.doesNotMatch(worker.body, /__SHELL_MODULES__/, 'the placeholder was never substituted');
+    const shell = /const SHELL = \[([\s\S]*?)\];/.exec(worker.body)?.[1] ?? '';
+    for (const path of ['/pages/capture.js', '/pages/index.js', '/lib/outbox.js', '/lib/capture.js', '/shared/vocabulary.js', '/shared/metrics.js', '/fonts/plex-sans.woff2']) {
+      assert.ok(shell.includes(`"${path}"`), `${path} is not stored for an offline launch`);
+    }
+    assert.ok(!shell.includes('/v1/'), 'no API response is ever stored');
+  });
+});
+
 describe('the service worker can be replaced by a deploy', () => {
   it('carries a version derived from what is being served', async () => {
     const worker = await get('/sw.js');

@@ -220,6 +220,8 @@ export const NAV = [
       { id: 'earnedvalue', label: 'Earned value', area: 'BUDGET_COST', alsoArea: ['FIELD_EXECUTION'], module: 'TREASURY_EVM', icon: 'chart' },
       // Site evidence to signed quality decisions to accepted earned value: the same module.
       { id: 'sitequality', label: 'Site quality', area: 'QUALITY_COMMISSIONING', alsoArea: ['BUDGET_COST'], module: 'TREASURY_EVM', icon: 'checklist' },
+      // The phone screen for the work face: take evidence, with or without signal.
+      { id: 'capture', label: 'Site capture', area: 'QUALITY_COMMISSIONING', module: 'TREASURY_EVM', icon: 'clipboard' },
       // A design change is raised by the design team and valued by the
       // commercial one. Gating on contracts alone meant the half of the screen
       // that starts the process was unreachable by the people who start it.
@@ -1053,6 +1055,13 @@ async function drainOutbox() {
     }
   }
 
+  // Captures held on the device, replayed through the same endpoint they would
+  // have been sent to, so the platform checks each one as it lands. Before the
+  // files, for the same reason as the operations.
+  const commands = await outbox.flushCommands((path, body) => api.post(path, body)).catch(() => ({ accepted: 0, refused: 0, waiting: 0 }));
+  if (commands.accepted > 0) toast('Captures filed', `${commands.accepted} capture${commands.accepted === 1 ? '' : 's'} taken without signal now on the record`, 'ok');
+  if (commands.refused > 0) toast('Capture not accepted', `${commands.refused} capture${commands.refused === 1 ? ' was' : 's were'} refused; it is kept on Site capture with the reason.`, 'err');
+
   // Files after operations, never before: an upload is refused unless a ledger
   // record already names its hash, so the record has to land first. A file the
   // platform is not ready for stays on the handset rather than being dropped.
@@ -1074,10 +1083,15 @@ async function drainOutbox() {
     );
   }
 
-  if (result.accepted > 0 || files.stored > 0) await draw();
+  if (result.accepted > 0 || commands.accepted > 0 || commands.refused > 0 || files.stored > 0) await draw();
 }
 
-window.addEventListener('online', () => void drainOutbox());
+window.addEventListener('online', () =>
+  void drainOutbox().then(() => {
+    // Opened with no signal: the plain capture frame gives way to the full shell.
+    if (document.querySelector('.offline-shell')) void draw();
+  }),
+);
 
 // --- shell ------------------------------------------------------------------
 
@@ -1610,6 +1624,17 @@ export function goTo(page, projectId) {
   navigate(page);
 }
 
+/**
+ * Site capture with no signal: the matrix and the project cannot be read, and
+ * capture does not need them — it works from what the device holds. A plain
+ * frame instead of a shell that needs the server; the full shell is drawn when
+ * the signal returns (the `online` listener).
+ */
+async function captureWithoutSignal() {
+  render(root, html`<div class="shell offline-shell"><main class="main"><div class="topbar"><strong>CONSTRUX</strong><span class="sub">Site capture · no signal</span></div><div class="view" id="view"></div></main></div>`);
+  await PAGES.capture(document.getElementById('view'));
+}
+
 async function draw() {
   state.session = session.get();
   const { page, params } = currentRoute();
@@ -1665,6 +1690,7 @@ async function draw() {
       signOut();
       return;
     }
+    if (!(error instanceof ApiError) && page === 'capture') return captureWithoutSignal();
     throw error;
   }
 

@@ -34,7 +34,7 @@ import { renderLanding } from '../site/index.ts';
 import { llms, robots, sitemap } from '../site/discovery.ts';
 import { serveStatic } from './static.ts';
 import { mediaDir } from '../site/media.ts';
-import { buildId } from './buildid.ts';
+import { buildId, shellModules } from './buildid.ts';
 
 /**
  * The single internet-facing component. Order of operations is fixed:
@@ -317,10 +317,9 @@ async function handle(platform: Platform, req: IncomingMessage, res: ServerRespo
       // occurrence, and if the placeholder is ever mentioned in a comment above
       // the constant, that is the one it takes — leaving the version fixed and
       // the placeholder gone, which looks exactly like it worked.
-      const worker = (await readFile(join(WEB_ROOT, 'sw.js'), 'utf8')).replaceAll(
-        '__BUILD_ID__',
-        await buildId(WEB_ROOT),
-      );
+      const worker = (await readFile(join(WEB_ROOT, 'sw.js'), 'utf8'))
+        .replaceAll('__BUILD_ID__', await buildId(WEB_ROOT))
+        .replaceAll('__SHELL_MODULES__', JSON.stringify(await shellModules(WEB_ROOT, SHARED_ROOT)));
       res.writeHead(200, {
         'Content-Type': 'text/javascript; charset=utf-8',
         'Content-Length': Buffer.byteLength(worker),

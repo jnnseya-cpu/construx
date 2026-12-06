@@ -56,6 +56,11 @@ const SHELL = [
   '/icons/maskable-192.png',
   '/icons/maskable-512.png',
   '/icons/apple-touch-icon.png',
+  // Every page and library module, listed by the server when it serves this
+  // file. Without them a device that has opened the console once could launch
+  // it with no signal only as far as a splash screen: the shell loaded, its
+  // modules did not.
+  ...__SHELL_MODULES__,
 ];
 
 self.addEventListener('install', (event) => {

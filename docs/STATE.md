@@ -37446,10 +37446,10 @@ time against the 90% target.
   acceptance card because it carried money; it now shows them quantities only.
 
 **Not covered:**
-- **Offline capture.** No device-side queue; capture needs a connection. The
-  capture id makes a later re-sync safe, but nothing on the device holds it.
-- **Mobile screen.** Capture is the same page on a phone, not a dedicated
-  field app.
+- **Offline capture** — ~~no device-side queue~~ **built**; see "Site capture:
+  a phone screen that works without signal" below.
+- **Mobile screen** — ~~the same page on a phone~~ **a dedicated phone screen**;
+  same section.
 - **Overlay** — ~~no side-by-side view, overlay or annotation~~ **built**; see
   "A photograph beside and over its drawing, with notes" below.
 - **Perceptual hash** — ~~supplied by the client~~, and in fact never sent by
@@ -38315,3 +38315,51 @@ anything.
 - **Limit:** the drawing has to be an image of the sheet (PNG or JPEG). A PDF
   sheet is not rasterised in the browser — no PDF renderer is shipped, under the
   zero-dependency rule.
+
+## 2026-12 Site capture: a phone screen that works without signal
+
+- **Screen:** `frontend/pages/capture.js`, "Site capture" in the navigation,
+  `/app/capture`, and the first shortcut of the installed app. One column with
+  thumb-sized controls. Each open inspection shows its location and stage, what
+  is still needed, the views its criteria require (tap the ones this
+  photograph shows), "Taken before the work is covered" where a criterion needs
+  it, and a large Take photo button that opens the rear camera. The photograph
+  is prepared, hashed and fingerprinted exactly as on Site quality.
+- **Without signal:**
+  - The open inspections are kept on the device each time they are read
+    (`outbox.remember`), shown with when they were read.
+  - A photograph taken without signal — or whose request gets no answer — is
+    kept as the capture command itself (`outbox.queueCommand`, a new `commands`
+    store), with its file. The time on it is the moment the shutter was pressed.
+  - When signal returns, the shell sends held commands through the same
+    endpoint (`outbox.flushCommands`), so every capture check runs on it, before
+    the files, because an upload needs the record first. Captures are idempotent
+    by their id.
+  - A refusal (400/403/404/409/413/422) is kept on the screen with the
+    platform's reason until the person lets it go; anything else — no signal, a
+    timeout, a server fault, an expired sign-in — waits for the next try.
+    Nothing is dropped without an answer.
+  - Everything held, the kept inspections included, is cleared on sign-out.
+- **Opening with no signal:** the service worker now stores every page and
+  library module, the shared vocabulary and the fonts when it installs (listed
+  by the server as it serves `sw.js`, `shellModules` in `api/buildid.ts`).
+  Before, a launch with no signal stopped at the splash screen. When the first
+  call to the server gets no answer at all, Site capture opens on a plain
+  frame, and the full shell is drawn when signal returns. Every other screen
+  still needs a connection to read project data, as before.
+- **Tests:** `tests/pwa.test.ts` — the served worker lists the capture page,
+  the outbox, the shared vocabulary and the fonts, and stores no API response.
+  The console form and binding checks cover the new page.
+- **In a real browser,** phone emulation, against a seeded server:
+  - In signal: a photograph was filed with its chosen view, and its file
+    fingerprinted by the server.
+  - No signal: the next was kept on the device ("waiting for signal"), and the
+    offline bar counted it. Back in signal over a minute later, it was filed
+    with its shutter time (16:09:42, uploaded 16:10:50), and its file arrived.
+  - Refusal: a held capture made unacceptable was refused; it stayed on the
+    screen with the reason, and "Let it go" removed it with its photograph.
+  - Cold start: after one visit in signal, a reload with no signal opened Site
+    capture with the kept inspections, held a photograph, and on signal filed
+    it and drew the full shell. No page errors.
+- **Not covered:** there is no Node test of the IndexedDB queue itself; it was
+  exercised in Chromium as above.
