@@ -2113,3 +2113,16 @@ input:focus, select:focus, textarea:focus {
 .saved-view-forget:hover { color: var(--critical); }
 .saved-view-open:focus-visible,
 .saved-view-forget:focus-visible { outline: 2px solid var(--brand-blue); outline-offset: -2px; }
+
+/* The evidence viewer: a photograph beside, or laid over, its drawing sheet (lib/evidenceviewer.js). Existing tokens only. */
+.viewer-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+.viewer-figure { margin: 0; display: grid; gap: 6px; }
+.viewer-frame { position: relative; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--raised); }
+.viewer-frame > img { display: block; width: 100%; height: auto; cursor: crosshair; user-select: none; }
+.viewer-over > img { cursor: default; }
+.viewer-layer { position: absolute; left: 0; top: 0; transform-origin: 0 0; max-width: none; pointer-events: none; }
+.viewer-frame > img.viewer-layer { width: auto; }
+.viewer-marks { position: absolute; inset: 0; pointer-events: none; }
+.viewer-pin { position: absolute; transform: translate(-50%, -50%); min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; font: 600 11px/20px var(--sans); text-align: center; color: var(--core-black); background: var(--orange); box-shadow: 0 0 0 2px var(--core-black); }
+.viewer-pin.note { background: var(--brand-cyan); }
+.viewer-pin.pending { background: var(--text); }

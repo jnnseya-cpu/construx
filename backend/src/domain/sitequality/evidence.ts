@@ -1,6 +1,6 @@
 import { decimal } from '../../core/decimal.ts';
 import { DomainError } from '../../core/errors.ts';
-import { authorise, write, type EngineContext } from '../../engines/context.ts';
+import { authorise, authoriseAny, write, type EngineContext } from '../../engines/context.ts';
 import { isCalendarDate } from '../dates.ts';
 import { fileEvidence, payloadHash, type CommandKey } from '../purchasing/commands.ts';
 import { calibrationBlockedReason } from '../qualitycontrol.ts';
@@ -83,6 +83,8 @@ export type EvidenceCapture = {
   serverFingerprint?: ServerFingerprint;
   /** Fitted by the server from points marked on the photograph and its drawing (`registration.ts`). */
   registration?: Registration;
+  /** Notes pinned to a point on the picture, in its own pixels. Added, never edited; the picture itself is never changed. */
+  notes?: EvidenceNote[];
   /** The device sent a fingerprint that is not this picture's. */
   fingerprintDisagrees?: { declared: string; distance: number };
   measurement?: Measurement;
@@ -95,6 +97,8 @@ export type EvidenceCapture = {
 };
 
 export const evidenceRef = (id: string) => ({ refType: 'EvidenceCapture', refId: id });
+
+export type EvidenceNote = { id: string; x: number; y: number; text: string; by: string; at: string };
 
 export function evidenceFor(ctx: EngineContext, inspectionId: string): EvidenceCapture[] {
   return ctx.ledger.list(ctx.projectId, 'EvidenceCapture').map((record) => record.state as unknown as EvidenceCapture).filter((entry) => entry.inspectionId === inspectionId);
@@ -305,4 +309,37 @@ export function recordServerFingerprint(ctx: EngineContext, hash: string, read: 
     updated.push(next);
   }
   return updated;
+}
+
+/**
+ * Pin a note to a point on a picture — what a reviewer, or whoever took it,
+ * wants the next reader to see there. The picture is not touched: notes sit
+ * beside it, by its own pixels, and show on it and, where it is registered, on
+ * its drawing. A note is added and never edited, at any stage of the
+ * inspection. Keyed by the id its device gave it, so a re-sent note is one
+ * note.
+ */
+export function annotateEvidence(ctx: EngineContext, inspectionId: string, evidenceId: string, input: { noteId: string; x: number; y: number; text: string }): EvidenceCapture {
+  authoriseAny(ctx, [['QUALITY_COMMISSIONING', 'C'], ['QUALITY_COMMISSIONING', 'A']]);
+  const capture = evidenceFor(ctx, inspectionId).find((entry) => entry.id === evidenceId);
+  if (!capture) throw new DomainError('EVIDENCE_NOT_FOUND', 'No such evidence on this inspection.', 404);
+  const noteId = String(input.noteId ?? '').trim();
+  if (!/^[A-Za-z0-9-]{8,64}$/.test(noteId)) throw new DomainError('EVIDENCE_FIELD', 'Each note carries the id its device gave it (8 to 64 letters, digits or dashes).', 422, [{ field: 'noteId', message: 'the device id' }]);
+  const text = String(input.text ?? '').trim();
+  if (text.length < 2 || text.length > 500) throw new DomainError('EVIDENCE_FIELD', 'A note says something, in at most 500 characters.', 422, [{ field: 'text', message: '2 to 500 characters' }]);
+  const { x, y } = input;
+  const size = capture.serverFingerprint?.status === 'COMPUTED' ? capture.serverFingerprint : undefined;
+  if (![x, y].every((value) => typeof value === 'number' && Number.isFinite(value) && value >= 0) || (size && (x > size.width || y > size.height))) {
+    throw new DomainError('EVIDENCE_FIELD', size ? `A note is pinned inside the ${size.width} × ${size.height} picture.` : 'A note is pinned at a point on the picture, in its pixels.', 422, [{ field: 'x', message: 'on the picture' }]);
+  }
+  const existing = (capture.notes ?? []).find((note) => note.id === noteId);
+  if (existing) {
+    if (existing.text !== text || existing.x !== x || existing.y !== y || existing.by !== ctx.auth.actorId) throw new DomainError('IDEMPOTENCY_CONFLICT', `Note ${noteId} was already added with different content. A new note needs a new id.`, 409);
+    return capture;
+  }
+  if ((capture.notes ?? []).length >= 200) throw new DomainError('EVIDENCE_FIELD', 'A picture carries at most 200 notes.', 422, [{ field: 'text', message: 'too many notes' }]);
+  const note: EvidenceNote = { id: noteId, x, y, text, by: ctx.auth.actorId, at: new Date().toISOString() };
+  const next: EvidenceCapture = { ...capture, notes: [...(capture.notes ?? []), note] };
+  write(ctx, { eventType: 'EVIDENCE_NOTE_ADDED', entity: evidenceRef(capture.id), nextState: next as unknown as Record<string, unknown>, reason: `Note on ${capture.kind.toLowerCase()} for ${inspectionId} at (${Math.round(x)}, ${Math.round(y)}): ${text.slice(0, 120)}` });
+  return next;
 }

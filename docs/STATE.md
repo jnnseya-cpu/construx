@@ -37450,7 +37450,8 @@ time against the 90% target.
   capture id makes a later re-sync safe, but nothing on the device holds it.
 - **Mobile screen.** Capture is the same page on a phone, not a dedicated
   field app.
-- **Overlay.** No side-by-side image and drawing overlay, and no annotation.
+- **Overlay** — ~~no side-by-side view, overlay or annotation~~ **built**; see
+  "A photograph beside and over its drawing, with notes" below.
 - **Perceptual hash** — ~~supplied by the client~~, and in fact never sent by
   the console, so the near-match check could not fire: **now computed in the
   browser at capture**, and **by the server when the bytes arrive**; see
@@ -38272,5 +38273,45 @@ anything.
   `tests/sitequality.test.ts` — calibrated by a holding registration and
   uncalibrated by a point 0.15 m out, with the server's sizes; the refusals;
   refused once the inspection is past collecting evidence.
-- **Screen:** marking the points is part of the photo-over-drawing view; see the
-  next section.
+- **Screen:** marking the points is part of the photo-over-drawing view; see
+  "A photograph beside and over its drawing, with notes" below.
+
+## 2026-12 A photograph beside and over its drawing, with notes
+
+- **Viewer:** `frontend/lib/evidenceviewer.js`, opened by "View" on any
+  inspection with evidence. It shows the stored files themselves, fetched with
+  the session.
+  - **Side by side:** the photograph and a drawing sheet held on the same
+    inspection. While the inspection is collecting evidence, whoever may add
+    evidence clicks a point on the photograph, then the same point on the
+    drawing, as many pairs as they like, gives the sheet's scale, and registers.
+    The answer — holds or not, RMS against the tolerance, coverage, each
+    point's residual, the reasons, and the measurement's calibration — is the
+    server's.
+  - **On the drawing:** a registered photograph is laid over the sheet through
+    the server's own matrix as a CSS `matrix3d` (`frontend/lib/overlay.js`),
+    with an opacity slider. The images are drawn once per choice; a click
+    redraws only the marks and the panel.
+  - **Notes:** "Pin a note" and click the photograph. Notes show as pins on it
+    and, once it is registered, on the drawing through the same matrix.
+- **Notes on the server:** `annotateEvidence` in
+  `domain/sitequality/evidence.ts`, `POST …/evidence/:evidenceId/notes` (event
+  `EVIDENCE_NOTE_ADDED`). A note is pinned at a point in the picture's pixels,
+  inside it where the server has read its size; it is added and never edited,
+  at any stage, by whoever captures or inspects; it is idempotent by the device
+  id. The picture is never changed.
+- **Tests:** `tests/sitequality.test.ts` (notes: who, once per id, conflict,
+  bounds, any stage, the picture untouched); `tests/registration.test.ts` (the
+  CSS transform lands every point where the server's matrix puts it; a click
+  converted to the image's own pixels).
+- **In a real browser,** with a drawing sheet (800 × 600 PNG) and a genuine
+  perspective photograph of it (the sheet warped with known control points):
+  six pairs marked by clicking; "Registration holds — projective on 6 points,
+  0.0042 m RMS against ±0.05 m, 43.2% covered, its size read by the server";
+  the measurement read "calibrated". On the drawing at 50% opacity the
+  photograph lay on the sheet with no double edges, and a note pinned at the red
+  panel's corner on the photograph showed at the same corner on the drawing. No
+  page errors.
+- **Limit:** the drawing has to be an image of the sheet (PNG or JPEG). A PDF
+  sheet is not rasterised in the browser — no PDF renderer is shipped, under the
+  zero-dependency rule.

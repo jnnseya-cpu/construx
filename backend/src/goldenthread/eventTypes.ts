@@ -1281,6 +1281,7 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('EVIDENCE_CAPTURE_REPEATED', 'EvidenceCapture', 'UPDATE', 'DELIVERY'),
   def('EVIDENCE_FINGERPRINTED', 'EvidenceCapture', 'UPDATE', 'DELIVERY'),
   def('EVIDENCE_REGISTERED_TO_DRAWING', 'EvidenceCapture', 'UPDATE', 'DELIVERY'),
+  def('EVIDENCE_NOTE_ADDED', 'EvidenceCapture', 'UPDATE', 'DELIVERY'),
   def('INSPECTION_ANALYSIS_READY', 'SiteInspection', 'UPDATE', 'DELIVERY'),
   def('INSPECTION_FINDINGS_PREPARED', 'SiteInspection', 'UPDATE', 'DELIVERY', { aiAllowed: true }),
   def('QUALITY_DECISION_SIGNED', 'SiteInspection', 'APPROVE', 'DELIVERY'),

@@ -23232,6 +23232,22 @@ export const ROUTES: Route[] = [
   },
   {
     method: 'POST',
+    pattern: '/v1/projects/:projectId/site-quality/inspections/:inspectionId/evidence/:evidenceId/notes',
+    description: 'Pin a note to a point on a picture, in its own pixels — shown on it and, where it is registered, on its drawing. Added, never edited; the picture is never changed. Idempotent by the note id the device gives it',
+    schema: {
+      type: 'object',
+      required: ['noteId', 'x', 'y', 'text'],
+      properties: { noteId: { type: 'string', maxLength: 64 }, x: { type: 'number' }, y: { type: 'number' }, text: { type: 'string', maxLength: 500 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => {
+      const engineCtx = projectContext(platform, ctx);
+      sqInspections.guard(engineCtx);
+      return sqEvidence.annotateEvidence(engineCtx, `${ctx.params.projectId}:${ctx.params.inspectionId}`, ctx.params.evidenceId as string, body<{ noteId: string; x: number; y: number; text: string }>(ctx));
+    },
+  },
+  {
+    method: 'POST',
     pattern: '/v1/projects/:projectId/site-quality/inspections/:inspectionId/evidence/:evidenceId/registration',
     description: 'Register a photograph to its drawing sheet (an image held as evidence on the same inspection) by the same points marked on both. The server fits the transformation — a similarity for 3–4 points, projective from 5 — and records the residual in metres, the coverage, and whether it holds; a measurement on the photograph is calibrated only while it does',
     schema: {

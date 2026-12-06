@@ -455,3 +455,23 @@ describe('registering a photograph to its drawing', () => {
     refused(() => registration.registerPhotograph(as('siteManager'), decided.id, itsPhoto.id, { drawingEvidenceId: itsPhoto.id, metresPerPixel: '0.005', points: marks }), 'INSPECTION_STATE');
   });
 });
+
+describe('notes pinned on a picture', () => {
+  it('are added by site and quality, at any stage, once per id, inside the picture, and never change the picture', () => {
+    const decided = platform.ledger.list(project, 'SiteInspection').map((record) => record.state as { id: string; status: string }).find((entry) => entry.status === 'DECIDED')!;
+    const shot = evidence.evidenceFor(as('qaqc'), decided.id).find((entry) => entry.kind === 'PHOTO')!;
+    const note = (who: string, noteId: string, extra: Partial<{ x: number; y: number; text: string }> = {}) => evidence.annotateEvidence(as(who), decided.id, shot.id, { noteId, x: 120, y: 80, text: 'Bracket 4 is short of its fixing', ...extra });
+    const first = note('qaqc', 'note-0000-0001');
+    assert.equal(first.notes!.length, 1);
+    assert.equal(first.originalHash, shot.originalHash, 'the picture itself is untouched');
+    assert.equal(note('qaqc', 'note-0000-0001').notes!.length, 1, 'a re-sent note is one note');
+    refused(() => note('qaqc', 'note-0000-0001', { text: 'Something else' }), 'IDEMPOTENCY_CONFLICT');
+    assert.equal(note('siteManager', 'note-0000-0002', { x: 300, y: 40, text: 'Fixing added on 4 Dec' }).notes!.length, 2);
+    refused(() => note('qaqc', 'note-0000-0003', { text: 'x' }), 'EVIDENCE_FIELD');
+    refused(() => note('qaqc', 'note-0000-0004', { x: -1 }), 'EVIDENCE_FIELD');
+    refused(() => evidence.annotateEvidence(ctxOf(controls), decided.id, shot.id, { noteId: 'note-0000-0005', x: 1, y: 1, text: 'Commercial note' }), 'ACCESS_DENIED');
+    // Where the server has read the picture, a note is pinned inside it.
+    evidence.recordServerFingerprint(as('qaqc'), shot.originalHash, { hash: '1111111111111111', width: 640, height: 480 }, 'test');
+    refused(() => note('qaqc', 'note-0000-0006', { x: 700 }), 'EVIDENCE_FIELD');
+  });
+});

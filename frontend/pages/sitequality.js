@@ -1,5 +1,6 @@
 import { api } from '../lib/api.js';
 import { command } from '../lib/command.js';
+import { evidenceViewer } from '../lib/evidenceviewer.js';
 import { CRITERIA_COLUMNS, CRITERION_FLAGS, REFERENCE_COLUMNS, SAMPLING_COLUMNS, TOLERANCE_COLUMNS, criteriaToRows, rowsToCriteria } from '../lib/criteriarows.js';
 import { badge, date, exact, html, notice, render, table, toast } from '../lib/ui.js';
 import { can, state } from '../app.js';
@@ -98,6 +99,7 @@ export async function sitequality(root) {
     const actions = [];
     const open = entry.status === 'CAPTURING' || entry.status === 'EVIDENCE_REQUIRED';
     if (open && canCapture) actions.push(html`<button class="btn quiet sm" data-evidence="${entry.reference}">Add evidence</button>`, html`<button class="btn sm" data-submit="${entry.reference}">Submit</button>`);
+    if (entry.evidence.length) actions.push(html`<button class="btn quiet sm" data-view-evidence="${entry.reference}">View</button>`);
     if ((entry.status === 'REVIEW_READY' || entry.status === 'EVIDENCE_REQUIRED') && entry.analysis && can('QUALITY_COMMISSIONING', 'U')) actions.push(html`<button class="btn quiet sm" data-agent="${entry.reference}">Ask the agent</button>`);
     if ((entry.status === 'REVIEW_READY' || entry.status === 'EVIDENCE_REQUIRED') && entry.analysis && canSign && entry.openedBy !== me() && !entry.submissions.some((submission) => submission.by === me())) actions.push(html`<button class="btn sm" data-decide="${entry.reference}">Sign</button>`);
     if (entry.status === 'DECIDED' && entry.stageType === 'HOLD' && !entry.holdRelease && entry.decision.acceptedParcels.length && canSign && entry.decision.by !== me()) actions.push(html`<button class="btn sm" data-release="${entry.reference}">Release hold</button>`);
@@ -167,6 +169,7 @@ export async function sitequality(root) {
         <h2 style="padding:15px 17px 0">Inspection plans and criteria</h2>
         ${table({ headers: ['Plan', 'Status', 'Stages', 'Criteria in force', 'Draft', ''], rows: planRows, empty: 'No inspection and test plans yet', emptyDetail: 'Create and approve an ITP on the Quality page first.' })}
       </div>
+      <div data-viewer-host></div>
       <div class="card pad0" style="margin-bottom:14px">
         <h2 style="padding:15px 17px 0">Inspections</h2>
         ${table({ headers: ['Inspection', 'Where', 'Evidence', 'Findings', 'Status', ''], rows: inspectionRows, empty: 'No inspections yet', emptyDetail: 'Open one for a stage at a location once its criteria are published.' })}
@@ -180,6 +183,15 @@ export async function sitequality(root) {
       ${acceptanceCard}
       ${coverageCard}
     `,
+  );
+
+  // The photograph beside, or over, its drawing: registered by points, with notes pinned on it.
+  root.querySelectorAll('[data-view-evidence]').forEach((button) =>
+    button.addEventListener('click', () => {
+      const host = root.querySelector('[data-viewer-host]');
+      evidenceViewer(host, { projectId, inspection: byRef.get(button.dataset.viewEvidence), canCapture, canNote: canCapture || canSign, onClose: refresh });
+      host.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }),
   );
 
   root.querySelector('[data-export]')?.addEventListener('click', async () => {

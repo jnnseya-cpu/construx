@@ -85,3 +85,29 @@ describe('whether a registration holds', () => {
     assert.match(judgeRegistration(corner, photo, metresPerPixel, 0.01).reasons.join(' '), /enclose 1\.\d% of the photograph/);
   });
 });
+
+describe('laying the photograph on the drawing in the browser', () => {
+  it('applies the server’s matrix through CSS matrix3d to exactly where the server puts each point', async () => {
+    const { overlayTransform, projectPoint, toImagePixels } = await import('../../frontend/lib/overlay.js');
+    const fitted = fitProjective(grid.slice(0, 5), grid.slice(0, 5).map(oblique));
+    const scale = 0.37;
+    const columns = overlayTransform(fitted, scale).replace(/^matrix3d\(|\)$/g, '').split(',').map(Number);
+    // CSS applies the 4 × 4 matrix (listed column by column) to (x, y, 0, 1), then divides by w.
+    const css = (p: { x: number; y: number }) => {
+      const at = (row: number, column: number) => columns[column * 4 + row]!;
+      const x = at(0, 0) * p.x + at(0, 1) * p.y + at(0, 3);
+      const y = at(1, 0) * p.x + at(1, 1) * p.y + at(1, 3);
+      const w = at(3, 0) * p.x + at(3, 1) * p.y + at(3, 3);
+      return { x: x / w, y: y / w };
+    };
+    for (const p of [...grid, { x: 0, y: 0 }, { x: photo.width, y: photo.height }]) {
+      const server = project(fitted, p);
+      const browser = css(p);
+      assert.ok(Math.hypot(browser.x - server.x * scale, browser.y - server.y * scale) < 1e-6, `point ${p.x},${p.y}`);
+      const same = projectPoint(fitted, p);
+      assert.ok(Math.hypot(same.x - server.x, same.y - server.y) < 1e-9, 'the browser projects a note as the server does');
+    }
+    // A click at the middle of an image shown at 400 × 300 is the middle of the 4000 × 3000 file.
+    assert.deepEqual(toImagePixels(250, 200, { left: 50, top: 50, width: 400, height: 300 }, 4000, 3000), { x: 2000, y: 1500 });
+  });
+});
