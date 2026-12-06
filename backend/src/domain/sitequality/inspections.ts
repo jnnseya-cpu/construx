@@ -106,7 +106,7 @@ function text(value: unknown, field: string, min: number, message: string, max =
   return result;
 }
 
-function guard(ctx: EngineContext): void {
+export function guard(ctx: EngineContext): void {
   requireModule(ctx.grantedModules, TREASURY_MODULE);
 }
 

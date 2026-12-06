@@ -37456,7 +37456,8 @@ time against the 90% target.
   browser at capture**, and **by the server when the bytes arrive**; see
   "Near-duplicate photographs flagged" and "The server's own fingerprint of a
   photograph" below.
-- **Registration.** Checked as an anchor count, not by geometry.
+- **Registration** — ~~checked as an anchor count~~ **checked by geometry**; see
+  "A photograph registered to its drawing by geometry" below.
 - **Agents.** Only the inspection agent is built. Capture, reference, quantity,
   progress and workflow agents are not; their work is the rules and the people.
 - **Benchmark.** No validation set exists, so the agent's accuracy is reported
@@ -38235,3 +38236,41 @@ client could leave out or invent.
   equally bright (a clear sky, a blank wall): bits there flip on tiny
   differences. That is why a near match is a hint for the reviewer, and why the
   disagreement allowance is wide.
+
+## 2026-12 A photograph registered to its drawing by geometry
+
+A registration was declared — a transformation named, anchors listed, a
+coverage and a residual typed in — and three anchor names made a measurement
+count as calibrated. Nothing checked that the photograph lined up with
+anything.
+- **Code:** `src/domain/sitequality/registration.ts`. The person marks the same
+  points on the photograph and on its drawing sheet — an image held as evidence
+  on the same inspection, with its scale in metres per pixel — and the server
+  fits the transformation: a similarity (scale, rotation, shift) for 3–4 points,
+  a projective fit, the view a camera takes of a flat surface, from 5. Both by
+  least squares (the projective by normalised direct linear transform), so
+  there is a residual per point, in metres.
+- **It holds only when** the points are not in a line on either image (spread
+  ratio ≥ 0.1); the photograph is not a mirror image (a reflected fit not four
+  times better; for a projective fit, the local orientation and no fold across
+  the photograph); the points enclose at least 20% of the photograph (its size
+  from the server's own reading of the file, or declared where the server could
+  not read it, and recorded which); and the RMS residual is within the
+  tolerance — the measurement's own ± where the photograph carries one. Each
+  failure is recorded as its reason.
+- **Calibration:** a measurement without an instrument is calibrated only while
+  its photograph's registration holds, with a note saying on what. A declared
+  registration at capture is refused (`REGISTRATION_DECLARED`) with how to
+  register instead.
+- **Route:** `POST …/site-quality/inspections/:inspectionId/evidence/:evidenceId/registration`
+  (event `EVIDENCE_REGISTERED_TO_DRAWING`), by whoever may add evidence, while
+  the inspection is collecting it.
+- **Tests:** `tests/registration.test.ts` — a similarity recovered exactly from
+  three points and a true perspective view from five (where a similarity misses
+  by over 20 pixels); a misplaced point failing ±0.01 m but holding to a looser
+  claim; points in a line, mirrored square-on and angled, bunched in a corner.
+  `tests/sitequality.test.ts` — calibrated by a holding registration and
+  uncalibrated by a point 0.15 m out, with the server's sizes; the refusals;
+  refused once the inspection is past collecting evidence.
+- **Screen:** marking the points is part of the photo-over-drawing view; see the
+  next section.

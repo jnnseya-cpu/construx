@@ -4,6 +4,7 @@ import { authorise, write, type EngineContext } from '../../engines/context.ts';
 import { isCalendarDate } from '../dates.ts';
 import { fileEvidence, payloadHash, type CommandKey } from '../purchasing/commands.ts';
 import { calibrationBlockedReason } from '../qualitycontrol.ts';
+import type { Registration } from './registration.ts';
 
 /**
  * Site evidence for an inspection: what was captured, how, when and where, and
@@ -53,8 +54,7 @@ export type Measurement = {
   uncertainty: string;
   datum?: string;
   instrumentId?: string;
-  registration?: { coordinateSystem: string; transformation: string; anchors: string[]; coveragePercent: string; residual: string; algorithmVersion: string };
-  /** Derived, never declared: the instrument was in calibration on the day, or the registration was recorded. */
+  /** Derived, never declared: the instrument was in calibration on the day, or the photograph's registration to its drawing holds (`registration.ts`). */
   calibrated: boolean;
   calibrationNote?: string;
 };
@@ -81,6 +81,8 @@ export type EvidenceCapture = {
   perceptualHash?: string;
   /** Computed by the server when the bytes arrive. Where present it is the fingerprint the near-match check uses. */
   serverFingerprint?: ServerFingerprint;
+  /** Fitted by the server from points marked on the photograph and its drawing (`registration.ts`). */
+  registration?: Registration;
   /** The device sent a fingerprint that is not this picture's. */
   fingerprintDisagrees?: { declared: string; distance: number };
   measurement?: Measurement;
@@ -133,7 +135,7 @@ export type EvidenceInput = {
   records?: string[];
   preCover?: boolean;
   perceptualHash?: string;
-  measurement?: Omit<Measurement, 'calibrated' | 'calibrationNote'>;
+  measurement?: Omit<Measurement, 'calibrated' | 'calibrationNote'> & { registration?: unknown };
   testRecord?: TestRecord;
 };
 
@@ -195,14 +197,11 @@ export function attachEvidence(ctx: EngineContext, inspectionId: string, input: 
       const blocked = calibrationBlockedReason(ctx, String(raw.instrumentId), capturedAt.slice(0, 10));
       calibrated = !blocked;
       calibrationNote = blocked ?? 'Instrument in calibration on the capture date.';
-    } else if (raw.registration) {
-      const registration = raw.registration;
-      const coverage = decimal(registration.coveragePercent, 'measurement.registration.coveragePercent', { places: 2, allowZero: true });
-      decimal(registration.residual, 'measurement.registration.residual', { places: 6, allowZero: true });
-      calibrated = (registration.anchors ?? []).length >= 3 && Number(coverage) > 0;
-      calibrationNote = calibrated ? `Registered to ${registration.coordinateSystem} on ${(registration.anchors ?? []).length} anchors.` : 'Registration has fewer than three anchors or no coverage; it supports no measurement.';
+    } else if (raw.registration !== undefined) {
+      // A declared registration — a transformation named, anchors listed — is no longer taken on trust.
+      throw new DomainError('REGISTRATION_DECLARED', 'A registration is no longer declared at capture. Capture the photograph, then register it to its drawing by marking the same points on both; the server fits it and checks it.', 422, [{ field: 'measurement.registration', message: 'register it after capture' }]);
     } else {
-      calibrationNote = 'No instrument and no registration: a photograph supports qualitative checks only.';
+      calibrationNote = 'No instrument and no registration yet: register the photograph to its drawing, or the measurement supports qualitative checks only.';
     }
     measurement = {
       value,
@@ -210,7 +209,6 @@ export function attachEvidence(ctx: EngineContext, inspectionId: string, input: 
       uncertainty,
       ...(raw.datum ? { datum: String(raw.datum).slice(0, 120) } : {}),
       ...(raw.instrumentId ? { instrumentId: String(raw.instrumentId) } : {}),
-      ...(raw.registration ? { registration: { ...raw.registration, anchors: (raw.registration.anchors ?? []).map(String).slice(0, 100) } } : {}),
       calibrated,
       calibrationNote,
     };

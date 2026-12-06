@@ -125,6 +125,7 @@ import * as sqCriteria from '../domain/sitequality/criteria.ts';
 import * as sqReferences from '../domain/sitequality/references.ts';
 import * as sqInspections from '../domain/sitequality/inspections.ts';
 import * as sqEvidence from '../domain/sitequality/evidence.ts';
+import * as sqRegistration from '../domain/sitequality/registration.ts';
 import * as fingerprint from '../evidence/fingerprint.ts';
 import * as sqCredits from '../domain/sitequality/credits.ts';
 import * as sqAgents from '../domain/sitequality/agents.ts';
@@ -23231,6 +23232,27 @@ export const ROUTES: Route[] = [
   },
   {
     method: 'POST',
+    pattern: '/v1/projects/:projectId/site-quality/inspections/:inspectionId/evidence/:evidenceId/registration',
+    description: 'Register a photograph to its drawing sheet (an image held as evidence on the same inspection) by the same points marked on both. The server fits the transformation — a similarity for 3–4 points, projective from 5 — and records the residual in metres, the coverage, and whether it holds; a measurement on the photograph is calibrated only while it does',
+    schema: {
+      type: 'object',
+      required: ['drawingEvidenceId', 'metresPerPixel', 'points'],
+      properties: {
+        drawingEvidenceId: { type: 'string', maxLength: 64 },
+        metresPerPixel: { type: 'string', maxLength: 20 },
+        toleranceM: { type: 'string', maxLength: 20 },
+        photoSize: { type: 'object', required: ['width', 'height'], properties: { width: { type: 'integer', minimum: 1 }, height: { type: 'integer', minimum: 1 } }, additionalProperties: false },
+        points: {
+          type: 'array', minItems: 3, maxItems: 50,
+          items: { type: 'object', required: ['id', 'photo', 'drawing'], properties: { id: { type: 'string', maxLength: 40 }, photo: { type: 'object', required: ['x', 'y'], properties: { x: { type: 'number' }, y: { type: 'number' } }, additionalProperties: false }, drawing: { type: 'object', required: ['x', 'y'], properties: { x: { type: 'number' }, y: { type: 'number' } }, additionalProperties: false } }, additionalProperties: false },
+        },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => sqRegistration.registerPhotograph(projectContext(platform, ctx), `${ctx.params.projectId}:${ctx.params.inspectionId}`, ctx.params.evidenceId as string, body<sqRegistration.RegistrationInput>(ctx)),
+  },
+  {
+    method: 'POST',
     pattern: '/v1/projects/:projectId/site-quality/inspections/:inspectionId/evidence',
     description: 'Add a capture to an inspection being captured: original and derivative hashes, in-app or uploaded, device capture time, zone, asset, optional GPS, views and records, and measurement or test metadata. Idempotent by the device’s capture id; the same file twice is one item of evidence',
     schema: {
@@ -23244,7 +23266,7 @@ export const ROUTES: Route[] = [
         gps: { type: 'object', required: ['lat', 'lng', 'accuracyM'], properties: { lat: { type: 'number' }, lng: { type: 'number' }, accuracyM: { type: 'number' } }, additionalProperties: false },
         views: { type: 'array', maxItems: 30, items: { type: 'string', maxLength: 120 } }, records: { type: 'array', maxItems: 30, items: { type: 'string', maxLength: 120 } },
         preCover: { type: 'boolean' }, perceptualHash: { type: 'string', maxLength: 16 },
-        measurement: { type: 'object', required: ['value', 'unit', 'uncertainty'], properties: { value: { type: 'string', maxLength: 30 }, unit: { type: 'string', maxLength: 20 }, uncertainty: { type: 'string', maxLength: 30 }, datum: { type: 'string', maxLength: 120 }, instrumentId: { type: 'string', maxLength: 100 }, registration: { type: 'object', properties: { coordinateSystem: { type: 'string', maxLength: 120 }, transformation: { type: 'string', maxLength: 200 }, anchors: { type: 'array', maxItems: 100, items: { type: 'string', maxLength: 100 } }, coveragePercent: { type: 'string', maxLength: 10 }, residual: { type: 'string', maxLength: 30 }, algorithmVersion: { type: 'string', maxLength: 60 } }, additionalProperties: false } }, additionalProperties: false },
+        measurement: { type: 'object', required: ['value', 'unit', 'uncertainty'], properties: { value: { type: 'string', maxLength: 30 }, unit: { type: 'string', maxLength: 20 }, uncertainty: { type: 'string', maxLength: 30 }, datum: { type: 'string', maxLength: 120 }, instrumentId: { type: 'string', maxLength: 100 }, registration: { type: 'object', description: 'No longer accepted: refused with the reason. A photograph is registered after capture, by points, at …/evidence/:evidenceId/registration' } }, additionalProperties: false },
         testRecord: { type: 'object', required: ['name', 'result', 'signedBy', 'testedOn'], properties: { name: { type: 'string', maxLength: 200 }, result: { type: 'string', enum: ['PASS', 'FAIL'] }, signedBy: { type: 'string', maxLength: 200 }, testedOn: { type: 'string', maxLength: 10 }, instrumentId: { type: 'string', maxLength: 100 }, values: { type: 'string', maxLength: 2000 } }, additionalProperties: false },
       },
       additionalProperties: false,

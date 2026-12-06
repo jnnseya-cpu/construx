@@ -12,6 +12,7 @@ import * as inspections from '../src/domain/sitequality/inspections.ts';
 import * as credits from '../src/domain/sitequality/credits.ts';
 import * as agents from '../src/domain/sitequality/agents.ts';
 import * as evidence from '../src/domain/sitequality/evidence.ts';
+import * as registration from '../src/domain/sitequality/registration.ts';
 import * as quality from '../src/engines/quality.ts';
 import * as cost from '../src/engines/cost.ts';
 import type { EngineContext } from '../src/engines/context.ts';
@@ -416,5 +417,41 @@ describe('the server’s own fingerprint of a photograph', () => {
     assert.match(onD!.serverFingerprint!.status === 'NOT_READ' ? onD!.serverFingerprint!.reason : '', /heic/);
     assert.ok(onD!.similarTo?.length, 'an unread file does not clear a match');
     assert.equal(onD!.fingerprintDisagrees, undefined);
+  });
+});
+
+describe('registering a photograph to its drawing', () => {
+  it('calibrates a measurement only while the fitted registration holds, and refuses a declared one', () => {
+    refused(() => inspections.addEvidence(as('siteManager'), inspections.openInspection(as('siteManager'), { planId: trayPlan, stageReference: 'TRAY-INSTALL', location: 'Registration bay 0', parcels: [{ id: 'R0', segment: { from: '0', to: '1' } }] }, key()).id, photo(['overall'], { measurement: { value: '1.50', unit: 'm', uncertainty: '0.02', registration: { coordinateSystem: 'site', transformation: 'affine', anchors: ['A', 'B', 'C'], coveragePercent: '80', residual: '0.001' } } }, 'Registration bay 0') as never), 'REGISTRATION_DECLARED');
+    const inspection = inspections.openInspection(as('siteManager'), { planId: trayPlan, stageReference: 'TRAY-INSTALL', location: 'Registration bay', parcels: [{ id: 'R1', segment: { from: '0', to: '1' } }] }, key());
+    const shot = inspections.addEvidence(as('siteManager'), inspection.id, photo(['overall'], { measurement: { value: '1.50', unit: 'm', uncertainty: '0.02' } }, 'Registration bay') as never).evidence;
+    assert.equal(shot.measurement!.calibrated, false, 'no instrument and no registration');
+    const sheet = inspections.addEvidence(as('siteManager'), inspection.id, { ...photo([], {}, 'Registration bay'), kind: 'DOCUMENT' } as never).evidence;
+    // The server has read both files: their sizes are its own.
+    evidence.recordServerFingerprint(as('siteManager'), shot.originalHash, { hash: '1234567812345678', width: 4000, height: 3000 }, 'test');
+    evidence.recordServerFingerprint(as('siteManager'), sheet.originalHash, { hash: '8765432187654321', width: 2400, height: 1700 }, 'test');
+    const toSheet = (p: { x: number; y: number }) => ({ x: p.x * 0.5 + 100, y: p.y * 0.5 + 80 });
+    const marks = [{ x: 400, y: 300 }, { x: 3600, y: 350 }, { x: 3500, y: 2700 }, { x: 500, y: 2650 }].map((p, i) => ({ id: `G${i + 1}`, photo: p, drawing: toSheet(p) }));
+    const register = (points: typeof marks) => registration.registerPhotograph(as('siteManager'), inspection.id, shot.id, { drawingEvidenceId: sheet.id, metresPerPixel: '0.005', points });
+    const held = register(marks);
+    assert.equal(held.registration!.holds, true, held.registration!.reasons.join(' '));
+    assert.equal(held.registration!.photoSize.source, 'SERVER');
+    assert.equal(held.registration!.toleranceM, '0.02', 'the measurement’s own ±');
+    assert.equal(held.measurement!.calibrated, true);
+    assert.match(held.measurement!.calibrationNote!, /4 points \(similarity\)/);
+    // One point marked 30 sheet pixels out — 0.15 m on this scale — is more than ±0.02 m can carry.
+    const wrong = register(marks.map((m, i) => (i === 2 ? { ...m, drawing: { x: m.drawing.x + 30, y: m.drawing.y } } : m)));
+    assert.equal(wrong.registration!.holds, false);
+    assert.equal(wrong.measurement!.calibrated, false);
+    assert.match(wrong.measurement!.calibrationNote!, /does not hold/);
+    refused(() => register(marks.map((m, i) => (i === 0 ? { ...m, photo: { x: 4100, y: 10 } } : m))), 'REGISTRATION_FIELD');
+    refused(() => register(marks.slice(0, 2)), 'REGISTRATION_FIELD');
+    refused(() => registration.registerPhotograph(as('siteManager'), inspection.id, shot.id, { drawingEvidenceId: shot.id, metresPerPixel: '0.005', points: marks }), 'REGISTRATION_FIELD');
+    refused(() => registration.registerPhotograph(ctxOf(controls), inspection.id, shot.id, { drawingEvidenceId: sheet.id, metresPerPixel: '0.005', points: marks }), 'ACCESS_DENIED');
+    register(marks);
+    // Past evidence collection — an inspection already decided — a photograph is no longer registered.
+    const decided = platform.ledger.list(project, 'SiteInspection').map((record) => record.state as { id: string; status: string }).find((entry) => !['CAPTURING', 'EVIDENCE_REQUIRED'].includes(entry.status))!;
+    const itsPhoto = evidence.evidenceFor(as('qaqc'), decided.id).find((entry) => entry.kind === 'PHOTO')!;
+    refused(() => registration.registerPhotograph(as('siteManager'), decided.id, itsPhoto.id, { drawingEvidenceId: itsPhoto.id, metresPerPixel: '0.005', points: marks }), 'INSPECTION_STATE');
   });
 });
