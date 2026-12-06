@@ -262,7 +262,7 @@ export async function enterprise(root) {
     // authorises ENTERPRISE_STRUCTURE, so this screen was the odd one out.
     // Caught rather than thrown: a role that may read this screen and not the
     // company block still gets the screen.
-    api.get('/v1/company/issuer').catch(() => null),
+    api.read('/v1/company/issuer', 'ENTERPRISE_STRUCTURE').catch(() => null),
     // The clients this tenancy already has projects for, so the create-project
     // form can offer an existing client rather than a free-typed name that
     // splits one client into several near-identical strings.
@@ -272,7 +272,7 @@ export async function enterprise(root) {
     // Set here once rather than re-entered on each tender's Site Documents
     // screen, which is where the only door to it used to be. Null where the
     // reader may not administer the tenancy; the brand card then stays shut.
-    api.get('/v1/branding').catch(() => null),
+    api.read('/v1/branding', 'ENTERPRISE_STRUCTURE').catch(() => null),
   ]);
 
   // What somebody without enterprise authority can still see: where the

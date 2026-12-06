@@ -34,7 +34,7 @@ const SCREEN = {
 /** Read the flow for a project, or null where there is no project open. */
 export async function loadFlow(projectId) {
   if (!projectId) return null;
-  return api.get(`/v1/projects/${projectId}/flow`).catch(() => null);
+  return api.read(`/v1/projects/${projectId}/flow`, 'ESTIMATE_TENDER', 'COMMERCIAL_L3').catch(() => null);
 }
 
 export function flowPanel(flow, { here } = {}) {

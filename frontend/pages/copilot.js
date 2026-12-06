@@ -49,7 +49,7 @@ export async function copilot(root) {
   // Deterministic content from the server knowledge base, so it is here in full
   // even on a deployment with no provider configured; the copilot above reasons
   // over the same knowledge when a provider is live.
-  const guide = await api.get('/v1/guide/topics').catch(() => null);
+  const guide = await api.read('/v1/guide/topics', 'PROJECT_SETUP').catch(() => null);
   const phase = state.project?.phase;
   // A provider is actually called only outside `local` mode. The paid
   // plain-English explanation is offered only then — a button that would always

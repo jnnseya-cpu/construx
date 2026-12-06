@@ -70,7 +70,7 @@ export async function documents(root) {
     // engines with no screen — a generated document goes to a client under
     // somebody's brand, and nobody could see whose until it arrived.
     api.get('/v1/cdm/documents').catch((error) => ({ error })),
-    api.get(`/v1/projects/${projectId}/branding`).catch((error) => ({ error })),
+    api.read(`/v1/projects/${projectId}/branding`, 'PROJECT_SETUP').catch((error) => ({ error })),
   ]);
   const all = catalogue.documents ?? [];
   const generable = all.filter((document) => document.generable);

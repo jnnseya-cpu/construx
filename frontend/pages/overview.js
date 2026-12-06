@@ -45,12 +45,15 @@ export async function overview(root) {
     api.get(`/v1/projects/${projectId}/audit/events`),
     // The commercial position as one read. Null where the reader is not cleared
     // for Commercial-L3 — a denial is shown as a denial, never as zero.
-    can('BUDGET_COST', 'R') ? api.get(`/v1/projects/${projectId}/commercial-overview`).catch(() => null) : Promise.resolve(null),
+    // Asked through the area and clearance guard: a role that reads cost but is
+    // not cleared for Commercial-L3 (a construction manager) is refused here,
+    // as the server would refuse it, rather than sending a request bound to 403.
+    api.read(`/v1/projects/${projectId}/commercial-overview`, 'BUDGET_COST', 'COMMERCIAL_L3').catch(() => null),
     // Where the project is in RIBA Plan of Work terms. Derived from the same
     // phase and the same design maturity assessment the gate reads, never
     // stored — see `domain/standards.ts` for why a second stage number beside
     // the lifecycle would be a second answer.
-    api.get(`/v1/projects/${projectId}/riba-stages`).catch(() => null),
+    api.read(`/v1/projects/${projectId}/riba-stages`, 'PROJECT_SETUP').catch(() => null),
   ]);
 
   const project = state.project;

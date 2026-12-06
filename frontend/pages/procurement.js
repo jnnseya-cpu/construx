@@ -8,7 +8,7 @@ import { flowPanel, loadFlow } from '../lib/flow.js';
 import { insightPanel } from '../lib/insight.js';
 import { supplierPaymentCard } from '../lib/siteportal.js';
 import { csvRateCardToLines, parseRateCardEntries, rateCardReport } from '../lib/ratecard.js';
-import { blockedReason, can, draw, state } from '../app.js';
+import { blockedReason, can, draw, hasModule, state } from '../app.js';
 
 /**
  * Tender & Procurement.
@@ -733,7 +733,8 @@ export async function procurement(root) {
   // Resolved server-side to the firm the sign-in belongs to; the request names
   // no firm, and could not choose one. Absent for everybody else.
   const supplierSignIn = (state.session.user?.roles ?? []).includes('SUPPLIER');
-  const portal = supplierSignIn
+  // The portal is the Site Services module's: asked only where the tenancy holds it.
+  const portal = supplierSignIn && hasModule('ETABLIX')
     ? await api.get(`/v1/projects/${projectId}/site-services/portal`).catch((error) => ({ error }))
     : null;
 

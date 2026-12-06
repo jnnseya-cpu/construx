@@ -994,9 +994,14 @@ export function paymentCycleFacts(
   const periods = cycle.state.periods as ReturnType<typeof generatePaymentCycle>;
 
   const applications = ledger.list(projectId, 'PaymentApplication').filter((a) => a.state.cycleId === cycleId);
-  const notices = ledger.list(projectId, 'PaymentNotice');
-  const payLess = ledger.list(projectId, 'PayLessNotice');
-  const certificates = ledger.list(projectId, 'PaymentCertificate');
+  // Notices and certificates belong to an application, and an application to a
+  // cycle. Matched through the application: two contracts on one project both
+  // have a period 1, and a cycle number alone would hand one contract the
+  // other's notices and payments.
+  const ofThisCycle = new Set(applications.map((a) => a.refId));
+  const notices = ledger.list(projectId, 'PaymentNotice').filter((n) => ofThisCycle.has(String(n.state.applicationId)));
+  const payLess = ledger.list(projectId, 'PayLessNotice').filter((n) => ofThisCycle.has(String(n.state.applicationId)));
+  const certificates = ledger.list(projectId, 'PaymentCertificate').filter((c) => ofThisCycle.has(String(c.state.applicationId)));
   const defaults = ledger.list(projectId, 'PayeeDefaultNotice').filter((n) => n.state.cycleId === cycleId);
   const entries = ledger.list(projectId, 'LedgerEntry').filter((e) => e.state.type === 'PAYMENT');
 

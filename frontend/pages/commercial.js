@@ -703,7 +703,7 @@ export async function commercial(root) {
   // from the API rather than worked out here: the remaining figure and the
   // share consumed are the platform's arithmetic, and a second copy in the
   // browser is a second answer to the same question.
-  const contingency = await api.get(`/v1/projects/${projectId}/cost/contingency`).catch(() => null);
+  const contingency = await api.read(`/v1/projects/${projectId}/cost/contingency`, 'BUDGET_COST', 'COMMERCIAL_L3').catch(() => null);
 
   // What the budget can still pay for, by cost code: reserved, committed,
   // recognised and available, each derived on the server from the records that

@@ -623,3 +623,31 @@ describe("the payee's notice in default, given on a real cycle", () => {
     assert.throws(() => give('siteManager', { cycleNumber: open.cycleNumber + 1 }));
   });
 });
+
+describe('two payment cycles on one project', () => {
+  let platform: Platform;
+  let seed: SeedResult;
+
+  before(async () => {
+    platform = new Platform();
+    seed = await seedDemoProject(platform);
+  });
+
+  it('reads each cycle’s notices, certificates and payments from its own applications, not from any cycle with the same number', () => {
+    const context = (who: string) => platform.context(seed.users[who]!.auth, seed.projectId);
+    const first = platform.ledger.list(seed.projectId, 'PaymentCycle')[0]!;
+    const firstFacts = cost.paymentCycleFacts(platform.ledger, seed.projectId, first.refId);
+    const used = firstFacts.filter((period) => period.paymentNotice || period.payLessNotice || (period.paidMinor ?? 0) > 0).map((period) => period.cycleNumber);
+    assert.ok(used.length > 0, 'the seed\'s cycle carries notices or payments to be confused with');
+    // A second contract on the same project, its cycles numbered from 1 again, nothing applied on it yet.
+    const second = cost.generatePaymentSchedule(context('qs'), { contractId: 'SECOND-CONTRACT', startDate: String((first.state.periods as Array<{ dueDate: string }>)[0]!.dueDate).slice(0, 10), cycles: firstFacts.length, terms: first.state.terms as never, direction: 'UPSTREAM' });
+    const secondFacts = cost.paymentCycleFacts(platform.ledger, seed.projectId, second.cycleId);
+    for (const number of used) {
+      const period = secondFacts.find((entry) => entry.cycleNumber === number)!;
+      assert.equal(period.paymentNotice, undefined, `period ${number}: the other contract's payment notice`);
+      assert.equal(period.payLessNotice, undefined, `period ${number}: the other contract's pay less notice`);
+      assert.equal(period.paidMinor, 0, `period ${number}: the other contract's payment`);
+    }
+    assert.deepEqual(cost.paymentCycleFacts(platform.ledger, seed.projectId, first.refId), firstFacts, 'the first cycle reads as before');
+  });
+});

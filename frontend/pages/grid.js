@@ -43,7 +43,7 @@ export async function grid(root) {
   const loadEntitlement = async () => {
     // Every role may read the entitlement; a tenancy with no add-on provision reads
     // an un-granted, LOCKED one. A failure (e.g. an operator context) leaves it null.
-    try { entitlement = await api.get('/v1/billing/addons/entitlement'); } catch { entitlement = null; }
+    try { entitlement = await api.read('/v1/billing/addons/entitlement', 'BILLING_ACU'); } catch { entitlement = null; }
   };
   // The base fee includes one named seat, so a usable add-on should not sit at
   // zero: the first seat is assigned automatically to the admin setting it up,

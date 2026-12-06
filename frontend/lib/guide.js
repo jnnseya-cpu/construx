@@ -32,7 +32,8 @@ const SAYS = { DONE: 'done', READY: 'do this', BLOCKED: 'waiting', NOT_NEEDED: '
 /** Read the journey for this workspace, keyed to the open job where there is one. */
 export async function loadJourney(projectId) {
   const query = projectId ? `?projectId=${encodeURIComponent(projectId)}` : '';
-  return api.get(`/v1/journey${query}`).catch(() => null);
+  // Through the area guard: a role without PROJECT_SETUP (a supplier) is refused here, as the server would refuse it.
+  return api.read(`/v1/journey${query}`, 'PROJECT_SETUP').catch(() => null);
 }
 
 /**

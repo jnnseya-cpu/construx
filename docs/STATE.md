@@ -37542,7 +37542,8 @@ could say no sum was notified and gave the payee no way to notify one.
   2026-12-30". No page errors; the one failed request was the notice file
   upload on a scratch server with no file store configured.
 
-**Found and not changed (recorded under rule 11).** `paymentCycleFacts` matches
+**Found and not changed (recorded under rule 11)** — **since fixed**; see
+"Three recorded faults fixed" below. `paymentCycleFacts` matched
 payment notices, pay less notices and certificates to a cycle by cycle number
 alone. A `PaymentNotice` carries its application, not its cycle, so on a
 project with two payment cycles a notice on one would be read against the same
@@ -38120,7 +38121,8 @@ by the quality lead.
   rows (TRAY-2's tolerance `1.5 | m | 1.45 | 1.55`), refused an added
   three-column row as "Criteria, row 3: expected …", and saved an edited
   observation as the new draft.
-- **Observed, not changed (rule 11):** signing in as the construction manager,
+- **Observed, not changed (rule 11)** — **since fixed**; see "Three recorded
+  faults fixed" below. Signing in as the construction manager,
   the landing overview requests `/commercial-overview` and gets 403, before any
   page is chosen. It does not come from Site quality.
 
@@ -38148,3 +38150,36 @@ captured through the screen. **Defect found and fixed.**
   PNG, added to two inspections, had different SHA-256s and hashes 3 bits apart;
   the second was flagged "Near match on other work — corroborate". No page
   errors.
+
+## 2026-12 Three recorded faults fixed
+
+- **Notices matched to the wrong contract's cycle.** `paymentCycleFacts` in
+  `engines/cost.ts` read payment notices, pay less notices and certificates
+  by cycle number alone, so with two contracts on one project, the second
+  contract's period 1 showed the first contract's notice and payment. They are
+  now matched through the cycle's own applications (each carries its
+  application). The statutory position, the briefing, deadline routing and the
+  purchasing assessment all read through this function. Test:
+  `tests/constructionact.test.ts` "two payment cycles on one project" — failed
+  before the fix with the other contract's notice, passes after; the first cycle
+  reads exactly as before.
+- **Requests a role was bound to be refused.** The console asked the server for
+  things the role cannot read and showed nothing — a 403 in the network log on
+  most pages. A sweep of every page reachable by the role, in a real browser,
+  found them all:
+  - supplier: the guide strip (`/v1/journey`, on every page), RIBA stages,
+    guide topics, the bid flow, branding, and the Site Services portal on a
+    tenancy without that module;
+  - construction manager: the commercial overview, contingency, company issuer
+    and branding, the add-on entitlement, payment requests and remittances.
+
+  Each now goes through `api.read(path, area, sensitivity)`, the guard the
+  console already had, with the same area and Commercial-L3 clearance the
+  server checks, so it is refused in the browser exactly as the server would
+  refuse it; the portal is asked only where the tenancy holds the module. Where
+  the server reads a supplier's own payments under `SUPPLIER_SUBMISSION`, the
+  guard does too — a supplier still loads its payment requests and remittances.
+  After: the supplier sweep (14 pages) and the construction manager sweep (30
+  pages) made no refused requests. The construction manager's remaining 409 and
+  422 responses are an empty project's answers (no options to compare, no
+  programme activities), not access.

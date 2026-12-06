@@ -106,13 +106,15 @@ function deadlinesMarkup(deadlines) {
 export async function purchasing(root) {
   const projectId = state.session.projectId;
   const supplier = isSupplier();
+  // The area the server reads a firm's own payments under: a supplier's submissions, or the payment applications.
+  const paymentsArea = supplier ? 'SUPPLIER_SUBMISSION' : 'PAYMENT_APPLICATIONS';
   const [requisitions, orders, receipts, position, suppliers, payments, people] = await Promise.all([
     supplier ? Promise.resolve(null) : api.read(`/v1/projects/${projectId}/requisitions`, 'PROCUREMENT_AWARD', 'COMMERCIAL_L3').catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/purchase-orders`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/receipts`).catch((error) => ({ error })),
     supplier ? Promise.resolve(null) : api.read(`/v1/projects/${projectId}/cost/budget-position`, 'BUDGET_COST', 'COMMERCIAL_L3').catch((error) => ({ error })),
     supplier ? Promise.resolve(null) : api.read('/v1/supply-chain', 'PROCUREMENT_AWARD').catch(() => ({ suppliers: [] })),
-    api.get(`/v1/projects/${projectId}/payment-requests`).catch((error) => ({ error })),
+    api.read(`/v1/projects/${projectId}/payment-requests`, paymentsArea).catch((error) => ({ error })),
     // The people a payment profile can name as notice issuer.
     supplier ? Promise.resolve([]) : api.get('/v1/company/authority').then((register) => register.people).catch(() => []),
   ]);
@@ -121,7 +123,7 @@ export async function purchasing(root) {
   const [payables, treasury, remittances, retention, deadlines] = await Promise.all([
     supplier ? Promise.resolve(null) : api.read(`/v1/projects/${projectId}/payables`, 'PAYMENT_APPLICATIONS', 'COMMERCIAL_L3').catch((error) => ({ error })),
     supplier || !treasuryHeld ? Promise.resolve(null) : api.read(`/v1/projects/${projectId}/payment-batches`, 'PAYMENT_APPLICATIONS', 'COMMERCIAL_L3').catch((error) => ({ error })),
-    treasuryHeld ? api.get(`/v1/projects/${projectId}/remittances`).catch((error) => ({ error })) : Promise.resolve(null),
+    treasuryHeld ? api.read(`/v1/projects/${projectId}/remittances`, paymentsArea).catch((error) => ({ error })) : Promise.resolve(null),
     supplier ? Promise.resolve(null) : api.read(`/v1/projects/${projectId}/retention-register`, 'PAYMENT_APPLICATIONS', 'COMMERCIAL_L3').catch((error) => ({ error })),
     supplier ? Promise.resolve(null) : api.read(`/v1/projects/${projectId}/commercial-deadlines`, 'PAYMENT_APPLICATIONS', 'COMMERCIAL_L3').catch((error) => ({ error })),
   ]);
