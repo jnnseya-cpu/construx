@@ -37453,8 +37453,9 @@ time against the 90% target.
 - **Overlay.** No side-by-side image and drawing overlay, and no annotation.
 - **Perceptual hash** — ~~supplied by the client~~, and in fact never sent by
   the console, so the near-match check could not fire: **now computed in the
-  browser at capture**; see "Near-duplicate photographs flagged" below. The
-  server still does not compute it.
+  browser at capture**, and **by the server when the bytes arrive**; see
+  "Near-duplicate photographs flagged" and "The server's own fingerprint of a
+  photograph" below.
 - **Registration.** Checked as an anchor count, not by geometry.
 - **Agents.** Only the inspection agent is built. Capture, reference, quantity,
   progress and workflow agents are not; their work is the rules and the people.
@@ -38140,9 +38141,8 @@ captured through the screen. **Defect found and fixed.**
   beside the existing `nameInto`; it is inert unless a form asks for it, and
   absent where the browser cannot decode the file, in which case only the
   exact-file check runs. The evidence dialog on Site quality uses it.
-- **Not built:** the server does not compute the hash itself, so a client that
-  omits it escapes the near-match check (the exact SHA-256 check still applies,
-  and the near match is a hint for the reviewer, never a decision).
+- **Server-side:** ~~not built~~ **built**; see "The server's own fingerprint
+  of a photograph" below.
 - **Tests:** `tests/browserhash.test.ts` — bit packing; a brighter copy hashes
   identically; light noise stays within the threshold; a different picture does
   not.
@@ -38183,3 +38183,55 @@ captured through the screen. **Defect found and fixed.**
   pages) made no refused requests. The construction manager's remaining 409 and
   422 responses are an empty project's answers (no options to compare, no
   programme activities), not access.
+
+## 2026-12 The server's own fingerprint of a photograph
+
+The near-match check rested on a fingerprint the device sent, which a modified
+client could leave out or invent.
+- **Code:** `src/evidence/fingerprint.ts` — `fingerprintImage`, `lumaCells`,
+  `differenceHash`, `hashDistance`, `exifOrientation`. A JPEG is read from its
+  luminance DC coefficients alone (each one is an 8 × 8 block's mean, so no
+  inverse DCT is needed): baseline and extended sequential, any sampling,
+  restart intervals, and progressive files from their first, DC scan. The EXIF
+  orientation tag is applied, as the browser applies it. A PNG goes through the
+  existing decoder. The 9 × 8 area-averaged grid and its bits are the same as
+  `differenceHash` in `frontend/lib/capture.js`. Refused by name, never
+  guessed: lossless, arithmetic-coded, 12-bit or CMYK JPEGs, interlaced or
+  16-bit PNGs, and any other type (HEIC, video, PDF).
+- **When:** the bytes arrive after the capture is recorded, so the evidence
+  upload route (whole file and the last part of a resumable one) calls
+  `fingerprintSiteEvidenceOnArrival` beside the existing tender-document
+  reading; a capture whose bytes the platform already holds — the same
+  photograph used again — is fingerprinted at capture. A failure here never
+  fails the upload.
+- **What it records** (`recordServerFingerprint` in
+  `domain/sitequality/evidence.ts`, event `EVIDENCE_FINGERPRINTED`): the
+  server's hash, or the reason the file could not be read; the near matches on
+  other work re-checked with it (other captures compared by their server
+  fingerprint where they have one); and `fingerprintDisagrees` where the
+  device's fingerprint is more than `FINGERPRINT_DISAGREES_BITS` (20) from the
+  server's — a fingerprint of another picture. Recorded once per capture. An
+  unread file leaves the device's match standing. The reviewer sees "n of m
+  fingerprinted by the server", any reason a file was not read, and "The
+  device's fingerprint is not this picture".
+- **Tests:** `tests/fingerprint.test.ts` with `tests/fixtures/jpeg.ts`, a JPEG
+  writer of flat 8 × 8 blocks — baseline greyscale and 4:2:0 with and without
+  restart markers, progressive, EXIF orientations 3, 6 and 8, each read to the
+  exact grey levels (every fixture decoded to the same block means in
+  ImageMagick when written); refusals; the same bits as the browser's function.
+  `tests/sitequality.test.ts` — the near match found by the server that the
+  device did not report, the disagreeing fingerprint, recorded once, a later
+  capture compared with the server's hash, an unread HEIC keeping its reason.
+- **Checked against ImageMagick** on real encoder output (baseline 4:4:4 and
+  4:2:0, greyscale, progressive, an odd size, both quarter-turn tags, an 8-bit
+  PNG): every 9 × 8 cell within 0.6 of 255 of ImageMagick's full decode.
+- **In a real browser,** with real uploads: a JPEG and the same scene stored
+  sideways with an EXIF orientation-6 tag, on two inspections. The server read
+  the second upright (320 × 240), its fingerprint identical to the first's, and
+  flagged the near match; the device's and server's fingerprints differed by
+  about 7 bits on that smooth-gradient test scene, inside the allowance. No
+  page errors.
+- **Known limit:** difference hashing is unstable where neighbouring areas are
+  equally bright (a clear sky, a blank wall): bits there flip on tiny
+  differences. That is why a near match is a hint for the reviewer, and why the
+  disagreement allowance is wide.

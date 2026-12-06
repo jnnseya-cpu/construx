@@ -124,6 +124,8 @@ import * as evmPeriods from '../domain/evm/periods.ts';
 import * as sqCriteria from '../domain/sitequality/criteria.ts';
 import * as sqReferences from '../domain/sitequality/references.ts';
 import * as sqInspections from '../domain/sitequality/inspections.ts';
+import * as sqEvidence from '../domain/sitequality/evidence.ts';
+import * as fingerprint from '../evidence/fingerprint.ts';
 import * as sqCredits from '../domain/sitequality/credits.ts';
 import * as sqAgents from '../domain/sitequality/agents.ts';
 import * as sqRegister from '../domain/sitequality/register.ts';
@@ -1040,6 +1042,43 @@ async function readTenderDocumentOnArrival(
     }
   }
   return Object.keys(outcome).length > 0 ? outcome : (alreadyRead ?? {});
+}
+
+/**
+ * The server's own fingerprint of a site photograph, taken when its bytes
+ * arrive, on every project whose captures name them and are not yet
+ * fingerprinted. Advisory, like the reading above: a file that cannot be read
+ * records why, and no failure here fails the upload — the bytes are stored and
+ * verified against their hash whatever this finds.
+ */
+function fingerprintSiteEvidenceOnArrival(platform: Platform, engineCtx: ReturnType<Platform['context']>, hash: string): Record<string, unknown> {
+  const wanted = `sha256:${hash.toLowerCase().replace(/^sha256:/, '')}`;
+  const projects = [
+    ...new Set(
+      platform.ledger
+        .listByTenant(engineCtx.tenantId, 'EvidenceCapture')
+        .filter((record) => record.state.originalHash === wanted && !record.state.serverFingerprint)
+        .map((record) => record.projectId),
+    ),
+  ];
+  if (projects.length === 0) return {};
+  let read: { hash: string; width: number; height: number } | { reason: string };
+  try {
+    const contentType = platform.evidence.contentTypeOf(engineCtx.tenantId, wanted) ?? 'application/octet-stream';
+    read = fingerprint.fingerprintImage(contentType, platform.evidence.get(engineCtx.tenantId, wanted).bytes);
+  } catch (error) {
+    read = { reason: error instanceof Error ? error.message : String(error) };
+  }
+  let recorded = 0;
+  for (const projectId of projects) {
+    const onProject = projectId === engineCtx.projectId ? engineCtx : platform.context(engineCtx.auth, projectId, { correlationId: engineCtx.correlationId, source: engineCtx.source });
+    try {
+      recorded += sqEvidence.recordServerFingerprint(onProject, hash, read, fingerprint.FINGERPRINT_ALGORITHM).length;
+    } catch {
+      // A project the uploader cannot write to keeps its capture unfingerprinted until bytes arrive through somebody who can.
+    }
+  }
+  return recorded ? { fingerprint: 'hash' in read ? { status: 'COMPUTED', hash: read.hash } : { status: 'NOT_READ', reason: read.reason } } : {};
 }
 
 /**
@@ -23210,7 +23249,14 @@ export const ROUTES: Route[] = [
       },
       additionalProperties: false,
     },
-    handler: (platform, ctx) => sqInspections.addEvidence(projectContext(platform, ctx), `${ctx.params.projectId}:${ctx.params.inspectionId}`, body<Parameters<typeof sqInspections.addEvidence>[2]>(ctx)),
+    handler: (platform, ctx) => {
+      const engineCtx = projectContext(platform, ctx);
+      const result = sqInspections.addEvidence(engineCtx, `${ctx.params.projectId}:${ctx.params.inspectionId}`, body<Parameters<typeof sqInspections.addEvidence>[2]>(ctx));
+      // The same bytes already held — the photograph used before — are fingerprinted now; no upload will follow to do it.
+      const hash = result.evidence.originalHash;
+      if (!result.evidence.serverFingerprint && platform.evidence.has(engineCtx.tenantId, hash)) fingerprintSiteEvidenceOnArrival(platform, engineCtx, hash);
+      return { ...result, evidence: (engineCtx.ledger.get({ refType: 'EvidenceCapture', refId: result.evidence.id })?.state ?? result.evidence) };
+    },
   },
   {
     method: 'POST',
@@ -32131,6 +32177,7 @@ export const ROUTES: Route[] = [
             evidenceId: record.refId,
             projectId: record.projectId,
             ...(state.complete ? await readTenderDocumentOnArrival(platform, engineCtx, record, ctx.params.hash as string) : {}),
+            ...(state.complete ? fingerprintSiteEvidenceOnArrival(platform, engineCtx, ctx.params.hash as string) : {}),
           };
         }
         // The part's own checksum, where the device sends one — §15.2. Optional
@@ -32155,6 +32202,7 @@ export const ROUTES: Route[] = [
           evidenceId: record.refId,
           projectId: record.projectId,
           ...(state.complete ? await readTenderDocumentOnArrival(platform, engineCtx, record, ctx.params.hash as string) : {}),
+          ...(state.complete ? fingerprintSiteEvidenceOnArrival(platform, engineCtx, ctx.params.hash as string) : {}),
         };
       }
 
@@ -32183,6 +32231,7 @@ export const ROUTES: Route[] = [
         evidenceId: record.refId,
         projectId: record.projectId,
         ...(await readTenderDocumentOnArrival(platform, engineCtx, record, ctx.params.hash as string)),
+        ...fingerprintSiteEvidenceOnArrival(platform, engineCtx, ctx.params.hash as string),
       };
     },
   },

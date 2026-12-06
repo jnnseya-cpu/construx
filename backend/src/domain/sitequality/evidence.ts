@@ -33,6 +33,18 @@ const HASH = /^(sha256:)?[a-f0-9]{64}$/i;
 const PHASH = /^[a-f0-9]{16}$/i;
 /** Perceptual hashes this close (bits of 64) are treated as the same picture for the reviewer to look at. */
 export const NEAR_DUPLICATE_BITS = 6;
+/**
+ * A device's fingerprint this far (bits of 64) from the server's own is not a
+ * fingerprint of this picture. The browser and the server reduce the picture
+ * slightly differently, so honest pairs differ by a few bits in flat areas; a
+ * fingerprint of another picture differs by about half of them.
+ */
+export const FINGERPRINT_DISAGREES_BITS = 20;
+
+/** The server's own fingerprint of the stored bytes, or why it could not read them. */
+export type ServerFingerprint =
+  | { status: 'COMPUTED'; hash: string; algorithm: string; width: number; height: number; at: string }
+  | { status: 'NOT_READ'; reason: string; algorithm: string; at: string };
 
 export type Measurement = {
   value: string;
@@ -67,6 +79,10 @@ export type EvidenceCapture = {
   records: string[];
   preCover?: boolean;
   perceptualHash?: string;
+  /** Computed by the server when the bytes arrive. Where present it is the fingerprint the near-match check uses. */
+  serverFingerprint?: ServerFingerprint;
+  /** The device sent a fingerprint that is not this picture's. */
+  fingerprintDisagrees?: { declared: string; distance: number };
   measurement?: Measurement;
   testRecord?: TestRecord;
   /** Signals for the reviewer. */
@@ -81,6 +97,10 @@ export const evidenceRef = (id: string) => ({ refType: 'EvidenceCapture', refId:
 export function evidenceFor(ctx: EngineContext, inspectionId: string): EvidenceCapture[] {
   return ctx.ledger.list(ctx.projectId, 'EvidenceCapture').map((record) => record.state as unknown as EvidenceCapture).filter((entry) => entry.inspectionId === inspectionId);
 }
+
+/** The fingerprint a capture is compared by: the server's where it has one, else what the device sent. */
+const fingerprintOf = (entry: Pick<EvidenceCapture, 'serverFingerprint' | 'perceptualHash'>): string | undefined =>
+  entry.serverFingerprint?.status === 'COMPUTED' ? entry.serverFingerprint.hash : entry.perceptualHash;
 
 function hamming(a: string, b: string): number {
   let x = BigInt(`0x${a}`) ^ BigInt(`0x${b}`);
@@ -210,12 +230,7 @@ export function attachEvidence(ctx: EngineContext, inspectionId: string, input: 
   // Signals: the same file, or a near-identical picture, already used on other work.
   const elsewhere = ctx.ledger.list(ctx.projectId, 'EvidenceCapture').map((record) => record.state as unknown as EvidenceCapture).filter((entry) => entry.inspectionId !== inspectionId);
   const reusedFrom = elsewhere.filter((entry) => entry.originalHash === originalHash).map((entry) => entry.inspectionId);
-  const similarTo = input.perceptualHash
-    ? elsewhere
-        .filter((entry) => entry.perceptualHash && entry.originalHash !== originalHash)
-        .map((entry) => ({ evidenceId: entry.id, inspectionId: entry.inspectionId, distance: hamming(entry.perceptualHash!, String(input.perceptualHash)) }))
-        .filter((entry) => entry.distance <= NEAR_DUPLICATE_BITS)
-    : [];
+  const similarTo = input.perceptualHash ? nearMatches(elsewhere, originalHash, String(input.perceptualHash)) : [];
   const evidence: EvidenceCapture = {
     id,
     inspectionId,
@@ -247,4 +262,49 @@ export function attachEvidence(ctx: EngineContext, inspectionId: string, input: 
   fileEvidence(ctx, { type: 'SITE_QUALITY_EVIDENCE', hash: originalHash, description: `${evidence.kind.toLowerCase()} for ${inspectionId} at ${evidence.zone}`, linkedEntities: [{ refType: 'SiteInspection', refId: inspectionId }] });
   write(ctx, { eventType: 'EVIDENCE_SUBMITTED', entity: evidenceRef(id), nextState: evidence as unknown as Record<string, unknown>, reason: `${evidence.kind.toLowerCase()} ${evidence.origin === 'IN_APP' ? 'captured in the app' : 'uploaded'} for ${inspectionId}${reusedFrom.length ? '; the same file is on other work' : ''}${similarTo.length ? '; a near match is on other work' : ''}` });
   return { evidence, created: true };
+}
+
+function nearMatches(elsewhere: EvidenceCapture[], originalHash: string, fingerprint: string): NonNullable<EvidenceCapture['similarTo']> {
+  return elsewhere
+    .filter((entry) => entry.originalHash !== originalHash && fingerprintOf(entry))
+    .map((entry) => ({ evidenceId: entry.id, inspectionId: entry.inspectionId, distance: hamming(fingerprintOf(entry)!, fingerprint) }))
+    .filter((entry) => entry.distance <= NEAR_DUPLICATE_BITS);
+}
+
+/**
+ * Record the server's own fingerprint on every capture of this project that
+ * names these bytes and has none yet, and check again for near matches on other
+ * work with it. Called when the bytes arrive (and at capture, where the bytes
+ * are already held). A capture already fingerprinted is left alone, so a second
+ * upload of the same bytes records nothing twice.
+ */
+export function recordServerFingerprint(ctx: EngineContext, hash: string, read: { hash: string; width: number; height: number } | { reason: string }, algorithm: string): EvidenceCapture[] {
+  const originalHash = `sha256:${hash.toLowerCase().replace(/^sha256:/, '')}`;
+  const all = ctx.ledger.list(ctx.projectId, 'EvidenceCapture').map((record) => record.state as unknown as EvidenceCapture);
+  const at = new Date().toISOString();
+  const updated: EvidenceCapture[] = [];
+  for (const capture of all.filter((entry) => entry.originalHash === originalHash && !entry.serverFingerprint)) {
+    const serverFingerprint: ServerFingerprint = 'hash' in read ? { status: 'COMPUTED', hash: read.hash, algorithm, width: read.width, height: read.height, at } : { status: 'NOT_READ', reason: read.reason.slice(0, 300), algorithm, at };
+    const elsewhere = all.filter((entry) => entry.inspectionId !== capture.inspectionId);
+    const similarTo = 'hash' in read ? nearMatches(elsewhere, originalHash, read.hash) : (capture.similarTo ?? []);
+    const declaredDistance = 'hash' in read && capture.perceptualHash ? hamming(capture.perceptualHash, read.hash) : undefined;
+    const next: EvidenceCapture = {
+      ...capture,
+      serverFingerprint,
+      ...(declaredDistance !== undefined && declaredDistance > FINGERPRINT_DISAGREES_BITS ? { fingerprintDisagrees: { declared: capture.perceptualHash!, distance: declaredDistance } } : {}),
+    };
+    if (similarTo.length) next.similarTo = similarTo;
+    else delete next.similarTo;
+    write(ctx, {
+      eventType: 'EVIDENCE_FINGERPRINTED',
+      entity: evidenceRef(capture.id),
+      nextState: next as unknown as Record<string, unknown>,
+      reason:
+        'hash' in read
+          ? `Fingerprint of ${capture.kind.toLowerCase()} for ${capture.inspectionId} computed by the server from the stored file${similarTo.length ? '; a near match is on other work' : ''}${next.fingerprintDisagrees ? `; the device's fingerprint is ${declaredDistance} bits from it, so it is not this picture's` : ''}`
+          : `The server could not fingerprint ${capture.kind.toLowerCase()} for ${capture.inspectionId}: ${serverFingerprint.status === 'NOT_READ' ? serverFingerprint.reason : ''}`,
+    });
+    updated.push(next);
+  }
+  return updated;
 }

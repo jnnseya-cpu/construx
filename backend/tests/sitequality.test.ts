@@ -11,6 +11,7 @@ import * as references from '../src/domain/sitequality/references.ts';
 import * as inspections from '../src/domain/sitequality/inspections.ts';
 import * as credits from '../src/domain/sitequality/credits.ts';
 import * as agents from '../src/domain/sitequality/agents.ts';
+import * as evidence from '../src/domain/sitequality/evidence.ts';
 import * as quality from '../src/engines/quality.ts';
 import * as cost from '../src/engines/cost.ts';
 import type { EngineContext } from '../src/engines/context.ts';
@@ -379,3 +380,41 @@ describe('the inspection agent', () => {
 function spacing2() {
   return { value: '1.50', unit: 'm', uncertainty: '0.02', instrumentId: 'TAPE-07' };
 }
+
+describe('the server’s own fingerprint of a photograph', () => {
+  const open = (location: string) => inspections.openInspection(as('siteManager'), { planId: trayPlan, stageReference: 'TRAY-INSTALL', location, parcels: [{ id: 'P1', segment: { from: '0', to: '1' } }] }, key());
+  const stored = (capture: { originalHash: string }) => capture.originalHash;
+
+  it('records it on the capture, finds the near match the device did not report, and flags a fingerprint that is not the picture', () => {
+    const first = open('Fingerprint bay A');
+    const a = inspections.addEvidence(as('siteManager'), first.id, photo(['overall'], {}, 'Fingerprint bay A') as never).evidence;
+    // The server reads A's bytes.
+    const [onA] = evidence.recordServerFingerprint(as('siteManager'), stored(a), { hash: '0f0f0f0f0f0f0f0f', width: 1920, height: 1440 }, 'dhash-64/block-luma/v1');
+    assert.equal(onA!.serverFingerprint!.status, 'COMPUTED');
+    assert.equal(onA!.similarTo, undefined);
+    // B is a re-saved copy on other work, sent with a fingerprint of a different picture.
+    const second = open('Fingerprint bay B');
+    const b = inspections.addEvidence(as('siteManager'), second.id, photo(['overall'], { perceptualHash: 'f0f0f0f0f0f0f0f0' }, 'Fingerprint bay B') as never).evidence;
+    assert.equal(b.similarTo, undefined, 'on the device’s word alone, nothing matched');
+    const [onB] = evidence.recordServerFingerprint(as('siteManager'), stored(b), { hash: '0f0f0f0f0f0f0f0e', width: 1600, height: 1200 }, 'dhash-64/block-luma/v1');
+    assert.deepEqual(onB!.similarTo!.map((entry) => [entry.evidenceId, entry.distance]), [[a.id, 1]], 'the server finds the near match');
+    assert.deepEqual(onB!.fingerprintDisagrees, { declared: 'f0f0f0f0f0f0f0f0', distance: 63 });
+    assert.equal(platform.ledger.get(evidence.evidenceRef(b.id))!.state.serverFingerprint !== undefined, true, 'on the record');
+    assert.deepEqual(evidence.recordServerFingerprint(as('siteManager'), stored(b), { hash: '0000000000000000', width: 1, height: 1 }, 'dhash-64/block-luma/v1'), [], 'recorded once: a second upload changes nothing');
+    // A later capture is compared with the server's fingerprint, not the device's.
+    const third = open('Fingerprint bay C');
+    const c = inspections.addEvidence(as('siteManager'), third.id, photo(['overall'], { perceptualHash: '0f0f0f0f0f0f0f0c' }, 'Fingerprint bay C') as never).evidence;
+    assert.deepEqual(c.similarTo!.map((entry) => entry.evidenceId).sort(), [a.id, b.id].sort());
+  });
+
+  it('keeps the reason where the server cannot read the file, and leaves the device’s match standing', () => {
+    const inspection = open('Fingerprint bay D');
+    const d = inspections.addEvidence(as('siteManager'), inspection.id, photo(['overall'], { perceptualHash: '0f0f0f0f0f0f0f0f' }, 'Fingerprint bay D') as never).evidence;
+    assert.ok(d.similarTo?.length, 'matched on the device’s fingerprint');
+    const [onD] = evidence.recordServerFingerprint(as('siteManager'), stored(d), { reason: 'A image/heic is not read on the server; only JPEG and PNG photographs are fingerprinted.' }, 'dhash-64/block-luma/v1');
+    assert.equal(onD!.serverFingerprint!.status, 'NOT_READ');
+    assert.match(onD!.serverFingerprint!.status === 'NOT_READ' ? onD!.serverFingerprint!.reason : '', /heic/);
+    assert.ok(onD!.similarTo?.length, 'an unread file does not clear a match');
+    assert.equal(onD!.fingerprintDisagrees, undefined);
+  });
+});
