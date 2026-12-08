@@ -291,6 +291,14 @@ def('tender.deadline_approaching', 'Tender deadline approaching', '{{reference}}
 // and the commercial delegates are told whatever they have muted.
 def('commercial.deadline_approaching', 'Deadline approaching', '{{item}} is due {{when}} — {{project}}', 'WARNING', [E, I]);
 def('commercial.deadline_missed', 'Deadline missed', 'Missed: {{item}} was due {{when}} — {{project}}', 'CRITICAL', [E, I], MANDATORY);
+// Subcontractor coordination (`ops/coordinationalerts.ts`): an exception routed
+// to its owner and the supplier people on the package, and the same exception
+// escalated. A critical one — a stop, work started on a reopened interface, a
+// front released on a superseded drawing — is mandatory: it is safety or work
+// being built wrong, and nobody is allowed to have muted it.
+def('coordination.exception', 'Coordination exception', '{{title}} — {{project}}', 'WARNING', [E, I]);
+def('coordination.exception_critical', 'Critical coordination exception', 'Critical: {{title}} — {{project}}', 'CRITICAL', [E, I], MANDATORY);
+def('coordination.escalated', 'Coordination exception escalated', 'Escalated: {{title}} — {{project}}', 'CRITICAL', [E, I], MANDATORY);
 def('contract.created', 'Contract created', 'Contract created: {{item}}', 'INFO', [I]);
 def('contract.pending_signature', 'Contract pending signature', 'Signature needed: {{item}}', 'WARNING', [E, I, P]);
 def('contract.signed', 'Contract signed', 'Contract signed: {{item}}', 'SUCCESS', [E, I]);

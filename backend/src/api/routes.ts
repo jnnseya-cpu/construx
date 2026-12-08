@@ -57,7 +57,7 @@ import { latencySummaries, performancePosition } from '../ops/performance.ts';
 import { repair, repairPosition } from '../ops/repair.ts';
 import { centreCatalogue, commandCentre, type CentreFunctionId } from '../commandcentre/centre.ts';
 import { grantableScopes, issueKey, keyRegister, revokeKey } from '../developer/keys.ts';
-import { subscribe, subscriptionRegister, unsubscribe, webhookPosition } from '../developer/webhooks.ts';
+import { subscribe, subscriptionRegister, unsubscribe, webhookPosition, deadLetters, redeliver, replay as replayWebhooks } from '../developer/webhooks.ts';
 import type { ACUCaps } from '../billing/acu.ts';
 import { ACU_BUNDLES, CONTROLLER_PASS, GROUP_LICENCE, PACKAGES, SEATS, TOP_UPS, controllerSeat, type PackageTier } from '../billing/seats.ts';
 import { BILLING_CURRENCY, type PaymentMethod } from '../billing/payments.ts';
@@ -431,6 +431,7 @@ import * as subPackages from '../domain/subcoord/packages.ts';
 import * as subInterfaces from '../domain/subcoord/interfaces.ts';
 import * as subSponsorship from '../domain/subcoord/sponsorship.ts';
 import * as subBoard from '../domain/subcoord/board.ts';
+import { coordinationAlertPosition, coordinationNotices, sweepCoordinationAlerts } from '../ops/coordinationalerts.ts';
 import { PLATFORM_TENANT_ID, type Platform } from '../platform.ts';
 import { parseVerification, VERIFICATION_SCHEME, type ExportAudience, type ExportFormat } from '../export/exporter.ts';
 import { posture as envelopePosture, verifyTag } from '../evidence/envelope.ts';
@@ -12360,7 +12361,12 @@ export const ROUTES: Route[] = [
     pattern: '/v1/projects/:projectId/coordination/interfaces/:interfaceId/reopen',
     description: 'Reopen an acceptance: back to the producer; releases relying on it are blocked if not started and flagged for a decision if started. Needs If-Match and an Idempotency-Key',
     schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 10, maxLength: 1000 } }, additionalProperties: false },
-    handler: (platform, ctx) => subInterfaces.reopenInterface(projectContext(platform, ctx), ctx.params.interfaceId as string, body(ctx), ctx.idempotencyKey),
+    handler: (platform, ctx) => {
+      const reopened = subInterfaces.reopenInterface(projectContext(platform, ctx), ctx.params.interfaceId as string, body(ctx), ctx.idempotencyKey);
+      // Work that started on it is flagged critical: told now, not at the next sweep.
+      void sweepCoordinationAlerts(platform, { projectId: ctx.params.projectId as string }).catch(() => undefined);
+      return reopened;
+    },
   },
   {
     method: 'POST',
@@ -12417,7 +12423,12 @@ export const ROUTES: Route[] = [
       properties: { packageId: stringField, scopeKeys: { type: 'array', items: stringField }, kind: { type: 'string', enum: ['SAFETY', 'QUALITY', 'ACCESS', 'DESIGN'] }, reason: { type: 'string', minLength: 10, maxLength: 1000 } },
       additionalProperties: false,
     },
-    handler: (platform, ctx) => subInterfaces.stopWorkfront(projectContext(platform, ctx), body(ctx), ctx.idempotencyKey),
+    handler: (platform, ctx) => {
+      const stopped = subInterfaces.stopWorkfront(projectContext(platform, ctx), body(ctx), ctx.idempotencyKey);
+      // A stop is told now, not at the next sweep.
+      void sweepCoordinationAlerts(platform, { projectId: ctx.params.projectId as string }).catch(() => undefined);
+      return stopped;
+    },
   },
   {
     method: 'POST',
@@ -12432,6 +12443,16 @@ export const ROUTES: Route[] = [
     readOnly: true,
     description: 'The exception board: unowned and double-owned scope, unresolved exclusions, superseded drawings, late and rejected interfaces, flagged releases, stops and seat funding — each with its impact, owner, due date, next action and escalation (?horizonDays=)',
     handler: (platform, ctx) => subBoard.exceptionBoard(projectContext(platform, ctx), ctx.query.get('horizonDays') ? { horizonDays: Number(ctx.query.get('horizonDays')) } : {}),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/coordination/notifications',
+    readOnly: true,
+    description: 'What has been sent about this project’s coordination exceptions — to whom, when, and whether it was delivered — and the routing sweep’s position. Delivery is recorded apart from resolution: the board says whether an exception is resolved',
+    handler: (platform, ctx) => {
+      subPackages.assertHostReader(projectContext(platform, ctx));
+      return { position: coordinationAlertPosition(), notices: coordinationNotices(platform, ctx.params.projectId as string) };
+    },
   },
   {
     method: 'GET',
@@ -26520,6 +26541,33 @@ export const ROUTES: Route[] = [
         notice:
           'This is the only time the signing secret is shown. Verify x-construx-signature as t=<seconds>,v1=HMAC-SHA256 over "<t>.<body>", and reject a timestamp older than 300 seconds.',
       };
+    },
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/developer/webhooks/dead-letters',
+    readOnly: true,
+    description: 'Deliveries the platform gave up on after every retry — events an integrator never received — to send again or replay',
+    handler: (platform, ctx) => ({ deadLetters: deadLetters(tenantContext(platform, ctx)) }),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/developer/webhooks/deliveries/:deliveryId/redeliver',
+    description: 'Send an abandoned delivery again from attempt one: the same delivery id, event id and body, so a receiver keyed on the event id cannot apply it twice',
+    schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 5, maxLength: 500 } }, additionalProperties: false },
+    handler: (platform, ctx) => {
+      requireApiAccess(platform, auth(ctx).tenantId);
+      return redeliver(tenantContext(platform, ctx), ctx.params.deliveryId as string, body(ctx));
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/developer/webhooks/:subscriptionId/replay',
+    description: 'Replay a window of events to one endpoint, with their original event ids — after an outage longer than the retries, or to seed a new integration. Up to 500 per call; the answer says where it stopped',
+    schema: { type: 'object', required: ['from'], properties: { from: stringField, to: stringField, projectId: stringField }, additionalProperties: false },
+    handler: (platform, ctx) => {
+      requireApiAccess(platform, auth(ctx).tenantId);
+      return replayWebhooks(tenantContext(platform, ctx), ctx.params.subscriptionId as string, body(ctx));
     },
   },
   {

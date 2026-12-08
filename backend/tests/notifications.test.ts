@@ -61,7 +61,7 @@ before(async () => {
 
 describe('the catalogue', () => {
   it('holds 188 events across 15 categories', () => {
-    assert.equal(NOTIFICATION_EVENTS.length, 191);
+    assert.equal(NOTIFICATION_EVENTS.length, 194);
     assert.equal(CATEGORIES.length, 15);
     assert.equal(new Set(CATEGORIES.map((c) => CATEGORY_TITLES[c])).size, 15, 'two categories share a title');
   });
@@ -112,7 +112,7 @@ describe('the catalogue', () => {
     assert.deepEqual(unreachable, NO_INAPP_RECIPIENT, 'an event skips in-app without being named here');
 
     assert.equal(coverage.INAPP, NOTIFICATION_EVENTS.length - NO_INAPP_RECIPIENT.length);
-    assert.equal(coverage.EMAIL, 144);
+    assert.equal(coverage.EMAIL, 147);
     assert.equal(coverage.SMS, 18);
     assert.equal(coverage.PUSH, 28);
   });
@@ -125,8 +125,8 @@ describe('the catalogue', () => {
     assert.equal(channelCoverage().WHATSAPP, 0);
   });
 
-  it('carries 32 mandatory notices, and they are the ones that matter', () => {
-    assert.equal(mandatoryEvents().length, 32);
+  it('carries 34 mandatory notices, and they are the ones that matter', () => {
+    assert.equal(mandatoryEvents().length, 34);
 
     // Spot-checked by name rather than by count alone. A count stays green if
     // somebody moves the flag from "account locked" to "task assigned".
@@ -147,6 +147,10 @@ describe('the catalogue', () => {
       'system.outage',
       // A payment deadline already missed: money or a statutory position lost.
       'commercial.deadline_missed',
+      // A stop, work started on a reopened interface, a front built to a
+      // superseded drawing — and the escalation of an exception nobody acted on.
+      'coordination.exception_critical',
+      'coordination.escalated',
     ]) {
       assert.equal(requireEvent(code).mandatory, true, `${code} stopped being mandatory`);
     }

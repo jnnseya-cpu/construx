@@ -1811,6 +1811,8 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   // author it — the same standing the notification outbox has.
   def('WEBHOOK_DELIVERY_QUEUED', 'WebhookDelivery', 'CREATE', 'AI_BILLING', { aiAllowed: true, creates: true }),
   def('WEBHOOK_DELIVERY_ATTEMPTED', 'WebhookDelivery', 'UPDATE', 'AI_BILLING', { aiAllowed: true }),
+  // An abandoned delivery sent again by a person, from attempt one, same event id.
+  def('WEBHOOK_DELIVERY_REQUEUED', 'WebhookDelivery', 'UPDATE', 'AI_BILLING'),
 
   // --- Platform-to-person messaging -----------------------------------------
   // Consent is a data-protection record: what a person decided, when, and

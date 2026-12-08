@@ -1,5 +1,6 @@
 import { DomainError } from '../../core/errors.ts';
 import type { EngineContext } from '../../engines/context.ts';
+import type { Role } from '../../identity/roles.ts';
 import { callerGrants, seatWritable, seats, type PackageGrant } from './grants.ts';
 import { INTERFACE_ACTIONS, activeStops, interfaces, releaseFindings, releaseStatusNow, releases, stops, supersededPins, type TradeInterface } from './interfaces.ts';
 import {
@@ -105,7 +106,16 @@ export type CoordinationException = {
   nextAction: string;
   escalateTo: string;
   ids: string[];
+  /**
+   * Who is told, structured for the notification sweep (`ops/coordinationalerts.ts`):
+   * the host owner of each named package (its named user, else the roles given),
+   * the supplier people granted on each supplier package, and the roles the
+   * exception escalates to.
+   */
+  routing: { packageIds: string[]; supplierPackageIds: string[]; ownerRoles: Role[]; escalateRoles: Role[] };
 };
+
+const route = (packageIds: string[], supplierPackageIds: string[], escalateRoles: Role[], ownerRoles: Role[] = ['PM']): CoordinationException['routing'] => ({ packageIds, supplierPackageIds, ownerRoles, escalateRoles });
 
 const RANK = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 } as const;
 
@@ -124,7 +134,7 @@ export function exceptionBoard(ctx: EngineContext, input: { horizonDays?: number
     if (ENDED.includes(coordination.lifecycle)) continue;
     const issued = issuedScope(ctx, pkg.id);
     if (!issued) {
-      if (coordination.lifecycle !== 'DRAFT') rows.push({ id: `NO_ISSUED_SCOPE:${pkg.id}:${pkg.version}`, rule: 'NO_ISSUED_SCOPE', severity: 'HIGH', package: coordination.code, subject: coordination.code, title: `${coordination.code} has no issued scope`, impact: 'Nobody can be held to scope that was never issued.', owner: coordination.ownerName, dueAt: at, nextAction: 'Draft and issue the scope.', escalateTo: 'Project manager', ids: [pkg.id] });
+      if (coordination.lifecycle !== 'DRAFT') rows.push({ id: `NO_ISSUED_SCOPE:${pkg.id}:${pkg.version}`, rule: 'NO_ISSUED_SCOPE', severity: 'HIGH', package: coordination.code, subject: coordination.code, title: `${coordination.code} has no issued scope`, impact: 'Nobody can be held to scope that was never issued.', owner: coordination.ownerName, dueAt: at, nextAction: 'Draft and issue the scope.', escalateTo: 'Project manager', ids: [pkg.id], routing: route([pkg.id], [], ['PROJECT_DIRECTOR']) });
       continue;
     }
     const live = coordination.lifecycle !== 'DRAFT';
@@ -143,6 +153,7 @@ export function exceptionBoard(ctx: EngineContext, input: { horizonDays?: number
         nextAction: finding.remedy,
         escalateTo: finding.code === 'REVISION_SUPERSEDED' ? 'Document controller and the executing lead' : 'Project lead',
         ids: finding.ids,
+        routing: finding.code === 'REVISION_SUPERSEDED' ? route([pkg.id], [pkg.id], ['BIM', 'CONSTRUCTION_MANAGER']) : route([pkg.id], [], ['PROJECT_DIRECTOR']),
       });
     }
   }
@@ -152,41 +163,41 @@ export function exceptionBoard(ctx: EngineContext, input: { horizonDays?: number
     const tag = `${face.id}:${face.version}`;
     const late = lateness(face, at);
     if (face.state === 'DRAFT' && !face.receiverLead) {
-      rows.push({ id: `RECEIVER_MISSING:${tag}`, rule: 'RECEIVER_MISSING', severity: 'HIGH', package: code(face.receiver.packageId), subject: face.reference, title: `${face.reference} has nobody named to receive it`, impact: 'The interface cannot be agreed, and the receiving work cannot be released.', owner: face.hostOwner, dueAt: at, nextAction: 'Name the receiving lead and agree the interface.', escalateTo: owner(face.receiver.packageId), ids: [face.id] });
+      rows.push({ id: `RECEIVER_MISSING:${tag}`, rule: 'RECEIVER_MISSING', severity: 'HIGH', package: code(face.receiver.packageId), subject: face.reference, title: `${face.reference} has nobody named to receive it`, impact: 'The interface cannot be agreed, and the receiving work cannot be released.', owner: face.hostOwner, dueAt: at, nextAction: 'Name the receiving lead and agree the interface.', escalateTo: owner(face.receiver.packageId), ids: [face.id], routing: route([face.receiver.packageId], [], ['PROJECT_DIRECTOR']) });
     }
     if (face.state === 'REJECTED') {
-      rows.push({ id: `INTERFACE_REJECTED:${tag}`, rule: 'INTERFACE_REJECTED', severity: 'HIGH', package: code(face.producer.packageId), subject: face.reference, title: `${face.reference} was ${face.reopened ? 'reopened' : 'rejected'}: ${face.history.at(-1)?.reason ?? ''}`.trim(), impact: `${code(face.receiver.packageId)} cannot be released on ${face.receiver.scopeKey}.`, owner: face.producerLead, dueAt: face.dueAt, nextAction: 'Correct the work and submit fresh evidence.', escalateTo: face.hostOwner, ids: [face.id] });
+      rows.push({ id: `INTERFACE_REJECTED:${tag}`, rule: 'INTERFACE_REJECTED', severity: 'HIGH', package: code(face.producer.packageId), subject: face.reference, title: `${face.reference} was ${face.reopened ? 'reopened' : 'rejected'}: ${face.history.at(-1)?.reason ?? ''}`.trim(), impact: `${code(face.receiver.packageId)} cannot be released on ${face.receiver.scopeKey}.`, owner: face.producerLead, dueAt: face.dueAt, nextAction: 'Correct the work and submit fresh evidence.', escalateTo: face.hostOwner, ids: [face.id], routing: route([face.producer.packageId], [face.producer.packageId], ['CONSTRUCTION_MANAGER']) });
     }
     if (face.state === 'READY_FOR_CHECK') {
-      rows.push({ id: `AWAITING_CHECK:${tag}`, rule: 'AWAITING_CHECK', severity: late > 0 ? 'HIGH' : 'MEDIUM', package: code(face.receiver.packageId), subject: face.reference, title: `${face.reference} is waiting for ${face.receiverLead ?? 'the receiver'} to check it`, impact: `The producer says ${face.producer.scopeKey} is ready; ${face.receiver.scopeKey} waits on the check.`, owner: face.receiverLead ?? face.hostOwner, dueAt: face.dueAt, nextAction: 'Check the evidence against the criteria and accept or reject.', escalateTo: face.hostOwner, ids: [face.id] });
+      rows.push({ id: `AWAITING_CHECK:${tag}`, rule: 'AWAITING_CHECK', severity: late > 0 ? 'HIGH' : 'MEDIUM', package: code(face.receiver.packageId), subject: face.reference, title: `${face.reference} is waiting for ${face.receiverLead ?? 'the receiver'} to check it`, impact: `The producer says ${face.producer.scopeKey} is ready; ${face.receiver.scopeKey} waits on the check.`, owner: face.receiverLead ?? face.hostOwner, dueAt: face.dueAt, nextAction: 'Check the evidence against the criteria and accept or reject.', escalateTo: face.hostOwner, ids: [face.id], routing: route([face.receiver.packageId], [face.receiver.packageId], ['CONSTRUCTION_MANAGER']) });
     }
     if (face.required && late > 0 && face.state !== 'READY_FOR_CHECK' && face.state !== 'ACCEPTED') {
-      rows.push({ id: `INTERFACE_LATE:${tag}`, rule: 'INTERFACE_LATE', severity: 'HIGH', package: code(face.producer.packageId), subject: face.reference, title: `${face.reference} is ${late} day${late === 1 ? '' : 's'} late`, impact: `${code(face.receiver.packageId)} cannot start ${face.receiver.scopeKey}. Successor dates need reviewing.`, owner: `${face.producerLead} and ${face.receiverLead ?? 'the receiving lead'}`, dueAt: face.dueAt, nextAction: 'Producer submits a recovery date; the planner reviews successor dates.', escalateTo: 'Planner', ids: [face.id] });
+      rows.push({ id: `INTERFACE_LATE:${tag}`, rule: 'INTERFACE_LATE', severity: 'HIGH', package: code(face.producer.packageId), subject: face.reference, title: `${face.reference} is ${late} day${late === 1 ? '' : 's'} late`, impact: `${code(face.receiver.packageId)} cannot start ${face.receiver.scopeKey}. Successor dates need reviewing.`, owner: `${face.producerLead} and ${face.receiverLead ?? 'the receiving lead'}`, dueAt: face.dueAt, nextAction: 'Producer submits a recovery date; the planner reviews successor dates.', escalateTo: 'Planner', ids: [face.id], routing: route([face.producer.packageId, face.receiver.packageId], [face.producer.packageId, face.receiver.packageId], ['PLANNER']) });
     } else if (face.required && face.state !== 'ACCEPTED' && face.state !== 'READY_FOR_CHECK' && face.dueAt <= horizon && face.dueAt >= at) {
-      rows.push({ id: `INTERFACE_DUE:${tag}`, rule: 'INTERFACE_DUE', severity: 'LOW', package: code(face.producer.packageId), subject: face.reference, title: `${face.reference} is due ${face.dueAt.slice(0, 10)}`, impact: `${code(face.receiver.packageId)} is waiting on it.`, owner: face.producerLead, dueAt: face.dueAt, nextAction: 'Submit the evidence when the work is done.', escalateTo: face.hostOwner, ids: [face.id] });
+      rows.push({ id: `INTERFACE_DUE:${tag}`, rule: 'INTERFACE_DUE', severity: 'LOW', package: code(face.producer.packageId), subject: face.reference, title: `${face.reference} is due ${face.dueAt.slice(0, 10)}`, impact: `${code(face.receiver.packageId)} is waiting on it.`, owner: face.producerLead, dueAt: face.dueAt, nextAction: 'Submit the evidence when the work is done.', escalateTo: face.hostOwner, ids: [face.id], routing: route([face.producer.packageId], [face.producer.packageId], []) });
     }
   }
 
   for (const release of releases(ctx)) {
     const now = releaseStatusNow(ctx, release);
     const tag = `${release.id}:${release.version}`;
-    if (now === 'NEEDS_REVIEW') rows.push({ id: `RELEASE_NEEDS_REVIEW:${tag}`, rule: 'RELEASE_NEEDS_REVIEW', severity: 'CRITICAL', package: code(release.packageId), subject: release.scopeKeys.join(', '), title: `Work started on ${release.location} after an interface it relied on was reopened`, impact: release.flags.at(-1)?.reason ?? 'An acceptance this front relied on no longer stands.', owner: owner(release.packageId), dueAt: at, nextAction: 'Stop or continue the work, with a reason.', escalateTo: 'Construction manager', ids: [release.id] });
-    if (now === 'BLOCKED') rows.push({ id: `RELEASE_BLOCKED:${tag}`, rule: 'RELEASE_BLOCKED', severity: 'HIGH', package: code(release.packageId), subject: release.scopeKeys.join(', '), title: `The release of ${release.location} is blocked: an interface it relied on was reopened`, impact: 'Work must not start on this front.', owner: owner(release.packageId), dueAt: at, nextAction: 'Release it again once the interface is accepted, or revoke it.', escalateTo: 'Construction manager', ids: [release.id] });
+    if (now === 'NEEDS_REVIEW') rows.push({ id: `RELEASE_NEEDS_REVIEW:${tag}`, rule: 'RELEASE_NEEDS_REVIEW', severity: 'CRITICAL', package: code(release.packageId), subject: release.scopeKeys.join(', '), title: `Work started on ${release.location} after an interface it relied on was reopened`, impact: release.flags.at(-1)?.reason ?? 'An acceptance this front relied on no longer stands.', owner: owner(release.packageId), dueAt: at, nextAction: 'Stop or continue the work, with a reason.', escalateTo: 'Construction manager', ids: [release.id], routing: route([release.packageId], [release.packageId], ['CONSTRUCTION_MANAGER']) });
+    if (now === 'BLOCKED') rows.push({ id: `RELEASE_BLOCKED:${tag}`, rule: 'RELEASE_BLOCKED', severity: 'HIGH', package: code(release.packageId), subject: release.scopeKeys.join(', '), title: `The release of ${release.location} is blocked: an interface it relied on was reopened`, impact: 'Work must not start on this front.', owner: owner(release.packageId), dueAt: at, nextAction: 'Release it again once the interface is accepted, or revoke it.', escalateTo: 'Construction manager', ids: [release.id], routing: route([release.packageId], [release.packageId], ['CONSTRUCTION_MANAGER']) });
     if (now === 'RELEASED') {
       const moved = supersededPins(ctx, release);
-      if (moved.length > 0) rows.push({ id: `RELEASED_ON_SUPERSEDED:${tag}`, rule: 'RELEASED_ON_SUPERSEDED', severity: 'CRITICAL', package: code(release.packageId), subject: moved.map((pin) => pin.scopeKey).join(', '), title: `${release.location} was released against ${moved.map((pin) => `${pin.reference} ${pin.pinned}`).join(', ')}, since superseded by ${moved.map((pin) => pin.current).join(', ')}`, impact: release.started ? 'Installed work needs an impact review against the current revision.' : 'Do not start: the drawing has changed since release.', owner: owner(release.packageId), dueAt: at, nextAction: release.started ? 'Review the installed work against the new revision.' : 'Revoke this release and release against the current revision.', escalateTo: 'Document controller', ids: [release.id] });
+      if (moved.length > 0) rows.push({ id: `RELEASED_ON_SUPERSEDED:${tag}`, rule: 'RELEASED_ON_SUPERSEDED', severity: 'CRITICAL', package: code(release.packageId), subject: moved.map((pin) => pin.scopeKey).join(', '), title: `${release.location} was released against ${moved.map((pin) => `${pin.reference} ${pin.pinned}`).join(', ')}, since superseded by ${moved.map((pin) => pin.current).join(', ')}`, impact: release.started ? 'Installed work needs an impact review against the current revision.' : 'Do not start: the drawing has changed since release.', owner: owner(release.packageId), dueAt: at, nextAction: release.started ? 'Review the installed work against the new revision.' : 'Revoke this release and release against the current revision.', escalateTo: 'Document controller', ids: [release.id], routing: route([release.packageId], [release.packageId], ['BIM', 'CONSTRUCTION_MANAGER']) });
     }
   }
 
   for (const stop of stops(ctx)) {
     if (stop.liftedAt) continue;
-    rows.push({ id: `STOP_ACTIVE:${stop.id}:${stop.version}`, rule: 'STOP_ACTIVE', severity: 'CRITICAL', package: code(stop.packageId), subject: stop.scopeKeys.length ? stop.scopeKeys.join(', ') : code(stop.packageId), title: `${stop.kind.toLowerCase()} stop: ${stop.reason}`, impact: 'No release, and no work, on the stopped scope.', owner: owner(stop.packageId), dueAt: stop.raisedAt, nextAction: 'Resolve the cause; a person with authority lifts the stop with a reason.', escalateTo: stop.kind === 'SAFETY' ? 'Safety lead' : 'Construction manager', ids: [stop.id] });
+    rows.push({ id: `STOP_ACTIVE:${stop.id}:${stop.version}`, rule: 'STOP_ACTIVE', severity: 'CRITICAL', package: code(stop.packageId), subject: stop.scopeKeys.length ? stop.scopeKeys.join(', ') : code(stop.packageId), title: `${stop.kind.toLowerCase()} stop: ${stop.reason}`, impact: 'No release, and no work, on the stopped scope.', owner: owner(stop.packageId), dueAt: stop.raisedAt, nextAction: 'Resolve the cause; a person with authority lifts the stop with a reason.', escalateTo: stop.kind === 'SAFETY' ? 'Safety lead' : 'Construction manager', ids: [stop.id], routing: route([stop.packageId], [stop.packageId], stop.kind === 'SAFETY' ? ['SAFETY', 'CONSTRUCTION_MANAGER'] : ['CONSTRUCTION_MANAGER']) });
   }
 
   for (const seat of seats(ctx)) {
     if (seat.status !== 'ACTIVE' || !seat.paidUntil || seat.paidUntil > horizon) continue;
     const lapsed = seat.paidUntil <= at;
-    rows.push({ id: `SEAT_FUNDING:${seat.id}:${seat.version}`, rule: 'SEAT_FUNDING', severity: lapsed ? (seatWritable(seat, at) ? 'HIGH' : 'CRITICAL') : 'MEDIUM', package: '—', subject: seat.name, title: lapsed ? `${seat.name}'s sponsored seat ran out on ${seat.paidUntil.slice(0, 10)}` : `${seat.name}'s sponsored seat is funded to ${seat.paidUntil.slice(0, 10)}`, impact: seatWritable(seat, at) ? 'After the grace days the person can read but not submit.' : 'The person can read but not submit until it is renewed.', owner: 'Host billing administrator', dueAt: seat.paidUntil, nextAction: 'Renew the seat, or revoke it.', escalateTo: 'Project owner', ids: [seat.id] });
+    rows.push({ id: `SEAT_FUNDING:${seat.id}:${seat.version}`, rule: 'SEAT_FUNDING', severity: lapsed ? (seatWritable(seat, at) ? 'HIGH' : 'CRITICAL') : 'MEDIUM', package: '—', subject: seat.name, title: lapsed ? `${seat.name}'s sponsored seat ran out on ${seat.paidUntil.slice(0, 10)}` : `${seat.name}'s sponsored seat is funded to ${seat.paidUntil.slice(0, 10)}`, impact: seatWritable(seat, at) ? 'After the grace days the person can read but not submit.' : 'The person can read but not submit until it is renewed.', owner: 'Host billing administrator', dueAt: seat.paidUntil, nextAction: 'Renew the seat, or revoke it.', escalateTo: 'Project owner', ids: [seat.id], routing: route([], [], ['OWNER'], ['ENTERPRISE_ADMIN']) });
   }
 
   rows.sort((a, b) => RANK[a.severity] - RANK[b.severity] || a.dueAt.localeCompare(b.dueAt) || a.id.localeCompare(b.id));

@@ -1,6 +1,6 @@
 import { api } from '../lib/api.js';
 import { barChart, funnelChart, pieChart } from '../lib/charts.js';
-import { badge, html, humanise, raw, render, table, time } from '../lib/ui.js';
+import { badge, html, humanise, raw, render, table, time, toast } from '../lib/ui.js';
 import { command, commandBar } from '../lib/command.js';
 import { can, blockedReason, draw } from '../app.js';
 
@@ -90,6 +90,8 @@ export async function developer(root) {
     api.get('/v1/developer/webhooks').catch(() => ({ subscriptions: [], position: null })),
     can('BILLING_ACU', 'R') ? api.get('/v1/billing/seats').catch(() => null) : Promise.resolve(null),
   ]);
+  // The dead-letter queue: what was abandoned after every retry, to send again.
+  const deadLetters = (hooks.position?.abandoned ?? 0) > 0 ? await api.get('/v1/developer/webhooks/dead-letters').then((result) => result.deadLetters).catch(() => []) : [];
 
   grantable = keys.grantableScopes ?? [];
   const live = (keys.keys ?? []).filter((key) => key.live);
@@ -193,17 +195,34 @@ export async function developer(root) {
         </p>
         ${raw(
           table({
-            headers: ['Name', 'URL', 'Events', 'Failures', 'State'],
+            headers: ['Name', 'URL', 'Events', 'Failures', 'State', ''],
             rows: (hooks.subscriptions ?? []).map((entry) => [
               entry.name,
               `<code>${entry.url}</code>`,
               (entry.eventTypes ?? []).length === 0 ? 'every event' : entry.eventTypes.join(', '),
               String(entry.consecutiveFailures ?? 0),
               entry.active ? badge('active', 'good') : badge('disabled', 'muted'),
+              entry.active && mayGovern ? html`<button class="btn quiet sm" data-replay="${entry.id}">Replay events</button>` : '',
             ]),
             empty: 'No endpoints. Without one, an integration has to poll.',
           }),
         )}
+        ${deadLetters.length
+          ? html`<h3 style="margin-top:14px">Abandoned deliveries</h3>
+              <p class="metric-sub">Sent again with the same delivery and event id, so a receiver keyed on the event id cannot apply one twice.</p>
+              ${raw(
+                table({
+                  headers: ['Event', 'Endpoint', 'Attempts', 'Last error', ''],
+                  rows: deadLetters.map((entry) => [
+                    html`${entry.eventType}<div class="metric-sub">${entry.eventId}</div>`,
+                    entry.subscription,
+                    String(entry.attempts),
+                    entry.lastError ?? (entry.lastStatus ? `HTTP ${entry.lastStatus}` : '—'),
+                    mayGovern ? html`<button class="btn quiet sm" data-redeliver="${entry.id}">Send again</button>` : '',
+                  ]),
+                }),
+              )}`
+          : ''}
       </section>
     `,
   );
@@ -237,6 +256,40 @@ export async function developer(root) {
    * page does not own, so two dispatchers can share one view, and `#view` is
    * a fresh element on every `draw()`, so listeners cannot stack.
    */
+  const runHook = async (spec, done) => {
+    try {
+      if (await command(spec)) {
+        toast(done);
+        await developer(root);
+      }
+    } catch (error) {
+      toast(spec.title, error.message, 'err');
+    }
+  };
+  root.querySelectorAll('[data-redeliver]').forEach((button) =>
+    button.addEventListener('click', () =>
+      runHook({ title: 'Send this delivery again', intent: 'From attempt one, with the same delivery and event id.', path: `/v1/developer/webhooks/deliveries/${button.dataset.redeliver}/redeliver`, submitLabel: 'Send again', fields: [{ name: 'reason', label: 'Why now', type: 'textarea', required: true, value: 'The endpoint is answering again.' }] }, 'Queued to send again'),
+    ),
+  );
+  root.querySelectorAll('[data-replay]').forEach((button) =>
+    button.addEventListener('click', () =>
+      runHook(
+        {
+          title: 'Replay events to this endpoint',
+          intent: 'Every event in the window that the endpoint subscribes to, with its original event id. Up to 500 per run; run it again from where it stopped.',
+          path: `/v1/developer/webhooks/${button.dataset.replay}/replay`,
+          submitLabel: 'Replay',
+          fields: [
+            { name: 'from', label: 'From', type: 'date', required: true, iso: true },
+            { name: 'to', label: 'To (blank for now)', type: 'date', required: false, iso: true },
+          ],
+          transform: (values) => ({ from: values.from, ...(values.to ? { to: values.to } : {}) }),
+        },
+        'Replay queued',
+      ),
+    ),
+  );
+
   root.addEventListener('click', async (event) => {
     const button = event.target.closest('[data-command]');
     if (!button) return;

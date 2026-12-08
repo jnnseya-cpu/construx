@@ -61,10 +61,11 @@ function findingList(findings) {
 
 export async function coordination(root) {
   const projectId = state.session.projectId;
-  const [register, board, seats] = await Promise.all([
+  const [register, board, seats, notices] = await Promise.all([
     api.get(`/v1/projects/${projectId}/coordination/packages`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/exceptions`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/seats`).catch((error) => ({ error })),
+    api.get(`/v1/projects/${projectId}/coordination/notifications`).catch((error) => ({ error })),
   ]);
   if (register.error) {
     const denied = register.error.status === 403;
@@ -265,6 +266,22 @@ export async function coordination(root) {
       ${interfacesCard}
       ${workfrontCard}
       ${seatsCard}
+      ${notices.error
+        ? notice(`The notices sent could not be read: ${notices.error.message}`, notices.error.status === 403 ? 'warn' : 'bad')
+        : html`<div class="card pad0" style="margin-bottom:14px">
+            <div style="padding:15px 17px 0"><h2>Who has been told</h2><div class="sub">Each exception is told to its owner and the supplier people on the package once, and escalated once — at once when critical, otherwise ${notices.position.escalateAfterDays} days after it fell due. Delivered is not resolved: the board above says what still stands.${notices.position.enabled ? '' : ' The routing sweep is switched off on this deployment.'}</div></div>
+            ${table({
+              headers: ['Sent', 'About', 'To', 'Delivery'],
+              rows: notices.notices.map((entry) => [
+                date(entry.queuedAt),
+                html`${badge(humanise(entry.severity || 'INFO'), ISSUE_TONE[entry.severity] ?? 'neutral')} ${entry.title}<div class="sub">${humanise(entry.audience)}</div>`,
+                entry.recipients.join(', '),
+                html`${badge(humanise(entry.status), entry.status === 'SENT' ? 'ok' : entry.status === 'ABANDONED' ? 'bad' : 'warn')}${entry.lastError ? html`<div class="sub">${entry.lastError}</div>` : ''}`,
+              ]),
+              empty: 'Nothing has been sent yet',
+              emptyDetail: 'Exceptions of medium severity and above are routed to their owners by a sweep every hour, and stops at once.',
+            })}
+          </div>`}
     `,
   );
 

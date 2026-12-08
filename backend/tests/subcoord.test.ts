@@ -490,3 +490,55 @@ describe('on the wire', () => {
     assert.equal(face.mayAct, false, 'a view-only grant shows the work but not the button');
   });
 });
+
+describe('telling people, and telling integrations (phase 1 gaps)', () => {
+  it('routes each exception to its owner, the supplier people on the package and its escalation — once', async () => {
+    const { sweepCoordinationAlerts, coordinationNotices } = await import('../src/ops/coordinationalerts.ts');
+    faces.stopWorkfront(as('safety'), { packageId: ELE, scopeKeys: ['ELE-JOINT'], kind: 'SAFETY', reason: 'Joint bay flooded after overnight rain' }, key());
+    const first = await sweepCoordinationAlerts(platform, { projectId: project });
+    const stop = first.routed.filter((row) => row.exceptionId.startsWith('STOP_ACTIVE'));
+    assert.ok(stop.some((row) => row.mark.endsWith('|NOTIFY|HOST') && row.recipients.includes(seed.users.pm!.id)), 'the owning role is told');
+    assert.ok(stop.some((row) => row.mark.endsWith('|NOTIFY|SUPPLIER') && row.recipients.includes(eleLead.userId)), 'the electrical supplier is told');
+    assert.ok(stop.some((row) => row.mark.endsWith('|ESCALATE') && row.recipients.includes(seed.users.safety!.id)), 'a safety stop escalates to safety at once');
+    assert.ok(!stop.some((row) => row.recipients.includes(civLead.userId)), 'a supplier with no grant on the package is not told');
+    const second = await sweepCoordinationAlerts(platform, { projectId: project });
+    assert.equal(second.routed.filter((row) => row.exceptionId.startsWith('STOP_ACTIVE')).length, 0, 'the same case is not told twice');
+    assert.ok(second.alreadyRouted > 0);
+    const notices = coordinationNotices(platform, project);
+    assert.ok(notices.some((entry) => entry.code === 'coordination.exception_critical' && entry.rule === 'STOP_ACTIVE'));
+    assert.ok(notices.some((entry) => entry.code === 'coordination.escalated'));
+  });
+
+  it('names coordination events in the webhook envelope, keeps dead letters, and sends them again with the same event id', async () => {
+    const hooks = await import('../src/developer/webhooks.ts');
+    const gov = platform.context(seed.users.admin!.auth, `${seed.tenantId}-governance`, { source: 'WEB' });
+    const { subscription } = hooks.subscribe(gov, { name: 'Coordination feed', url: 'https://hooks.example.com/construx', eventTypes: ['WORKFRONT_STOPPED', 'TRADE_INTERFACE_ACCEPTED'] });
+    faces.stopWorkfront(as('safety'), { packageId: MEC, kind: 'ACCESS', reason: 'Switchroom door not yet fitted' }, key());
+    const deliveries = () => platform.ledger.listByTenant(seed.tenantId, 'WebhookDelivery').map((record) => record.state as unknown as import('../src/developer/webhooks.ts').Delivery).filter((delivery) => delivery.subscriptionId === subscription.id);
+    const queued = deliveries().find((delivery) => delivery.eventType === 'WORKFRONT_STOPPED')!;
+    const body = JSON.parse(queued.body);
+    assert.equal(body.domainEvent, 'construx.subcontract.workfront.release_changed');
+    assert.equal(body.projectId, project);
+    assert.ok(body.eventId && body.aggregateVersion && body.correlationId && body.schemaVersion === 1);
+
+    let current = queued;
+    const live = () => platform.ledger.listByTenant(seed.tenantId, 'WebhookSubscription').map((record) => record.state as unknown as import('../src/developer/webhooks.ts').Subscription).find((entry) => entry.id === subscription.id)!;
+    const ctxFor = () => platform.context(seed.users.admin!.auth, platform.ledger.get({ refType: 'WebhookDelivery', refId: queued.id })!.projectId, { source: 'SYSTEM' });
+    for (let attempt = 0; attempt < hooks.MAX_ATTEMPTS; attempt += 1) current = hooks.recordDelivery(ctxFor(), { subscription: live(), delivery: current, outcome: { deliveryId: current.id, delivered: false, status: 503, error: 'Service unavailable' } }).delivery;
+    assert.equal(current.status, 'ABANDONED');
+    const dead = hooks.deadLetters(gov);
+    assert.ok(dead.some((entry) => entry.id === queued.id && entry.subscription === 'Coordination feed'));
+    refused(() => hooks.redeliver(gov, queued.id, { reason: 'x' }), 'REASON_REQUIRED');
+    hooks.redeliver(gov, queued.id, { reason: 'The endpoint is answering again' });
+    const again = deliveries().find((delivery) => delivery.id === queued.id)!;
+    assert.equal(again.status, 'QUEUED');
+    assert.equal(again.attempts, 0);
+    assert.equal(again.eventId, queued.eventId, 'the same event id, so a receiver keyed on it applies it once');
+    refused(() => hooks.redeliver(gov, queued.id, { reason: 'Again, again' }), 'DELIVERY_NOT_ABANDONED');
+
+    const replayed = hooks.replay(gov, subscription.id, { from: new Date(Date.now() - 86_400_000).toISOString(), projectId: project });
+    assert.ok(replayed.queued >= 2, 'both stops and the accepted interface in the window are sent again');
+    const eventIds = new Set(platform.ledger.events({ tenantId: seed.tenantId, projectId: project }).filter((event) => ['WORKFRONT_STOPPED', 'TRADE_INTERFACE_ACCEPTED'].includes(event.eventType)).map((event) => event.eventId));
+    assert.ok(deliveries().filter((delivery) => (delivery as { replayed?: boolean }).replayed).every((delivery) => eventIds.has(delivery.eventId)));
+  });
+});

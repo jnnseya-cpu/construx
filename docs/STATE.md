@@ -38809,10 +38809,9 @@ reserve-and-settle, like a render. The package-level responsibility matrix
   harmless, but a console error on every supplier page.
 
 **Not built — phase 1 of the specification, stated.** Records the specification
-names that phase 1 does not yet have: AI assistance (§10); the event envelope,
-transactional outbox and consumer inbox of §11 (events are on the chain as every
-other module's are); notifications and their routing policy (the board names the
-owner and escalation, nothing is sent); scope split, merge and rename with
+names that phase 1 does not yet have: AI assistance (§10); ~~the event envelope,
+transactional outbox~~ (built below) and consumer inbox of §11; ~~notifications
+and their routing policy~~ (built below); scope split, merge and rename with
 lineage and quantity reconciliation; spatial or semantic overlap findings (only
 identical keys are compared); cross-project interfaces; a programme-activity
 binding and 2/6-week lookahead; permit, insurance and competency expiry as gates
@@ -38823,3 +38822,47 @@ supplier's effective rights; retention and legal holds by record class.
 **Phases 2 and 3** (contract, PO and claim links, QA and EVM events, programme
 adapter, mobile evidence queue, closeout; federated identity, delegated
 administration, portfolio rollups, bulk import, event replay) are not started.
+
+## 2026-12 Subcontractor coordination — telling people and integrations
+
+The first of the phase-1 gaps listed above, closed.
+
+- **Exceptions routed to people** (`ops/coordinationalerts.ts`). A sweep every
+  `COORDINATION_ALERT_INTERVAL_MINUTES` (60) reads each project's exception board
+  where the company holds the module. Every exception of medium severity or above
+  is told **once** to the host owner of its package (the named owner while
+  active, otherwise the owning role, resolved when sent), and **separately** to
+  the supplier people whose live grant covers the package, linked to their own
+  screen; it is **escalated once** to the roles it names (planner, construction
+  manager, safety, BIM for a superseded drawing, owner for seat funding) — at once
+  when critical, otherwise `COORDINATION_ESCALATE_AFTER_DAYS` (2) after it fell
+  due. A stop and a reopened interface trigger the sweep for their project at
+  once. Each exception's id carries its record's version, so a changed case is
+  told afresh and an unchanged one never twice; low-severity rows (an interface
+  due soon) stay on the board. Three catalogue codes: `coordination.exception`,
+  `coordination.exception_critical` and `coordination.escalated` (both mandatory).
+  Delivery goes through the notification outbox and is shown on the screen
+  (*Who has been told*) apart from resolution.
+- **Integration events.** The webhook envelope already carried event id, type,
+  schema version, aggregate version, tenant, project, time, actor, correlation
+  and chain position, published from the single write path. The ten events the
+  specification names now travel with contract names
+  (`construx.subcontract.package.awarded`, `…scope.revision_issued`,
+  `…workfront.release_changed` for every change to a front, `…interface.accepted`,
+  `…interface.reopened`, `…grant.activated`, `…grant.revoked`, `…seat.debited`,
+  `construx.evm.measurement.accepted`, `construx.evm.acceptance.reversed`).
+- **Dead letters, redelivery and replay.** Deliveries abandoned after every retry
+  are listed (`GET /v1/developer/webhooks/dead-letters`) and can be sent again
+  from attempt one with the same delivery and event id (`…/deliveries/:id/redeliver`,
+  with a reason, event `WEBHOOK_DELIVERY_REQUEUED`). A window of events can be
+  replayed to one endpoint with their original event ids
+  (`…/webhooks/:subscriptionId/replay`, 500 per call, says where it stopped).
+  On the developer screen.
+- **Tests** (in `tests/subcoord.test.ts`): a safety stop told to the owning role,
+  the supplier on the package and escalated to safety, not to a supplier without
+  a grant, and not told twice; a coordination event's envelope; a delivery failed
+  to abandonment, listed, sent again with the same event id, refused a second
+  time; a replay carrying only the original event ids.
+- **Not built:** a consumer inbox for inbound integration messages (with the
+  programme adapter, next); SMS and push still record rather than send, as for
+  every notice on the platform.

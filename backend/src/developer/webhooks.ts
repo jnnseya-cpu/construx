@@ -389,6 +389,25 @@ export const PUBLISHED_EVENT_NAMES: Record<string, string> = {
   INHERITANCE_DECIDED: 'construx.information.inheritance.decided',
   PROJECT_PHASE_TRANSITIONED: 'construx.project.stage.changed',
   PROJECT_CHILD_LINKED: 'construx.project.child.created',
+  // Subcontractor coordination — the ten events its specification (§11) names.
+  // A workfront's release changing is several platform events (released,
+  // started, flagged, reviewed, stopped, lifted), and all of them carry the one
+  // contract name, because a consumer of it wants every change to a front.
+  PACKAGE_AWARDED: 'construx.subcontract.package.awarded',
+  SCOPE_REVISION_ISSUED: 'construx.subcontract.scope.revision_issued',
+  WORKFRONT_RELEASED: 'construx.subcontract.workfront.release_changed',
+  WORKFRONT_STARTED: 'construx.subcontract.workfront.release_changed',
+  WORKFRONT_RELEASE_FLAGGED: 'construx.subcontract.workfront.release_changed',
+  WORKFRONT_RELEASE_REVIEWED: 'construx.subcontract.workfront.release_changed',
+  WORKFRONT_STOPPED: 'construx.subcontract.workfront.release_changed',
+  WORKFRONT_STOP_LIFTED: 'construx.subcontract.workfront.release_changed',
+  TRADE_INTERFACE_ACCEPTED: 'construx.subcontract.interface.accepted',
+  TRADE_INTERFACE_REOPENED: 'construx.subcontract.interface.reopened',
+  PACKAGE_GRANT_ACTIVATED: 'construx.subcontract.grant.activated',
+  PACKAGE_GRANT_REVOKED: 'construx.subcontract.grant.revoked',
+  SPONSORED_SEAT_DEBITED: 'construx.subcontract.seat.debited',
+  MEASUREMENT_ACCEPTED: 'construx.evm.measurement.accepted',
+  EV_CREDIT_REVERSED: 'construx.evm.acceptance.reversed',
 };
 
 /**
@@ -399,7 +418,7 @@ export const PUBLISHED_EVENT_NAMES: Record<string, string> = {
  * recursion; this stops the traffic — a tenancy subscribed to everything would
  * otherwise receive one message per message it receives.
  */
-const NOT_PUBLISHED = new Set(['WEBHOOK_DELIVERY_QUEUED', 'WEBHOOK_DELIVERY_ATTEMPTED', 'WEBHOOK_SUBSCRIPTION_HEALTH']);
+const NOT_PUBLISHED = new Set(['WEBHOOK_DELIVERY_QUEUED', 'WEBHOOK_DELIVERY_ATTEMPTED', 'WEBHOOK_SUBSCRIPTION_HEALTH', 'WEBHOOK_DELIVERY_REQUEUED']);
 
 /** Which subscriptions want this event. */
 export function matching(subscriptions: Subscription[], event: GoldenThreadEvent): Subscription[] {
@@ -682,4 +701,95 @@ export function webhookPosition(ctx: EngineContext): WebhookPosition {
         lastFailureReason: entry.lastFailureReason,
       })),
   };
+}
+
+// ------------------------------------------------------------ dead letters and replay
+
+/**
+ * Deliveries the platform gave up on — the dead-letter queue, named.
+ *
+ * An abandoned delivery is an event an integrator never received. Listing them
+ * is the monitoring; redelivering or replaying them is the remedy. Both send the
+ * same event id the integrator would have had the first time, so a receiver that
+ * keys on it — as the contract tells it to — cannot apply one twice.
+ */
+export function deadLetters(ctx: EngineContext): Array<Omit<Delivery, 'body'> & { subscription: string }> {
+  authorise(ctx, 'ENTERPRISE_STRUCTURE', 'R');
+  const names = new Map(subscriptionsOf(ctx).map((entry) => [entry.id, entry.name]));
+  return ctx.ledger
+    .listByTenant(ctx.tenantId, 'WebhookDelivery')
+    .map((record) => record.state as unknown as Delivery)
+    .filter((delivery) => delivery.status === 'ABANDONED')
+    .map(({ body: _body, ...delivery }) => ({ ...delivery, subscription: names.get(delivery.subscriptionId) ?? delivery.subscriptionId }));
+}
+
+function liveSubscription(ctx: EngineContext, subscriptionId: string): Subscription {
+  const subscription = subscriptionsOf(ctx).find((entry) => entry.id === subscriptionId);
+  if (!subscription) throw new DomainError('SUBSCRIPTION_NOT_FOUND', 'No such webhook subscription in this tenancy.', 404);
+  if (!subscription.active) throw new DomainError('SUBSCRIPTION_DISABLED', `${subscription.name} is disabled (${subscription.disabledReason ?? 'by request'}). Subscribe the endpoint again once it is answering.`, 409);
+  return subscription;
+}
+
+/** Send an abandoned delivery again: the same delivery id, event id and body, from attempt one. */
+export function redeliver(ctx: EngineContext, deliveryId: string, input: { reason: string }): { deliveryId: string; status: 'QUEUED' } {
+  authorise(ctx, 'ENTERPRISE_STRUCTURE', 'G');
+  const record = ctx.ledger.get({ refType: 'WebhookDelivery', refId: deliveryId });
+  const delivery = record?.state as unknown as Delivery | undefined;
+  if (!record || !delivery || delivery.tenantId !== ctx.tenantId) throw new DomainError('DELIVERY_NOT_FOUND', 'No such delivery in this tenancy.', 404);
+  if (delivery.status !== 'ABANDONED') throw new DomainError('DELIVERY_NOT_ABANDONED', `That delivery is ${delivery.status.toLowerCase()}; only an abandoned one is sent again.`, 409);
+  liveSubscription(ctx, delivery.subscriptionId);
+  const reason = String(input.reason ?? '').trim();
+  if (reason.length < 5) throw new DomainError('REASON_REQUIRED', 'Say why it is being sent again — usually that the endpoint is answering now.', 422);
+  const now = new Date().toISOString();
+  write(ctx, {
+    eventType: 'WEBHOOK_DELIVERY_REQUEUED',
+    entity: { refType: 'WebhookDelivery', refId: deliveryId },
+    projectId: record.projectId,
+    nextState: { ...delivery, status: 'QUEUED', attempts: 0, nextAttemptAt: now, requeuedAt: now, requeuedBy: ctx.auth.actorId, requeueReason: reason } as unknown as Record<string, unknown>,
+  });
+  return { deliveryId, status: 'QUEUED' };
+}
+
+/**
+ * Replay a window of this tenancy's events to one endpoint — after an outage
+ * longer than the retries, or to seed a new integration. At most `REPLAY_LIMIT`
+ * events per call; the answer says where it stopped so the next call carries on.
+ */
+export const REPLAY_LIMIT = 500;
+export function replay(
+  ctx: EngineContext,
+  subscriptionId: string,
+  input: { from: string; to?: string; projectId?: string },
+): { queued: number; through: string | null; more: boolean } {
+  authorise(ctx, 'ENTERPRISE_STRUCTURE', 'G');
+  const subscription = liveSubscription(ctx, subscriptionId);
+  const from = Date.parse(input.from);
+  const to = input.to ? Date.parse(input.to) : Date.now();
+  if (Number.isNaN(from) || Number.isNaN(to) || to < from) throw new DomainError('FIELD_INVALID', 'from and to must be timestamps, from before to.', 422);
+  const events = ctx.ledger
+    .events({ tenantId: ctx.tenantId, ...(input.projectId ? { projectId: input.projectId } : {}), from: new Date(from).toISOString(), until: new Date(to).toISOString() })
+    .filter((event) => !NOT_PUBLISHED.has(event.eventType) && matching([subscription], event).length > 0);
+  const batch = events.slice(0, REPLAY_LIMIT);
+  const now = new Date().toISOString();
+  for (const event of batch) {
+    const id = ulid();
+    write(ctx, {
+      eventType: 'WEBHOOK_DELIVERY_QUEUED',
+      entity: { refType: 'WebhookDelivery', refId: id },
+      nextState: {
+        id,
+        subscriptionId: subscription.id,
+        tenantId: subscription.tenantId,
+        eventId: event.eventId,
+        eventType: event.eventType,
+        body: envelope(event, id),
+        status: 'QUEUED',
+        attempts: 0,
+        queuedAt: now,
+        nextAttemptAt: now,
+        replayed: true,
+      } as unknown as Record<string, unknown>,
+    });
+  }
+  return { queued: batch.length, through: batch.at(-1)?.timestamp ?? null, more: events.length > batch.length };
 }

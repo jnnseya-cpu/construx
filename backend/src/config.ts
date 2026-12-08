@@ -605,6 +605,14 @@ export const config = {
      * remembered in the outbox. Enabled by default for the reason the tender
      * reminders are: a deadline nobody is told about is the failure it stops.
      */
+    /**
+     * Subcontractor coordination exceptions routed to their owners
+     * (`ops/coordinationalerts.ts`): each exception is told once, and escalated
+     * once — at once when critical, otherwise this many days after it fell due.
+     */
+    coordinationAlertEnabled: bool('COORDINATION_ALERT_ENABLED', true),
+    coordinationAlertIntervalMinutes: num('COORDINATION_ALERT_INTERVAL_MINUTES', 60),
+    coordinationEscalateAfterDays: num('COORDINATION_ESCALATE_AFTER_DAYS', 2),
     paymentDeadlineEnabled: bool('PAYMENT_DEADLINE_ENABLED', true),
     paymentDeadlineLeadDays: num('PAYMENT_DEADLINE_LEAD_DAYS', 3),
     paymentDeadlineIntervalMinutes: num('PAYMENT_DEADLINE_INTERVAL_MINUTES', 360),
