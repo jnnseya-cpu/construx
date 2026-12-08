@@ -4,7 +4,7 @@ import type { EngineContext } from '../../engines/context.ts';
 import type { Role } from '../../identity/roles.ts';
 import { closeoutFindings, reversalsSinceReview, supplierCommercial } from './commercial.ts';
 import { permitLapsed, supplierExpiries, supplierProblems } from './compliance.ts';
-import { callerGrants, seatWritable, seats, type PackageGrant } from './grants.ts';
+import { callerGrants, seatWritable, seats, type PackageGrant, type SponsoredSeat } from './grants.ts';
 import { supersededEnds } from './lineage.ts';
 import { outstandingOf, reviews, supplierDates } from './programme.ts';
 import { TRANSFERABLE, transfers } from './transfer.ts';
@@ -20,6 +20,7 @@ import {
   reviewFindings,
   revisionsOf,
   scopeFindings,
+  softOverlaps,
   type ScopePackage,
 } from './packages.ts';
 import { isSupplierCaller, may, requireCoordination, states } from './shared.ts';
@@ -75,7 +76,7 @@ export function packageRegister(ctx: EngineContext, at = new Date().toISOString(
         issued: issued ?? null,
         draft: draft ?? null,
         assignments: assignments.filter((assignment) => assignment.packageId === pkg.id).map((assignment) => ({ ...assignment, supplier: assignment.supplierId ? suppliers.get(assignment.supplierId) ?? assignment.supplierId : 'Host' })),
-        findings: coordination && !ENDED.includes(coordination.lifecycle) ? scopeFindings(ctx, pkg.id, undefined, at) : [],
+        findings: coordination && !ENDED.includes(coordination.lifecycle) ? [...scopeFindings(ctx, pkg.id, undefined, at), ...(issued ? softOverlaps(ctx, pkg.id, issued) : [])] : [],
         reviewFindings: coordination?.lifecycle === 'DRAFT' ? reviewFindings(ctx, pkg.id, at) : [],
         // What closing would ask a disposition for, so the form can offer each one.
         closeoutFindings: coordination?.lifecycle === 'HANDOVER' ? closeoutFindings(ctx, pkg).map((item) => ({ ...item, severity: 'SOFT' as const })) : [],
@@ -355,7 +356,18 @@ export function myCommercial(ctx: EngineContext, at = new Date().toISOString()) 
 export function myWork(ctx: EngineContext, at = new Date().toISOString()) {
   requireCoordination(ctx);
   if (!isSupplierCaller(ctx)) throw new DomainError('NOT_A_SUPPLIER', 'My Work is the supplier’s view of its assigned packages. The host uses the package register.', 409);
-  const mine = callerGrants(ctx, at).filter((grant) => grant.actions.includes('VIEW'));
+  return workFor(ctx, callerGrants(ctx, at), at);
+}
+
+/**
+ * My Work for a set of grants. The supplier's own screen calls it with the
+ * caller's grants; the host's preview calls it with the grants it is about to
+ * issue (or already has) — so the preview is the same computation, not an
+ * imitation of it. `writable` overrides seat funding for a grant not issued yet.
+ */
+export function workFor(ctx: EngineContext, grantsIn: PackageGrant[], at = new Date().toISOString(), writable?: boolean) {
+  const mine = grantsIn.filter((grant) => grant.actions.includes('VIEW'));
+  const mayWrite = (seat: SponsoredSeat | undefined) => (writable === undefined ? seatWritable(seat, at) : writable);
   const project = ctx.ledger.get({ refType: 'Project', refId: ctx.projectId });
   const tenant = ctx.ledger.listByTenant(ctx.tenantId, 'Enterprise')[0];
   const context = { hostOrganisation: String(tenant?.state.name ?? ctx.tenantId), project: String(project?.state.name ?? ctx.projectId) };
@@ -396,7 +408,7 @@ export function myWork(ctx: EngineContext, at = new Date().toISOString()) {
         drawing: side === 'PRODUCER' ? producerDrawing(ctx, face) : null,
         lastDecision: face.decisions.at(-1) ? { decision: face.decisions.at(-1)!.decision, at: face.decisions.at(-1)!.at, reason: face.decisions.at(-1)!.reason } : null,
         yourMove: myMove,
-        mayAct: myMove && grant.actions.includes(side === 'PRODUCER' ? 'SUBMIT_EVIDENCE' : 'DECIDE_INTERFACE') && seatWritable(allSeats.find((seat) => seat.id === grant.seatId), at),
+        mayAct: myMove && grant.actions.includes(side === 'PRODUCER' ? 'SUBMIT_EVIDENCE' : 'DECIDE_INTERFACE') && mayWrite(allSeats.find((seat) => seat.id === grant.seatId)),
       };
     });
 
@@ -405,7 +417,7 @@ export function myWork(ctx: EngineContext, at = new Date().toISOString()) {
     context,
     grants: mine.map((grant) => {
       const seat = allSeats.find((candidate) => candidate.id === grant.seatId);
-      return { id: grant.id, actions: grant.actions, packages: grant.packageIds.map(codeOf), validTo: grant.validTo ?? null, writable: seatWritable(seat, at), fundedUntil: seat?.paidUntil ?? null };
+      return { id: grant.id, actions: grant.actions, packages: grant.packageIds.map(codeOf), validTo: grant.validTo ?? null, writable: mayWrite(seat), fundedUntil: seat?.paidUntil ?? null };
     }),
     packages: packages.map((pkg) => {
       const issued = issuedScope(ctx, pkg.id);

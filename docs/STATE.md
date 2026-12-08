@@ -38812,13 +38812,12 @@ reserve-and-settle, like a render. The package-level responsibility matrix
 names that phase 1 does not yet have: ~~AI assistance (§10)~~ (built below, four of the catalogue's tasks); ~~the event envelope,
 transactional outbox~~ (built below) and consumer inbox of §11; ~~notifications
 and their routing policy~~ (built below); ~~scope split, merge and rename with
-lineage and quantity reconciliation~~ (built below); spatial or semantic overlap findings (only
-identical keys are compared); cross-project interfaces; ~~a programme-activity
+lineage and quantity reconciliation~~ (built below); ~~spatial or semantic overlap findings~~ (built below); cross-project interfaces; ~~a programme-activity
 binding and 2/6-week lookahead; permit, insurance and competency expiry as
 gates~~ (built below);
 ~~supplier replacement and transfer with an as-at cutoff~~ (built below); licensed supplier
-workspaces (a third person is refused, not offered a licence); host preview of a
-supplier's effective rights; retention and legal holds by record class.
+workspaces (a third person is refused, not offered a licence); ~~host preview of a
+supplier's effective rights~~ (built below); retention and legal holds by record class.
 **Phases 2 and 3**: ~~contract, PO and claim links, QA and EVM events, mobile
 evidence queue, closeout, read-only migration preview~~ (built below; the
 programme adapter is the consumer inbox of the section on the programme);
@@ -39164,3 +39163,38 @@ The first of the phase-1 gaps listed above, closed.
   two group figures. Walked in Chromium: a bad paste refused whole with its row
   and reason, a good paste previewed and imported as draft revision 2, both new
   cards drawn.
+
+## 2026-12 Subcontractor coordination — overlaps a key cannot see, and previewing a supplier's rights
+
+- **Partial and look-alike overlaps** (`domain/subcoord/overlap.ts`). Against
+  every other live package's issued scope: **SCOPE_PARTIAL_OVERLAP** where the
+  same kind of work runs over chainage or kilometre ranges that overlap without
+  being the same (on the same run — `Trunk main Ch 100-250` against `Ch 200-300`;
+  ranges that only meet do not count); **SCOPE_SIMILAR** where a deliverable
+  shares at least 60% of its meaningful words (and two or more) with another
+  package's in the same or a nested location (`Plant room` contains `Plant room
+  / north wall`). Both are **soft**: two trades in one room is normal, and the
+  similarity is lexical, said as such. They appear in a draft's findings, the
+  import preview, the register, and at review, where each needs a written
+  disposition. Identical keys stay a hard finding.
+- **Previewing a supplier's rights** (`domain/subcoord/preview.ts`,
+  `POST …/coordination/rights-preview`). For an issued grant, or one about to be
+  issued (organisation, packages, actions, optionally the person's email so an
+  existing grant it would widen is included): the packages, scope units, their
+  assignments, the interfaces on their side and whether they may act on each,
+  released fronts, the actions held and not held, how many packages they cannot
+  see, and what is never shown. It is computed by the supplier's own My Work —
+  `myWork` is now `workFor(grants)` called with the caller's grants — so it
+  cannot drift from what the person gets. A proposed grant is previewed as
+  funded; their commitments appear only with the commercial action and only to
+  a host reader of commercial records. Writes nothing; refused to suppliers.
+- **Screens:** *What they see* on each issued grant and *Preview access* on the
+  sponsored-seats card.
+- **Found by driving it, fixed:** the preview panel reported "Recorded in the
+  Golden Thread" for a read; it now says nothing was written.
+- **Tests:** `tests/subcoordoverlap.test.ts` (5: range, nesting and similarity
+  readings; both findings raised and an ordinary shared room left alone; review
+  refused without dispositions then passed with them; a draft's findings), and
+  three in `tests/subcoord.test.ts` (an issued grant previewed exactly as the
+  person's own My Work; a proposed grant with nothing written and bad input
+  refused; a supplier refused). Walked in Chromium.

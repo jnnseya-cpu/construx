@@ -5,6 +5,7 @@ import { currentRevision } from '../cde.ts';
 import type { ReleaseRequirements } from './compliance.ts';
 import { carryOwnership, type CarryResult, type LineageEntry } from './lineage.ts';
 import { closeoutFindings } from './commercial.ts';
+import { overlapFindings } from './overlap.ts';
 import { payloadHash, replayedTransition, requireKey, requireVersion } from '../purchasing/commands.ts';
 import {
   blocked,
@@ -311,7 +312,7 @@ export function draftScope(ctx: EngineContext, packageId: string, input: ScopeDr
     draftedAt: now,
   };
   write(ctx, { eventType: amending ? 'SCOPE_REVISION_AMENDED' : 'SCOPE_REVISION_DRAFTED', entity: { refType: 'ScopeRevision', refId: id }, nextState: next });
-  return { revisionId: id, revision: number, findings: scopeFindings(ctx, packageId, next) };
+  return { revisionId: id, revision: number, findings: [...scopeFindings(ctx, packageId, next), ...softOverlaps(ctx, packageId, next)] };
 }
 
 /**
@@ -536,7 +537,16 @@ const SOFT_AT_REVIEW = new Set(['SCOPE_OWNER_MISSING', 'EXCLUSION_UNRESOLVED', '
 
 /** The findings as review would weigh them — published so a screen can ask for the dispositions review needs. */
 export function reviewFindings(ctx: EngineContext, packageId: string, at = new Date().toISOString()): Finding[] {
-  return scopeFindings(ctx, packageId, undefined, at).map((finding) => (SOFT_AT_REVIEW.has(finding.code) ? { ...finding, severity: 'SOFT' as const } : finding));
+  const issued = issuedScope(ctx, packageId);
+  return [
+    ...scopeFindings(ctx, packageId, undefined, at).map((finding) => (SOFT_AT_REVIEW.has(finding.code) ? { ...finding, severity: 'SOFT' as const } : finding)),
+    ...(issued ? softOverlaps(ctx, packageId, issued) : []),
+  ];
+}
+
+/** Partial spatial overlaps and look-alike scope against other live packages: for review, never blocking. */
+export function softOverlaps(ctx: EngineContext, packageId: string, scope: ScopeRevision): Finding[] {
+  return overlapFindings(ctx, packageId, scope, (id) => issuedScope(ctx, id));
 }
 
 export type TransitionInput = {

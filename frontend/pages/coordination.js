@@ -264,12 +264,13 @@ export async function coordination(root) {
     : html`<div class="card pad0" style="margin-bottom:14px">
         <div style="padding:15px 17px 0;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">
           <div><h2>Supplier people on sponsored seats</h2><div class="sub">${seats.terms.slots} named people per supplier per project, free to the supplier. ${seats.terms.note}${seats.terms.configured ? ` Each costs ${exact(seats.terms.chargeMinorPerPeriod)} per ${seats.terms.periodDays} days.` : ''}</div></div>
-          <div class="actions">${canEdit && live.length ? html`<button class="btn" data-invite>Bring a supplier’s person on</button>` : ''}</div>
+          <div class="actions">${live.length && register.suppliers.length ? html`<button class="btn quiet" data-preview-access>Preview access</button>` : ''}${canEdit && live.length ? html`<button class="btn" data-invite>Bring a supplier’s person on</button>` : ''}</div>
         </div>
         ${table({
           headers: ['Person', 'Supplier', 'Seat', 'Packages and actions', 'Funded to', ''],
           rows: seats.seats.map((seat) => {
             const actions = [];
+            if (seat.grant && seat.grant.status === 'ACTIVE') actions.push(html`<button class="btn quiet sm" data-see-as="${seat.grant.id}">What they see</button>`);
             if (seat.grant && seat.grant.status !== 'REVOKED' && canEdit) actions.push(html`<button class="btn quiet sm" data-revoke="${seat.grant.id}">Revoke</button>`);
             if (seat.status === 'ACTIVE' && seat.charged && canEdit) actions.push(html`<button class="btn quiet sm" data-renew="${seat.id}">Renew</button>`);
             return [
@@ -892,6 +893,50 @@ export async function coordination(root) {
   root.querySelectorAll('[data-renew]').forEach((button) =>
     button.addEventListener('click', () => run({ title: 'Fund the next period', intent: `Charged to this company’s ACU wallet${seats.terms?.configured ? `: ${exact(seats.terms.chargeMinorPerPeriod)} for the next ${seats.terms.periodDays}-day period` : ''}. A retry charges once.`, path: `/v1/projects/${projectId}/coordination/seats/${button.dataset.renew}/renew`, submitLabel: 'Renew', fields: [] }, 'Seat renewed')),
   );
+
+  // --- What a supplier's person would see ------------------------------------------------
+  const showPreview = (result, who) =>
+    reading({
+      title: `What ${who} ${result.proposed ? 'would' : 'can'} see and do`,
+      intent: `Computed by the supplier’s own My Work${result.proposed ? ', as if the grant were issued and funded' : ''}. ${result.summary.packages} package${result.summary.packages === 1 ? '' : 's'}, ${result.summary.interfaces} interface${result.summary.interfaces === 1 ? '' : 's'} (may act on ${result.summary.mayActOn}), ${result.summary.releases} released front${result.summary.releases === 1 ? '' : 's'}. ${result.summary.packagesNotVisible} other package${result.summary.packagesNotVisible === 1 ? ' is' : 's are'} not visible.`,
+      content: html`
+        ${table({ headers: ['Package', 'Scope units', 'Their assignments'], rows: result.work.packages.map((pkg) => [`${pkg.code} — ${pkg.name}`, String(pkg.scope?.units.length ?? 0), pkg.yourAssignments.map((row) => `${humanise(row.role)} ${row.scopeKey}`).join(', ') || '—']), empty: 'No packages' })}
+        ${result.work.interfaces.length ? table({ headers: ['Interface', 'Their side', 'Next move theirs', 'May act'], rows: result.work.interfaces.map((face) => [face.reference, humanise(face.side), face.yourMove ? 'Yes' : 'No', face.mayAct ? badge('Yes', 'ok') : badge('No', 'neutral')]) }) : ''}
+        <div class="sub" style="margin-top:8px"><b>Actions held:</b> ${result.summary.actionsHeld.map(humanise).join(', ')}${result.summary.actionsNotHeld.length ? html` · <b>not held:</b> ${result.summary.actionsNotHeld.map(humanise).join(', ')}` : ''}</div>
+        <div class="sub"><b>Never shown to them:</b> ${result.summary.neverVisible.join('; ')}.</div>
+        ${result.commercial === 'WITHHELD' ? html`<div class="sub">Their commercial view exists but your role does not read commitments.</div>` : result.commercial ? html`<div class="sub"><b>Their own commitments:</b> ${result.commercial.map((entry) => `${entry.package}: ${entry.commitments.map((item) => `${item.reference} ${exact(item.contractedMinor)}`).join(', ') || 'none linked'}`).join(' · ')}</div>` : ''}`,
+    });
+  root.querySelectorAll('[data-see-as]').forEach((button) =>
+    button.addEventListener('click', async () => {
+      try {
+        const result = await api.post(`/v1/projects/${projectId}/coordination/rights-preview`, { grantId: button.dataset.seeAs });
+        await showPreview(result, seats.seats.find((seat) => seat.grant?.id === button.dataset.seeAs)?.name ?? 'this person');
+      } catch (error) {
+        toast('Preview', error.message, 'err');
+      }
+    }),
+  );
+  root.querySelector('[data-preview-access]')?.addEventListener('click', async () => {
+    try {
+      const result = await command({
+        title: 'Preview a supplier person’s access',
+        intent: 'What they would see and be able to do with this grant, before anything is issued. Nothing is written.',
+        path: `/v1/projects/${projectId}/coordination/rights-preview`,
+        submitLabel: 'Preview',
+        fields: [
+          { name: 'supplierId', label: 'Supplier', type: 'select', required: true, options: register.suppliers.map((supplier) => ({ value: supplier.id, label: supplier.name })) },
+          { name: 'email', label: 'Their e-mail, if they already hold a grant (optional)', type: 'email', required: false },
+          { name: 'packageIds', label: 'Packages', type: 'multiselect', required: true, options: packageOptions },
+          { name: 'actions', label: 'What they may do', type: 'multiselect', required: true, options: [{ value: 'VIEW', label: 'See their scope, interfaces and releases' }, { value: 'SUBMIT_EVIDENCE', label: 'Submit evidence' }, { value: 'DECIDE_INTERFACE', label: 'Accept or reject interfaces' }, { value: 'COMMERCIAL', label: 'See their own commitments' }] },
+        ],
+        transform: (values) => ({ supplierId: values.supplierId, ...(values.email ? { email: values.email } : {}), packageIds: values.packageIds, actions: values.actions }),
+        report: () => ({ title: 'Preview ready', message: 'Nothing was written or granted.' }),
+      });
+      if (result) await showPreview(result, 'they');
+    } catch (error) {
+      toast('Preview', error.message, 'err');
+    }
+  });
 
   // --- Requirements, the programme and impact -------------------------------------------
   root.querySelectorAll('[data-requirements]').forEach((button) =>

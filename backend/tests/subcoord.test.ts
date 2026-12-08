@@ -17,6 +17,7 @@ import * as lineage from '../src/domain/subcoord/lineage.ts';
 import * as transfer from '../src/domain/subcoord/transfer.ts';
 import * as commercialPkg from '../src/domain/subcoord/commercial.ts';
 import * as migration from '../src/domain/subcoord/migration.ts';
+import * as preview from '../src/domain/subcoord/preview.ts';
 import * as procurement from '../src/domain/procurement.ts';
 import * as cost from '../src/engines/cost.ts';
 import * as safety from '../src/engines/safety.ts';
@@ -897,5 +898,33 @@ describe('phase 2: the commercial position, measurement, closeout, offline evide
     assert.equal(earth.proposed.commitment!.contractId, 'SC-EARTH-1');
     assert.ok(earth.reasons.some((reason) => reason.includes('owner')));
     assert.ok(preview.suppliersOnProject.length > 0 && preview.suppliersOnProject.every((entry) => /not inferred/.test(entry.note)));
+  });
+});
+
+describe('the host previews a supplier’s effective rights', () => {
+  it('shows an issued grant exactly as the person’s own My Work does', () => {
+    const own = board.myWork(ctxOf(eleLead.auth));
+    const seen = preview.previewRights(as('pm'), { grantId: eleLead.grantId });
+    assert.equal(seen.proposed, false);
+    assert.deepEqual(seen.work.packages.map((pkg) => pkg.code), own.packages.map((pkg) => pkg.code));
+    assert.deepEqual(seen.work.interfaces.map((face) => [face.reference, face.mayAct]), own.interfaces.map((face) => [face.reference, face.mayAct]));
+  });
+
+  it('previews a grant before it is issued, with what it would not allow and never show, and writes nothing', () => {
+    const before = platform.ledger.list(project, 'PackageGrant').length;
+    const seen = preview.previewRights(as('pm'), { supplierId: electrical, packageIds: [ELE], actions: ['VIEW'] });
+    assert.equal(seen.proposed, true);
+    assert.deepEqual(seen.work.packages.map((pkg) => pkg.code), ['ELE']);
+    assert.ok(seen.work.interfaces.every((face) => !face.mayAct), 'viewing is not deciding');
+    assert.ok(seen.summary.actionsNotHeld.includes('DECIDE_INTERFACE'));
+    assert.ok(seen.summary.packagesNotVisible > 0);
+    assert.equal(seen.commercial, null, 'no commercial action, no money');
+    assert.equal(platform.ledger.list(project, 'PackageGrant').length, before);
+    refused(() => preview.previewRights(as('pm'), { supplierId: electrical, packageIds: ['nope'], actions: ['VIEW'] }), 'FIELD_INVALID');
+    refused(() => preview.previewRights(as('pm'), { supplierId: electrical, packageIds: [ELE], actions: ['ADMIN'] }), 'FIELD_INVALID');
+  });
+
+  it('is the host’s: a supplier cannot preview anybody', () => {
+    assert.throws(() => preview.previewRights(ctxOf(eleLead.auth), { grantId: eleLead.grantId }), (error: { status?: number }) => error.status === 403 || error.status === 409);
   });
 });

@@ -439,6 +439,7 @@ import * as subMigration from '../domain/subcoord/migration.ts';
 import * as subAssist from '../domain/subcoord/assist.ts';
 import * as subImport from '../domain/subcoord/importer.ts';
 import * as subPortfolio from '../domain/subcoord/portfolio.ts';
+import * as subPreview from '../domain/subcoord/preview.ts';
 import { coordinationAlertPosition, coordinationNotices, sweepCoordinationAlerts } from '../ops/coordinationalerts.ts';
 import { PLATFORM_TENANT_ID, type Platform } from '../platform.ts';
 import { parseVerification, VERIFICATION_SCHEME, type ExportAudience, type ExportFormat } from '../export/exporter.ts';
@@ -12297,6 +12298,14 @@ export const ROUTES: Route[] = [
     readOnly: true,
     description: 'A read-only preview of what turning coordination on would make of this project: each existing package with a proposed code, trade, supplier and commitment where certain, staged as needs-mapping with the reason where not. Nothing is written; approval history and access are never inferred',
     handler: (platform, ctx) => subMigration.migrationPreview(projectContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/rights-preview',
+    readOnly: true,
+    description: 'Preview what a supplier’s person would see and be able to do — for a grant already issued (grantId) or one about to be (supplierId, packageIds, actions, email) — computed by the supplier’s own My Work, with what they never see. Writes nothing',
+    schema: { type: 'object', properties: { grantId: stringField, supplierId: stringField, email: { type: 'string', maxLength: 320 }, packageIds: { type: 'array', items: stringField }, actions: { type: 'array', items: stringField } }, additionalProperties: false },
+    handler: (platform, ctx) => subPreview.previewRights(projectContext(platform, ctx), body(ctx)),
   },
   {
     method: 'GET',

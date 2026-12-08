@@ -2,7 +2,7 @@ import { canonicalize, sha256 } from '../../core/canonical.ts';
 import { DomainError } from '../../core/errors.ts';
 import { authorise, type EngineContext } from '../../engines/context.ts';
 import { parseCsv } from '../purchasing/erpimport.ts';
-import { coordinationOf, draftScope, ENDED, issuedScope, normaliseUnit, packageOf, revisionsOf, scopeFindings, type ScopeRevision, type ScopeUnit, type WorkType } from './packages.ts';
+import { coordinationOf, draftScope, ENDED, issuedScope, normaliseUnit, packageOf, revisionsOf, scopeFindings, softOverlaps, type ScopeRevision, type ScopeUnit, type WorkType } from './packages.ts';
 import { requireCoordination } from './shared.ts';
 
 /**
@@ -121,7 +121,7 @@ function stage(ctx: EngineContext, packageId: string, input: ImportInput) {
       added,
       changed,
       removed,
-      findings: refused.length ? [] : scopeFindings(ctx, packageId, hypothetical),
+      findings: refused.length ? [] : [...scopeFindings(ctx, packageId, hypothetical), ...softOverlaps(ctx, packageId, hypothetical)],
       hash,
       committable: refused.length === 0 && (added.length + changed.length + removed.length > 0),
     },
