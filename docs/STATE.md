@@ -38816,7 +38816,7 @@ lineage and quantity reconciliation; spatial or semantic overlap findings (only
 identical keys are compared); cross-project interfaces; ~~a programme-activity
 binding and 2/6-week lookahead; permit, insurance and competency expiry as
 gates~~ (built below);
-supplier replacement and transfer with an as-at cutoff; licensed supplier
+~~supplier replacement and transfer with an as-at cutoff~~ (built below); licensed supplier
 workspaces (a third person is refused, not offered a licence); host preview of a
 supplier's effective rights; retention and legal holds by record class.
 **Phases 2 and 3** (contract, PO and claim links, QA and EVM events, programme
@@ -38922,3 +38922,50 @@ The first of the phase-1 gaps listed above, closed.
 - **Not built here:** an outside tool's forecast does not move the platform's own
   schedule (deliberately: it is shown beside it); a resource or crew conflict
   across suppliers (phase 3).
+
+## 2026-12 Subcontractor coordination — scope that changes shape, and a supplier replaced
+
+- **Restructuring scope** (`domain/subcoord/lineage.ts`). The next revision is
+  drafted from the issued one by operations — `RENAME A → B`, `SPLIT A → B, C`,
+  `MERGE A, B → C`, `REMOVE A` — each kept on the revision as lineage with the
+  quantities before and after. A split's parts must add up to the whole and a
+  merge sums its parts in a common unit (fixed-point, six places), or a written
+  reconciliation of at least a sentence says why not (`QUANTITY_NOT_RECONCILED`).
+  Units built to different drawings are not merged. One draft at a time.
+- **On issue, ownership follows the lineage.** Each assignment on a predecessor
+  ends at the moment of issue and continues on each successor (`carriedFrom`);
+  programme links are carried the same way; a unit dropped from the scope has its
+  assignments ended. A merge of units executed by different organisations or
+  leads carries no executor and says so (`conflicts`) — the board then shows the
+  unit unowned rather than the platform choosing.
+- **Interfaces are not rewritten.** The release gate resolves an interface's end
+  through the lineage (a renamed receiver is still behind the interface into its
+  old key), the board raises `INTERFACE_END_SUPERSEDED`, and a repoint moves an
+  end only to a successor of its key (`NOT_A_SUCCESSOR`), with If-Match.
+- **Replacing a supplier** (`domain/subcoord/transfer.ts`). Proposed by one person
+  with the incoming organisation, its lead, the units (default all), an as-at
+  cutoff and the reason; approved by another with award authority, no earlier
+  than the cutoff (`TRANSFER_NOT_YET_EFFECTIVE`). Approval, in one command: every
+  execution of the units running past the cutoff ends at it (one carried over
+  after the cutoff ends where it began), the incoming organisation's starts from
+  it, the package names the new organisation, the outgoing people's grants lose
+  the package (revoked where it was all they held, narrowed otherwise — event
+  `PACKAGE_GRANT_NARROWED`) unless kept for closeout, and the transfer records
+  the fronts and open interfaces that went with the work. Nothing submitted,
+  assessed or paid is moved or reattributed.
+- **Screens:** *Split, merge or rename scope* and *Replace the supplier* on each
+  package, transfers with *Approve or reject* for somebody else, and *Repoint*
+  on an interface whose end changed.
+- **Found by driving it, fixed:** approving a transfer whose cutoff fell before a
+  later restructure was refused — the executions carried over at issue began
+  after the cutoff, were not closed, and collided with the incoming
+  organisation's. The transfer now closes every execution running past the
+  cutoff; a regression test holds it.
+- **Tests** (`tests/subcoord.test.ts`, 39): a split refused until it reconciles,
+  stale and while a draft is open; ownership, acceptors and programme links
+  carried to both parts and the old key left as history; an interface repointed
+  only to a successor; a renamed receiver still gated; a merge of two
+  organisations' work left unowned; a transfer refused before its cutoff, refused
+  to its proposer, applied with the front recorded, the outgoing grant narrowed
+  and the outgoing assignment kept; a transfer from a cutoff before a
+  restructure. Walked in Chromium end to end.

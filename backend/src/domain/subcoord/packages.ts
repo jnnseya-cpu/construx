@@ -3,6 +3,7 @@ import { ulid } from '../../core/ids.ts';
 import { authorise, write, type EngineContext } from '../../engines/context.ts';
 import { currentRevision } from '../cde.ts';
 import type { ReleaseRequirements } from './compliance.ts';
+import { carryOwnership, type CarryResult, type LineageEntry } from './lineage.ts';
 import { payloadHash, replayedTransition, requireKey, requireVersion } from '../purchasing/commands.ts';
 import {
   blocked,
@@ -79,7 +80,7 @@ export type PackageCoordination = {
   /** The executing organisation named at award; `null` when the host delivers it itself. */
   awardedSupplierId?: string | null;
   commitmentReference?: string;
-  history: Array<{ verb: PackageVerb | 'profile'; from: PackageLifecycle | null; to: PackageLifecycle; at: string; by: string; reason?: string; dispositions?: Array<{ code: string; subject: string; reason: string }> }>;
+  history: Array<{ verb: PackageVerb | 'profile' | 'transfer'; from: PackageLifecycle | null; to: PackageLifecycle; at: string; by: string; reason?: string; dispositions?: Array<{ code: string; subject: string; reason: string }> }>;
   commands?: Record<string, string>;
 };
 
@@ -125,6 +126,9 @@ export type ScopeRevision = {
   draftedAt: string;
   issuedBy?: string;
   issuedAt?: string;
+  /** What this revision did to the units before it, where it was a restructure. */
+  lineage?: LineageEntry[];
+  restructureReason?: string;
 };
 
 export type ScopeAssignment = {
@@ -143,6 +147,10 @@ export type ScopeAssignment = {
   assignedBy: string;
   assignedAt: string;
   endedReason?: string;
+  /** The assignments this one continues — after a restructure of the scope. */
+  carriedFrom?: string[];
+  /** The transfer that put this organisation in, where one did. */
+  transferId?: string;
 };
 
 const PACKAGE = (packageId: string) => ({ refType: 'ScopePackage', refId: packageId });
@@ -304,7 +312,7 @@ export function draftScope(ctx: EngineContext, packageId: string, input: ScopeDr
  * revision current now, and that revision has to be published — a gang does
  * not build to a review issue.
  */
-export function issueScope(ctx: EngineContext, packageId: string): { revisionId: string; revision: number; pinned: number } {
+export function issueScope(ctx: EngineContext, packageId: string): { revisionId: string; revision: number; pinned: number; carried: CarryResult } {
   requireCoordination(ctx);
   authorise(ctx, 'WORKPACKAGES_TASKS', 'A');
   const draft = revisionsOf(ctx, packageId).at(-1);
@@ -316,9 +324,14 @@ export function issueScope(ctx: EngineContext, packageId: string): { revisionId:
     if (current.state !== 'PUBLISHED') throw new DomainError('REVISION_NOT_PUBLISHED', `${unit.key} would be built to ${unit.cdeReference} revision ${current.revision}, which is ${current.state.toLowerCase()} and not published for construction.`, 422, [{ field: unit.key, message: 'Not published' }]);
     return { ...unit, pinned: { reference: unit.cdeReference, revision: current.revision, containerId: current.id } };
   });
+  const previous = issuedScope(ctx, packageId);
+  const issuedAt = new Date().toISOString();
   const { version: _version, ...state } = draft;
-  write(ctx, { eventType: 'SCOPE_REVISION_ISSUED', entity: { refType: 'ScopeRevision', refId: draft.id }, nextState: { ...state, units, status: 'ISSUED', issuedBy: ctx.auth.actorId, issuedAt: new Date().toISOString() } });
-  return { revisionId: draft.id, revision: draft.revision, pinned: units.filter((unit) => unit.pinned).length };
+  const next: ScopeRevision = { ...state, units, status: 'ISSUED', issuedBy: ctx.auth.actorId, issuedAt };
+  write(ctx, { eventType: 'SCOPE_REVISION_ISSUED', entity: { refType: 'ScopeRevision', refId: draft.id }, nextState: next });
+  // Ownership and programme links follow the lineage; dropped units stop being anybody's.
+  const carried = carryOwnership(ctx, packageId, previous, next, issuedAt);
+  return { revisionId: draft.id, revision: draft.revision, pinned: units.filter((unit) => unit.pinned).length, carried };
 }
 
 // --- Assignments ------------------------------------------------------------------
@@ -333,6 +346,19 @@ export function assignScope(
 ): { assignmentId: string } {
   requireCoordination(ctx);
   authorise(ctx, 'WORKPACKAGES_TASKS', 'U');
+  return placeAssignment(ctx, input);
+}
+
+/**
+ * Write an assignment, with every check but the caller's authority — which the
+ * command that moves ownership (an assignment, a restructured scope, an
+ * approved transfer) has already established in its own terms.
+ */
+export function placeAssignment(
+  ctx: EngineContext,
+  input: { packageId: string; scopeKey: string; role: AssignmentRole; supplierId: string | null; primaryName: string; backupName?: string; from: string; to?: string },
+  extra: { carriedFrom?: string[]; transferId?: string } = {},
+): { assignmentId: string } {
   const pkg = packageOf(ctx, input.packageId);
   const coordination = coordinationOf(pkg);
   if (ENDED.includes(coordination.lifecycle)) throw new DomainError('PACKAGE_ENDED', `Package ${coordination.code} is ${coordination.lifecycle.toLowerCase()}.`, 409);
@@ -384,6 +410,7 @@ export function assignScope(
       status: 'ACTIVE',
       assignedBy: ctx.auth.actorId,
       assignedAt: new Date().toISOString(),
+      ...extra,
     } satisfies ScopeAssignment,
   });
   return { assignmentId };
@@ -395,11 +422,15 @@ export function endAssignment(ctx: EngineContext, assignmentId: string, input: {
   authorise(ctx, 'WORKPACKAGES_TASKS', 'U');
   const assignment = stateOf<ScopeAssignment>(ctx, 'ScopeAssignment', assignmentId, 'ASSIGNMENT_NOT_FOUND');
   if (assignment.status !== 'ACTIVE') throw new DomainError('ASSIGNMENT_ENDED', 'That assignment has already ended.', 409);
-  const at = isoInstant(input.at, 'at');
+  closeAssignment(ctx, assignment, isoInstant(input.at, 'at'), text(input.reason, 'reason', 5, 500));
+  return { assignmentId };
+}
+
+/** End an assignment at an instant — the shared half of ending, restructuring and transferring. */
+export function closeAssignment(ctx: EngineContext, assignment: ScopeAssignment & { version: number }, at: string, reason: string): void {
   if (at < assignment.from) throw new DomainError('FIELD_INVALID', 'An assignment cannot end before it starts.', 422);
   const { version: _version, ...state } = assignment;
-  write(ctx, { eventType: 'SCOPE_ASSIGNMENT_ENDED', entity: { refType: 'ScopeAssignment', refId: assignmentId }, nextState: { ...state, to: at, status: at <= new Date().toISOString() ? 'ENDED' : 'ACTIVE', endedReason: text(input.reason, 'reason', 5, 500) } });
-  return { assignmentId };
+  write(ctx, { eventType: 'SCOPE_ASSIGNMENT_ENDED', entity: { refType: 'ScopeAssignment', refId: assignment.id }, nextState: { ...state, to: at, status: at <= new Date().toISOString() ? 'ENDED' : 'ACTIVE', endedReason: reason } });
 }
 
 // --- Findings ---------------------------------------------------------------------

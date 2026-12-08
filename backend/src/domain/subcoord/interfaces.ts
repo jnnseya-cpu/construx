@@ -4,6 +4,7 @@ import { currentRevision } from '../cde.ts';
 import { payloadHash, replayedCreation, replayedTransition, requireKey, requireVersion, type CommandKey } from '../purchasing/commands.ts';
 import { NO_REQUIREMENTS, supplierProblems, workFindings, type Window } from './compliance.ts';
 import { requireGrant } from './grants.ts';
+import { successorsOf } from './lineage.ts';
 import { ENDED, coordinationOf, effectiveAssignments, issuedScope, packageOf, revisionsOf, scopeFindings, type PackageLifecycle } from './packages.ts';
 import { blocked, isSupplierCaller, isoInstant, requireCoordination, scopeKey, stateOf, states, text, type Finding } from './shared.ts';
 
@@ -443,6 +444,28 @@ export function cancelInterface(ctx: EngineContext, interfaceId: string, input: 
   return { interfaceId, version, state: 'CANCELLED', nextAction: NEXT.CANCELLED, replayed: false };
 }
 
+/**
+ * Point an end of an interface at what its unit became after a restructure.
+ * Only to a successor in the lineage — a repoint is not a way to move an
+ * interface to unrelated work.
+ */
+export function repointInterface(ctx: EngineContext, interfaceId: string, input: { end: 'producer' | 'receiver'; scopeKey: string }, idempotencyKey: string | undefined): Moved {
+  const { key, hash, face, replayed } = begin(ctx, interfaceId, 'repoint', input, idempotencyKey);
+  authorise(ctx, 'WORKPACKAGES_TASKS', 'U');
+  if (replayed) return { interfaceId, version: face.version, state: face.state, nextAction: NEXT[face.state], replayed };
+  requireVersion(ctx, FACE(interfaceId));
+  if (face.state === 'CANCELLED' || face.state === 'RELEASED') throw new DomainError('INTERFACE_STATE_CONFLICT', `Interface ${face.reference} is ${face.state}; its history stays as it was.`, 409);
+  if (input.end !== 'producer' && input.end !== 'receiver') throw new DomainError('FIELD_INVALID', 'end is producer or receiver.', 422);
+  const current = face[input.end];
+  const target = scopeKey(input.scopeKey, 'scopeKey');
+  if (!successorsOf(ctx, current.packageId, current.scopeKey).includes(target) || target === current.scopeKey) {
+    throw new DomainError('NOT_A_SUCCESSOR', `${target} is not what ${current.scopeKey} became. An interface is repointed only along its unit's lineage.`, 422, [{ field: 'scopeKey', message: 'Not a successor' }]);
+  }
+  unitIn(ctx, { packageId: current.packageId, scopeKey: target }, input.end);
+  const version = move(ctx, face, { eventType: 'TRADE_INTERFACE_REPOINTED', changes: { [input.end]: { packageId: current.packageId, scopeKey: target } }, to: face.state }, key, hash, `${input.end} repointed ${current.scopeKey} → ${target}`);
+  return { interfaceId, version, state: face.state, nextAction: NEXT[face.state], replayed: false };
+}
+
 // --- Workfront release --------------------------------------------------------------
 
 /** Everything that would stop a release of these units now. */
@@ -476,7 +499,8 @@ export function releaseFindings(ctx: EngineContext, packageId: string, keys: rea
   const relevant = scopeFindings(ctx, packageId, undefined, at).filter((finding) => keys.includes(finding.subject) || finding.code === 'NO_ISSUED_SCOPE');
   findings.push(...relevant);
   for (const face of interfaces(ctx)) {
-    if (!face.required || face.state === 'CANCELLED' || face.receiver.packageId !== packageId || !keys.includes(face.receiver.scopeKey)) continue;
+    // An end named by a key since renamed, split or merged still gates what it became.
+    if (!face.required || face.state === 'CANCELLED' || face.receiver.packageId !== packageId || !successorsOf(ctx, packageId, face.receiver.scopeKey).concat(face.receiver.scopeKey).some((key) => keys.includes(key))) continue;
     if (face.state !== 'ACCEPTED' && face.state !== 'RELEASED') {
       findings.push({ code: 'GATE_NOT_RELEASED', severity: 'HARD', subject: face.receiver.scopeKey, message: `Interface ${face.reference} from ${codeOf(ctx, face.producer.packageId)} is ${face.state}.`, remedy: 'The producer submits evidence and the receiver accepts it.', ids: [face.id] });
     }
@@ -532,7 +556,7 @@ export function releaseWorkfront(
         packageLifecycle: coordinationOf(pkg).lifecycle,
         scopeRevisionId: scope.id,
         interfaces: interfaces(ctx)
-          .filter((face) => face.required && face.receiver.packageId === input.packageId && keys.includes(face.receiver.scopeKey) && face.state !== 'CANCELLED')
+          .filter((face) => face.required && face.receiver.packageId === input.packageId && successorsOf(ctx, input.packageId, face.receiver.scopeKey).concat(face.receiver.scopeKey).some((key) => keys.includes(key)) && face.state !== 'CANCELLED')
           .map((face) => ({ id: face.id, reference: face.reference, version: face.version, state: face.state })),
         pinned: scope.units.filter((unit) => keys.includes(unit.key) && unit.pinned).map((unit) => ({ scopeKey: unit.key, reference: unit.pinned!.reference, revision: unit.pinned!.revision })),
         executors: executors.map((assignment) => ({ scopeKey: assignment.scopeKey, assignmentId: assignment.id, supplierId: assignment.supplierId, primaryName: assignment.primaryName })),

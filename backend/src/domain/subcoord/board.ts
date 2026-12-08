@@ -3,7 +3,9 @@ import type { EngineContext } from '../../engines/context.ts';
 import type { Role } from '../../identity/roles.ts';
 import { permitLapsed, supplierExpiries, supplierProblems } from './compliance.ts';
 import { callerGrants, seatWritable, seats, type PackageGrant } from './grants.ts';
+import { supersededEnds } from './lineage.ts';
 import { outstandingOf, reviews, supplierDates } from './programme.ts';
+import { TRANSFERABLE, transfers } from './transfer.ts';
 import { INTERFACE_ACTIONS, type ReleaseWork, activeStops, interfaces, releaseFindings, releaseStatusNow, releases, stops, supersededPins, type TradeInterface } from './interfaces.ts';
 import {
   ASSIGNMENT_ROLES,
@@ -63,6 +65,7 @@ export function packageRegister(ctx: EngineContext, at = new Date().toISOString(
         releaseRequirements: coordination?.releaseRequirements ?? null,
         lifecycle: coordination?.lifecycle ?? null,
         verbs: coordination ? verbsFrom(coordination.lifecycle) : [],
+        transferable: Boolean(coordination && TRANSFERABLE.includes(coordination.lifecycle)),
         awardedSupplierId: coordination?.awardedSupplierId ?? null,
         awardedSupplier: coordination?.awardedSupplierId ? suppliers.get(coordination.awardedSupplierId) ?? coordination.awardedSupplierId : null,
         commitmentReference: coordination?.commitmentReference ?? null,
@@ -80,6 +83,8 @@ export function packageRegister(ctx: EngineContext, at = new Date().toISOString(
     releases: releases(ctx).map((release) => ({ ...release, statusNow: releaseStatusNow(ctx, release), superseded: supersededPins(ctx, release) })),
     stops: stops(ctx),
     impactReviews: reviews(ctx).map((review) => ({ ...review, outstanding: outstandingOf(review) })),
+    transfers: transfers(ctx),
+    supersededEnds: supersededEnds(ctx),
     // For the release form's pickers, and only for somebody who may read safety records.
     workRecords: may(ctx, 'SAFETY_RAMS', 'R')
       ? {
@@ -236,6 +241,13 @@ export function exceptionBoard(ctx: EngineContext, input: { horizonDays?: number
   for (const release of liveReleases) {
     const lapsed = (release.snapshot.work?.permitIds ?? []).filter((permitId) => permitLapsed(ctx, permitId, at));
     if (lapsed.length > 0) rows.push({ id: `PERMIT_LAPSED:${release.id}:${release.version}:${lapsed.join(',')}`, rule: 'PERMIT_LAPSED', severity: 'HIGH', package: code(release.packageId), subject: release.scopeKeys.join(', '), title: `The permit ${release.location} was released under has lapsed`, impact: 'Work on this front needs a current permit.', owner: owner(release.packageId), dueAt: at, nextAction: 'Issue a new permit and release again, or revoke the release.', escalateTo: 'Safety lead', ids: [release.id, ...lapsed], routing: route([release.packageId], [release.packageId], ['SAFETY']) });
+  }
+  for (const end of supersededEnds(ctx)) {
+    rows.push({ id: `INTERFACE_END_SUPERSEDED:${end.interfaceId}:${end.end}:${end.key}`, rule: 'INTERFACE_END_SUPERSEDED', severity: 'HIGH', package: code(end.packageId), subject: end.reference, title: `${end.reference}'s ${end.end} end names ${end.key}, which the scope no longer has${end.successors.length ? ` (it became ${end.successors.join(', ')})` : ''}`, impact: end.successors.length ? 'The release gate still follows it to what it became; the record should say so.' : 'Nothing in the scope now delivers this end of the interface.', owner: owner(end.packageId), dueAt: at, nextAction: end.successors.length ? 'Repoint the interface to the unit it became.' : 'Cancel the interface, or restore the scope.', escalateTo: 'Project manager', ids: [end.interfaceId], routing: route([end.packageId], [], ['PM']) });
+  }
+  for (const transfer of transfers(ctx)) {
+    if (transfer.status !== 'PROPOSED') continue;
+    rows.push({ id: `TRANSFER_PENDING:${transfer.id}:${transfer.version}`, rule: 'TRANSFER_PENDING', severity: 'HIGH', package: code(transfer.packageId), subject: transfer.id, title: `${code(transfer.packageId)} is to pass from ${transfer.fromSupplierId ? String(ctx.ledger.get({ refType: 'Supplier', refId: transfer.fromSupplierId })?.state.legalName ?? transfer.fromSupplierId) : 'the host'} to ${transfer.toSupplierId ? String(ctx.ledger.get({ refType: 'Supplier', refId: transfer.toSupplierId })?.state.legalName ?? transfer.toSupplierId) : 'the host'} as at ${transfer.asAt.slice(0, 10)}`, impact: 'Until it is decided the outgoing organisation still holds the work.', owner: 'Somebody with award authority other than the proposer', dueAt: transfer.asAt, nextAction: 'Approve or reject the transfer.', escalateTo: 'Commercial manager', ids: [transfer.id], routing: route([transfer.packageId], [], ['COMMERCIAL_MANAGER'], ['COMMERCIAL_MANAGER']) });
   }
   for (const review of reviews(ctx)) {
     if (review.status !== 'OPEN') continue;

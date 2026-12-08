@@ -13,6 +13,8 @@ import * as faces from '../src/domain/subcoord/interfaces.ts';
 import * as packages from '../src/domain/subcoord/packages.ts';
 import * as sponsorship from '../src/domain/subcoord/sponsorship.ts';
 import * as subProgramme from '../src/domain/subcoord/programme.ts';
+import * as lineage from '../src/domain/subcoord/lineage.ts';
+import * as transfer from '../src/domain/subcoord/transfer.ts';
 import * as safety from '../src/engines/safety.ts';
 import * as planning from '../src/engines/planning.ts';
 import type { EngineContext } from '../src/engines/context.ts';
@@ -682,5 +684,103 @@ describe('compliance at release, the programme, and impact (phase 1 gaps)', () =
     assert.equal(pull.outsideForecast!.source, 'P6');
     assert.deepEqual(pull.outsideForecast!.unsupportedLogic, ['SNET']);
     assert.ok(view.unmappedInbox.some((entry) => entry.activityCode === 'Z999'));
+  });
+});
+
+
+describe('scope that changes shape, and a supplier replaced (phase 1 gaps)', () => {
+  const ownerOf = (key: string) => board.whoOwns(as('pm'), { q: key }).rows.find((row) => row.scopeKey === key);
+
+  it('splits a unit only when the quantities add up, or the difference is explained', () => {
+    const issued = packages.issuedScope(as('pm'), CIV)!;
+    const split = { kind: 'SPLIT' as const, from: 'CIV-DUCT-ROUTE', into: [{ key: 'CIV-DUCT-ROAD', quantity: '70', location: 'Under the access road' }, { key: 'CIV-DUCT-FIELD', quantity: '40' }] };
+    refused(() => lineage.restructureScope(as('pm'), CIV, { basedOn: issued.revision, operations: [split], reason: 'Road crossing is a separate method' }), 'QUANTITY_NOT_RECONCILED');
+    refused(() => lineage.restructureScope(as('pm'), CIV, { basedOn: issued.revision - 1, operations: [split], reason: 'Road crossing is a separate method' }), 'REVISION_STALE');
+    const drafted = lineage.restructureScope(as('pm'), CIV, { basedOn: issued.revision, operations: [{ ...split, into: [split.into[0]!, { key: 'CIV-DUCT-FIELD', quantity: '50' }] }], reason: 'Road crossing is a separate method' });
+    assert.deepEqual(drafted.lineage[0]!.to, ['CIV-DUCT-ROAD', 'CIV-DUCT-FIELD']);
+    refused(() => lineage.restructureScope(as('pm'), CIV, { basedOn: issued.revision, operations: [split], reason: 'Again, while a draft is open' }), 'DRAFT_OPEN');
+  });
+
+  it('carries ownership and programme links along the lineage when the revision is issued', () => {
+    const before = ownerOf('CIV-DUCT-ROUTE')!;
+    assert.equal(before.executor!.lead, 'Dan Hale');
+    const issued = packages.issueScope(as('pm'), CIV);
+    assert.equal(issued.carried.conflicts.length, 0);
+    assert.ok(issued.carried.carried >= 2 && issued.carried.ended >= 1);
+    for (const key of ['CIV-DUCT-ROAD', 'CIV-DUCT-FIELD']) {
+      const row = ownerOf(key)!;
+      assert.equal(row.executor!.lead, 'Dan Hale', `${key} is still executed by the same lead`);
+      assert.deepEqual(row.acceptor.map((entry) => entry.organisation).sort(), ['Host', 'Voltline Electrical Ltd']);
+      const link = platform.ledger.get({ refType: 'ScopeProgrammeLink', refId: `${CIV}:${key}` })!.state as unknown as subProgramme.ProgrammeLink;
+      assert.deepEqual(link.taskIds, [tasks.duct]);
+    }
+    assert.equal(board.whoOwns(as('pm'), { q: 'CIV-DUCT-ROUTE' }).status, 'NONE', 'the old key is history');
+    assert.equal(packages.assignments(as('pm')).filter((row) => row.scopeKey === 'CIV-DUCT-ROUTE' && row.status === 'ACTIVE' && (!row.to || row.to > new Date().toISOString())).length, 0);
+  });
+
+  it('asks for an interface to be repointed along the lineage, and only along it', () => {
+    const ends = board.packageRegister(as('pm')).supersededEnds;
+    const duct = ends.find((end) => end.reference === 'IF-DUCT')!;
+    assert.deepEqual(duct.successors.sort(), ['CIV-DUCT-FIELD', 'CIV-DUCT-ROAD']);
+    assert.ok(board.exceptionBoard(as('pm')).exceptions.some((row) => row.rule === 'INTERFACE_END_SUPERSEDED' && row.subject === 'IF-DUCT'));
+    const id = duct.interfaceId;
+    refused(() => faces.repointInterface(as('pm', v('TradeInterface', id)), id, { end: 'producer', scopeKey: 'CIV-DUCT-TEST' }, key()), 'NOT_A_SUCCESSOR');
+    faces.repointInterface(as('pm', v('TradeInterface', id)), id, { end: 'producer', scopeKey: 'CIV-DUCT-ROAD' }, key());
+    assert.equal((platform.ledger.get({ refType: 'TradeInterface', refId: id })!.state as unknown as faces.TradeInterface).producer.scopeKey, 'CIV-DUCT-ROAD');
+    assert.ok(!board.packageRegister(as('pm')).supersededEnds.some((end) => end.interfaceId === id));
+  });
+
+  it('keeps a renamed receiver behind the gate of the interface that named its old key', () => {
+    const issued = packages.issuedScope(as('pm'), MEC)!;
+    lineage.restructureScope(as('pm'), MEC, { basedOn: issued.revision, operations: [{ kind: 'RENAME', from: 'MEC-VENT', to: 'MEC-VENT-A' }], reason: 'Second ventilation system added later' });
+    packages.issueScope(as('pm'), MEC);
+    const findings = board.releaseCheck(as('pm'), MEC, ['MEC-VENT-A']).findings;
+    assert.ok(findings.some((finding) => finding.code === 'GATE_NOT_RELEASED' && finding.message.includes('IF-VENT')), 'the interface into MEC-VENT still gates MEC-VENT-A');
+    assert.equal(ownerOf('MEC-VENT-A')!.executor!.lead, 'Ola Price');
+  });
+
+  it('does not pick an executor when a merge joins work two organisations held', () => {
+    const field = packages.assignments(as('pm')).find((row) => row.scopeKey === 'CIV-DUCT-FIELD' && row.role === 'EXECUTE' && row.status === 'ACTIVE')!;
+    packages.endAssignment(as('pm'), field.id, { at: new Date().toISOString(), reason: 'Field section let separately' });
+    packages.assignScope(as('pm'), { packageId: CIV, scopeKey: 'CIV-DUCT-FIELD', role: 'EXECUTE', supplierId: mechanical, primaryName: 'Ola Price', from: new Date().toISOString() });
+    const issued = packages.issuedScope(as('pm'), CIV)!;
+    const drafted = lineage.restructureScope(as('pm'), CIV, { basedOn: issued.revision, operations: [{ kind: 'MERGE', from: ['CIV-DUCT-ROAD', 'CIV-DUCT-FIELD'], into: { key: 'CIV-DUCT-ALL' } }], reason: 'One crew will lay the whole route after all' });
+    assert.equal(drafted.lineage[0]!.quantities.after[0]!.quantity, '120', 'the merged quantity is the sum');
+    const done = packages.issueScope(as('pm'), CIV);
+    assert.equal(done.carried.conflicts.length, 1);
+    assert.equal(ownerOf('CIV-DUCT-ALL')!.executor, null);
+    assert.ok(packages.scopeFindings(as('pm'), CIV).some((finding) => finding.code === 'SCOPE_OWNER_MISSING' && finding.subject === 'CIV-DUCT-ALL'));
+    packages.assignScope(as('pm'), { packageId: CIV, scopeKey: 'CIV-DUCT-ALL', role: 'EXECUTE', supplierId: civils, primaryName: 'Dan Hale', from: new Date().toISOString() });
+  });
+
+  it('replaces a supplier part-way through: two people, a cutoff, history kept, grants narrowed', () => {
+    sponsorship.sponsorSupplierPerson(platform, as('pm'), { supplierId: electrical, name: 'Kim Lowe', email: 'kim@voltline.example', packageIds: [TRY], because: 'Also runs the cable tray package' }, key());
+    assert.ok(board.myWork(ctxOf(eleLead.auth)).packages.some((pkg) => pkg.code === 'TRY'));
+    refused(() => transfer.proposeTransfer(as('pm'), TRY, { toSupplierId: mechanical, newLead: 'Ola Price', asAt: iso(0), reason: 'short' }), 'FIELD_INVALID');
+    const future = transfer.proposeTransfer(as('pm'), TRY, { toSupplierId: mechanical, newLead: 'Ola Price', asAt: iso(2), reason: 'Voltline cannot resource the tray package after the outage' });
+    refused(() => transfer.decideTransfer(ctxOf(commercial), future.transferId, { decision: 'APPROVE', note: 'Agreed' }), 'TRANSFER_NOT_YET_EFFECTIVE');
+    transfer.decideTransfer(ctxOf(commercial), future.transferId, { decision: 'REJECT', note: 'Cutoff to be brought forward' });
+    const { transferId } = transfer.proposeTransfer(as('pm'), TRY, { toSupplierId: mechanical, newLead: 'Ola Price', asAt: new Date(Date.now() - 60_000).toISOString(), reason: 'Voltline cannot resource the tray package after the outage' });
+    assert.ok(board.exceptionBoard(as('pm')).exceptions.some((row) => row.rule === 'TRANSFER_PENDING'));
+    refused(() => transfer.decideTransfer(as('pm'), transferId, { decision: 'APPROVE', note: 'Mine' }), 'SAME_PERSON');
+    const applied = transfer.decideTransfer(ctxOf(commercial), transferId, { decision: 'APPROVE', note: 'Airflow mobilised; Voltline agreed the cutoff' });
+    assert.equal(applied.status, 'APPLIED');
+    assert.ok(applied.handover!.releases.some((release) => release.scopeKeys.includes('TRY-RUN')), 'the released front goes on the record with the work');
+    assert.ok(applied.handover!.grantsChanged.some((change) => change.change === 'NARROWED'));
+    assert.equal(ownerOf('TRY-RUN')!.executor!.organisation, 'Airflow Mechanical Ltd');
+    const kims = packages.assignments(as('pm')).filter((row) => row.scopeKey === 'TRY-RUN' && row.primaryName === 'Kim Lowe');
+    assert.ok(kims.every((row) => row.to && row.to <= new Date().toISOString()), 'the outgoing assignment ends at the cutoff and is kept');
+    assert.ok(!board.myWork(ctxOf(eleLead.auth)).packages.some((pkg) => pkg.code === 'TRY'), 'the outgoing people lose the package');
+    assert.ok(board.myWork(ctxOf(eleLead.auth)).packages.some((pkg) => pkg.code === 'ELE'), 'and keep their others');
+    assert.equal((packages.packageOf(as('pm'), TRY).coordination!.awardedSupplierId), mechanical);
+  });
+
+  it('transfers from a cutoff earlier than the last restructure, ending what was carried after it', () => {
+    const calder = String(platform.ledger.listByTenant(seed.tenantId, 'Supplier').find((record) => record.state.partyId === 'SUP-CALDER')!.refId);
+    const { transferId } = transfer.proposeTransfer(as('pm'), CIV, { toSupplierId: calder, newLead: 'Sam Calder', asAt: new Date(Date.now() - 3_600_000).toISOString(), reason: 'Northstone entered administration this morning' });
+    transfer.decideTransfer(ctxOf(commercial), transferId, { decision: 'APPROVE', note: 'Administrator confirmed; Calder mobilised' });
+    assert.equal(ownerOf('CIV-DUCT-ALL')!.executor!.lead, 'Sam Calder');
+    const dans = packages.assignments(as('pm')).filter((row) => row.packageId === CIV && row.primaryName === 'Dan Hale' && row.role === 'EXECUTE');
+    assert.ok(dans.length > 0 && dans.every((row) => row.status === 'ENDED' || (row.to && row.to <= new Date().toISOString())), 'every Northstone execution is closed, none deleted');
   });
 });

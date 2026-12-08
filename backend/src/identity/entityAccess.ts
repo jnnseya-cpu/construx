@@ -475,6 +475,7 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   SponsoredSeat: { area: 'WORKPACKAGES_TASKS' },
   SponsoredSeatCharge: { area: 'WORKPACKAGES_TASKS', sensitivity: 'COMMERCIAL_L3' },
   ScopeProgrammeLink: { area: 'WORKPACKAGES_TASKS' },
+  PackageTransfer: { area: 'WORKPACKAGES_TASKS' },
   ImpactReview: { area: 'WORKPACKAGES_TASKS' },
   CoordinationInboxMessage: { area: 'WORKPACKAGES_TASKS' },
   ExternalForecast: { area: 'WORKPACKAGES_TASKS' },

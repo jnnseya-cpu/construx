@@ -432,6 +432,8 @@ import * as subInterfaces from '../domain/subcoord/interfaces.ts';
 import * as subSponsorship from '../domain/subcoord/sponsorship.ts';
 import * as subBoard from '../domain/subcoord/board.ts';
 import * as subProgramme from '../domain/subcoord/programme.ts';
+import * as subLineage from '../domain/subcoord/lineage.ts';
+import * as subTransfer from '../domain/subcoord/transfer.ts';
 import { coordinationAlertPosition, coordinationNotices, sweepCoordinationAlerts } from '../ops/coordinationalerts.ts';
 import { PLATFORM_TENANT_ID, type Platform } from '../platform.ts';
 import { parseVerification, VERIFICATION_SCHEME, type ExportAudience, type ExportFormat } from '../export/exporter.ts';
@@ -12232,6 +12234,58 @@ export const ROUTES: Route[] = [
   },
   {
     method: 'POST',
+    pattern: '/v1/projects/:projectId/packages/:packageId/scope-restructure',
+    description: 'Draft the next scope revision by renaming, splitting, merging or removing units, each kept as lineage. Quantities must reconcile, or a written reconciliation says why not. On issue, ownership and programme links follow the lineage',
+    schema: {
+      type: 'object',
+      required: ['basedOn', 'operations', 'reason'],
+      properties: {
+        basedOn: { type: 'integer', minimum: 1 },
+        reason: { type: 'string', minLength: 10, maxLength: 1000 },
+        reconciliation: { type: 'string', minLength: 20, maxLength: 1000 },
+        operations: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 200,
+          items: {
+            type: 'object',
+            required: ['kind'],
+            properties: {
+              kind: { type: 'string', enum: ['RENAME', 'SPLIT', 'MERGE', 'REMOVE'] },
+              from: {},
+              to: stringField,
+              key: stringField,
+              into: {},
+            },
+            additionalProperties: false,
+          },
+        },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => subLineage.restructureScope(projectContext(platform, ctx), ctx.params.packageId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/packages/:packageId/transfers',
+    description: 'Propose passing a package’s remaining scope to another organisation as at a cutoff — somebody else with award authority approves it',
+    schema: {
+      type: 'object',
+      required: ['toSupplierId', 'newLead', 'asAt', 'reason'],
+      properties: { toSupplierId: { type: ['string', 'null'] }, newLead: stringField, newBackup: stringField, scopeKeys: { type: 'array', items: stringField }, asAt: stringField, reason: { type: 'string', minLength: 20, maxLength: 2000 }, keepPredecessorAccess: { type: 'boolean' } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => subTransfer.proposeTransfer(projectContext(platform, ctx), ctx.params.packageId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/transfers/:transferId/decision',
+    description: 'Approve or reject a proposed transfer. Approval ends the outgoing organisation’s assignments at the cutoff, starts the incoming one’s from it, narrows or revokes the outgoing people’s grants, and records what went with the work',
+    schema: { type: 'object', required: ['decision', 'note'], properties: { decision: { type: 'string', enum: ['APPROVE', 'REJECT'] }, note: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => subTransfer.decideTransfer(projectContext(platform, ctx), ctx.params.transferId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
     pattern: '/v1/projects/:projectId/packages/:packageId/commands/:verb',
     description: 'Move a package through its lifecycle: review, return, award, mobilise, activate, handover, close, suspend, resume, cancel or terminate. Re-validated when made; refused with the blocking findings, or asking for a written disposition of soft ones. Needs If-Match and an Idempotency-Key',
     schema: {
@@ -12368,6 +12422,13 @@ export const ROUTES: Route[] = [
       void sweepCoordinationAlerts(platform, { projectId: ctx.params.projectId as string }).catch(() => undefined);
       return reopened;
     },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/interfaces/:interfaceId/repoint',
+    description: 'Point an interface end at what its scope unit became after a restructure — only along the unit’s lineage. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['end', 'scopeKey'], properties: { end: { type: 'string', enum: ['producer', 'receiver'] }, scopeKey: stringField }, additionalProperties: false },
+    handler: (platform, ctx) => subInterfaces.repointInterface(projectContext(platform, ctx), ctx.params.interfaceId as string, body(ctx), ctx.idempotencyKey),
   },
   {
     method: 'POST',

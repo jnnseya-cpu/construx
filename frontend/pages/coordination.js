@@ -102,6 +102,8 @@ export async function coordination(root) {
   const codeOf = (id) => byId.get(id)?.code ?? id;
   const idOfCode = (code) => live.find((pkg) => pkg.code === code)?.id ?? code;
   const supplierOptions = [{ value: '', label: 'The host’s own forces' }, ...register.suppliers.map((supplier) => ({ value: supplier.id, label: supplier.name }))];
+  const supplierName = (id) => (id ? register.suppliers.find((supplier) => supplier.id === id)?.name ?? id : 'the host');
+  const superseded = new Map(register.supersededEnds.map((end) => [end.interfaceId, end]));
   const packageOptions = live.map((pkg) => ({ value: pkg.id, label: `${pkg.code} — ${pkg.name}` }));
   const faces = new Map(register.interfaces.map((face) => [face.id, face]));
   const releases = new Map(register.releases.map((release) => [release.id, release]));
@@ -147,6 +149,8 @@ export async function coordination(root) {
           if (!pkg.profiled && canEdit) actions.push(html`<button class="btn sm" data-profile="${pkg.id}">Set code, trade and owner</button>`);
           if (pkg.profiled && canEdit) actions.push(html`<button class="btn quiet sm" data-draft="${pkg.id}">${pkg.draft ? 'Edit the draft scope' : 'Draft a scope revision'}</button>`);
           if (pkg.profiled && canEdit) actions.push(html`<button class="btn quiet sm" data-requirements="${pkg.id}">Release requirements</button>`);
+          if (pkg.issued && !pkg.draft && canEdit) actions.push(html`<button class="btn quiet sm" data-restructure="${pkg.id}">Split, merge or rename scope</button>`);
+          if (pkg.transferable && canEdit) actions.push(html`<button class="btn quiet sm" data-transfer="${pkg.id}">Replace the supplier</button>`);
           if (pkg.draft && canApprove) actions.push(html`<button class="btn quiet sm" data-issue="${pkg.id}">Issue revision ${pkg.draft.revision}</button>`);
           for (const verb of pkg.verbs) {
             const allowed = verb === 'award' ? canAward : ['close', 'cancel', 'terminate'].includes(verb) ? canApprove : canEdit;
@@ -165,6 +169,18 @@ export async function coordination(root) {
         empty: 'No packages on this project',
         emptyDetail: 'Packages are defined on Project Control; each is then given a code, a trade and an owner here.',
       })}
+      ${register.transfers.length
+        ? table({
+            headers: ['Transfer', 'From → to', 'Cutoff', 'State', ''],
+            rows: register.transfers.slice().reverse().map((entry) => [
+              html`${entry.id}<div class="sub">${entry.reason}</div>`,
+              `${supplierName(entry.fromSupplierId)} → ${supplierName(entry.toSupplierId)} (${entry.newLead})`,
+              date(entry.asAt),
+              html`${badge(humanise(entry.status), entry.status === 'APPLIED' ? 'ok' : entry.status === 'REJECTED' ? 'neutral' : 'warn')}${entry.handover ? html`<div class="sub">${entry.handover.releases.length} front${entry.handover.releases.length === 1 ? '' : 's'} and ${entry.handover.openInterfaces.length} open interface${entry.handover.openInterfaces.length === 1 ? '' : 's'} went with the work</div>` : ''}`,
+              entry.status === 'PROPOSED' && canAward && entry.proposedBy !== state.session?.user?.id ? html`<button class="btn sm" data-decide-transfer="${entry.id}">Approve or reject</button>` : '',
+            ]),
+          })
+        : ''}
     </div>`;
 
   const interfacesCard = html`<div class="card pad0" style="margin-bottom:14px">
@@ -178,9 +194,11 @@ export async function coordination(root) {
           const actions = face.actions
             .filter((action) => (action === 'release' || action === 'reopen' || action === 'cancel' || action === 'decisions' ? canApprove : canEdit))
             .map((action) => html`<button class="btn quiet sm" data-face-action="${action}" data-face="${face.id}">${{ agree: 'Agree', submit: 'Submit evidence', decisions: 'Decide as host', release: 'Release', reopen: 'Reopen', cancel: 'Cancel' }[action]}</button>`);
+          const moved = superseded.get(face.id);
+          if (moved && moved.successors.length && canEdit) actions.push(html`<button class="btn quiet sm" data-repoint="${face.id}">Repoint ${moved.end} end</button>`);
           return [
             html`${face.reference}<div class="sub">${face.title}</div>`,
-            html`${codeOf(face.producer.packageId)} ${face.producer.scopeKey} → ${codeOf(face.receiver.packageId)} ${face.receiver.scopeKey}${face.required ? '' : html`<div class="sub">Not required for release</div>`}`,
+            html`${codeOf(face.producer.packageId)} ${face.producer.scopeKey} → ${codeOf(face.receiver.packageId)} ${face.receiver.scopeKey}${face.required ? '' : html`<div class="sub">Not required for release</div>`}${superseded.get(face.id) ? html`<div class="sub">${badge('Scope changed', 'warn')} ${superseded.get(face.id).key} became ${superseded.get(face.id).successors.join(', ') || 'nothing'}</div>` : ''}`,
             badge(humanise(face.state), statusTone(face.state)),
             html`${date(face.dueAt)}${face.late ? html`<div class="sub">${badge(`${face.late} day${face.late === 1 ? '' : 's'} late`, 'bad')}</div>` : ''}`,
             html`${face.producerLead} → ${face.receiverLead ?? html`<span class="sub">no receiver named</span>`}<div class="sub">Host: ${face.hostOwner}</div>`,
@@ -837,6 +855,120 @@ export async function coordination(root) {
         transform: (values) => ({ ...values, sourceVersion: Number(values.sourceVersion) }),
       },
       (result) => `Forecast ${String(result.outcome).toLowerCase()}`,
+    ),
+  );
+
+  // --- Scope that changes shape, and a supplier replaced ------------------------------
+  const parseOperations = (text) =>
+    String(text ?? '')
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const [verb, ...rest] = line.split(/\s+/);
+        const body = rest.join(' ');
+        const [left, right = ''] = body.split('->').map((part) => part.trim());
+        const list = (part) => part.split(',').map((item) => item.trim()).filter(Boolean);
+        switch (verb.toUpperCase()) {
+          case 'RENAME':
+            return { kind: 'RENAME', from: left, to: right };
+          case 'SPLIT':
+            return { kind: 'SPLIT', from: left, into: list(right).map((item) => { const [key, quantity] = item.split(':').map((part) => part.trim()); return { key, ...(quantity ? { quantity } : {}) }; }) };
+          case 'MERGE':
+            return { kind: 'MERGE', from: list(left), into: { key: right } };
+          case 'REMOVE':
+            return { kind: 'REMOVE', key: left };
+          default:
+            return { kind: verb.toUpperCase() };
+        }
+      });
+
+  root.querySelectorAll('[data-restructure]').forEach((button) =>
+    button.addEventListener('click', () => {
+      const pkg = byId.get(button.dataset.restructure);
+      run(
+        {
+          title: `Split, merge or rename ${pkg.code}'s scope`,
+          intent: `Drafts revision ${pkg.issued.revision + 1} from the issued scope. Each change is kept as lineage; on issue, who executes, accepts and tests each unit — and its programme link — follows it. Units now: ${pkg.issued.units.map((unit) => `${unit.key}${unit.quantity ? ` (${unit.quantity} ${unit.unit})` : ''}`).join(', ')}.`,
+          path: `/v1/projects/${projectId}/packages/${pkg.id}/scope-restructure`,
+          submitLabel: 'Draft it',
+          fields: [
+            { name: 'operations', label: 'Changes, one per line', type: 'textarea', rows: 5, required: true, hint: 'RENAME A -> B · SPLIT A -> B:70, C:50 · MERGE A, B -> C · REMOVE A' },
+            { name: 'reason', label: 'Why the scope changes shape', type: 'textarea', required: true },
+            { name: 'reconciliation', label: 'If the quantities do not add up, why', type: 'textarea', required: false },
+          ],
+          transform: (values) => ({ basedOn: pkg.issued.revision, operations: parseOperations(values.operations), reason: values.reason, ...(values.reconciliation ? { reconciliation: values.reconciliation } : {}) }),
+        },
+        'Draft revision with the changes — issue it to carry ownership across',
+      );
+    }),
+  );
+
+  root.querySelectorAll('[data-repoint]').forEach((button) =>
+    button.addEventListener('click', () => {
+      const face = faces.get(button.dataset.repoint);
+      const moved = superseded.get(face.id);
+      run(
+        {
+          title: `Repoint ${face.reference}`,
+          intent: `Its ${moved.end} end names ${moved.key}, which became ${moved.successors.join(', ')}.`,
+          path: `/v1/projects/${projectId}/coordination/interfaces/${face.id}/repoint`,
+          ifMatch: face.version,
+          submitLabel: 'Repoint',
+          fields: [{ name: 'scopeKey', label: 'Now delivered by', type: 'select', required: true, options: moved.successors.map((key) => ({ value: key, label: key })) }],
+          transform: (values) => ({ end: moved.end, scopeKey: values.scopeKey }),
+        },
+        `${face.reference} repointed`,
+      );
+    }),
+  );
+
+  root.querySelectorAll('[data-transfer]').forEach((button) =>
+    button.addEventListener('click', () => {
+      const pkg = byId.get(button.dataset.transfer);
+      run(
+        {
+          title: `Replace the supplier on ${pkg.code}`,
+          intent: `From ${supplierName(pkg.awardedSupplierId)}. Somebody else with award authority approves it, at or after the cutoff. What was released, started and submitted stays on the record; the incoming firm is invited separately and inherits nothing it did not do.`,
+          path: `/v1/projects/${projectId}/packages/${pkg.id}/transfers`,
+          submitLabel: 'Propose',
+          fields: [
+            { name: 'toSupplierId', label: 'Incoming organisation', type: 'select', required: false, options: supplierOptions },
+            { name: 'newLead', label: 'Their named lead', type: 'text', required: true },
+            { name: 'asAt', label: 'Cutoff', type: 'datetime-local', required: true },
+            { name: 'scopeKeys', label: 'Only these units (blank: all)', type: 'text', required: false },
+            { name: 'keep', label: 'Outgoing people keep access for closeout', type: 'select', required: true, options: [{ value: 'no', label: 'No' }, { value: 'yes', label: 'Yes' }] },
+            { name: 'reason', label: 'Why', type: 'textarea', required: true },
+          ],
+          transform: (values) => ({
+            toSupplierId: values.toSupplierId || null,
+            newLead: values.newLead,
+            asAt: new Date(values.asAt).toISOString(),
+            ...(String(values.scopeKeys ?? '').trim() ? { scopeKeys: String(values.scopeKeys).split(',').map((item) => item.trim()).filter(Boolean) } : {}),
+            keepPredecessorAccess: values.keep === 'yes',
+            reason: values.reason,
+          }),
+        },
+        'Transfer proposed',
+      );
+    }),
+  );
+
+  root.querySelectorAll('[data-decide-transfer]').forEach((button) =>
+    button.addEventListener('click', () =>
+      run(
+        {
+          title: 'Decide the transfer',
+          intent: 'Approving ends the outgoing organisation’s work at the cutoff, starts the incoming one’s from it, and narrows or revokes the outgoing people’s access.',
+          path: `/v1/projects/${projectId}/coordination/transfers/${button.dataset.decideTransfer}/decision`,
+          submitLabel: 'Record the decision',
+          fields: [
+            { name: 'decision', label: 'Decision', type: 'select', required: true, options: [{ value: 'APPROVE', label: 'Approve' }, { value: 'REJECT', label: 'Reject' }] },
+            { name: 'note', label: 'What you checked', type: 'textarea', required: true },
+          ],
+        },
+        'Transfer decided',
+      ),
     ),
   );
 }
