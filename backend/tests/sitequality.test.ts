@@ -21,6 +21,7 @@ import { Platform } from '../src/platform.ts';
 import { criteriaToRows, rowsToCriteria } from '../../frontend/lib/criteriarows.js';
 import * as fingerprint from '../src/evidence/fingerprint.ts';
 import { maskedFingerprint } from '../../shared/fingerprint.js';
+import { assemblePdf, pdfFlate } from './fixtures/pdf.ts';
 import { flatJpeg } from './fixtures/jpeg.ts';
 import { authOf, seedDemoProject, type SeedResult } from '../src/seed.ts';
 
@@ -485,6 +486,51 @@ describe('registering a photograph to its drawing', () => {
     const decided = platform.ledger.list(project, 'SiteInspection').map((record) => record.state as { id: string; status: string }).find((entry) => !['CAPTURING', 'EVIDENCE_REQUIRED'].includes(entry.status))!;
     const itsPhoto = evidence.evidenceFor(as('qaqc'), decided.id).find((entry) => entry.kind === 'PHOTO')!;
     refused(() => registration.registerPhotograph(as('siteManager'), decided.id, itsPhoto.id, { drawingEvidenceId: itsPhoto.id, metresPerPixel: '0.005', points: marks }), 'INSPECTION_STATE');
+  });
+});
+
+describe('registering a photograph to a PDF drawing sheet', () => {
+  it('registers in points on the printed page, at the drawing’s own 1:n, and serves the page to draw', () => {
+    const inspection = inspections.openInspection(as('siteManager'), { planId: trayPlan, stageReference: 'TRAY-INSTALL', location: 'PDF sheet bay', parcels: [{ id: 'S1', segment: { from: '0', to: '1' } }] }, key());
+    const shot = inspections.addEvidence(as('siteManager'), inspection.id, photo(['overall'], { measurement: { value: '1.50', unit: 'm', uncertainty: '0.05' } }, 'PDF sheet bay') as never).evidence;
+    const pdfSheet = inspections.addEvidence(as('siteManager'), inspection.id, { ...photo([], {}, 'PDF sheet bay'), kind: 'DOCUMENT', originalHash: `sha256:${h('the A3 sheet')}` } as never).evidence;
+    const imageSheet = inspections.addEvidence(as('siteManager'), inspection.id, { ...photo([], {}, 'PDF sheet bay'), kind: 'DOCUMENT', originalHash: `sha256:${h('a sheet image')}` } as never).evidence;
+    evidence.recordServerFingerprint(as('siteManager'), shot.originalHash, { hash: '1234567812345678', width: 4000, height: 3000 }, 'test');
+    // An A3 landscape sheet, 1190.55 × 841.89 points: its frame and one gridline.
+    const a3 = assemblePdf(['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1190.55 841.89] /Contents 4 0 R >>', pdfFlate('20 20 1150.55 801.89 re S 100 100 m 100 700 l S')]);
+    const files: registration.SheetFiles = {
+      has: (_tenant, hash) => hash === pdfSheet.originalHash || hash === imageSheet.originalHash,
+      contentTypeOf: (_tenant, hash) => (hash === pdfSheet.originalHash ? 'application/pdf' : 'image/jpeg'),
+      get: (_tenant, hash) => {
+        assert.equal(hash, pdfSheet.originalHash, 'an image sheet is never read to find out what it is');
+        return { bytes: a3, contentType: 'application/pdf' };
+      },
+    };
+    const toSheet = (p: { x: number; y: number }) => ({ x: p.x * 0.25 + 50, y: p.y * 0.25 + 40 });
+    const marks = [{ x: 400, y: 300 }, { x: 3600, y: 350 }, { x: 3500, y: 2700 }, { x: 500, y: 2650 }].map((p, i) => ({ id: `S${i + 1}`, photo: p, drawing: toSheet(p) }));
+    const register = (input: Partial<registration.RegistrationInput>, drawing = pdfSheet.id) => registration.registerPhotograph(as('siteManager'), inspection.id, shot.id, { drawingEvidenceId: drawing, points: marks, ...input } as registration.RegistrationInput, files);
+
+    const held = register({ drawingScale: '1:100' });
+    assert.equal(held.registration!.holds, true, held.registration!.reasons.join(' '));
+    assert.deepEqual([held.registration!.drawingUnit, held.registration!.drawingPage, held.registration!.drawingScale, held.registration!.metresPerPixel], ['POINT', 1, '1:100', '0.035277778'], 'one point at 1:100 is 100 × 0.0254 / 72 m');
+    // One point marked 5 points out on the sheet — 18 cm at 1:100 — is more than ±0.05 m carries; at 1:20 the same miss is 3.5 cm.
+    const missed = marks.map((m, i) => (i === 1 ? { ...m, drawing: { x: m.drawing.x + 5, y: m.drawing.y } } : m));
+    assert.equal(register({ drawingScale: '1:100', points: missed }).registration!.holds, false);
+    assert.equal(register({ drawingScale: '1:20', points: missed }).registration!.holds, true);
+    refused(() => register({ drawingScale: '1:100', points: marks.map((m, i) => (i === 0 ? { ...m, drawing: { x: 1200, y: 10 } } : m)) }), 'REGISTRATION_FIELD');
+    refused(() => register({ drawingScale: '1:100', drawingPage: 2 }), 'SHEET_PAGE');
+    refused(() => register({ drawingScale: 'one to a hundred' }), 'REGISTRATION_FIELD');
+    refused(() => register({}), 'REGISTRATION_FIELD');
+    // An image sheet keeps metres per pixel: a 1:n says nothing without a printed size.
+    refused(() => register({ drawingScale: '1:100' }, imageSheet.id), 'REGISTRATION_FIELD');
+    refused(() => register({ drawingPage: 1, metresPerPixel: '0.005' }, imageSheet.id), 'REGISTRATION_FIELD');
+    assert.equal(register({ metresPerPixel: '0.005' }, imageSheet.id).registration!.drawingUnit, 'PIXEL');
+
+    const page = registration.drawingSheet(as('siteManager'), inspection.id, pdfSheet.id, 1, files);
+    assert.deepEqual([page.width, page.height, page.items.length], [1190.55, 841.89, 2]);
+    refused(() => registration.drawingSheet(as('siteManager'), inspection.id, imageSheet.id, 1, files), 'SHEET_NOT_PDF');
+    refused(() => registration.drawingSheet(as('siteManager'), inspection.id, shot.id, 1, files), 'SHEET_FILE_MISSING');
+    refused(() => registration.drawingSheet(as('siteManager'), inspection.id, pdfSheet.id, 3, files), 'SHEET_PAGE');
   });
 });
 

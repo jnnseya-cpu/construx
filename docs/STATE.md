@@ -38313,9 +38313,8 @@ anything.
   photograph lay on the sheet with no double edges, and a note pinned at the red
   panel's corner on the photograph showed at the same corner on the drawing. No
   page errors.
-- **Limit:** the drawing has to be an image of the sheet (PNG or JPEG). A PDF
-  sheet is not rasterised in the browser — no PDF renderer is shipped, under the
-  zero-dependency rule.
+- **Limit:** ~~the drawing has to be an image of the sheet (PNG or JPEG)~~ —
+  a PDF sheet is now read by the server; see "PDF drawing sheets" below.
 
 ## 2026-12 Site capture: a phone screen that works without signal
 
@@ -38579,3 +38578,64 @@ or legal on a handset, nothing beyond one person's session.
   device (the money rule), but each is a classification gap on the live read.
 - **Not built:** writes without signal beyond what already queued (field
   operations and site captures); screens never opened in signal.
+
+## 2026-12 PDF drawing sheets
+
+A drawing issued from CAD is a PDF of lines. It had to be exported as a PNG or
+JPEG before a photograph could be registered to it, losing its precision and
+its text. Now the PDF itself is the sheet — with no dependency added: the
+server reads it, the browser draws what the server read.
+- **The reader** (`backend/src/evidence/pdfsheet.ts`, on the existing PDF
+  reader's object, stream, font and content parsing, now exported from
+  `pdftext.ts`): one page into a display list in **sheet units — points as
+  printed, origin top-left, the page's `/Rotate` and crop box applied**. Paths
+  (lines, curves, rectangles) with stroke, fill, width, caps, joins and dashes;
+  clipping, including a form's box; colour in grey, RGB, CMYK, ICC, indexed and
+  spot (as a tone); text as text (string, place, size, angle — invisible OCR
+  text left out); images — a JPEG as it is, a Flate image in grey (1–8 bit),
+  RGB or a palette re-encoded as PNG (`encodePng`). Stops at 400,000 segments /
+  30,000 strings / 24 MB of images and says so; refuses a file that is not a
+  PDF, is encrypted, or has no such page.
+- **Not drawn, and said so on the screen:** a fax-coded (CCITT) or JBIG2 image —
+  common in scanned sheets — or a stencil mask is a grey box; a shading is
+  counted; a hatch pattern is a light tone; text is in a plain face (the font's
+  own outlines are not read); an image's soft mask is ignored; and every
+  optional-content layer is drawn, including ones the file marks off.
+- **Route:** `GET …/site-quality/inspections/:id/evidence/:evidenceId/sheet?page=`
+  (quality read; refused `SHEET_NOT_PDF` for an image sheet, which is shown as
+  it is; `SHEET_FILE_MISSING` until the file is uploaded). The last four pages
+  read are held in memory.
+- **Registration** (`registration.ts`): on a PDF sheet the points are in points
+  as printed, bounded by the page; the scale is the drawing's own `1:n`
+  (`drawingScale`), one point being n × 254 / 720000 m; `drawingPage` chooses
+  the page. Recorded on the registration as `drawingUnit: POINT`, the page and
+  the scale. An image sheet is unchanged (pixels, metres per pixel), and a
+  `1:n` or a page given for one is refused with the reason. An image is never
+  read to find out whether it is a PDF.
+- **Screen** (`frontend/lib/sheet.js`, `evidenceviewer.js`): the PDF page is drawn
+  on a canvas, sharp at the device's pixel ratio, wherever an image sheet was —
+  side by side for marking points, and under the photograph laid on it — with
+  a page chooser for a set, "Drawing scale, as printed on it" for the 1:n, and
+  what was not drawn named under it.
+- **Measured against poppler** (pdftoppm at 72 dpi, the same pixels per point):
+  an A3 sheet written by LibreOffice (grid, dimensioned walls, a dashed
+  setting-out line, a filled slab, a circle, rotated text, a title block) — every
+  dark pixel drawn within 2 px of poppler's (precision 1.000) and 98.7% of
+  poppler's reproduced (recall), the slab's red identical; the same page with
+  `/Rotate 90` 1.000 / 98.6%; with an embedded image 1.000 / 98.9%. What is not
+  reproduced is text anti-aliasing and one row of page rounding.
+- **Tests:** `tests/pdfsheet.test.ts` (6) — geometry, colour, CTM and stroke
+  scaling; each rotation and the crop; clipping and a form's box; text place,
+  size, angle, invisible text; a JPEG kept, a 1-bit Flate image re-encoded, a fax
+  image and a shading counted; refusals and limits. `tests/sitequality.test.ts`
+  (+1) — registering to an A3 PDF at 1:100 (0.035277778 m a point), a 5-point
+  miss failing at 1:100 and holding at 1:20, a point off the page, a page that
+  is not there, a malformed scale, no scale; an image sheet keeping metres per
+  pixel and refusing a 1:n or a page; the sheet served, refused for an image,
+  missing, or past the last page.
+- **In a real browser,** through Site quality with the file store on: a
+  photograph and the LibreOffice A3 PDF uploaded to an inspection; the sheet
+  drawn on a canvas, nothing missing; five grid intersections marked on each;
+  registered at 1:100 — holds, projective, 0.0003 m RMS against ±0.05 m, the
+  measurement calibrated, recorded as points, page 1, 1:100; the photograph laid
+  on the PDF sheet lined up on the grid. No page errors.

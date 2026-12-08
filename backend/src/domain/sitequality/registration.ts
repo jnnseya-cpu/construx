@@ -1,6 +1,7 @@
 import { compareDecimal, decimal } from '../../core/decimal.ts';
 import { DomainError } from '../../core/errors.ts';
 import { authorise, write, type EngineContext } from '../../engines/context.ts';
+import { readSheet, sheetSize, type SheetPage } from '../../evidence/pdfsheet.ts';
 import { evidenceFor, evidenceRef, type EvidenceCapture } from './evidence.ts';
 import { guard, inspectionOf } from './inspections.ts';
 
@@ -13,8 +14,11 @@ import { guard, inspectionOf } from './inspections.ts';
  * actually lined up with anything.
  *
  * Now the person marks the same points on the photograph and on the drawing
- * sheet (an image held as evidence on the same inspection, with its scale), and
- * the server fits the transformation itself:
+ * sheet (held as evidence on the same inspection, with its scale), and the
+ * server fits the transformation itself. The sheet is an image — its points in
+ * pixels, its scale in metres per pixel — or a page of a PDF, read by the server
+ * (`evidence/pdfsheet.ts`) — its points in points as printed, and its scale the
+ * drawing's own 1:n, which makes one point n × 0.0254 / 72 metres:
  *
  * - **Square-on photographs (3 or 4 points):** a similarity — scale, rotation
  *   and shift.
@@ -49,7 +53,14 @@ export type RegistrationPoint = { id: string; photo: Point; drawing: Point };
 export type Registration = {
   drawingEvidenceId: string;
   drawingHash: string;
+  /** Metres one drawing unit (a pixel of an image, a point of a PDF page) represents. */
   metresPerPixel: string;
+  /** What the drawing's coordinates count: pixels of an image, or points of a PDF page as printed. Absent on registrations made before PDF sheets: pixels. */
+  drawingUnit?: 'PIXEL' | 'POINT';
+  /** The PDF page the points are on. */
+  drawingPage?: number;
+  /** The scale it was registered at, as the drawing states it, where given (1:n). */
+  drawingScale?: string;
   model: 'SIMILARITY' | 'PROJECTIVE';
   /** Photo pixels to drawing pixels, row-major 3 × 3. */
   matrix: number[];
@@ -256,14 +267,41 @@ export function judgeRegistration(points: RegistrationPoint[], photo: { width: n
 
 export type RegistrationInput = {
   drawingEvidenceId: string;
-  /** Metres one pixel of the drawing image represents, from its scale. */
-  metresPerPixel: string;
+  /** Metres one pixel of the drawing image represents, from its scale. Not needed for a PDF sheet given `drawingScale`. */
+  metresPerPixel?: string;
+  /** A PDF sheet's page, from 1. */
+  drawingPage?: number;
+  /** A PDF sheet's scale as printed on it: `1:100`. */
+  drawingScale?: string;
   points: Array<{ id: string; photo: Point; drawing: Point }>;
   /** Where the server could not read the images, the sizes as the device measured them. */
   photoSize?: { width: number; height: number };
   /** Required where the photograph carries no measurement; otherwise the measurement's ± is the tolerance. */
   toleranceM?: string;
 };
+
+/** What reads the stored files: has it, what type, its bytes. */
+export type SheetFiles = {
+  has(tenantId: string, hash: string): boolean;
+  contentTypeOf(tenantId: string, hash: string): string | undefined;
+  get(tenantId: string, hash: string): { bytes: Buffer; contentType: string };
+};
+
+/** The stored file's bytes where it is a PDF; nothing for an image, or a file not yet uploaded. An image is never read to find out. */
+function pdfBytes(ctx: EngineContext, files: SheetFiles | undefined, hash: string): Buffer | undefined {
+  if (!files?.has(ctx.tenantId, hash)) return undefined;
+  if ((files.contentTypeOf(ctx.tenantId, hash) ?? '').startsWith('image/')) return undefined;
+  const bytes = files.get(ctx.tenantId, hash).bytes;
+  return bytes.subarray(0, 1024).includes('%PDF') ? bytes : undefined;
+}
+
+/** A drawing's stated scale, `1:100` (or `100`), as its denominator. */
+function scaleDenominator(value: unknown): number {
+  const match = /^\s*(?:1\s*:\s*)?(\d+(?:\.\d+)?)\s*$/.exec(String(value ?? ''));
+  const n = match ? Number(match[1]) : NaN;
+  if (!Number.isFinite(n) || n <= 0 || n > 1_000_000) throw new DomainError('REGISTRATION_FIELD', 'The drawing’s scale as printed on it: 1:50, 1:100, 1:1250.', 422, [{ field: 'drawingScale', message: '1:n' }]);
+  return n;
+}
 
 const sizeOf = (capture: EvidenceCapture) => (capture.serverFingerprint?.status === 'COMPUTED' ? { width: capture.serverFingerprint.width, height: capture.serverFingerprint.height } : undefined);
 
@@ -272,7 +310,7 @@ const sizeOf = (capture: EvidenceCapture) => (capture.serverFingerprint?.status 
  * same inspection, while it is still collecting evidence. Replaces any earlier
  * registration of that photograph; the earlier one stays in its history.
  */
-export function registerPhotograph(ctx: EngineContext, inspectionId: string, evidenceId: string, input: RegistrationInput): EvidenceCapture {
+export function registerPhotograph(ctx: EngineContext, inspectionId: string, evidenceId: string, input: RegistrationInput, files?: SheetFiles): EvidenceCapture {
   guard(ctx);
   // Whoever may add evidence may register it: the fit is the server's, not theirs.
   authorise(ctx, 'QUALITY_COMMISSIONING', 'C');
@@ -285,8 +323,18 @@ export function registerPhotograph(ctx: EngineContext, inspectionId: string, evi
   if (!photo) throw new DomainError('EVIDENCE_NOT_FOUND', 'No such evidence on this inspection.', 404);
   if (photo.kind !== 'PHOTO' && photo.kind !== 'SCAN') throw new DomainError('REGISTRATION_FIELD', 'Only a photograph or a scan is registered to a drawing.', 422, [{ field: 'evidenceId', message: 'a photograph' }]);
   const drawing = own.find((entry) => entry.id === String(input.drawingEvidenceId ?? ''));
-  if (!drawing || drawing.id === photo.id) throw new DomainError('REGISTRATION_FIELD', 'The drawing is a sheet image held as evidence on this inspection.', 422, [{ field: 'drawingEvidenceId', message: 'the drawing sheet' }]);
-  const metresPerPixel = decimal(input.metresPerPixel, 'metresPerPixel', { places: 9 });
+  if (!drawing || drawing.id === photo.id) throw new DomainError('REGISTRATION_FIELD', 'The drawing is a sheet held as evidence on this inspection: an image of it, or its PDF.', 422, [{ field: 'drawingEvidenceId', message: 'the drawing sheet' }]);
+  const pdf = pdfBytes(ctx, files, drawing.originalHash);
+  const drawingPage = input.drawingPage === undefined ? 1 : Number(input.drawingPage);
+  if (!pdf && input.drawingPage !== undefined) throw new DomainError('REGISTRATION_FIELD', 'A page is chosen only on a PDF sheet; this drawing is an image, or its file has not reached the platform.', 422, [{ field: 'drawingPage', message: 'a PDF sheet' }]);
+  if (!pdf && input.drawingScale !== undefined) throw new DomainError('REGISTRATION_FIELD', 'A scale of 1:n converts to metres only on a PDF sheet, whose page has a printed size. For an image of the sheet, give metres per pixel.', 422, [{ field: 'drawingScale', message: 'metres per pixel for an image' }]);
+  const page = pdf ? sheetSize(pdf, drawingPage) : undefined;
+  const scale = pdf && input.drawingScale !== undefined ? scaleDenominator(input.drawingScale) : undefined;
+  if (scale === undefined && (input.metresPerPixel === undefined || input.metresPerPixel === '')) {
+    throw new DomainError('REGISTRATION_FIELD', pdf ? 'The drawing’s scale as printed on it (1:100), or metres per point.' : 'Metres one pixel of the drawing represents, from its scale.', 422, [{ field: pdf ? 'drawingScale' : 'metresPerPixel', message: 'the scale' }]);
+  }
+  // One point is 254/720000 m on paper; at 1:n, n times that on the ground.
+  const metresPerPixel = scale !== undefined ? decimal(((scale * 254) / 720000).toFixed(9), 'drawingScale', { places: 9 }) : decimal(input.metresPerPixel, 'metresPerPixel', { places: 9 });
   const points = (Array.isArray(input.points) ? input.points : []).map((raw, index) => {
     const at = `points.${index}`;
     const id = String(raw?.id ?? '').trim().slice(0, 40);
@@ -304,8 +352,8 @@ export function registerPhotograph(ctx: EngineContext, inspectionId: string, evi
   const size = measured ?? declared;
   if (!size) throw new DomainError('REGISTRATION_PHOTO_SIZE', 'The photograph’s size is not known: its file has not reached the server, or could not be read there. Upload it, or give its width and height.', 409, [{ field: 'photoSize', message: 'width and height' }]);
   if (points.some((p) => p.photo.x > size.width || p.photo.y > size.height)) throw new DomainError('REGISTRATION_FIELD', `A point lies outside the ${size.width} × ${size.height} photograph.`, 422, [{ field: 'points', message: 'on the photograph' }]);
-  const drawingSize = sizeOf(drawing);
-  if (drawingSize && points.some((p) => p.drawing.x > drawingSize.width || p.drawing.y > drawingSize.height)) throw new DomainError('REGISTRATION_FIELD', `A point lies outside the ${drawingSize.width} × ${drawingSize.height} drawing.`, 422, [{ field: 'points', message: 'on the drawing' }]);
+  const drawingSize = page ?? sizeOf(drawing);
+  if (drawingSize && points.some((p) => p.drawing.x > drawingSize.width || p.drawing.y > drawingSize.height)) throw new DomainError('REGISTRATION_FIELD', `A point lies outside the ${drawingSize.width} × ${drawingSize.height}${page ? '-point page' : ''} drawing.`, 422, [{ field: 'points', message: 'on the drawing' }]);
   const tolerance = photo.measurement ? photo.measurement.uncertainty : input.toleranceM !== undefined ? decimal(input.toleranceM, 'toleranceM', { places: 6 }) : undefined;
   if (tolerance === undefined) throw new DomainError('REGISTRATION_FIELD', 'The tolerance the registration must hold to, in metres. A photograph carrying a measurement uses the measurement’s ±.', 422, [{ field: 'toleranceM', message: 'metres' }]);
   if (photo.measurement && compareDecimal(photo.measurement.uncertainty, '0') <= 0) throw new DomainError('REGISTRATION_FIELD', 'The measurement claims no uncertainty, which no registration can meet. Record its ± first.', 422, [{ field: 'measurement.uncertainty', message: 'more than zero' }]);
@@ -315,6 +363,9 @@ export function registerPhotograph(ctx: EngineContext, inspectionId: string, evi
     drawingEvidenceId: drawing.id,
     drawingHash: drawing.originalHash,
     metresPerPixel,
+    drawingUnit: page ? 'POINT' : 'PIXEL',
+    ...(page ? { drawingPage } : {}),
+    ...(scale !== undefined ? { drawingScale: `1:${scale}` } : {}),
     model: judged.model,
     matrix: judged.matrix,
     points: points.map((p, i) => ({ ...p, residualM: judged.residuals[i]! })),
@@ -347,4 +398,32 @@ export function registerPhotograph(ctx: EngineContext, inspectionId: string, evi
     reason: `${photo.kind.toLowerCase()} on ${inspection.reference} registered to its drawing on ${points.length} points: ${judged.holds ? `holds, ${judged.rmsM.toFixed(4)} m RMS` : `does not hold — ${judged.reasons[0]}`}`,
   });
   return next;
+}
+
+// --- The sheet, as a screen draws it ----------------------------------------------
+
+/** Recently read pages, so a person moving between a photograph and its sheet does not have the PDF read again each time. */
+const SHEETS_KEPT = 4;
+const sheets = new Map<string, SheetPage>();
+
+/**
+ * A PDF drawing sheet on an inspection, one page as a display list
+ * (`evidence/pdfsheet.ts`). Refused, with the reason, where the file is not
+ * on the platform yet or is not a PDF — an image sheet is shown as it is.
+ */
+export function drawingSheet(ctx: EngineContext, inspectionId: string, evidenceId: string, page: number, files: SheetFiles): SheetPage {
+  authorise(ctx, 'QUALITY_COMMISSIONING', 'R');
+  inspectionOf(ctx, inspectionId);
+  const item = evidenceFor(ctx, inspectionId).find((entry) => entry.id === evidenceId);
+  if (!item) throw new DomainError('EVIDENCE_NOT_FOUND', 'No such evidence on this inspection.', 404);
+  if (!files.has(ctx.tenantId, item.originalHash)) throw new DomainError('SHEET_FILE_MISSING', 'The sheet’s file has not reached the platform yet. Upload it, then open it here.', 409);
+  const pdf = pdfBytes(ctx, files, item.originalHash);
+  if (!pdf) throw new DomainError('SHEET_NOT_PDF', 'This sheet is an image, and is shown as it is.', 422);
+  const key = `${item.originalHash}#${page}`;
+  const kept = sheets.get(key);
+  if (kept) return kept;
+  const read = readSheet(pdf, page);
+  sheets.set(key, read);
+  while (sheets.size > SHEETS_KEPT) sheets.delete(sheets.keys().next().value!);
+  return read;
 }

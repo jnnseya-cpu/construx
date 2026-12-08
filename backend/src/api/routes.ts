@@ -23334,13 +23334,15 @@ export const ROUTES: Route[] = [
   {
     method: 'POST',
     pattern: '/v1/projects/:projectId/site-quality/inspections/:inspectionId/evidence/:evidenceId/registration',
-    description: 'Register a photograph to its drawing sheet (an image held as evidence on the same inspection) by the same points marked on both. The server fits the transformation — a similarity for 3–4 points, projective from 5 — and records the residual in metres, the coverage, and whether it holds; a measurement on the photograph is calibrated only while it does',
+    description: 'Register a photograph to its drawing sheet (an image, or a page of a PDF, held as evidence on the same inspection) by the same points marked on both. The server fits the transformation — a similarity for 3–4 points, projective from 5 — and records the residual in metres, the coverage, and whether it holds; a measurement on the photograph is calibrated only while it does. On a PDF the points are in points as printed and the scale may be given as 1:n',
     schema: {
       type: 'object',
-      required: ['drawingEvidenceId', 'metresPerPixel', 'points'],
+      required: ['drawingEvidenceId', 'points'],
       properties: {
         drawingEvidenceId: { type: 'string', maxLength: 64 },
         metresPerPixel: { type: 'string', maxLength: 20 },
+        drawingPage: { type: 'integer', minimum: 1, maximum: 10000 },
+        drawingScale: { type: 'string', maxLength: 20 },
         toleranceM: { type: 'string', maxLength: 20 },
         photoSize: { type: 'object', required: ['width', 'height'], properties: { width: { type: 'integer', minimum: 1 }, height: { type: 'integer', minimum: 1 } }, additionalProperties: false },
         points: {
@@ -23350,7 +23352,18 @@ export const ROUTES: Route[] = [
       },
       additionalProperties: false,
     },
-    handler: (platform, ctx) => sqRegistration.registerPhotograph(projectContext(platform, ctx), `${ctx.params.projectId}:${ctx.params.inspectionId}`, ctx.params.evidenceId as string, body<sqRegistration.RegistrationInput>(ctx)),
+    handler: (platform, ctx) => sqRegistration.registerPhotograph(projectContext(platform, ctx), `${ctx.params.projectId}:${ctx.params.inspectionId}`, ctx.params.evidenceId as string, body<sqRegistration.RegistrationInput>(ctx), platform.evidence),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/site-quality/inspections/:inspectionId/evidence/:evidenceId/sheet',
+    readOnly: true,
+    description: 'A PDF drawing sheet on an inspection, one page (?page=, from 1) read by the server into what a screen draws: paths, clipping, text and images in points as printed, the origin top-left, its rotation and crop applied — with what it could not show counted. Refused for an image sheet, which is shown as it is',
+    handler: (platform, ctx) => {
+      const page = Number(ctx.query.get('page') ?? 1);
+      if (!Number.isInteger(page) || page < 1) throw new ValidationError('page is a whole number from 1', [{ field: 'page', message: 'from 1' }]);
+      return sqRegistration.drawingSheet(projectContext(platform, ctx), `${ctx.params.projectId}:${ctx.params.inspectionId}`, ctx.params.evidenceId as string, page, platform.evidence);
+    },
   },
   {
     method: 'POST',

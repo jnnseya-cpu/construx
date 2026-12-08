@@ -43,7 +43,7 @@ const MAX_STREAM_BYTES = 64 * 1024 * 1024;
 /** Across the whole file. */
 const MAX_TOTAL_BYTES = 256 * 1024 * 1024;
 /** Form XObjects calling form XObjects. Deeper than this is a cycle or a joke. */
-const MAX_FORM_DEPTH = 8;
+export const MAX_FORM_DEPTH = 8;
 /** A kerning adjustment wider than this, in thousandths of an em, is a space. */
 const WORD_GAP = -180;
 
@@ -80,9 +80,9 @@ export type PdfTable = {
   rows: string[][];
 };
 
-type PdfObject = { dict: string; stream?: Buffer };
+export type PdfObject = { dict: string; stream?: Buffer };
 
-type Decoder = {
+export type Decoder = {
   bytesPerCode: 1 | 2;
   /** From ToUnicode. */
   map?: Map<number, string>;
@@ -107,11 +107,11 @@ type Run = {
   text: string;
 };
 
-type Matrix = [number, number, number, number, number, number];
-const IDENTITY: Matrix = [1, 0, 0, 1, 0, 0];
+export type Matrix = [number, number, number, number, number, number];
+export const IDENTITY: Matrix = [1, 0, 0, 1, 0, 0];
 
 /** `m × n` in PDF's row-vector convention: apply `m`, then `n`. */
-function multiply(m: Matrix, n: Matrix): Matrix {
+export function multiply(m: Matrix, n: Matrix): Matrix {
   return [
     m[0] * n[0] + m[1] * n[2],
     m[0] * n[1] + m[1] * n[3],
@@ -122,7 +122,7 @@ function multiply(m: Matrix, n: Matrix): Matrix {
   ];
 }
 
-function matrixOf(tokens: string[]): Matrix | undefined {
+export function matrixOf(tokens: string[]): Matrix | undefined {
   if (tokens.length < 6) return undefined;
   const numbers = tokens.slice(-6).map(Number);
   return numbers.some((n) => !Number.isFinite(n)) ? undefined : (numbers as Matrix);
@@ -222,7 +222,7 @@ const WHITESPACE = /\s/;
 const DELIMITER = /[\s()<>[\]{}/%]/;
 
 /** One object token starting at `pos`, and where it ends. */
-function readValue(text: string, pos: number): { value: string; end: number } {
+export function readValue(text: string, pos: number): { value: string; end: number } {
   let at = pos;
   while (at < text.length && (WHITESPACE.test(text[at]!) || text[at] === '%')) {
     if (text[at] === '%') {
@@ -316,7 +316,7 @@ function readValue(text: string, pos: number): { value: string; end: number } {
 }
 
 /** The key/value pairs of a dictionary, in order. */
-function entries(dict: string): Array<[string, string]> {
+export function entries(dict: string): Array<[string, string]> {
   const trimmed = dict.trim();
   if (!trimmed.startsWith('<<')) return [];
   const inner = trimmed.slice(2, trimmed.endsWith('>>') ? -2 : undefined);
@@ -334,12 +334,12 @@ function entries(dict: string): Array<[string, string]> {
   return pairs;
 }
 
-function get(dict: string, key: string): string | undefined {
+export function get(dict: string, key: string): string | undefined {
   return entries(dict).find(([name]) => name === key)?.[1];
 }
 
 /** Elements of an array value. */
-function elements(array: string): string[] {
+export function elements(array: string): string[] {
   const trimmed = array.trim();
   if (!trimmed.startsWith('[')) return trimmed === '' ? [] : [trimmed];
   const inner = trimmed.slice(1, trimmed.endsWith(']') ? -1 : undefined);
@@ -355,7 +355,7 @@ function elements(array: string): string[] {
 }
 
 /** The bytes of a literal or hex string token, as a latin1 string. */
-function stringBytes(token: string): string {
+export function stringBytes(token: string): string {
   if (token.startsWith('<')) {
     const hex = token.slice(1, -1).replace(/[^0-9a-fA-F]/g, '');
     return Buffer.from(hex.length % 2 ? `${hex}0` : hex, 'hex').toString('latin1');
@@ -393,7 +393,7 @@ function stringBytes(token: string): string {
 
 // --- The file ----------------------------------------------------------------------
 
-class PdfFile {
+export class PdfFile {
   readonly objects = new Map<number, PdfObject>();
   /**
    * Where in the file each object was defined. Without parsing the xref the
@@ -797,7 +797,7 @@ function decoderFor(file: PdfFile, fontDict: string): Decoder {
   return { bytesPerCode: 1, ...(cmap && cmap.map.size > 0 ? { map: cmap.map } : {}), simple, undecodable: false, ...metrics };
 }
 
-function fontsOf(file: PdfFile, resources: string | undefined, cache: Map<string, Decoder>): Map<string, Decoder> {
+export function fontsOf(file: PdfFile, resources: string | undefined, cache: Map<string, Decoder>): Map<string, Decoder> {
   const fonts = new Map<string, Decoder>();
   if (!resources) return fonts;
   const fontDict = file.resolve(get(resources, 'Font'));
@@ -817,7 +817,7 @@ function fontsOf(file: PdfFile, resources: string | undefined, cache: Map<string
 
 // --- Content streams ---------------------------------------------------------------
 
-type PageState = {
+export type PageState = {
   out: string[];
   pending: '' | ' ' | '\n';
   undecodable: number;
@@ -848,7 +848,7 @@ const DEFAULT_DECODER: Decoder = {
   fallbackWidth: (code) => standardWidth(code, 'Helvetica'),
 };
 
-function decodeString(bytes: string, font: Decoder | undefined, state: PageState): string {
+export function decodeString(bytes: string, font: Decoder | undefined, state: PageState): string {
   const decoder = font ?? DEFAULT_DECODER;
   if (decoder.undecodable) {
     state.undecodable += 1;
@@ -883,7 +883,7 @@ function emit(state: PageState, text: string): void {
 }
 
 /** How far a string moves the pen, in unscaled text space (before `Tm` and the CTM). */
-function advanceOf(bytes: string, font: Decoder | undefined, text: TextState): number {
+export function advanceOf(bytes: string, font: Decoder | undefined, text: Pick<TextState, 'size' | 'charSpacing' | 'wordSpacing' | 'hscale'>): number {
   const decoder = font ?? DEFAULT_DECODER;
   let advance = 0;
   const step = decoder.bytesPerCode;
@@ -1102,7 +1102,7 @@ function walkContent(
   }
 }
 
-function pageContent(file: PdfFile, page: { dict: string }): string | undefined {
+export function pageContent(file: PdfFile, page: { dict: string }): string | undefined {
   const contents = get(page.dict, 'Contents');
   if (contents === undefined) return undefined;
   const parts: string[] = [];
