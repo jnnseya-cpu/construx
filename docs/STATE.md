@@ -25097,17 +25097,19 @@ changes, not because anything polls: a timer waking a handset every few seconds
 to count an IndexedDB store is a battery cost on exactly the device that can
 least afford one.
 
-### Reading offline is refused, not unbuilt
+### Reading offline — ~~refused~~ built, within the rule that refused it
 
-`frontend/sw.js` states the rule: nothing under `/v1/` is ever cached, because a
-cached API response is one identity's project data sitting somewhere the access
-control cannot reach, on a device routinely handed to the next operative. The
-bar and the panel read only this device's own outbox — already on the device,
-authorised at the moment of capture, cleared on sign-out.
+`frontend/sw.js` states the rule, and it still holds: the service worker never
+caches anything under `/v1/`, because a cached API response is one identity's
+project data sitting somewhere the access control cannot reach, on a device
+routinely handed to the next operative.
 
-So the honest boundary is: **capture works offline, reading the project does
-not.** The standard's line about caching authorised project visuals is the one
-part of it this platform declines rather than the part it has not reached yet.
+Superseded in December 2026 at the owner's instruction ("only Site capture
+works with no signal" was listed as a limit to build). The reasons above are
+kept true rather than set aside: the server decides what a device may keep,
+only site areas and never commercial, legal or money; it is kept for the person
+who read it, for hours, and forgotten when their session ends. See "Screens
+readable without signal" below.
 
 **Native iOS and Android are not built and are not planned as a separate
 product.** The installable PWA — manifest, worker, install prompt — puts the
@@ -38510,3 +38512,70 @@ to a run, and the controls move with it rather than loosening.
 - **Not built:** a run spanning accounts or dates (one file is one account and
   one date, by the format); removing one batch from an assembled run (cancel
   and reassemble).
+
+## 2026-12 Screens readable without signal
+
+The owner listed "only Site capture works with no signal" as a limit to build.
+It reverses a recorded refusal ("Reading offline is refused, not unbuilt",
+above), so it is built inside the reasons that refusal gave: nothing commercial
+or legal on a handset, nothing beyond one person's session.
+- **The server decides what may be kept** (`backend/src/identity/disclosure.ts`).
+  Every access decision (`evaluateAccess`) and every projection that lets
+  restricted records through (`clearedFor`) notes, for the request in hand, what
+  it admitted. A GET is marked `x-device-keep: <hours>` only when something
+  authorised it, nothing it admitted is above Safety-L2, every decision was in a
+  site area (`KEEPABLE_AREAS`: project and enterprise structure, design, work
+  packages, programme, look-ahead, safety, field, quality, model, handover,
+  evidence — an allowlist, so a new area is not kept until somebody decides it
+  may be), and the body carries no amount of money (a non-zero `…Minor` field,
+  settled decision 5). Four routes the shell cannot be drawn without are
+  declared keepable by hand (`deviceKeep` on the route): the permission matrix,
+  the person's own identity, the project list and the project — their only
+  money is the contract value, the headline every role on a project sees.
+  `OFFLINE_READ_MAX_AGE_HOURS` (default 12; 0 keeps nothing).
+- **Measured, not assumed.** Every project and company GET route was requested
+  as a QS and as a site manager on the seeded project: 54 and 84 reads are
+  marked keepable; none carries money except the four declared, and none is
+  from estimating, procurement, cost, payment, change, contracts, risk or
+  billing. The first version keyed on declared sensitivity alone and marked the
+  wallet, the priced bill of quantities and the risk contingency keepable —
+  which is why area and money are both checked.
+- **The device** (`frontend/lib/outbox.js`, store `kept`, database version 4):
+  a marked read is kept under the tenancy and person, until its hours run out,
+  at most 300 entries / 2 MB each / 30 MB in all, oldest first. Forgotten
+  whenever the stored session is cleared, however it ends (`session.clear` →
+  `forgetReads`), and with everything else on sign-out.
+- **The client** (`frontend/lib/api.js`): a read that gets no answer at all is
+  answered from what was kept and noted as such; with nothing kept it is a
+  plain refusal (`NOT_ON_THIS_DEVICE`) rather than "failed to fetch". A command
+  is never answered from the device. The shell boots from the kept matrix and
+  project, and every screen drawn from the device says so, with the time it
+  was read — and, where some of its reads were never kept, how many, because a
+  page that shows a failed read as an empty panel would otherwise show "nothing
+  recorded" for what was simply not read (decision 7). With nothing kept, a
+  "No signal" frame offers Site capture.
+- **Tests:** `tests/devicekeep.test.ts` (5) — the rule, site reads marked with
+  the configured hours, the wallet / bill of quantities / contingency / a field
+  read carrying delay damages / a command never marked, the declared shell
+  reads, and nothing when turned off. `tests/deviceOutbox.test.ts` (+5) — kept
+  for the reader and nobody else, run out, limits and the oldest first,
+  forgotten when the session ends and on sign-out, the API client answering from
+  the device / refusing plainly / never for a command, and the session hook.
+- **In a real browser** (Chromium, service worker, a site manager): three
+  screens opened in signal kept 48 reads, none commercial or carrying money;
+  reloaded with no signal, the full shell was drawn and Field Execution showed
+  its diary coverage and site findings under "No signal — this screen shows
+  what this device last read, as of …", naming 3 parts never read; Risk &
+  Safety, never opened, said 6 parts were never read; signing out left 0 kept.
+  A QS's Purchasing screen, opened in signal, kept nothing commercial and with
+  no signal read "Purchasing could not be read: No signal, and this has not been
+  read on this device".
+- **Found, recorded, not changed** (rule 11): some routes in site areas admit
+  money to site roles live, unclassified — day rates on
+  `/programme/resources`, delay damages on `/rfi/exposure`, the cost range on
+  `/concept/options`, allowances on `/concept/due-diligence`, a pass price on
+  `/members`; and the wallet, the priced bill of quantities and the risk
+  contingency authorise without declaring Commercial-L3. None is kept on a
+  device (the money rule), but each is a classification gap on the live read.
+- **Not built:** writes without signal beyond what already queued (field
+  operations and site captures); screens never opened in signal.

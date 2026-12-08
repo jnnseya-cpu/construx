@@ -25,6 +25,7 @@ import {
   sendDocument,
 } from './middleware.ts';
 import { requiredScope } from '../identity/scopes.ts';
+import { deviceMayKeep, recordingDisclosure } from '../identity/disclosure.ts';
 import { resolveLocale } from '../domain/locale.ts';
 import { recordSecurityEvent, truncateAddress } from './telemetry.ts';
 import { clientAddress } from './clientaddress.ts';
@@ -604,8 +605,11 @@ async function handle(platform: Platform, req: IncomingMessage, res: ServerRespo
       return;
     }
 
-    const result = await matched.route.handler(platform, ctx);
+    const { result, disclosure } = await recordingDisclosure(() => matched.route.handler(platform, ctx));
     const status = ctx.method === 'POST' && !matched.route.readOnly ? 201 : 200;
+    if (ctx.method === 'GET' && config.offline.readMaxAgeHours > 0 && !matched.route.html && !matched.route.binary && deviceMayKeep(disclosure, matched.route.deviceKeep === true)) {
+      ctx.deviceKeep = { hours: config.offline.readMaxAgeHours, declared: matched.route.deviceKeep === true };
+    }
 
     // A handful of routes answer a browser rather than the application. They
     // are marked on the route, never inferred from the shape of the result.

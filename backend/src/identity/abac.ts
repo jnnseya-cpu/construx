@@ -5,6 +5,7 @@ import type { CapabilityArea, PermissionCode, Role } from './roles.ts';
 import { accountLayerFor, rolesAllow } from './roles.ts';
 import { grantsAllow } from './customroles.ts';
 import { requiredScope, scopesAllow } from './scopes.ts';
+import { noteDisclosure } from './disclosure.ts';
 
 /**
  * Attribute-based access control, evaluated after RBAC and scopes.
@@ -58,9 +59,10 @@ const COMMERCIAL_L3_ROLES = new Set<Role>(['OWNER', 'EPC', 'QS', 'PM', 'ENTERPRI
  * diverge the first time either is edited.
  */
 export function clearedFor(roles: readonly Role[], sensitivity: DataSensitivity): boolean {
-  if (sensitivity === 'LEGAL_L4') return roles.some((role) => LEGAL_L4_ROLES.has(role));
-  if (sensitivity === 'COMMERCIAL_L3') return roles.some((role) => COMMERCIAL_L3_ROLES.has(role));
-  return true;
+  const cleared = sensitivity === 'LEGAL_L4' ? roles.some((role) => LEGAL_L4_ROLES.has(role)) : sensitivity === 'COMMERCIAL_L3' ? roles.some((role) => COMMERCIAL_L3_ROLES.has(role)) : true;
+  // A projection that lets restricted records through has disclosed them.
+  if (cleared) noteDisclosure(sensitivity);
+  return cleared;
 }
 
 /**
@@ -230,6 +232,8 @@ export function evaluateAccess(
     }
   }
 
+  // Recorded for the request, so the response is known by what it disclosed.
+  noteDisclosure(sensitivity, area);
   return { decision: 'ALLOW', policyId };
 }
 

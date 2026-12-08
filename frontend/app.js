@@ -1,4 +1,4 @@
-import { api, ApiError, resetWithheld, ROLE_DENIAL_PREFIX, session, setAreaReadGuard, setEnrolmentGuard, setEntityReadGuard, withheldRecords } from './lib/api.js';
+import { api, ApiError, missedOnDevice, readFromDevice, resetFromDevice, resetWithheld, ROLE_DENIAL_PREFIX, session, setAreaReadGuard, setDeviceReads, setEnrolmentGuard, setEntityReadGuard, setSessionEndedHook, withheldRecords } from './lib/api.js';
 import { esc, html, humanise, initials, money, raw, render, toast } from './lib/ui.js';
 import { wireCharts } from './lib/charttools.js';
 import { wireDrill } from './lib/drill.js';
@@ -662,6 +662,19 @@ setEnrolmentGuard((problem) => {
   toast('Set up a second factor to continue', problem?.detail ?? 'Your organisation requires an authenticator app.', 'warn');
   navigate('security');
 });
+
+// Screens readable without signal. The platform marks which reads a device may
+// keep; they are kept for the person signed in and no one else, and forgotten
+// the moment the session ends, however it ends.
+const deviceOwner = () => {
+  const user = session.get()?.user;
+  return user ? `${user.tenantId}:${user.id}` : undefined;
+};
+setDeviceReads({
+  keep: (path, value, hours) => outbox.keepRead(deviceOwner(), path, value, hours),
+  recall: (path) => outbox.keptRead(deviceOwner(), path),
+});
+setSessionEndedHook(() => void outbox.forgetReads().catch(() => {}));
 
 function currentRoute() {
   const path = location.pathname.replace(/^\/app\/?/, '');
@@ -1635,6 +1648,23 @@ async function captureWithoutSignal() {
   await PAGES.capture(document.getElementById('view'));
 }
 
+/**
+ * No signal, and nothing this device kept to draw the console from — it has
+ * not been opened in signal in the last few hours. Site capture still works;
+ * every other screen is drawn when the signal returns (the `online` listener).
+ */
+async function withoutSignal(page) {
+  if (page === 'capture') return captureWithoutSignal();
+  render(
+    root,
+    html`<div class="shell offline-shell"><main class="main"><div class="topbar"><strong>CONSTRUX</strong><span class="sub">No signal</span></div><div class="view" id="view">
+      <div class="card"><h2>No signal</h2><p class="metric-sub" style="margin:8px 0 14px">This device has not opened the console in signal in the last few hours, so it has nothing kept to show. It is drawn as soon as the device is back in signal. Photographs can still be taken and kept on this device.</p>
+      <button class="btn" data-go-capture>Open site capture</button></div>
+    </div></main></div>`,
+  );
+  document.querySelector('[data-go-capture]')?.addEventListener('click', () => navigate('capture'));
+}
+
 async function draw() {
   state.session = session.get();
   const { page, params } = currentRoute();
@@ -1690,7 +1720,7 @@ async function draw() {
       signOut();
       return;
     }
-    if (!(error instanceof ApiError) && page === 'capture') return captureWithoutSignal();
+    if (!(error instanceof ApiError) || error.offline) return withoutSignal(page);
     throw error;
   }
 
@@ -1814,7 +1844,24 @@ async function draw() {
     }
 
     resetWithheld();
+    resetFromDevice();
     await view(document.getElementById('view'), params);
+
+    // Said when any of it came from what the device kept, with the oldest time:
+    // a screen read hours ago must not pass for one read now.
+    // And when some of it could not be read at all: a panel that shows nothing
+    // recorded may simply not have been read on this device.
+    const kept = readFromDevice();
+    const missed = missedOnDevice().length;
+    if (kept.length > 0 || missed > 0) {
+      const asOf = kept.length > 0 ? new Date(kept[0].at).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+      const head = kept.length > 0 ? `No signal — this screen shows what this device last read, as of ${esc(asOf)}.` : 'No signal — this screen has not been read on this device.';
+      const gap = missed > 0 ? ` ${missed} part${missed === 1 ? ' of it was' : 's of it were'} never read on this device, so anything below shown as empty or unavailable may not be — open it in signal to see it.` : '';
+      document.getElementById('view')?.insertAdjacentHTML(
+        'afterbegin',
+        `<div class="notice warn" style="margin-bottom:14px"><div><b>${head}</b><br>Anything changed since is not shown here, and changes need signal.${gap} What is kept is forgotten when you sign out.</div></div>`,
+      );
+    }
 
     // Say what was withheld rather than letting a denial read as an empty
     // record. "You may not see this" and "there is nothing here" are different

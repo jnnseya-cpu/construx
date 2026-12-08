@@ -24,8 +24,56 @@ export const session = {
   },
   clear() {
     localStorage.removeItem(TOKEN_KEY);
+    // What the device kept to read without signal was read under this session,
+    // and goes with it — however the session ended.
+    sessionEnded?.();
   },
 };
+
+let sessionEnded = null;
+
+/** Called whenever the stored session is cleared. Installed by the shell. */
+export function setSessionEndedHook(hook) {
+  sessionEnded = typeof hook === 'function' ? hook : null;
+}
+
+/**
+ * Reads kept on this device to show without signal.
+ *
+ * Installed by the shell (`keep`, `recall`), backed by the outbox's store. A
+ * read is kept only when the platform says so on the response
+ * (`x-device-keep`, in hours): the server decides from what was authorised to
+ * produce it, and keeps nothing commercial, legal or carrying money. When a read
+ * finds no network, what was kept is answered instead and the read is noted as
+ * served from the device, with when it was read, so the screen can say so.
+ */
+let deviceReads = null;
+
+export function setDeviceReads(reads) {
+  deviceReads = reads && typeof reads.keep === 'function' && typeof reads.recall === 'function' ? reads : null;
+}
+
+const fromDevice = new Map();
+const notOnDevice = new Set();
+
+/** Reads answered from this device since the last reset, oldest first: `{ path, at }`. */
+export function readFromDevice() {
+  return [...fromDevice.entries()].map(([path, at]) => ({ path, at })).sort((a, b) => (a.at < b.at ? -1 : 1));
+}
+
+/**
+ * Reads since the last reset that found no signal and nothing kept. A screen
+ * that turns a failed read into an empty panel would otherwise show "nothing
+ * recorded" for what simply was not read, so the shell says so (decision 7).
+ */
+export function missedOnDevice() {
+  return [...notOnDevice];
+}
+
+export function resetFromDevice() {
+  fromDevice.clear();
+  notOnDevice.clear();
+}
 
 /** Raised for any non-2xx response, carrying the problem+json detail. */
 export class ApiError extends Error {
@@ -190,7 +238,24 @@ async function request(method, path, body, options = {}) {
   // fixed before the first attempt and reused across the refresh retry.
   const attempt = { ...options, idempotencyKey: method === 'GET' ? undefined : crypto.randomUUID() };
 
-  let response = await send(method, path, body, attempt, await freshToken());
+  let response;
+  try {
+    response = await send(method, path, body, attempt, await freshToken());
+  } catch (error) {
+    // No answer at all: no signal. A read is answered from what this device
+    // kept, if anything, and said to be; a command is not — it needs the
+    // platform, and its caller decides what to do without it.
+    if (method !== 'GET') throw error;
+    const kept = await deviceReads?.recall(path).catch(() => undefined);
+    if (kept) {
+      fromDevice.set(path, kept.at);
+      return kept.value;
+    }
+    notOnDevice.add(path);
+    const refusal = new ApiError({ title: 'NOT_ON_THIS_DEVICE', detail: 'No signal, and this has not been read on this device in the last few hours. It shows once the device is back in signal.' }, 0);
+    refusal.offline = true;
+    throw refusal;
+  }
 
   if (response.status === 401 && !options.anonymous) {
     const token = await rotate();
@@ -238,6 +303,8 @@ async function request(method, path, body, options = {}) {
     }
     throw new ApiError(payload, response.status, correlationId);
   }
+  const keepHours = method === 'GET' ? Number(response.headers.get('x-device-keep')) : 0;
+  if (keepHours > 0) void deviceReads?.keep(path, payload, keepHours);
   return payload;
 }
 

@@ -19,6 +19,11 @@ import type { SharedLimiter } from './sharedlimiter.ts';
 export type RequestContext = {
   traceId: string;
   correlationId: string;
+  /**
+   * Hours a device may keep this read to show without signal, and whether its
+   * route declared it keepable; absent, it keeps nothing (`identity/disclosure.ts`).
+   */
+  deviceKeep?: { hours: number; declared: boolean };
   method: string;
   path: string;
   params: Record<string, string>;
@@ -562,8 +567,18 @@ const BASELINE_HEADERS = {
 
 // --- Response helpers -------------------------------------------------------
 
+/**
+ * Money, on this platform, is always a field in minor units named `…Minor`
+ * (settled decision 5). A read carrying any amount is not kept on a device,
+ * whatever area it came from — a day rate or a damages figure on a field
+ * screen is still money — unless its route was declared keepable by a person
+ * who looked at what it carries.
+ */
+const CARRIES_MONEY = /"[A-Za-z0-9_]*Minor"\s*:\s*-?[1-9]/;
+
 export function sendJson(res: ServerResponse, ctx: RequestContext, status: number, body: unknown): void {
   const payload = JSON.stringify(body);
+  const keep = ctx.deviceKeep && (ctx.deviceKeep.declared || !CARRIES_MONEY.test(payload)) ? ctx.deviceKeep.hours : undefined;
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(payload),
@@ -571,6 +586,9 @@ export function sendJson(res: ServerResponse, ctx: RequestContext, status: numbe
     'x-correlation-id': ctx.correlationId,
     // Zero-trust posture: no caching of authorised responses by intermediaries.
     'Cache-Control': 'no-store',
+    // The one exception, made by the application and not by any cache: the
+    // signed-in person's own device may hold this read to show without signal.
+    ...(keep ? { 'x-device-keep': String(keep) } : {}),
     ...BASELINE_HEADERS,
     'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
   });

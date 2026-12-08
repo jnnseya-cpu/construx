@@ -20,21 +20,21 @@ import * as outbox from './outbox.js';
  *
  * ---
  *
- * ## It does not cache anything, and it must not
+ * ## What it keeps, and what it never does
  *
- * `frontend/sw.js` states the rule this file lives under: nothing under `/v1/`
- * is ever cached, because a cached API response is one identity's project data
- * sitting somewhere the access control cannot reach, on a device that is
- * routinely handed to the next operative. This bar reads only the device's own
- * outbox — operations this handset captured and has not yet sent — which is
- * already on the device, was authorised at the moment of capture, and is
- * cleared on sign-out by `outbox.clear()`.
+ * `frontend/sw.js` states the rule that still holds: the service worker never
+ * touches `/v1/`, because a response cached there is one identity's project
+ * data outside the access control, on a device routinely handed to the next
+ * operative.
  *
- * That is the honest boundary of offline mode on this platform. **Capture works
- * offline; reading the project does not.** A field app that showed cached
- * project data would be a nicer field app and a tenant-isolation defect, and
- * the standard's line about caching authorised project visuals is the one part
- * of it this platform declines rather than the part it has not reached yet.
+ * Reading without signal is built on the other side of that line. The
+ * platform marks a read keepable (`x-device-keep`) only from what was
+ * authorised to produce it — site areas only, nothing commercial or legal, no
+ * money (`backend/src/identity/disclosure.ts`) — and the shell keeps it in the
+ * outbox's store, for the person who read it, for the hours the platform gave,
+ * and forgets it whenever the session ends. A screen drawn from it says so,
+ * with the time it was read. **Capture and site screens work offline;
+ * commercial screens and every change do not.**
  *
  * ## Mounted once, outside the redraw
  *
@@ -80,7 +80,8 @@ function sentence(online, held) {
     const held_ = parts.length > 0 ? `${parts.join(' · ')}. ` : '';
     return (
       `${held_}You can still record work, observations and progress — each one is kept with the time you pressed ` +
-      'the button and filed when this device is back in signal. Reading project data needs a connection.'
+      'the button and filed when this device is back in signal. Screens opened here in the last few hours show what ' +
+      'was last read; commercial screens, and every change, need a connection.'
     );
   }
 

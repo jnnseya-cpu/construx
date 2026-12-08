@@ -47,7 +47,7 @@ import { hashFile } from './api.js';
  */
 
 const DB_NAME = 'construx-outbox';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const STORE = 'operations';
 /**
  * Domain commands held for signal: a site capture, kept as the very request the
@@ -64,6 +64,14 @@ const COMMANDS = 'commands';
  * on sign-out with everything else here.
  */
 const READS = 'reads';
+/**
+ * Reads kept to show screens without signal: only those the platform marked
+ * keepable (`x-device-keep` — nothing commercial or legal, no money), for the
+ * person who read them, until the hours the platform gave run out, and cleared
+ * when their session ends. Its own store so ending a session clears it in one
+ * step and nothing else.
+ */
+const KEPT = 'kept';
 /**
  * Captured files, waiting for the record that names them.
  *
@@ -142,6 +150,9 @@ function open() {
       }
       if (!db.objectStoreNames.contains(READS)) {
         db.createObjectStore(READS, { keyPath: 'key' });
+      }
+      if (!db.objectStoreNames.contains(KEPT)) {
+        db.createObjectStore(KEPT, { keyPath: 'key' });
       }
     };
     request.onsuccess = () => resolve(request.result);
@@ -529,6 +540,7 @@ export async function clear() {
   await transact(db, 'readwrite', (store) => store.clear(), FILES);
   await transact(db, 'readwrite', (store) => store.clear(), COMMANDS);
   await transact(db, 'readwrite', (store) => store.clear(), READS);
+  await transact(db, 'readwrite', (store) => store.clear(), KEPT);
   db.close();
   announce();
 }
@@ -628,4 +640,75 @@ export async function recall(key) {
   const found = await transact(db, 'readonly', (store) => store.get(key), READS);
   db.close();
   return found ?? undefined;
+}
+
+// --- Screens readable without signal ---------------------------------------------
+
+/** How much the device keeps: entries, the largest one, and all of them together (characters of JSON). */
+export const KEPT_LIMITS = { entries: 300, entryChars: 2_000_000, totalChars: 30_000_000 };
+const KEPT_INDEX = '__index__';
+
+// One keep at a time, so the index of what is kept is never written from two
+// reads of it at once.
+let keeping = Promise.resolve();
+
+/**
+ * Keep a read the platform marked keepable, for `owner` (tenancy and person),
+ * for `hours`. The oldest go first once the device holds `KEPT_LIMITS`.
+ */
+export function keepRead(owner, path, value, hours) {
+  keeping = keeping.then(() => storeKept(owner, path, value, hours)).catch(() => {});
+  return keeping;
+}
+
+async function storeKept(owner, path, value, hours) {
+  if (!owner || !(hours > 0)) return;
+  const chars = JSON.stringify(value).length;
+  if (chars > KEPT_LIMITS.entryChars) return;
+  const key = `${owner} ${path}`;
+  const at = new Date().toISOString();
+  const until = new Date(Date.now() + hours * 3_600_000).toISOString();
+  const db = await open();
+  const index = (await transact(db, 'readonly', (store) => store.get(KEPT_INDEX), KEPT))?.entries ?? [];
+  const entries = [...index.filter((entry) => entry.key !== key), { key, at, chars }].sort((a, b) => (a.at < b.at ? -1 : 1));
+  let total = entries.reduce((sum, entry) => sum + entry.chars, 0);
+  const evicted = [];
+  while (entries.length > KEPT_LIMITS.entries || total > KEPT_LIMITS.totalChars) {
+    const oldest = entries.shift();
+    total -= oldest.chars;
+    evicted.push(oldest.key);
+  }
+  await transact(
+    db,
+    'readwrite',
+    (store) => {
+      store.put({ key, owner, path, value, at, until });
+      for (const gone of evicted) store.delete(gone);
+      store.put({ key: KEPT_INDEX, entries });
+    },
+    KEPT,
+  );
+  db.close();
+}
+
+/** What this device kept of `path` for `owner`, with when it was read, or undefined if nothing is kept or it has run out. */
+export async function keptRead(owner, path) {
+  if (!owner) return undefined;
+  const key = `${owner} ${path}`;
+  const db = await open();
+  const found = await transact(db, 'readonly', (store) => store.get(key), KEPT);
+  if (found && found.until <= new Date().toISOString()) {
+    await transact(db, 'readwrite', (store) => store.delete(key), KEPT);
+    db.close();
+    return undefined;
+  }
+  db.close();
+  return found && found.owner === owner ? { value: found.value, at: found.at } : undefined;
+}
+
+/** Forget every kept read: the session they were read under has ended. */
+export async function forgetReads() {
+  const db = await open();
+  await transact(db, 'readwrite', (store) => store.clear(), KEPT);
+  db.close();
 }

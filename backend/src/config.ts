@@ -1114,6 +1114,16 @@ export const config = {
     required: bool('GATEWAY_REQUIRE_VALIDATION', true),
   },
 
+  /**
+   * Reads a device may keep to show without signal. Only a read the server
+   * marks keepable is kept (see `identity/disclosure.ts`: nothing commercial
+   * or legal), for the person who read it, for at most this many hours, and
+   * cleared when their session ends. 0 keeps nothing.
+   */
+  offline: {
+    readMaxAgeHours: num('OFFLINE_READ_MAX_AGE_HOURS', 12),
+  },
+
   ai: {
     mode: str('AI_MODE', 'local') as AIMode,
     /**

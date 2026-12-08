@@ -158,8 +158,119 @@ describe('what the device keeps to work without signal', () => {
       };
     });
     await outbox.queueCommand(capture('cap-new-0001'));
-    assert.equal(world.databases.get('construx-outbox')!.version, 3);
+    assert.equal(world.databases.get('construx-outbox')!.version, 4);
+    assert.ok(world.databases.get('construx-outbox')!.stores.has('kept'), 'the store for screens read without signal is added');
     assert.deepEqual((await outbox.pending()).map((operation) => operation.operationId), ['op-old-1'], 'yesterday’s field record survives the upgrade');
     assert.deepEqual((await outbox.pendingCommands()).map((command) => command.key), ['cap-new-0001']);
+  });
+});
+
+describe('screens readable without signal: what the device kept', () => {
+  const me = 'T1:U-anna';
+  const colleague = 'T1:U-ben';
+
+  it('answers a kept read to the person who read it, and nobody else', async () => {
+    await outbox.keepRead(me, '/v1/projects/P1/daily-logs', { logs: [{ date: '2026-12-08' }] }, 12);
+    const kept = await outbox.keptRead(me, '/v1/projects/P1/daily-logs');
+    assert.deepEqual(kept!.value, { logs: [{ date: '2026-12-08' }] });
+    assert.ok(!Number.isNaN(Date.parse(kept!.at)));
+    assert.equal(await outbox.keptRead(colleague, '/v1/projects/P1/daily-logs'), undefined, 'another person on the same handset');
+    assert.equal(await outbox.keptRead(undefined as unknown as string, '/v1/projects/P1/daily-logs'), undefined, 'nobody signed in');
+    assert.equal(await outbox.keptRead(me, '/v1/projects/P1/quality'), undefined);
+  });
+
+  it('lets a read go when its hours run out, and keeps nothing the platform did not give hours for', async () => {
+    await outbox.keepRead(me, '/v1/projects/P1/quality', { ok: true }, 1 / 3_600_000);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(await outbox.keptRead(me, '/v1/projects/P1/quality'), undefined, 'run out');
+    await outbox.keepRead(me, '/v1/projects/P1/cdm', { ok: true }, 0);
+    assert.equal(await outbox.keptRead(me, '/v1/projects/P1/cdm'), undefined);
+  });
+
+  it('holds at most what the limits allow, the oldest going first, and nothing too large', async () => {
+    const limits = outbox.KEPT_LIMITS as { entries: number; entryChars: number; totalChars: number };
+    const saved = { ...limits };
+    try {
+      limits.entries = 3;
+      limits.entryChars = 200;
+      for (const n of [1, 2, 3, 4]) {
+        await outbox.keepRead(me, `/v1/read/${n}`, { n }, 12);
+        await new Promise((resolve) => setTimeout(resolve, 3));
+      }
+      assert.equal(await outbox.keptRead(me, '/v1/read/1'), undefined, 'the oldest went');
+      assert.deepEqual((await outbox.keptRead(me, '/v1/read/4'))!.value, { n: 4 });
+      await outbox.keepRead(me, '/v1/read/big', { text: 'x'.repeat(500) }, 12);
+      assert.equal(await outbox.keptRead(me, '/v1/read/big'), undefined, 'larger than one entry may be');
+    } finally {
+      Object.assign(limits, saved);
+    }
+  });
+
+  it('forgets every kept read when the session ends, and with everything else on sign-out', async () => {
+    await outbox.keepRead(me, '/v1/a', { a: 1 }, 12);
+    await outbox.queueCommand(capture('cap-kept-0001'));
+    await outbox.forgetReads();
+    assert.equal(await outbox.keptRead(me, '/v1/a'), undefined);
+    assert.equal((await outbox.pendingCommands()).length, 1, 'a session ending on its own does not drop queued work');
+    await outbox.keepRead(me, '/v1/b', { b: 1 }, 12);
+    await outbox.clear();
+    assert.equal(await outbox.keptRead(me, '/v1/b'), undefined);
+  });
+});
+
+describe('the API client without signal', () => {
+  type Api = typeof import('../../frontend/lib/api.js');
+  let client: Api;
+  const real = globalThis.fetch;
+  const kept = new Map<string, { value: unknown; at: string }>();
+  const keeps: Array<[string, unknown, number]> = [];
+  const respond = (body: unknown, headers: Record<string, string> = {}) => async () => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json', ...headers } });
+  const noSignal = async () => {
+    throw new TypeError('Failed to fetch');
+  };
+
+  beforeEach(async () => {
+    client ??= await import('../../frontend/lib/api.js');
+    kept.clear();
+    keeps.length = 0;
+    client.resetFromDevice();
+    client.setDeviceReads({ keep: async (path: string, value: unknown, hours: number) => void keeps.push([path, value, hours]), recall: async (path: string) => kept.get(path) });
+  });
+
+  it('keeps a read only when the platform marks it, for the hours it gives', async () => {
+    try {
+      globalThis.fetch = respond({ logs: [] }, { 'x-device-keep': '12' }) as typeof fetch;
+      await client.api.get('/v1/projects/P1/daily-logs');
+      globalThis.fetch = respond({ balanceMinor: 100 }) as typeof fetch;
+      await client.api.get('/v1/billing/wallet');
+      assert.deepEqual(keeps, [['/v1/projects/P1/daily-logs', { logs: [] }, 12]]);
+    } finally {
+      globalThis.fetch = real;
+    }
+  });
+
+  it('answers a read from what was kept, says so, and refuses plainly what was not', async () => {
+    try {
+      globalThis.fetch = noSignal as typeof fetch;
+      kept.set('/v1/projects/P1/daily-logs', { value: { logs: [{ id: 'L1' }] }, at: '2026-12-08T07:10:00.000Z' });
+      assert.deepEqual(await client.api.get('/v1/projects/P1/daily-logs'), { logs: [{ id: 'L1' }] });
+      assert.deepEqual(client.readFromDevice(), [{ path: '/v1/projects/P1/daily-logs', at: '2026-12-08T07:10:00.000Z' }]);
+      await assert.rejects(client.api.get('/v1/projects/P1/quality'), (error: { code?: string; offline?: boolean; status?: number }) => error.code === 'NOT_ON_THIS_DEVICE' && error.offline === true && error.status === 0);
+      assert.deepEqual(client.missedOnDevice(), ['/v1/projects/P1/quality'], 'named, so a page that shows a failed read as empty is not believed');
+      client.resetFromDevice();
+      assert.deepEqual([client.readFromDevice(), client.missedOnDevice()], [[], []]);
+      // A command is never answered from the device: it needs the platform.
+      await assert.rejects(client.api.post('/v1/projects/P1/daily-logs', {}), TypeError);
+    } finally {
+      globalThis.fetch = real;
+    }
+  });
+
+  it('tells the shell whenever the session is cleared, so what was kept goes with it', () => {
+    let ended = 0;
+    client.setSessionEndedHook(() => void (ended += 1));
+    client.session.clear();
+    assert.equal(ended, 1);
+    client.setSessionEndedHook(null);
   });
 });

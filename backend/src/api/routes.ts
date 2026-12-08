@@ -530,6 +530,13 @@ export type Route = {
    * point at, the same reasoning the HTML routes already carry.
    */
   readOnly?: boolean;
+  /**
+   * A read a device may keep to show without signal although no access
+   * decision produced it: the published permission policy, a person's own
+   * identity. Still refused if anything it disclosed is above what a device
+   * may hold (`identity/disclosure.ts`).
+   */
+  deviceKeep?: true;
   schema?: Schema;
   description: string;
   /**
@@ -9123,6 +9130,8 @@ export const ROUTES: Route[] = [
   {
     method: 'GET',
     pattern: '/v1/permissions/matrix',
+    // The published policy, the same for everybody: the shell needs it to draw a screen without signal.
+    deviceKeep: true,
     guest: 'REFERENCE',
     description: 'The enforceable permission matrix and the phases each area may be written in',
     handler: (platform, ctx) => ({
@@ -10360,6 +10369,8 @@ export const ROUTES: Route[] = [
   {
     method: 'GET',
     pattern: '/v1/users/me',
+    // The person's own identity and memberships.
+    deviceKeep: true,
     guest: 'OWN',
     description: 'This person: the active company, every membership, the group and its roles, and what the active company is entitled to',
     readOnly: true,
@@ -11434,6 +11445,8 @@ export const ROUTES: Route[] = [
   {
     method: 'GET',
     pattern: '/v1/projects',
+    // The projects this person can open, for the picker. Its only money is each project's contract value, the headline every role on a project sees.
+    deviceKeep: true,
     // Already confined: the handler returns the guest's own project, not the
     // estate. Asserted in `guests.test.ts` rather than trusted, because the
     // whole point of this classification is that it is checked.
@@ -11541,6 +11554,8 @@ export const ROUTES: Route[] = [
   {
     method: 'GET',
     pattern: '/v1/projects/:projectId',
+    // The project being worked on: the shell needs it to draw any project screen without signal. Its only money is the contract value, the headline every role on the project sees.
+    deviceKeep: true,
     description: 'Project detail with lifecycle gate status',
     handler: (platform, ctx) => {
       const context = projectContext(platform, ctx);
