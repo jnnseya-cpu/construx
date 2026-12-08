@@ -240,6 +240,26 @@ export type ScopeDraftInput = {
  * top of an issued revision opens the next one. Either way the author states
  * which issued revision they read, and a stale one is refused.
  */
+/** One scope unit as a revision holds it, or the refusal that says what is wrong with it. Shared with bulk import. */
+export function normaliseUnit(unit: Omit<ScopeUnit, 'pinned'>, at: string): ScopeUnit {
+  const key = scopeKey(unit.key, `${at}.key`);
+  if (!(WORK_TYPES as readonly string[]).includes(unit.workType)) throw new DomainError('FIELD_INVALID', `${at}.workType must be one of ${WORK_TYPES.join(', ')}.`, 422, [{ field: `${at}.workType`, message: WORK_TYPES.join(', ') }]);
+  const criteria = (unit.acceptanceCriteria ?? []).map((criterion, n) => text(criterion, `${at}.acceptanceCriteria[${n}]`, 3, 500));
+  if (criteria.length === 0) throw new DomainError('ACCEPTANCE_CRITERIA_REQUIRED', `${key} has no acceptance criteria — nobody could say when it is done.`, 422, [{ field: `${at}.acceptanceCriteria`, message: 'At least one' }]);
+  if (unit.quantity !== undefined && !/^\d+(\.\d{1,6})?$/.test(String(unit.quantity))) throw new DomainError('FIELD_INVALID', `${at}.quantity must be a decimal written as text, e.g. "120.5".`, 422, [{ field: `${at}.quantity`, message: 'A decimal' }]);
+  if (unit.quantity !== undefined && !unit.unit) throw new DomainError('FIELD_INVALID', `${at} has a quantity with no unit of measure.`, 422, [{ field: `${at}.unit`, message: 'Required with a quantity' }]);
+  return {
+    key,
+    deliverable: text(unit.deliverable, `${at}.deliverable`, 3, 300),
+    location: text(unit.location, `${at}.location`, 1, 160),
+    workType: unit.workType,
+    ...(unit.phase ? { phase: text(unit.phase, `${at}.phase`, 1, 80) } : {}),
+    ...(unit.quantity !== undefined ? { quantity: String(unit.quantity), unit: text(unit.unit, `${at}.unit`, 1, 20) } : {}),
+    acceptanceCriteria: criteria,
+    ...(unit.cdeReference ? { cdeReference: text(unit.cdeReference, `${at}.cdeReference`, 2, 120) } : {}),
+  };
+}
+
 export function draftScope(ctx: EngineContext, packageId: string, input: ScopeDraftInput): { revisionId: string; revision: number; findings: Finding[] } {
   requireCoordination(ctx);
   authorise(ctx, 'WORKPACKAGES_TASKS', 'U');
@@ -256,24 +276,10 @@ export function draftScope(ctx: EngineContext, packageId: string, input: ScopeDr
 
   const seen = new Set<string>();
   const units: ScopeUnit[] = input.units.map((unit, index) => {
-    const key = scopeKey(unit.key, `units[${index}].key`);
-    if (seen.has(key)) throw new DomainError('SCOPE_KEY_DUPLICATE', `${key} appears twice in this revision. Split it into two keys or merge the two lines.`, 422, [{ field: `units[${index}].key`, message: 'Duplicate' }]);
-    seen.add(key);
-    if (!(WORK_TYPES as readonly string[]).includes(unit.workType)) throw new DomainError('FIELD_INVALID', `units[${index}].workType must be one of ${WORK_TYPES.join(', ')}.`, 422);
-    const criteria = (unit.acceptanceCriteria ?? []).map((criterion, n) => text(criterion, `units[${index}].acceptanceCriteria[${n}]`, 3, 500));
-    if (criteria.length === 0) throw new DomainError('ACCEPTANCE_CRITERIA_REQUIRED', `${key} has no acceptance criteria — nobody could say when it is done.`, 422, [{ field: `units[${index}].acceptanceCriteria`, message: 'At least one' }]);
-    if (unit.quantity !== undefined && !/^\d+(\.\d{1,6})?$/.test(String(unit.quantity))) throw new DomainError('FIELD_INVALID', `units[${index}].quantity must be a decimal written as text, e.g. "120.5".`, 422);
-    if (unit.quantity !== undefined && !unit.unit) throw new DomainError('FIELD_INVALID', `units[${index}] has a quantity with no unit of measure.`, 422);
-    return {
-      key,
-      deliverable: text(unit.deliverable, `units[${index}].deliverable`, 3, 300),
-      location: text(unit.location, `units[${index}].location`, 1, 160),
-      workType: unit.workType,
-      ...(unit.phase ? { phase: text(unit.phase, `units[${index}].phase`, 1, 80) } : {}),
-      ...(unit.quantity !== undefined ? { quantity: String(unit.quantity), unit: text(unit.unit, `units[${index}].unit`, 1, 20) } : {}),
-      acceptanceCriteria: criteria,
-      ...(unit.cdeReference ? { cdeReference: text(unit.cdeReference, `units[${index}].cdeReference`, 2, 120) } : {}),
-    };
+    const normalised = normaliseUnit(unit, `units[${index}]`);
+    if (seen.has(normalised.key)) throw new DomainError('SCOPE_KEY_DUPLICATE', `${normalised.key} appears twice in this revision. Split it into two keys or merge the two lines.`, 422, [{ field: `units[${index}].key`, message: 'Duplicate' }]);
+    seen.add(normalised.key);
+    return normalised;
   });
 
   const packages = new Map(states<ScopePackage>(ctx, 'ScopePackage').map((other) => [other.id, other]));

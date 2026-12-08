@@ -38822,10 +38822,14 @@ supplier's effective rights; retention and legal holds by record class.
 **Phases 2 and 3**: ~~contract, PO and claim links, QA and EVM events, mobile
 evidence queue, closeout, read-only migration preview~~ (built below; the
 programme adapter is the consumer inbox of the section on the programme);
-federated identity, delegated administration, portfolio rollups, bulk import,
-downstream private workspaces, multi-entity reporting and resource reporting are
-not started (webhook replay is built, with telling people and integrations;
-~~validated AI coverage dashboards~~ are built below).
+~~portfolio rollups, bulk import, multi-entity reporting, resource reporting,
+validated AI coverage dashboards~~ (built below; event replay is the webhook
+replay built with telling people and integrations). **Not built:** federated
+identity (there is no SAML or OIDC sign-in on the platform at all, and none can
+be verified against a real identity provider from here), delegated
+administration of coordination below the permission matrix, and downstream
+private workspaces (a supplier's own licensed workspace beside the host's
+grant).
 
 ## 2026-12 Subcontractor coordination — telling people and integrations
 
@@ -39113,3 +39117,50 @@ The first of the phase-1 gaps listed above, closed.
   hand-done work counted. Walked in Chromium both ways: with no model (recorded
   as done by hand) and with a stub model (a proposal accepted through its form,
   the interface recorded, coverage moving).
+
+## 2026-12 Subcontractor coordination — phase 3: scope in bulk, resources, the company and the group
+
+- **Scope in bulk** (`domain/subcoord/importer.ts`). Rows pasted from a
+  spreadsheet (tab-separated) or a CSV file (the existing RFC 4180 parser,
+  `parseCsv`) are **staged** first: every row accepted or refused with its
+  reason under exactly the rules a hand-drafted revision is held to — the unit
+  validation is now one function, `normaliseUnit`, used by `draftScope` and the
+  importer — duplicates named with the row they repeat, the keys added, changed
+  and removed (MERGE by key, or REPLACE the whole scope), the findings the draft
+  would carry, and a hash of that result. **Commit** quotes the hash; a file
+  with any refused row, or anything changed since staging (file, mode, issued
+  revision, open draft), is refused and nothing is written
+  (`IMPORT_HAS_REFUSED_ROWS`, `IMPORT_CHANGED`). What is written is an ordinary
+  draft revision carrying the existing inclusions, exclusions and assumptions;
+  issuing it stays a separate, approved step. At most 2,000 rows per file.
+- **Who is working where** (`GET …/coordination/resources?back&ahead`). For each
+  organisation and week: the named leads executing scope, the scope units they
+  hold, fronts released to them and started, and supplier seats — derived from
+  the assignment windows, so a past week shows what was in force then. It says
+  plainly that an organisation's wider workforce is not held by coordination.
+- **Across the company** (`GET /v1/company/coordination/portfolio`). Every live
+  project's position by the same functions its own screen uses — packages by
+  lifecycle, exceptions by severity, late interfaces, stops, unowned scope,
+  supplier seats, the assistant's coverage — read as the person asking. A
+  project they cannot read is listed with the reason, never counted as zero. A
+  supplier's person is refused (`HOST_ONLY`): it would otherwise list the host's
+  projects.
+- **To the group** (`group/reporting.ts`). Two figures a company may now share
+  with its group under the existing reporting grants:
+  `coordination.packages_active` (mobilising or active) and
+  `coordination.supplier_seats` (active sponsored seats) — counts, never content.
+- **Screens:** *Import scope rows* on each package (refusals listed row by row;
+  a clean file previews what it adds, changes and removes before *Import*);
+  *Who is working where* and *Across the company* on Subcontractor coordination.
+- **Tests** (`tests/subcoordphase3.test.ts`, 6): refused rows (no criteria, an
+  unknown work type, a quantity with no unit, a repeated key) and nothing
+  committed while any stands; missing columns and a stale revision refused; a
+  merge adding and changing by key with a quoted comma kept, findings shown
+  before anything is written, a commit under another mode refused, the commit
+  landing as a draft carrying the exclusions, the issued revision untouched, and
+  the same hash refused a second time; a replace naming what it removes, pasted
+  cells hashing the same as the file, a reader refused; named leads by week; the
+  company roll-up with unreadable projects named and a supplier refused; the
+  two group figures. Walked in Chromium: a bad paste refused whole with its row
+  and reason, a good paste previewed and imported as draft revision 2, both new
+  cards drawn.

@@ -1,6 +1,6 @@
 import { api } from '../lib/api.js';
 import { command } from '../lib/command.js';
-import { badge, date, exact, html, humanise, metric, modal, notice, render, statusTone, table, toast } from '../lib/ui.js';
+import { badge, date, exact, html, humanise, metric, modal, notice, reading, render, statusTone, table, toast } from '../lib/ui.js';
 import { can, state } from '../app.js';
 
 /**
@@ -64,7 +64,7 @@ let lookaheadWeeks = 2;
 
 export async function coordination(root) {
   const projectId = state.session.projectId;
-  const [register, board, seats, notices, ahead, inbox, money, migration, helper, helped] = await Promise.all([
+  const [register, board, seats, notices, ahead, inbox, money, migration, helper, helped, staffing, estate] = await Promise.all([
     api.get(`/v1/projects/${projectId}/coordination/packages`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/exceptions`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/seats`).catch((error) => ({ error })),
@@ -76,6 +76,8 @@ export async function coordination(root) {
     api.get(`/v1/projects/${projectId}/coordination/migration-preview`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/assist`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/assist/coverage`).catch((error) => ({ error })),
+    api.get(`/v1/projects/${projectId}/coordination/resources`).catch((error) => ({ error })),
+    api.get('/v1/company/coordination/portfolio').catch((error) => ({ error })),
   ]);
   if (register.error) {
     const denied = register.error.status === 403;
@@ -156,6 +158,7 @@ export async function coordination(root) {
           if (!pkg.profiled && canEdit) actions.push(html`<button class="btn sm" data-profile="${pkg.id}">Set code, trade and owner</button>`);
           if (pkg.profiled && canEdit) actions.push(html`<button class="btn quiet sm" data-draft="${pkg.id}">${pkg.draft ? 'Edit the draft scope' : 'Draft a scope revision'}</button>`);
           if (pkg.profiled && canEdit) actions.push(html`<button class="btn quiet sm" data-requirements="${pkg.id}">Release requirements</button>`);
+          if (pkg.profiled && canEdit && !['CLOSED', 'CANCELLED', 'TERMINATED'].includes(pkg.lifecycle)) actions.push(html`<button class="btn quiet sm" data-import="${pkg.id}">Import scope rows</button>`);
           if (pkg.issued && !pkg.draft && canEdit) actions.push(html`<button class="btn quiet sm" data-restructure="${pkg.id}">Split, merge or rename scope</button>`);
           if (pkg.transferable && canEdit) actions.push(html`<button class="btn quiet sm" data-transfer="${pkg.id}">Replace the supplier</button>`);
           if (pkg.draft && canApprove) actions.push(html`<button class="btn quiet sm" data-issue="${pkg.id}">Issue revision ${pkg.draft.revision}</button>`);
@@ -419,6 +422,50 @@ export async function coordination(root) {
           ${migration.suppliersOnProject.length ? html`<div class="sub" style="padding:0 17px 12px">Supplier people already on the project, granted nothing by this: ${migration.suppliersOnProject.map((person) => `${person.name}${person.organisation ? ` (${person.organisation})` : ''}`).join(', ')}.</div>` : ''}
         </div>`;
 
+  const staffingCard = staffing.error || !staffing.organisations.length
+    ? ''
+    : html`<div class="card pad0" style="margin-bottom:14px">
+        <div style="padding:15px 17px 0"><h2>Who is working where</h2><div class="sub">By organisation and week: the named leads executing scope, the scope units they hold, fronts released (and started) and supplier seats. ${staffing.note}</div></div>
+        ${table({
+          headers: ['Organisation', ...staffing.weeks.map((week) => `w/c ${date(week.start)}`)],
+          rows: staffing.organisations.map((row) => [
+            row.organisation,
+            ...row.weeks.map((week) => (week.namedLeads.length || week.frontsReleased || week.seats ? html`${week.namedLeads.length} lead${week.namedLeads.length === 1 ? '' : 's'} · ${week.scopeUnits} unit${week.scopeUnits === 1 ? '' : 's'}<div class="sub">${week.namedLeads.join(', ')}${week.frontsReleased ? ` · ${week.frontsReleased} front${week.frontsReleased === 1 ? '' : 's'} released, ${week.frontsStarted} started` : ''}${week.seats ? ` · ${week.seats} seat${week.seats === 1 ? '' : 's'}` : ''}</div>` : html`<span class="sub">—</span>`)),
+          ]),
+        })}
+      </div>`;
+
+  const estateCard = estate.error
+    ? ''
+    : html`<div class="card pad0" style="margin-bottom:14px">
+        <div style="padding:15px 17px 0"><h2>Across the company</h2><div class="sub">Every live project, as you may read it. ${estate.totals.coordinated} of ${estate.totals.projects} use coordination${estate.totals.unreadable ? `; ${estate.totals.unreadable} you cannot read are listed, not counted` : ''}.</div></div>
+        <div class="grid g4" style="padding:12px 17px 0">
+          ${metric({ label: 'Packages', value: String(estate.totals.packages) })}
+          ${metric({ label: 'Critical exceptions', value: String(estate.totals.exceptions.CRITICAL), tone: estate.totals.exceptions.CRITICAL ? 'bad' : '' })}
+          ${metric({ label: 'Late interfaces', value: String(estate.totals.lateInterfaces), tone: estate.totals.lateInterfaces ? 'warn' : '' })}
+          ${metric({ label: 'Unowned scope', value: String(estate.totals.unownedScope), tone: estate.totals.unownedScope ? 'warn' : '' })}
+        </div>
+        ${table({
+          headers: ['Project', 'Packages', 'Exceptions', 'Late interfaces', 'Stops', 'Unowned scope', 'Assistant'],
+          rows: estate.projects.map((row) =>
+            !row.readable
+              ? [row.name, html`<span class="sub">Not readable by you: ${row.reason}</span>`, '', '', '', '', '']
+              : !row.coordinated
+                ? [row.name, html`<span class="sub">Not using coordination</span>`, '', '', '', '', '']
+                : [
+                    html`${row.name}${row.projectId === projectId ? html` ${badge('This project', 'neutral')}` : ''}`,
+                    html`${row.packages}<div class="sub">${Object.entries(row.lifecycles).map(([state, count]) => `${count} ${humanise(state).toLowerCase()}`).join(', ')}</div>`,
+                    html`${row.exceptions.CRITICAL ? badge(`${row.exceptions.CRITICAL} critical`, 'bad') : ''} ${row.exceptions.HIGH ? badge(`${row.exceptions.HIGH} high`, 'warn') : ''}${!row.exceptions.CRITICAL && !row.exceptions.HIGH ? html`<span class="sub">${row.exceptions.MEDIUM + row.exceptions.LOW} lower</span>` : ''}`,
+                    String(row.lateInterfaces),
+                    String(row.stopsInForce),
+                    String(row.unownedScope),
+                    pct(row.assistantCoveragePercent),
+                  ],
+          ),
+          empty: 'No live projects',
+        })}
+      </div>`;
+
   render(
     root,
     html`
@@ -437,6 +484,7 @@ export async function coordination(root) {
       ${interfacesCard}
       ${workfrontCard}
       ${programmeCard}
+      ${staffingCard}
       ${seatsCard}
       ${notices.error
         ? notice(`The notices sent could not be read: ${notices.error.message}`, notices.error.status === 403 ? 'warn' : 'bad')
@@ -454,6 +502,7 @@ export async function coordination(root) {
               emptyDetail: 'Exceptions of medium severity and above are routed to their owners by a sweep every hour, and stops at once.',
             })}
           </div>`}
+      ${estateCard}
     `,
   );
 
@@ -1056,6 +1105,49 @@ export async function coordination(root) {
           }),
         },
         'Transfer proposed',
+      );
+    }),
+  );
+
+  // --- Scope in bulk ----------------------------------------------------------------------
+  root.querySelectorAll('[data-import]').forEach((button) =>
+    button.addEventListener('click', async () => {
+      const pkg = byId.get(button.dataset.import);
+      const asked = await modal({
+        title: `Import scope rows into ${pkg.code}`,
+        submitLabel: 'Check the rows',
+        fields: [
+          { name: 'csv', label: 'Rows, with the header first', type: 'textarea', hint: 'Paste cells from a spreadsheet or a CSV file. Columns: key, deliverable, location, workType, quantity, unit, criteria (separated by ;), cdeReference, phase.' },
+          { name: 'mode', label: 'What the rows are', type: 'select', options: [{ value: 'MERGE', label: 'Changes and additions, by key' }, { value: 'REPLACE', label: 'The whole scope (keys not in the rows are removed)' }] },
+        ],
+      });
+      if (!asked) return;
+      const input = { csv: asked.csv, basedOn: pkg.issued?.revision ?? 0, mode: asked.mode };
+      let staged;
+      try {
+        staged = await api.post(`/v1/projects/${projectId}/packages/${pkg.id}/scope-import/stage`, input);
+      } catch (error) {
+        toast('Rows not read', error.message, 'err');
+        return;
+      }
+      if (staged.refused.length || !staged.committable) {
+        await reading({
+          title: `${pkg.code}: nothing imported`,
+          intent: staged.refused.length ? `${staged.refused.length} of ${staged.rows} rows were refused. Correct them and check again; a scope is imported whole or not at all.` : 'The rows make no change to the scope.',
+          content: staged.refused.length ? table({ headers: ['Row', 'Key', 'Why'], rows: staged.refused.map((row) => [String(row.row), row.key || '—', row.message]) }) : '',
+        });
+        return;
+      }
+      run(
+        {
+          title: `Import into ${pkg.code}'s draft scope`,
+          intent: `${staged.accepted} rows read. Adds ${staged.added.join(', ') || 'nothing'}; changes ${staged.changed.join(', ') || 'nothing'}; removes ${staged.removed.join(', ') || 'nothing'}. The draft will carry ${staged.findings.length} finding${staged.findings.length === 1 ? '' : 's'}${staged.findings.length ? `: ${staged.findings.slice(0, 4).map((finding) => humanise(finding.code)).join(', ')}` : ''}. Issuing it stays a separate step.`,
+          path: `/v1/projects/${projectId}/packages/${pkg.id}/scope-import`,
+          submitLabel: 'Import',
+          fields: [],
+          transform: () => ({ ...input, confirm: staged.hash }),
+        },
+        (result) => [`Draft revision ${result.revision} of ${pkg.code}`, `${result.findings.length} finding${result.findings.length === 1 ? '' : 's'} to resolve before issue`],
       );
     }),
   );

@@ -437,6 +437,8 @@ import * as subTransfer from '../domain/subcoord/transfer.ts';
 import * as subCommercial from '../domain/subcoord/commercial.ts';
 import * as subMigration from '../domain/subcoord/migration.ts';
 import * as subAssist from '../domain/subcoord/assist.ts';
+import * as subImport from '../domain/subcoord/importer.ts';
+import * as subPortfolio from '../domain/subcoord/portfolio.ts';
 import { coordinationAlertPosition, coordinationNotices, sweepCoordinationAlerts } from '../ops/coordinationalerts.ts';
 import { PLATFORM_TENANT_ID, type Platform } from '../platform.ts';
 import { parseVerification, VERIFICATION_SCHEME, type ExportAudience, type ExportFormat } from '../export/exporter.ts';
@@ -12295,6 +12297,35 @@ export const ROUTES: Route[] = [
     readOnly: true,
     description: 'A read-only preview of what turning coordination on would make of this project: each existing package with a proposed code, trade, supplier and commitment where certain, staged as needs-mapping with the reason where not. Nothing is written; approval history and access are never inferred',
     handler: (platform, ctx) => subMigration.migrationPreview(projectContext(platform, ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/company/coordination/portfolio',
+    readOnly: true,
+    description: 'Subcontractor coordination across this company’s live projects, as the person asking may read them: packages by lifecycle, exceptions by severity, late interfaces, stops, unowned scope, supplier seats and the assistant’s coverage. A project they cannot read is listed as such, never counted as zero',
+    handler: (platform, ctx) => subPortfolio.coordinationPortfolio(platform, auth(ctx), tenantContext(platform, ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/coordination/resources',
+    readOnly: true,
+    description: 'Who is working where, by organisation and week: named leads executing scope, the scope units, fronts released and started, and supplier seats — derived from the assignment windows (back and ahead in weeks, default 4 and 6)',
+    handler: (platform, ctx) => subPortfolio.resourceReport(projectContext(platform, ctx), { ...(ctx.query.get('back') ? { back: Number(ctx.query.get('back')) } : {}), ...(ctx.query.get('ahead') ? { ahead: Number(ctx.query.get('ahead')) } : {}) }),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/packages/:packageId/scope-import/stage',
+    readOnly: true,
+    description: 'Stage a spreadsheet of scope units (CSV: key, deliverable, location, workType, quantity, unit, criteria, cdeReference, phase): every row accepted or refused with the reason, the keys added, changed and removed, the findings the draft would carry, and the hash a commit must quote. Writes nothing',
+    schema: { type: 'object', required: ['csv', 'basedOn', 'mode'], properties: { csv: { type: 'string', maxLength: 2_000_000 }, basedOn: { type: 'integer', minimum: 0 }, mode: { type: 'string', enum: ['MERGE', 'REPLACE'] } }, additionalProperties: false },
+    handler: (platform, ctx) => subImport.stageScopeImport(projectContext(platform, ctx), ctx.params.packageId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/packages/:packageId/scope-import',
+    description: 'Commit exactly what was staged, as the package’s draft scope revision, quoting the staging hash. Refused if any row was refused or anything changed since staging; issuing the draft stays a separate approved step',
+    schema: { type: 'object', required: ['csv', 'basedOn', 'mode', 'confirm'], properties: { csv: { type: 'string', maxLength: 2_000_000 }, basedOn: { type: 'integer', minimum: 0 }, mode: { type: 'string', enum: ['MERGE', 'REPLACE'] }, confirm: stringField }, additionalProperties: false },
+    handler: (platform, ctx) => subImport.commitScopeImport(projectContext(platform, ctx), ctx.params.packageId as string, body(ctx)),
   },
   {
     method: 'GET',

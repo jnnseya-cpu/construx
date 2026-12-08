@@ -33,6 +33,8 @@ export const REPORT_METRICS = {
   'documents.issued': { label: 'Documents issued', unit: 'count' },
   'acu.billed': { label: 'AI spend, billed', unit: 'money' },
   'events.governance': { label: 'Governance events', unit: 'count' },
+  'coordination.packages_active': { label: 'Subcontract packages mobilising or active', unit: 'count' },
+  'coordination.supplier_seats': { label: 'Supplier people on sponsored seats', unit: 'count' },
 } as const;
 export type ReportMetric = keyof typeof REPORT_METRICS;
 export const REPORT_METRIC_KEYS = Object.keys(REPORT_METRICS) as ReportMetric[];
@@ -233,6 +235,17 @@ export function readMetric(platform: Platform, tenantId: string, metric: ReportM
     }
     case 'events.governance':
       return { value: platform.ledger.events({ tenantId, from, until: to }).filter((event) => event.projectId === governance(tenantId)).length, unit: 'count', source: 'construx', asOf };
+    // Positions now, on live projects: a count of packages at work and of supplier seats held, never their content.
+    case 'coordination.packages_active': {
+      const live = new Set(liveProjects(platform.ledger, tenantId).map((record) => record.refId));
+      const value = platform.ledger.listByTenant(tenantId, 'ScopePackage').filter((record) => live.has(String(record.projectId)) && ['MOBILISING', 'ACTIVE'].includes(String((record.state.coordination as { lifecycle?: string } | undefined)?.lifecycle ?? ''))).length;
+      return { value, unit: 'count', source: 'construx', asOf };
+    }
+    case 'coordination.supplier_seats': {
+      const live = new Set(liveProjects(platform.ledger, tenantId).map((record) => record.refId));
+      const value = platform.ledger.listByTenant(tenantId, 'SponsoredSeat').filter((record) => live.has(String(record.projectId)) && record.state.status === 'ACTIVE').length;
+      return { value, unit: 'count', source: 'construx', asOf };
+    }
   }
 }
 
