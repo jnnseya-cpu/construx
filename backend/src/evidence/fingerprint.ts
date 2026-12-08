@@ -1,5 +1,6 @@
 import { inflateSync } from 'node:zlib';
 import { decodeImage, UnsupportedImageError } from '../export/image.ts';
+import { maskedFingerprint } from '../../../shared/fingerprint.js';
 
 /**
  * The server's own fingerprint of a photograph: a 64-bit difference hash taken
@@ -29,7 +30,8 @@ import { decodeImage, UnsupportedImageError } from '../export/image.ts';
  * a hash, and only the exact-file check applies to it.
  */
 
-export type Fingerprint = { hash: string; width: number; height: number };
+export type MaskedFingerprint = { version: string; bits: string; mask: string };
+export type Fingerprint = { hash: string; width: number; height: number; masked: MaskedFingerprint };
 
 export const FINGERPRINT_ALGORITHM = 'dhash-64/block-luma/v1';
 
@@ -37,12 +39,18 @@ export const FINGERPRINT_ALGORITHM = 'dhash-64/block-luma/v1';
 type Grid = { width: number; height: number; values: Float64Array };
 
 export function fingerprintImage(contentType: string, bytes: Buffer): Fingerprint {
-  const read = lumaCells(contentType, bytes);
-  return { hash: differenceHash(read.cells), width: read.width, height: read.height };
+  const read = displayedGrid(contentType, bytes);
+  return { hash: differenceHash(cells(read.grid)), width: read.width, height: read.height, masked: maskedFingerprint(read.grid.values, read.grid.width, read.grid.height) };
 }
 
 /** The picture's luminance as 9 × 8 area-averaged cells, as displayed, with its displayed size. */
 export function lumaCells(contentType: string, bytes: Buffer): { cells: Float64Array; width: number; height: number } {
+  const read = displayedGrid(contentType, bytes);
+  return { cells: cells(read.grid), width: read.width, height: read.height };
+}
+
+/** Block-mean luminance of the picture as displayed (orientation applied), and its displayed size. */
+function displayedGrid(contentType: string, bytes: Buffer): { grid: Grid; width: number; height: number } {
   const type = contentType.split(';')[0]!.trim().toLowerCase();
   let grid: Grid;
   let width: number;
@@ -59,7 +67,7 @@ export function lumaCells(contentType: string, bytes: Buffer): { cells: Float64A
   } else {
     throw new UnsupportedImageError(`A ${type || 'file of unknown type'} is not read on the server; only JPEG and PNG photographs are fingerprinted.`);
   }
-  return { cells: cells(grid), width, height };
+  return { grid, width, height };
 }
 
 /** The bits of a difference hash from 9 × 8 grey values, row by row: brighter than its right-hand neighbour is 1. */

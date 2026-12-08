@@ -5,6 +5,8 @@ import { isCalendarDate } from '../dates.ts';
 import { fileEvidence, payloadHash, type CommandKey } from '../purchasing/commands.ts';
 import { calibrationBlockedReason } from '../qualitycontrol.ts';
 import type { Registration } from './registration.ts';
+import { compareFingerprints, deviceMatches, isMaskedFingerprint } from '../../../../shared/fingerprint.js';
+import type { MaskedFingerprint } from '../../evidence/fingerprint.ts';
 
 /**
  * Site evidence for an inspection: what was captured, how, when and where, and
@@ -32,20 +34,21 @@ export type EvidenceKind = (typeof EVIDENCE_KINDS)[number];
 
 const HASH = /^(sha256:)?[a-f0-9]{64}$/i;
 const PHASH = /^[a-f0-9]{16}$/i;
-/** Perceptual hashes this close (bits of 64) are treated as the same picture for the reviewer to look at. */
-export const NEAR_DUPLICATE_BITS = 6;
 /**
- * A device's fingerprint this far (bits of 64) from the server's own is not a
- * fingerprint of this picture. The browser and the server reduce the picture
- * slightly differently, so honest pairs differ by a few bits in flat areas; a
- * fingerprint of another picture differs by about half of them.
+ * The older 64-bit hashes this close (bits of 64) are treated as the same
+ * picture. Used only where a capture has no masked fingerprint — one recorded
+ * before they existed. That hash is unreliable on plain pictures (copies of a
+ * mostly-sky photograph measured 20 to 32 bits apart), which is why the masked
+ * one replaced it; see `shared/fingerprint.js`.
  */
-export const FINGERPRINT_DISAGREES_BITS = 20;
+export const NEAR_DUPLICATE_BITS = 6;
 
 /** The server's own fingerprint of the stored bytes, or why it could not read them. */
 export type ServerFingerprint =
-  | { status: 'COMPUTED'; hash: string; algorithm: string; width: number; height: number; at: string }
+  | { status: 'COMPUTED'; hash: string; masked?: MaskedFingerprint; confidentBits?: number; algorithm: string; width: number; height: number; at: string }
   | { status: 'NOT_READ'; reason: string; algorithm: string; at: string };
+
+const confident = (fingerprint: MaskedFingerprint) => [...fingerprint.mask].reduce((sum, digit) => sum + ((parseInt(digit, 16).toString(2).match(/1/g) ?? []).length), 0);
 
 export type Measurement = {
   value: string;
@@ -79,6 +82,8 @@ export type EvidenceCapture = {
   records: string[];
   preCover?: boolean;
   perceptualHash?: string;
+  /** The device's masked fingerprint (`shared/fingerprint.js`), where it sent one. */
+  perceptualFingerprint?: MaskedFingerprint;
   /** Computed by the server when the bytes arrive. Where present it is the fingerprint the near-match check uses. */
   serverFingerprint?: ServerFingerprint;
   /** Fitted by the server from points marked on the photograph and its drawing (`registration.ts`). */
@@ -86,12 +91,12 @@ export type EvidenceCapture = {
   /** Notes pinned to a point on the picture, in its own pixels. Added, never edited; the picture itself is never changed. */
   notes?: EvidenceNote[];
   /** The device sent a fingerprint that is not this picture's. */
-  fingerprintDisagrees?: { declared: string; distance: number };
+  fingerprintDisagrees?: { declared: string; distance: number; disagreement?: number; shared?: number; overlap?: number };
   measurement?: Measurement;
   testRecord?: TestRecord;
   /** Signals for the reviewer. */
   reusedFrom?: string[];
-  similarTo?: Array<{ evidenceId: string; inspectionId: string; distance: number }>;
+  similarTo?: Array<{ evidenceId: string; inspectionId: string; distance: number; shared?: number; basis?: 'MASKED' | 'LEGACY' }>;
   arrivals: number;
   createdBy: CommandKey;
 };
@@ -105,8 +110,13 @@ export function evidenceFor(ctx: EngineContext, inspectionId: string): EvidenceC
 }
 
 /** The fingerprint a capture is compared by: the server's where it has one, else what the device sent. */
-const fingerprintOf = (entry: Pick<EvidenceCapture, 'serverFingerprint' | 'perceptualHash'>): string | undefined =>
-  entry.serverFingerprint?.status === 'COMPUTED' ? entry.serverFingerprint.hash : entry.perceptualHash;
+type Probe = { masked?: MaskedFingerprint; legacy?: string };
+const fingerprintOf = (entry: Pick<EvidenceCapture, 'serverFingerprint' | 'perceptualHash' | 'perceptualFingerprint'>): Probe => {
+  const server = entry.serverFingerprint?.status === 'COMPUTED' ? entry.serverFingerprint : undefined;
+  const masked = server?.masked ?? entry.perceptualFingerprint;
+  const legacy = server?.hash ?? entry.perceptualHash;
+  return { ...(masked ? { masked } : {}), ...(legacy ? { legacy } : {}) };
+};
 
 function hamming(a: string, b: string): number {
   let x = BigInt(`0x${a}`) ^ BigInt(`0x${b}`);
@@ -139,6 +149,7 @@ export type EvidenceInput = {
   records?: string[];
   preCover?: boolean;
   perceptualHash?: string;
+  perceptualFingerprint?: MaskedFingerprint;
   measurement?: Omit<Measurement, 'calibrated' | 'calibrationNote'> & { registration?: unknown };
   testRecord?: TestRecord;
 };
@@ -180,6 +191,7 @@ export function attachEvidence(ctx: EngineContext, inspectionId: string, input: 
   const derivativeHashes = [...new Set((input.derivativeHashes ?? []).map(String))];
   if (derivativeHashes.some((entry) => !HASH.test(entry))) throw new DomainError('EVIDENCE_FIELD', 'Each derivative is recorded by its SHA-256.', 422, [{ field: 'derivativeHashes', message: 'SHA-256 each' }]);
   if (input.perceptualHash !== undefined && !PHASH.test(String(input.perceptualHash))) throw new DomainError('EVIDENCE_FIELD', 'A perceptual hash is 16 hexadecimal characters.', 422, [{ field: 'perceptualHash', message: '64-bit hex' }]);
+  if (input.perceptualFingerprint !== undefined && !isMaskedFingerprint(input.perceptualFingerprint)) throw new DomainError('EVIDENCE_FIELD', 'A fingerprint carries its version, its bits and its confidence mask, 128 hexadecimal characters each.', 422, [{ field: 'perceptualFingerprint', message: 'version, bits, mask' }]);
   let gps: EvidenceCapture['gps'];
   if (input.gps) {
     const { lat, lng, accuracyM } = input.gps;
@@ -232,7 +244,7 @@ export function attachEvidence(ctx: EngineContext, inspectionId: string, input: 
   // Signals: the same file, or a near-identical picture, already used on other work.
   const elsewhere = ctx.ledger.list(ctx.projectId, 'EvidenceCapture').map((record) => record.state as unknown as EvidenceCapture).filter((entry) => entry.inspectionId !== inspectionId);
   const reusedFrom = elsewhere.filter((entry) => entry.originalHash === originalHash).map((entry) => entry.inspectionId);
-  const similarTo = input.perceptualHash ? nearMatches(elsewhere, originalHash, String(input.perceptualHash)) : [];
+  const similarTo = nearMatches(elsewhere, originalHash, { ...(input.perceptualFingerprint ? { masked: input.perceptualFingerprint } : {}), ...(input.perceptualHash ? { legacy: String(input.perceptualHash).toLowerCase() } : {}) });
   const evidence: EvidenceCapture = {
     id,
     inspectionId,
@@ -251,6 +263,7 @@ export function attachEvidence(ctx: EngineContext, inspectionId: string, input: 
     records: list(input.records, 'records'),
     ...(input.preCover !== undefined ? { preCover: input.preCover === true } : {}),
     ...(input.perceptualHash ? { perceptualHash: String(input.perceptualHash).toLowerCase() } : {}),
+    ...(input.perceptualFingerprint ? { perceptualFingerprint: { version: input.perceptualFingerprint.version, bits: input.perceptualFingerprint.bits, mask: input.perceptualFingerprint.mask } } : {}),
     ...(measurement ? { measurement } : {}),
     ...(testRecord ? { testRecord } : {}),
     ...(reusedFrom.length ? { reusedFrom: [...new Set(reusedFrom)] } : {}),
@@ -266,11 +279,25 @@ export function attachEvidence(ctx: EngineContext, inspectionId: string, input: 
   return { evidence, created: true };
 }
 
-function nearMatches(elsewhere: EvidenceCapture[], originalHash: string, fingerprint: string): NonNullable<EvidenceCapture['similarTo']> {
-  return elsewhere
-    .filter((entry) => entry.originalHash !== originalHash && fingerprintOf(entry))
-    .map((entry) => ({ evidenceId: entry.id, inspectionId: entry.inspectionId, distance: hamming(fingerprintOf(entry)!, fingerprint) }))
-    .filter((entry) => entry.distance <= NEAR_DUPLICATE_BITS);
+/**
+ * The other work this picture nearly matches. By the masked fingerprints where
+ * both have one — the same picture only where enough confident bits agree and
+ * the confident areas coincide; a picture too plain to compare matches nothing.
+ * Only where one side predates them, by the older 64-bit hash.
+ */
+function nearMatches(elsewhere: EvidenceCapture[], originalHash: string, probe: Probe): NonNullable<EvidenceCapture['similarTo']> {
+  const found: NonNullable<EvidenceCapture['similarTo']> = [];
+  for (const entry of elsewhere.filter((candidate) => candidate.originalHash !== originalHash)) {
+    const theirs = fingerprintOf(entry);
+    if (probe.masked && theirs.masked) {
+      const compared = compareFingerprints(probe.masked, theirs.masked);
+      if (compared.verdict === 'NEAR') found.push({ evidenceId: entry.id, inspectionId: entry.inspectionId, distance: compared.disagree, shared: compared.shared, basis: 'MASKED' });
+    } else if (probe.legacy && theirs.legacy) {
+      const distance = hamming(theirs.legacy, probe.legacy);
+      if (distance <= NEAR_DUPLICATE_BITS) found.push({ evidenceId: entry.id, inspectionId: entry.inspectionId, distance, basis: 'LEGACY' });
+    }
+  }
+  return found;
 }
 
 /**
@@ -280,20 +307,26 @@ function nearMatches(elsewhere: EvidenceCapture[], originalHash: string, fingerp
  * are already held). A capture already fingerprinted is left alone, so a second
  * upload of the same bytes records nothing twice.
  */
-export function recordServerFingerprint(ctx: EngineContext, hash: string, read: { hash: string; width: number; height: number } | { reason: string }, algorithm: string): EvidenceCapture[] {
+export function recordServerFingerprint(ctx: EngineContext, hash: string, read: { hash: string; width: number; height: number; masked?: MaskedFingerprint } | { reason: string }, algorithm: string): EvidenceCapture[] {
   const originalHash = `sha256:${hash.toLowerCase().replace(/^sha256:/, '')}`;
   const all = ctx.ledger.list(ctx.projectId, 'EvidenceCapture').map((record) => record.state as unknown as EvidenceCapture);
   const at = new Date().toISOString();
   const updated: EvidenceCapture[] = [];
   for (const capture of all.filter((entry) => entry.originalHash === originalHash && !entry.serverFingerprint)) {
-    const serverFingerprint: ServerFingerprint = 'hash' in read ? { status: 'COMPUTED', hash: read.hash, algorithm, width: read.width, height: read.height, at } : { status: 'NOT_READ', reason: read.reason.slice(0, 300), algorithm, at };
+    const serverFingerprint: ServerFingerprint =
+      'hash' in read
+        ? { status: 'COMPUTED', hash: read.hash, ...(read.masked ? { masked: read.masked, confidentBits: confident(read.masked) } : {}), algorithm, width: read.width, height: read.height, at }
+        : { status: 'NOT_READ', reason: read.reason.slice(0, 300), algorithm, at };
     const elsewhere = all.filter((entry) => entry.inspectionId !== capture.inspectionId);
-    const similarTo = 'hash' in read ? nearMatches(elsewhere, originalHash, read.hash) : (capture.similarTo ?? []);
-    const declaredDistance = 'hash' in read && capture.perceptualHash ? hamming(capture.perceptualHash, read.hash) : undefined;
+    const similarTo = 'hash' in read ? nearMatches(elsewhere, originalHash, { ...(read.masked ? { masked: read.masked } : {}), legacy: read.hash }) : (capture.similarTo ?? []);
+    // The device's fingerprint against the server's, on the bits both are confident of. The older hash is not used
+    // for this: on a plain picture it disagreed with itself, and would accuse an honest device.
+    const declared = 'hash' in read && read.masked && capture.perceptualFingerprint ? deviceMatches(capture.perceptualFingerprint, read.masked) : undefined;
+    const disagrees = declared && !declared.matches;
     const next: EvidenceCapture = {
       ...capture,
       serverFingerprint,
-      ...(declaredDistance !== undefined && declaredDistance > FINGERPRINT_DISAGREES_BITS ? { fingerprintDisagrees: { declared: capture.perceptualHash!, distance: declaredDistance } } : {}),
+      ...(disagrees ? { fingerprintDisagrees: { declared: capture.perceptualFingerprint!.bits.slice(0, 16), distance: declared!.disagree, disagreement: declared!.disagreement, shared: declared!.shared, overlap: declared!.overlap } } : {}),
     };
     if (similarTo.length) next.similarTo = similarTo;
     else delete next.similarTo;
@@ -303,7 +336,7 @@ export function recordServerFingerprint(ctx: EngineContext, hash: string, read: 
       nextState: next as unknown as Record<string, unknown>,
       reason:
         'hash' in read
-          ? `Fingerprint of ${capture.kind.toLowerCase()} for ${capture.inspectionId} computed by the server from the stored file${similarTo.length ? '; a near match is on other work' : ''}${next.fingerprintDisagrees ? `; the device's fingerprint is ${declaredDistance} bits from it, so it is not this picture's` : ''}`
+          ? `Fingerprint of ${capture.kind.toLowerCase()} for ${capture.inspectionId} computed by the server from the stored file${similarTo.length ? '; a near match is on other work' : ''}${next.fingerprintDisagrees ? `; the device's fingerprint is not this picture's (${declared!.basis === 'ELSEWHERE' ? `confident in different places, ${Math.round(declared!.overlap * 100)}% overlap` : `disagrees on ${Math.round(declared!.disagreement * 100)}% of ${declared!.shared} shared confident bits`})` : ''}`
           : `The server could not fingerprint ${capture.kind.toLowerCase()} for ${capture.inspectionId}: ${serverFingerprint.status === 'NOT_READ' ? serverFingerprint.reason : ''}`,
     });
     updated.push(next);

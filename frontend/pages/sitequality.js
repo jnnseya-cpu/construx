@@ -1,6 +1,7 @@
 import { api } from '../lib/api.js';
 import { command } from '../lib/command.js';
 import { evidenceViewer } from '../lib/evidenceviewer.js';
+import { MINIMUM_SHARED } from '../../shared/fingerprint.js';
 import { CRITERIA_COLUMNS, CRITERION_FLAGS, REFERENCE_COLUMNS, SAMPLING_COLUMNS, TOLERANCE_COLUMNS, criteriaToRows, rowsToCriteria } from '../lib/criteriarows.js';
 import { badge, date, exact, html, notice, render, table, toast } from '../lib/ui.js';
 import { can, state } from '../app.js';
@@ -107,7 +108,7 @@ export async function sitequality(root) {
     return [
       html`<strong>${entry.reference}</strong><div class="sub">${entry.planReference} ${entry.stageReference} (${entry.stageType.toLowerCase()})${entry.reinspectionOf ? ' · reinspection' : ''}</div>`,
       html`${entry.location}<div class="sub">${entry.parcels.map((parcel) => (parcel.segment ? `${parcel.id} ${parcel.segment.from}–${parcel.segment.to}` : parcel.unitIds ? `${parcel.id} (${parcel.unitIds.length} units)` : parcel.id)).join(' · ')}</div>`,
-      html`${entry.evidence.length} item(s)${entry.evidence.some((item) => item.reusedFrom) ? html`<div class="sub">Reused from other work — not counted</div>` : ''}${entry.evidence.some((item) => item.similarTo) ? html`<div class="sub">Near match on other work — corroborate</div>` : ''}${entry.evidence.some((item) => item.fingerprintDisagrees) ? html`<div class="sub">The device’s fingerprint is not this picture — check where it came from</div>` : ''}${entry.evidence.length ? html`<div class="sub">${entry.evidence.filter((item) => item.serverFingerprint?.status === 'COMPUTED').length} of ${entry.evidence.length} fingerprinted by the server${entry.evidence.some((item) => item.serverFingerprint?.status === 'NOT_READ') ? `; not read: ${entry.evidence.filter((item) => item.serverFingerprint?.status === 'NOT_READ').map((item) => item.serverFingerprint.reason).join(' ')}` : ''}</div>` : ''}`,
+      html`${entry.evidence.length} item(s)${entry.evidence.some((item) => item.reusedFrom) ? html`<div class="sub">Reused from other work — not counted</div>` : ''}${entry.evidence.some((item) => item.similarTo) ? html`<div class="sub">Near match on other work — corroborate</div>` : ''}${entry.evidence.some((item) => item.fingerprintDisagrees) ? html`<div class="sub">The device’s fingerprint is not this picture — check where it came from</div>` : ''}${entry.evidence.some((item) => item.serverFingerprint?.confidentBits !== undefined && item.serverFingerprint.confidentBits < MINIMUM_SHARED) ? html`<div class="sub">${entry.evidence.filter((item) => item.serverFingerprint?.confidentBits !== undefined && item.serverFingerprint.confidentBits < MINIMUM_SHARED).length} too plain to compare by fingerprint — only an exact copy is caught</div>` : ''}${entry.evidence.length ? html`<div class="sub">${entry.evidence.filter((item) => item.serverFingerprint?.status === 'COMPUTED').length} of ${entry.evidence.length} fingerprinted by the server${entry.evidence.some((item) => item.serverFingerprint?.status === 'NOT_READ') ? `; not read: ${entry.evidence.filter((item) => item.serverFingerprint?.status === 'NOT_READ').map((item) => item.serverFingerprint.reason).join(' ')}` : ''}</div>` : ''}`,
       entry.analysis
         ? html`${entry.analysis.findings.map((finding) => html`<div>${finding.criterionId} ${badge(FINDING[finding.status][0], FINDING[finding.status][1])}<span class="sub"> ${finding.source === 'AGENT' ? 'agent' : 'rules'}${finding.observed ? ` · ${finding.observed}` : ''}${finding.nextAction ? ` · ${finding.nextAction}` : ''}</span></div>`)}`
         : html`<span class="sub">Not yet submitted</span>`,
@@ -271,7 +272,7 @@ export async function sitequality(root) {
           path: `/v1/projects/${projectId}/site-quality/inspections/${entry.reference}/evidence`,
           submitLabel: 'Add',
           fields: [
-            { name: 'file', label: 'The photograph, record or survey', type: 'file', required: true, perceptualInto: 'perceptualHash' },
+            { name: 'file', label: 'The photograph, record or survey', type: 'file', required: true, perceptualInto: 'fingerprint' },
             { name: 'kind', label: 'What it is', type: 'select', required: true, options: register.evidenceKinds.map((kind) => ({ value: kind, label: kind.toLowerCase().replace('_', ' ') })) },
             { name: 'origin', label: 'Captured', type: 'select', required: true, options: [{ value: 'IN_APP', label: 'Here, now' }, { value: 'UPLOAD', label: 'Elsewhere, uploaded' }] },
             { name: 'views', label: 'Views it shows (comma separated)', type: 'text' },
@@ -286,7 +287,7 @@ export async function sitequality(root) {
             return {
               captureId: crypto.randomUUID(),
               originalHash: values.file,
-              ...(values.perceptualHash ? { perceptualHash: values.perceptualHash } : {}),
+              ...(values.fingerprint ? { perceptualHash: values.fingerprint.hash, perceptualFingerprint: values.fingerprint.masked } : {}),
               kind: values.kind,
               origin: values.origin,
               capturedAt: new Date().toISOString(),

@@ -19,6 +19,9 @@ import type { EngineContext } from '../src/engines/context.ts';
 import type { AuthContext } from '../src/identity/auth.ts';
 import { Platform } from '../src/platform.ts';
 import { criteriaToRows, rowsToCriteria } from '../../frontend/lib/criteriarows.js';
+import * as fingerprint from '../src/evidence/fingerprint.ts';
+import { maskedFingerprint } from '../../shared/fingerprint.js';
+import { flatJpeg } from './fixtures/jpeg.ts';
 import { authOf, seedDemoProject, type SeedResult } from '../src/seed.ts';
 
 /**
@@ -384,39 +387,68 @@ function spacing2() {
 
 describe('the server’s own fingerprint of a photograph', () => {
   const open = (location: string) => inspections.openInspection(as('siteManager'), { planId: trayPlan, stageReference: 'TRAY-INSTALL', location, parcels: [{ id: 'P1', segment: { from: '0', to: '1' } }] }, key());
-  const stored = (capture: { originalHash: string }) => capture.originalHash;
+  // Mostly sky: a soft vertical gradient (40 × 30 blocks, 320 × 240 pixels) with a dark panel standing in it.
+  const sky = (panelAt: number, lift = 0) =>
+    Array.from({ length: 40 * 30 }, (_, i) => {
+      const x = i % 40;
+      const y = Math.floor(i / 40);
+      const ground = y >= 24;
+      const panel = x >= panelAt && x < panelAt + 6 && y >= 14 && y < 25;
+      return Math.round(Math.min(250, (ground ? 70 : panel ? 60 : 170 + y * 1.2) * (1 + lift)));
+    });
+  const read = (levels: number[]) => fingerprint.fingerprintImage('image/jpeg', flatJpeg(levels, 40));
+  const capture = (location: string, levels: number[], device?: unknown) => {
+    const inspection = open(location);
+    const item = inspections.addEvidence(as('siteManager'), inspection.id, photo(['overall'], device ? { perceptualFingerprint: device } : {}, location) as never).evidence;
+    return { inspection, item, levels };
+  };
 
-  it('records it on the capture, finds the near match the device did not report, and flags a fingerprint that is not the picture', () => {
-    const first = open('Fingerprint bay A');
-    const a = inspections.addEvidence(as('siteManager'), first.id, photo(['overall'], {}, 'Fingerprint bay A') as never).evidence;
-    // The server reads A's bytes.
-    const [onA] = evidence.recordServerFingerprint(as('siteManager'), stored(a), { hash: '0f0f0f0f0f0f0f0f', width: 1920, height: 1440 }, 'dhash-64/block-luma/v1');
-    assert.equal(onA!.serverFingerprint!.status, 'COMPUTED');
-    assert.equal(onA!.similarTo, undefined);
-    // B is a re-saved copy on other work, sent with a fingerprint of a different picture.
-    const second = open('Fingerprint bay B');
-    const b = inspections.addEvidence(as('siteManager'), second.id, photo(['overall'], { perceptualHash: 'f0f0f0f0f0f0f0f0' }, 'Fingerprint bay B') as never).evidence;
-    assert.equal(b.similarTo, undefined, 'on the device’s word alone, nothing matched');
-    const [onB] = evidence.recordServerFingerprint(as('siteManager'), stored(b), { hash: '0f0f0f0f0f0f0f0e', width: 1600, height: 1200 }, 'dhash-64/block-luma/v1');
-    assert.deepEqual(onB!.similarTo!.map((entry) => [entry.evidenceId, entry.distance]), [[a.id, 1]], 'the server finds the near match');
-    assert.deepEqual(onB!.fingerprintDisagrees, { declared: 'f0f0f0f0f0f0f0f0', distance: 63 });
-    assert.equal(platform.ledger.get(evidence.evidenceRef(b.id))!.state.serverFingerprint !== undefined, true, 'on the record');
-    assert.deepEqual(evidence.recordServerFingerprint(as('siteManager'), stored(b), { hash: '0000000000000000', width: 1, height: 1 }, 'dhash-64/block-luma/v1'), [], 'recorded once: a second upload changes nothing');
-    // A later capture is compared with the server's fingerprint, not the device's.
-    const third = open('Fingerprint bay C');
-    const c = inspections.addEvidence(as('siteManager'), third.id, photo(['overall'], { perceptualHash: '0f0f0f0f0f0f0f0c' }, 'Fingerprint bay C') as never).evidence;
-    assert.deepEqual(c.similarTo!.map((entry) => entry.evidenceId).sort(), [a.id, b.id].sort());
+  it('finds a re-saved copy of a mostly-sky photograph on other work, which the older hash missed', () => {
+    const original = capture('Fingerprint sky A', sky(10));
+    evidence.recordServerFingerprint(as('siteManager'), original.item.originalHash, read(original.levels), 'test');
+    // The same scene, a touch brighter, stored again: different bytes.
+    const copy = capture('Fingerprint sky B', sky(10, 0.04));
+    const [onCopy] = evidence.recordServerFingerprint(as('siteManager'), copy.item.originalHash, read(copy.levels), 'test');
+    assert.deepEqual(onCopy!.similarTo!.map((entry) => [entry.evidenceId, entry.basis]), [[original.item.id, 'MASKED']], 'found on the confident bits');
+    assert.ok(onCopy!.serverFingerprint!.status === 'COMPUTED' && onCopy!.serverFingerprint!.confidentBits! >= 24);
+    // The same scene with the panel moved is other work, not a copy.
+    const moved = capture('Fingerprint sky C', sky(26));
+    const [onMoved] = evidence.recordServerFingerprint(as('siteManager'), moved.item.originalHash, read(moved.levels), 'test');
+    assert.equal(onMoved!.similarTo, undefined, 'a similar scene is not a copy');
   });
 
-  it('keeps the reason where the server cannot read the file, and leaves the device’s match standing', () => {
-    const inspection = open('Fingerprint bay D');
-    const d = inspections.addEvidence(as('siteManager'), inspection.id, photo(['overall'], { perceptualHash: '0f0f0f0f0f0f0f0f' }, 'Fingerprint bay D') as never).evidence;
-    assert.ok(d.similarTo?.length, 'matched on the device’s fingerprint');
-    const [onD] = evidence.recordServerFingerprint(as('siteManager'), stored(d), { reason: 'A image/heic is not read on the server; only JPEG and PNG photographs are fingerprinted.' }, 'dhash-64/block-luma/v1');
+  it('flags a device fingerprint that is not the picture, and never an honest one', () => {
+    const honest = capture('Fingerprint sky D', sky(4), maskedFingerprint(Float64Array.from(sky(4)), 40, 30));
+    const [onHonest] = evidence.recordServerFingerprint(as('siteManager'), honest.item.originalHash, read(honest.levels), 'test');
+    assert.equal(onHonest!.fingerprintDisagrees, undefined);
+    const lying = capture('Fingerprint sky E', sky(4), maskedFingerprint(Float64Array.from(sky(30).reverse()), 40, 30));
+    const [onLying] = evidence.recordServerFingerprint(as('siteManager'), lying.item.originalHash, read(lying.levels), 'test');
+    assert.ok(onLying!.fingerprintDisagrees && onLying!.fingerprintDisagrees.overlap! < 0.3, 'a fingerprint of another picture, confident elsewhere');
+    const otherScene = capture('Fingerprint sky F', sky(4), maskedFingerprint(Float64Array.from(sky(30)), 40, 30));
+    const [onOther] = evidence.recordServerFingerprint(as('siteManager'), otherScene.item.originalHash, read(otherScene.levels), 'test');
+    assert.ok(onOther!.fingerprintDisagrees, 'a fingerprint of a similar but different scene');
+    assert.deepEqual(evidence.recordServerFingerprint(as('siteManager'), lying.item.originalHash, read(lying.levels), 'test'), [], 'recorded once: a second upload changes nothing');
+  });
+
+  it('calls a blank picture too plain to compare, and matches nothing on it', () => {
+    const blank = Array.from({ length: 40 * 30 }, () => 180);
+    const first = capture('Fingerprint blank A', blank);
+    const [onFirst] = evidence.recordServerFingerprint(as('siteManager'), first.item.originalHash, read(blank), 'test');
+    assert.equal(onFirst!.serverFingerprint!.status === 'COMPUTED' && onFirst!.serverFingerprint!.confidentBits, 0);
+    const second = capture('Fingerprint blank B', blank.map((v) => v + 1));
+    const [onSecond] = evidence.recordServerFingerprint(as('siteManager'), second.item.originalHash, read(blank.map((v) => v + 1)), 'test');
+    assert.equal(onSecond!.similarTo, undefined, 'not comparable is not a match');
+  });
+
+  it('still compares by the older hash where a capture has no masked fingerprint, and keeps the reason where a file cannot be read', () => {
+    const a = capture('Fingerprint legacy A', []);
+    evidence.recordServerFingerprint(as('siteManager'), a.item.originalHash, { hash: '0f0f0f0f0f0f0f0f', width: 1920, height: 1440 }, 'test');
+    const b = capture('Fingerprint legacy B', []);
+    const [onB] = evidence.recordServerFingerprint(as('siteManager'), b.item.originalHash, { hash: '0f0f0f0f0f0f0f0e', width: 1600, height: 1200 }, 'test');
+    assert.deepEqual(onB!.similarTo!.map((entry) => [entry.evidenceId, entry.basis, entry.distance]), [[a.item.id, 'LEGACY', 1]]);
+    const d = capture('Fingerprint unread', []);
+    const [onD] = evidence.recordServerFingerprint(as('siteManager'), d.item.originalHash, { reason: 'A image/heic is not read on the server; only JPEG and PNG photographs are fingerprinted.' }, 'test');
     assert.equal(onD!.serverFingerprint!.status, 'NOT_READ');
-    assert.match(onD!.serverFingerprint!.status === 'NOT_READ' ? onD!.serverFingerprint!.reason : '', /heic/);
-    assert.ok(onD!.similarTo?.length, 'an unread file does not clear a match');
-    assert.equal(onD!.fingerprintDisagrees, undefined);
   });
 });
 

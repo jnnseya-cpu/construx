@@ -87,3 +87,54 @@ describe('the server’s hash and the browser’s', () => {
     assert.equal(hashDistance('ffffffffffffffff', '0000000000000000'), 64);
   });
 });
+
+describe('the masked fingerprint (shared/fingerprint.js)', () => {
+  // A plain scene on a 64 × 48 grid: a soft sky gradient, a ground strip and one dark panel.
+  const scene = (panelAt: number, transform = (v: number, i: number) => v) =>
+    Float64Array.from({ length: 64 * 48 }, (_, i) => {
+      const x = i % 64;
+      const y = Math.floor(i / 64);
+      const value = y >= 38 ? 70 : x >= panelAt && x < panelAt + 10 && y >= 22 ? 55 : 165 + y * 0.6;
+      return transform(value, i);
+    });
+  const noise = (i: number) => ((i * 7919) % 3) - 1; // −1, 0 or +1 grey level
+
+  it('finds a copy of a plain picture that the older hash, on the same grid, calls different', async () => {
+    const { maskedFingerprint, compareFingerprints, areaCells } = await import('../../shared/fingerprint.js');
+    const original = scene(12);
+    const copy = scene(12, (v, i) => v * 1.04 + noise(i));
+    const compared = compareFingerprints(maskedFingerprint(original, 64, 48), maskedFingerprint(copy, 64, 48));
+    assert.equal(compared.verdict, 'NEAR');
+    assert.equal(compared.disagree, 0);
+    // The older 64-bit hash of the same two pictures: its bits in the sky are decided by the noise.
+    const legacy = (grid: Float64Array) => differenceHash(areaCells(grid, 64, 48, 9, 8));
+    assert.ok(hashDistance(legacy(original), legacy(copy)) > 6, 'the older hash misses this copy');
+  });
+
+  it('tells a similar scene from a copy, and says a blank picture cannot be compared', async () => {
+    const { maskedFingerprint, compareFingerprints, MINIMUM_SHARED } = await import('../../shared/fingerprint.js');
+    const moved = compareFingerprints(maskedFingerprint(scene(12), 64, 48), maskedFingerprint(scene(40), 64, 48));
+    assert.equal(moved.verdict, 'DIFFERENT');
+    const blank = Float64Array.from({ length: 64 * 48 }, (_, i) => 180 + noise(i));
+    const plain = compareFingerprints(maskedFingerprint(blank, 64, 48), maskedFingerprint(blank.map((v) => v + 1), 64, 48));
+    assert.equal(plain.verdict, 'NOT_COMPARABLE');
+    assert.ok(plain.shared < MINIMUM_SHARED);
+  });
+
+  it('accepts a device’s fingerprint of the picture, and not one of another', async () => {
+    const { maskedFingerprint, deviceMatches } = await import('../../shared/fingerprint.js');
+    const server = maskedFingerprint(scene(12), 64, 48);
+    assert.equal(deviceMatches(maskedFingerprint(scene(12, (v, i) => v + noise(i)), 64, 48), server).matches, true);
+    assert.equal(deviceMatches(maskedFingerprint(scene(40), 64, 48), server).matches, false, 'a similar scene');
+    assert.equal(deviceMatches(maskedFingerprint(scene(12).reverse(), 64, 48), server).matches, false, 'another picture');
+    const blank = maskedFingerprint(Float64Array.from({ length: 64 * 48 }, () => 180), 64, 48);
+    assert.equal(deviceMatches(blank, blank).basis, 'TOO_PLAIN');
+  });
+
+  it('is what the server records for a stored photograph', async () => {
+    const { maskedFingerprint, compareFingerprints } = await import('../../shared/fingerprint.js');
+    const levels = Array.from(scene(12)).filter((_, i) => i % 64 < 40 && Math.floor(i / 64) < 30).map(Math.round);
+    const stored = fingerprintImage('image/jpeg', flatJpeg(levels, 40)).masked;
+    assert.equal(compareFingerprints(stored, maskedFingerprint(Float64Array.from(levels), 40, 30)).verdict, 'NEAR');
+  });
+});

@@ -1,5 +1,5 @@
 import { api, hashFile } from '../lib/api.js';
-import { forEvidence, perceptualHash } from '../lib/capture.js';
+import { forEvidence, perceptualFingerprint } from '../lib/capture.js';
 import * as outbox from '../lib/outbox.js';
 import { badge, html, notice, render, toast } from '../lib/ui.js';
 import { can, state } from '../app.js';
@@ -141,12 +141,12 @@ export async function capture(root) {
         // As stored: resized where large, then hashed, then fingerprinted — the same order Site quality uses.
         const prepared = await forEvidence(file);
         const hash = await hashFile(prepared);
-        const near = await perceptualHash(prepared);
+        const near = await perceptualFingerprint(prepared);
         const precover = root.querySelector(`[data-precover="${reference}"]`);
         const body = {
           captureId: crypto.randomUUID(),
           originalHash: hash,
-          ...(near ? { perceptualHash: near } : {}),
+          ...(near ? { perceptualHash: near.hash, perceptualFingerprint: near.masked } : {}),
           kind: 'PHOTO',
           origin: 'IN_APP',
           capturedAt,

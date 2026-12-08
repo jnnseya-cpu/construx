@@ -1,3 +1,5 @@
+import { areaCells, maskedFingerprint } from '../../shared/fingerprint.js';
+
 /**
  * Reducing a photograph to evidence size, before it becomes an address.
  *
@@ -115,37 +117,39 @@ function renameToJpeg(name) {
 }
 
 /**
- * A 64-bit difference hash of an image, as 16 hexadecimal characters.
+ * The fingerprint of a picture, as the platform compares them
+ * (`shared/fingerprint.js`): the masked fingerprint — confident bits only, so a
+ * plain sky or wall does not make a copy look like another picture — and the
+ * older 64-bit difference hash beside it, for comparing with captures made
+ * before the masked one existed.
  *
- * The picture is reduced to 9 × 8 grey pixels and each bit says whether a pixel
- * is brighter than the one to its right. Two photographs of the same thing —
- * the same frame re-saved, resized, lightly cropped or re-compressed — land a
- * few bits apart, which is what lets the platform flag a photograph already
- * used on other work even when its bytes, and so its SHA-256, differ.
- *
- * It is a hint for the reviewer, never a decision: the server compares it by
- * Hamming distance and flags a near match for a person to look at. Where the
- * browser cannot decode the file (a PDF, a codec it lacks) there is no hash and
- * nothing is flagged; the exact-file check by SHA-256 still runs.
+ * Computed on the image as stored and as shown (EXIF orientation applied),
+ * reduced to at most 512 pixels across — enough for a 16 × 16 grid — and read
+ * as grey. A hint for the reviewer, never a decision: the server computes its
+ * own from the stored file and that is the one the platform relies on. Where
+ * the browser cannot decode the file there is none.
  */
-export async function perceptualHash(file) {
+export async function perceptualFingerprint(file) {
   if (!file || !String(file.type).startsWith('image/')) return undefined;
   if (typeof createImageBitmap !== 'function' || typeof OffscreenCanvas === 'undefined') return undefined;
   try {
     const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
-    const canvas = new OffscreenCanvas(9, 8);
+    const scale = Math.min(1, 512 / Math.max(bitmap.width, bitmap.height));
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = new OffscreenCanvas(width, height);
     const context = canvas.getContext('2d', { willReadFrequently: true });
     if (!context) {
       bitmap.close();
       return undefined;
     }
     context.imageSmoothingQuality = 'high';
-    context.drawImage(bitmap, 0, 0, 9, 8);
+    context.drawImage(bitmap, 0, 0, width, height);
     bitmap.close();
-    const { data } = context.getImageData(0, 0, 9, 8);
-    const luma = [];
-    for (let index = 0; index < data.length; index += 4) luma.push(0.299 * data[index] + 0.587 * data[index + 1] + 0.114 * data[index + 2]);
-    return differenceHash(luma);
+    const { data } = context.getImageData(0, 0, width, height);
+    const luma = new Float64Array(width * height);
+    for (let index = 0; index < luma.length; index += 1) luma[index] = 0.299 * data[index * 4] + 0.587 * data[index * 4 + 1] + 0.114 * data[index * 4 + 2];
+    return { hash: differenceHash(areaCells(luma, width, height, 9, 8)), masked: maskedFingerprint(luma, width, height) };
   } catch {
     return undefined;
   }

@@ -38233,10 +38233,8 @@ client could leave out or invent.
   flagged the near match; the device's and server's fingerprints differed by
   about 7 bits on that smooth-gradient test scene, inside the allowance. No
   page errors.
-- **Known limit:** difference hashing is unstable where neighbouring areas are
-  equally bright (a clear sky, a blank wall): bits there flip on tiny
-  differences. That is why a near match is a hint for the reviewer, and why the
-  disagreement allowance is wide.
+- **Known limit** — ~~unstable on plain pictures~~ **fixed**; see "Fingerprints
+  that hold on plain pictures" below.
 
 ## 2026-12 A photograph registered to its drawing by geometry
 
@@ -38363,3 +38361,55 @@ anything.
     it and drew the full shell. No page errors.
 - **Not covered:** there is no Node test of the IndexedDB queue itself; it was
   exercised in Chromium as above.
+
+## 2026-12 Fingerprints that hold on plain pictures
+
+The 64-bit difference hash was not merely imprecise on plain pictures; it was
+wrong. Measured on real encoder output, a mostly-sky photograph and its own
+re-saved, resized, brightened or noisy copies were 20 to 32 bits apart —
+further than unrelated pictures — so a re-used plain photograph was never
+caught. Its bits in the sky were decided by noise.
+- **Code:** `shared/fingerprint.js`, one definition for the browser and the
+  server. Grids of 16 × 16 cells compared left-to-right and top-to-bottom (512
+  bits), and a confidence mask: a bit counts only where its two cells differ by
+  at least 4 grey levels. Two pictures are a near match only with at least 24
+  bits confident in both, at most 5% of those disagreeing, and at least 60% of
+  the bits confident in either confident in both. A picture with too few
+  confident bits is "not comparable" — never a match. `deviceMatches` checks a
+  device's fingerprint against the server's by the same rule.
+- **Where it is used:** the server computes it from the stored file
+  (`fingerprintImage` returns it as `masked`), records it with its count of
+  confident bits, and compares by it (`recordServerFingerprint`, `nearMatches`
+  in `domain/sitequality/evidence.ts`). The browser computes it at capture
+  (`perceptualFingerprint` in `frontend/lib/capture.js`, from the picture
+  reduced to 512 pixels across) and sends it as `perceptualFingerprint`. The
+  older 64-bit hash is still recorded, and used only where one side has no
+  masked fingerprint (captures from before), and no longer for accusing a
+  device, because on plain pictures it disagreed with itself. The reviewer sees
+  how many pictures were too plain to compare: only an exact copy is caught on
+  those.
+- **Measured** (real JPEGs from ImageMagick; the browser's own code in
+  Chromium):
+
+  | Pair | Result |
+  |---|---|
+  | Plain-sky copies (resized, noisy, brightened) | near match, 0 of 56 shared bits disagreeing, 93–100% overlap |
+  | Plain-wall copies | near match |
+  | Same scene with its panel moved, or another sky scene | different (14–21% disagree, about a third overlap) |
+  | An honest browser vs the server, on 13 files | at least 90% overlap, at most 1.1% disagreeing |
+- **Tests:** `tests/fingerprint.test.ts` — a plain-picture copy the older hash
+  misses and this finds, a similar scene told apart, a blank picture not
+  comparable, device fingerprints accepted and refused, the server's stored
+  fingerprint matching. `tests/sitequality.test.ts` — a re-saved mostly-sky
+  photograph found on other work; the same scene with its panel moved not
+  matched; a forged device fingerprint (confident elsewhere, or of a similar
+  scene) flagged and an honest one not; a blank picture matching nothing; the
+  older hash still compared where there is nothing newer.
+- **In a real browser:** a mostly-sky photograph and its resized,
+  re-compressed copy uploaded on two inspections through the evidence dialog
+  were flagged as a near match (0 of 56 disagreeing, masked basis), with no
+  device disagreement. The older hash put these two files 32 bits apart.
+- **Still a signal, not a verdict,** and on purpose: two genuinely different
+  photographs of identical-looking work (repeated bays shot from the same spot)
+  can be a near match. The reviewer corroborates; an exact copy remains
+  "reused, not counted".
