@@ -443,6 +443,7 @@ import * as subPortfolio from '../domain/subcoord/portfolio.ts';
 import * as subPreview from '../domain/subcoord/preview.ts';
 import * as subCross from '../domain/subcoord/crossproject.ts';
 import * as subRetention from '../domain/subcoord/retention.ts';
+import * as subLink from '../domain/subcoord/supplierlink.ts';
 import { coordinationAlertPosition, coordinationNotices, sweepCoordinationAlerts } from '../ops/coordinationalerts.ts';
 import { PLATFORM_TENANT_ID, type Platform } from '../platform.ts';
 import { parseVerification, VERIFICATION_SCHEME, type ExportAudience, type ExportFormat } from '../export/exporter.ts';
@@ -12477,6 +12478,51 @@ export const ROUTES: Route[] = [
   },
   {
     method: 'GET',
+    pattern: '/v1/company/coordination/supplier-links',
+    readOnly: true,
+    description: 'Suppliers on this company’s register linked to their own company on the platform, and link offers still open',
+    handler: (platform, ctx) => subLink.hostLinks(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/company/coordination/supplier-links/offers',
+    description: 'Offer a supplier on the register a link to its own company on the platform: a one-time code, shown once, valid for a week, to hand to the supplier by your own means',
+    schema: { type: 'object', required: ['supplierId'], properties: { supplierId: stringField }, additionalProperties: false },
+    handler: (platform, ctx) => subLink.offerLink(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/company/coordination/client-links',
+    description: 'As a supplier’s company administrator, enter the code a client gave you to link your company to its register entry for you',
+    schema: { type: 'object', required: ['code'], properties: { code: { type: 'string', minLength: 10, maxLength: 200 } }, additionalProperties: false },
+    handler: (platform, ctx) => {
+      requireTenantAdministrator(ctx, 'link this company to a client');
+      return subLink.acceptLink(platform, tenantContext(platform, ctx), body(ctx));
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/company/coordination/links/:linkId/end',
+    description: 'End a link between a client’s register and a supplier’s company, from either side. The client’s sponsored grants are not touched; seats the supplier’s licence funded are not renewed',
+    schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => subLink.endLink(tenantContext(platform, ctx), ctx.params.linkId as string, body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/coordination/client-work',
+    readOnly: true,
+    description: 'For a supplier’s own company: its clients on the platform, the packages each has awarded it with their issued revision, and the copies made here — flagged when the client has issued a newer revision',
+    handler: (platform, ctx) => subLink.clientWork(projectContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/client-work/copy',
+    description: 'Copy a client package’s issued scope into a package on this project of your own company — or refresh an earlier copy as its next draft — with its provenance kept. Exclusions come across as the client’s',
+    schema: { type: 'object', required: ['linkId', 'hostPackageId', 'ownerName'], properties: { linkId: stringField, hostPackageId: stringField, intoPackageId: stringField, ownerName: stringField }, additionalProperties: false },
+    handler: (platform, ctx) => subLink.copyHostScope(projectContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
     pattern: '/v1/company/coordination/cross-project-links',
     readOnly: true,
     description: 'Links between this company’s projects that let an interface on one name a producer on another: each one’s direction, reason and state, and whether you may decide or end it',
@@ -12946,7 +12992,7 @@ export const ROUTES: Route[] = [
     pattern: '/v1/projects/:projectId/coordination/seats/:seatId/renew',
     description: 'Fund the next period of a sponsored seat from the ACU wallet. Retried, it charges once',
     schema: { type: 'object', properties: {}, additionalProperties: false },
-    handler: (platform, ctx) => subSponsorship.renewSponsoredSeat(projectContext(platform, ctx), ctx.params.seatId as string),
+    handler: (platform, ctx) => subSponsorship.renewSponsoredSeat(projectContext(platform, ctx), ctx.params.seatId as string, platform),
   },
   {
     method: 'GET',

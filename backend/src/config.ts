@@ -1652,6 +1652,12 @@ export const config = {
       rawCostMinorPerPeriod: num('SPONSORED_SUPPLIER_SEAT_RAW_MINOR', 0),
       periodDays: num('SPONSORED_SUPPLIER_SEAT_PERIOD_DAYS', 30),
       graceDays: num('SPONSORED_SUPPLIER_SEAT_GRACE_DAYS', 7),
+      /**
+       * Named people beyond the host's own seats that a supplier's own
+       * coordination licence may fund on one host project — free to the host,
+       * never charged to it. The licence is the supplier's subscription.
+       */
+      licensedPerProject: num('SUPPLIER_LICENSED_SEATS_PER_PROJECT', 10),
     },
     /**
      * What one 100 GB block of extra storage costs per month.

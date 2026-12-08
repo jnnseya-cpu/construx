@@ -38825,10 +38825,10 @@ programme adapter is the consumer inbox of the section on the programme);
 ~~portfolio rollups, bulk import, multi-entity reporting, resource reporting,
 validated AI coverage dashboards~~ (built below; event replay is the webhook
 replay built with telling people and integrations). ~~Federated identity~~
-(OpenID Connect company sign-on, built below; SAML is not). **Not built:** delegated
-administration of coordination below the permission matrix, and downstream
-private workspaces (a supplier's own licensed workspace beside the host's
-grant).
+(OpenID Connect company sign-on, built below; SAML is not). ~~Downstream
+private workspaces~~ (a supplier's own licensed company linked to the host's
+register, built below). **Not built:** delegated administration of coordination
+below the permission matrix.
 
 ## 2026-12 Subcontractor coordination — telling people and integrations
 
@@ -39320,3 +39320,46 @@ The first of the phase-1 gaps listed above, closed.
   like an unknown address; disabling. Walked in Chromium: the owner sets the
   provider up on Security, and a browser with no session goes from the company
   link to the provider and back, signed in as that person.
+
+## 2026-12 Subcontractor coordination — a supplier's own company
+
+A supplier that is a company on the platform in its own right
+(`domain/subcoord/supplierlink.ts`).
+
+- **The link.** The host offers a supplier on its register a link
+  (`PROCUREMENT_AWARD` A): a one-time code, valid for a week, shown once — only
+  its SHA-256 digest is kept. The supplier's company administrator enters it
+  (*Link to a client*); the host's register entry and the supplier's company are
+  then linked, recorded on both sides (`SUPPLIER_LINK_ACTIVATED` in the host's
+  governance, `CLIENT_LINK_ACTIVATED` in the supplier's). A code mistyped, used,
+  expired or for a supplier already linked is refused with one answer that says
+  nothing about which. Either side ends the link with a reason.
+- **Seats beyond the host's two.** With an active link and the supplier's company
+  holding the coordination module itself, a third and further person (up to
+  `SUPPLIER_LICENSED_SEATS_PER_PROJECT`, 10) is funded by the **supplier's
+  licence**: nothing is charged to the host, the grant is the host's as before
+  (never wider), and the seat is held for a period and renewed only while the
+  link and the licence are both in force (`LICENCE_NOT_IN_FORCE` otherwise), so
+  it lapses at the boundary exactly as an unpaid host seat does. Without a link
+  the third person is refused, and the refusal says to link the supplier.
+- **The supplier's own workspace.** *Work from your clients* lists, per linked
+  client, the packages it has awarded the supplier with issued scope. Copying one
+  makes its issued units a draft revision of a package on the supplier's own
+  project, with the provenance kept (`HOST_SCOPE_COPIED`); the client's
+  exclusions come across as the client's to resolve. Nothing of the copy is
+  visible to the client. When the client issues a newer revision the copy is
+  flagged, and *Refresh the copy* drafts it as the next revision. Packages not
+  awarded to the supplier are refused (`PACKAGE_NOT_AWARDED`); after the link
+  ends nothing more is read from the client.
+- **Screens:** on Coordination, *Suppliers with their own company here* (host)
+  and *Work from your clients* (supplier); the seats card shows licence-funded
+  seats as "On the supplier's own licence — not charged to you" and offers
+  *Renew* where the server says the seat is renewable.
+- **Tests** (`tests/subcoordsupplier.test.ts`, 6): the third person refused
+  unlinked; the code refused when wrong, used, or for a supplier already linked,
+  never kept; licence funding, renewal and lapse; awarded packages only, the copy
+  in the supplier's company and not the host's, exclusions as the client's; a
+  newer revision flagged and refreshed; ending from either side. Walked in
+  Chromium across two companies: the host offers a code, the supplier's
+  administrator enters it and copies the awarded package, and the host sees the
+  link.

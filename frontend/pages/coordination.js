@@ -64,7 +64,7 @@ let lookaheadWeeks = 2;
 
 export async function coordination(root) {
   const projectId = state.session.projectId;
-  const [register, board, seats, notices, ahead, inbox, money, migration, helper, helped, staffing, estate, crossLinks, records] = await Promise.all([
+  const [register, board, seats, notices, ahead, inbox, money, migration, helper, helped, staffing, estate, crossLinks, records, supplierLinks, clientWork] = await Promise.all([
     api.get(`/v1/projects/${projectId}/coordination/packages`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/exceptions`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/seats`).catch((error) => ({ error })),
@@ -80,6 +80,8 @@ export async function coordination(root) {
     api.get('/v1/company/coordination/portfolio').catch((error) => ({ error })),
     api.get('/v1/company/coordination/cross-project-links').catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/retention`).catch((error) => ({ error })),
+    can('PROCUREMENT_AWARD', 'R') ? api.get('/v1/company/coordination/supplier-links').catch((error) => ({ error })) : Promise.resolve({ error: 'not asked' }),
+    api.get(`/v1/projects/${projectId}/coordination/client-work`).catch((error) => ({ error })),
   ]);
   if (register.error) {
     const denied = register.error.status === 403;
@@ -274,13 +276,15 @@ export async function coordination(root) {
             const actions = [];
             if (seat.grant && seat.grant.status === 'ACTIVE') actions.push(html`<button class="btn quiet sm" data-see-as="${seat.grant.id}">What they see</button>`);
             if (seat.grant && seat.grant.status !== 'REVOKED' && canEdit) actions.push(html`<button class="btn quiet sm" data-revoke="${seat.grant.id}">Revoke</button>`);
-            if (seat.status === 'ACTIVE' && seat.charged && canEdit) actions.push(html`<button class="btn quiet sm" data-renew="${seat.id}">Renew</button>`);
+            if (seat.renewable && canEdit) actions.push(html`<button class="btn quiet sm" data-renew="${seat.id}">Renew</button>`);
             return [
               html`${seat.name}<div class="sub">${seat.email}</div>`,
               seat.supplier,
               html`${badge(humanise(seat.status), seat.holdsPlace ? 'ok' : 'neutral')}<div class="sub">Place ${seat.slot}${seat.holdsPlace ? '' : ', given back'}</div>`,
               seat.grant ? html`${seat.grant.packageIds.map(codeOf).join(', ')}<div class="sub">${seat.grant.actions.map(humanise).join(', ')} · grant ${humanise(seat.grant.status)}</div>` : '—',
-              seat.charged ? html`${seat.paidUntil ? date(seat.paidUntil) : '—'}${seat.fundingLapsed ? html`<div class="sub">${badge('Lapsed', 'bad')}</div>` : ''}<div class="sub">${exact(seat.chargedMinor)} charged</div>` : html`<span class="sub">Not charged</span>`,
+              seat.fundedBy === 'SUPPLIER_LICENCE'
+                ? html`${seat.paidUntil ? date(seat.paidUntil) : '—'}${seat.fundingLapsed ? html`<div class="sub">${badge('Lapsed', 'bad')}</div>` : ''}<div class="sub">On the supplier’s own licence — not charged to you</div>`
+                : seat.charged ? html`${seat.paidUntil ? date(seat.paidUntil) : '—'}${seat.fundingLapsed ? html`<div class="sub">${badge('Lapsed', 'bad')}</div>` : ''}<div class="sub">${exact(seat.chargedMinor)} charged</div>` : html`<span class="sub">Not charged</span>`,
               html`${actions}`,
             ];
           }),
@@ -501,6 +505,46 @@ export async function coordination(root) {
         })}
       </div>`;
 
+  const linkedCard = supplierLinks.error
+    ? ''
+    : html`<div class="card pad0" style="margin-bottom:14px">
+        <div style="padding:15px 17px 0;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">
+          <div><h2>Suppliers with their own company here</h2><div class="sub">A supplier linked to its own company on the platform can fund people beyond your two sponsored seats from its own licence — never charged to you, and never widening what you grant — and can copy the scope you award it into its own workspace to run its own subcontractors, privately.</div></div>
+          <div class="actions">${can('PROCUREMENT_AWARD', 'A') && register.suppliers.length ? html`<button class="btn quiet" data-offer-link>Offer a link</button>` : ''}</div>
+        </div>
+        ${table({
+          headers: ['Supplier', 'Its company', 'State', ''],
+          rows: supplierLinks.links.map((entry) => [entry.supplierName, entry.supplierTenantName, html`${badge(humanise(entry.status), entry.status === 'ACTIVE' ? 'ok' : 'neutral')}<div class="sub">since ${date(entry.linkedAt)}${entry.endReason ? ` · ended: ${entry.endReason}` : ''}</div>`, entry.status === 'ACTIVE' && can('PROCUREMENT_AWARD', 'A') ? html`<button class="btn quiet sm" data-end-link="${entry.id}">End</button>` : '']),
+          empty: 'No supplier is linked yet',
+          emptyDetail: supplierLinks.offers.length ? `${supplierLinks.offers.length} offer${supplierLinks.offers.length === 1 ? '' : 's'} open, waiting for the supplier to enter the code.` : 'Offer a link and give the code to the supplier’s administrator.',
+        })}
+      </div>`;
+
+  const clientCard =
+    clientWork.error || (!clientWork.links.length && !can('ENTERPRISE_STRUCTURE', 'A'))
+      ? ''
+      : html`<div class="card pad0" style="margin-bottom:14px">
+          <div style="padding:15px 17px 0;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">
+            <div><h2>Work from your clients</h2><div class="sub">Where your company is a subcontractor to another company on the platform: the packages they have awarded you, copied here with their provenance so you can run your own subcontractors privately. Your client never sees this workspace; its newer revisions are flagged here.</div></div>
+            <div class="actions">${can('ENTERPRISE_STRUCTURE', 'A') ? html`<button class="btn quiet" data-accept-link>Link to a client</button>` : ''}</div>
+          </div>
+          ${table({
+            headers: ['Client', 'Package', 'Their revision', 'Here', ''],
+            rows: clientWork.links.flatMap((entry) =>
+              entry.packages.length
+                ? entry.packages.map((item) => [
+                    html`${entry.hostName}<div class="sub">${item.hostProject}</div>`,
+                    html`${item.code} — ${item.name}<div class="sub">${item.units} unit${item.units === 1 ? '' : 's'}</div>`,
+                    `Revision ${item.revision}`,
+                    item.copiedAs ? html`Copied at revision ${item.copiedAs.revision}${item.copiedAs.superseded ? html`<div class="sub">${badge('Client issued a newer revision', 'warn')}</div>` : ''}` : html`<span class="sub">Not copied</span>`,
+                    canEdit ? html`<button class="btn quiet sm" data-copy-client="${entry.id}|${item.hostPackageId}|${item.copiedAs?.packageId ?? ''}">${item.copiedAs ? (item.copiedAs.superseded ? 'Refresh the copy' : 'Copy again') : 'Copy here'}</button>` : '',
+                  ])
+                : [[html`${entry.hostName}<div class="sub">${humanise(entry.status)}</div>`, html`<span class="sub">${entry.status === 'ACTIVE' ? 'Nothing awarded with issued scope yet' : 'Link ended'}</span>`, '', '', entry.status === 'ACTIVE' && can('ENTERPRISE_STRUCTURE', 'A') ? html`<button class="btn quiet sm" data-end-link="${entry.id}">End</button>` : '']],
+            ),
+            empty: 'No client has linked to your company yet',
+          })}
+        </div>`;
+
   const estateCard = estate.error
     ? ''
     : html`<div class="card pad0" style="margin-bottom:14px">
@@ -569,6 +613,8 @@ export async function coordination(root) {
             })}
           </div>`}
       ${crossCard}
+      ${linkedCard}
+      ${clientCard}
       ${recordsCard}
       ${estateCard}
     `,
@@ -1217,6 +1263,45 @@ export async function coordination(root) {
           }),
         },
         'Transfer proposed',
+      );
+    }),
+  );
+
+  // --- Suppliers' own companies ------------------------------------------------------------
+  root.querySelector('[data-offer-link]')?.addEventListener('click', async () => {
+    try {
+      const offered = await command({
+        title: 'Offer a supplier a link to its own company',
+        intent: 'A one-time code, valid for a week. Give it to the supplier’s company administrator by your own means; it is shown only now.',
+        path: '/v1/company/coordination/supplier-links/offers',
+        submitLabel: 'Create the code',
+        fields: [{ name: 'supplierId', label: 'Supplier', type: 'select', required: true, options: register.suppliers.map((supplier) => ({ value: supplier.id, label: supplier.name })) }],
+      });
+      if (offered) await reading({ title: `Link code for ${offered.supplier}`, intent: `Valid until ${date(offered.expiresAt)}. It is not shown again; only its digest is kept.`, content: html`<div class="mono" style="word-break:break-all;padding:10px;border:1px solid var(--line);border-radius:6px">${offered.code}</div>` });
+      await refresh();
+    } catch (error) {
+      toast('Link', error.message, 'err');
+    }
+  });
+  root.querySelector('[data-accept-link]')?.addEventListener('click', () =>
+    run({ title: 'Link to a client', intent: 'Enter the code your client gave you. It links your company to their register entry for you.', path: '/v1/company/coordination/client-links', submitLabel: 'Link', fields: [{ name: 'code', label: 'Code', type: 'text', required: true }] }, (result) => `Linked to ${result.hostName}`),
+  );
+  root.querySelectorAll('[data-end-link]').forEach((button) =>
+    button.addEventListener('click', () => run({ title: 'End the link', intent: 'Seats funded by the supplier’s licence are not renewed; sponsored grants are not touched.', path: `/v1/company/coordination/links/${button.dataset.endLink}/end`, submitLabel: 'End it', fields: [{ name: 'reason', label: 'Why', type: 'textarea', required: true }] }, 'Link ended')),
+  );
+  root.querySelectorAll('[data-copy-client]').forEach((button) =>
+    button.addEventListener('click', () => {
+      const [linkId, hostPackageId, intoPackageId] = button.dataset.copyClient.split('|');
+      run(
+        {
+          title: intoPackageId ? 'Refresh the copy of your client’s scope' : 'Copy your client’s scope here',
+          intent: 'Its issued scope becomes a draft revision of a package on this project, with where it came from kept. Exclusions come across as the client’s. Nothing here is visible to the client.',
+          path: `/v1/projects/${projectId}/coordination/client-work/copy`,
+          submitLabel: 'Copy',
+          fields: [{ name: 'ownerName', label: 'Who owns it in your company', type: 'text', required: true }],
+          transform: (values) => ({ linkId, hostPackageId, ...(intoPackageId ? { intoPackageId } : {}), ownerName: values.ownerName }),
+        },
+        (result) => `Copied as draft revision ${result.revision}, from the client’s revision ${result.hostRevision}`,
       );
     }),
   );

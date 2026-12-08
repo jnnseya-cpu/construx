@@ -6,6 +6,7 @@ import { inviteToProject, withdrawInvitation } from '../invitation.ts';
 import { payloadHash, replayedCreation, requireKey, type CommandKey } from '../purchasing/commands.ts';
 import { DEFAULT_ACTIONS, GRANT_ACTIONS, grants, seats, type GrantAction, type PackageGrant, type SponsoredSeat } from './grants.ts';
 import { ENDED, coordinationOf, packageOf } from './packages.ts';
+import { activeSupplierLink } from './supplierlink.ts';
 import { MODULE, isoInstant, requireCoordination, stateOf, text } from './shared.ts';
 
 /**
@@ -154,14 +155,29 @@ export function sponsorSupplierPerson(
   }
 
   const terms = policy();
-  if (live.length >= terms.slots) {
-    throw new DomainError(
-      'SEATS_EXHAUSTED',
-      `${String(supplier.state.legalName)} already has ${live.length} sponsored ${live.length === 1 ? 'person' : 'people'} on this project (${live.map((seat) => seat.name).join(', ')}), the most the host funds. A further person needs the supplier's own licence, or revoke one of these seats to replace them.`,
-      409,
-    );
+  // The host funds its own seats; beyond them, only the supplier's own coordination licence can.
+  const sponsored = live.filter((seat) => seat.fundedBy !== 'SUPPLIER_LICENCE');
+  let licence: { tenantId: string } | undefined;
+  if (sponsored.length >= terms.slots) {
+    const link = activeSupplierLink(ctx.ledger, ctx.tenantId, input.supplierId);
+    const licensed = platform.grantedModules(link?.supplierTenantId ?? '').includes(MODULE);
+    const licensedLive = live.length - sponsored.length;
+    if (!link || !licensed || licensedLive >= terms.licensedPerProject) {
+      throw new DomainError(
+        'SEATS_EXHAUSTED',
+        `${String(supplier.state.legalName)} already has ${sponsored.length} sponsored ${sponsored.length === 1 ? 'person' : 'people'} on this project (${sponsored.map((seat) => seat.name).join(', ')}), the most the host funds. ${
+          !link
+            ? 'A further person needs the supplier’s own licence: link the supplier to its company on the platform first, or revoke one of these seats to replace them.'
+            : !licensed
+              ? `${link.supplierTenantName} holds no coordination licence of its own, so it cannot fund a further person. Revoke one of these seats to replace them.`
+              : `Its licence already funds ${licensedLive}, the most one project allows.`
+        }`,
+        409,
+      );
+    }
+    licence = { tenantId: link.supplierTenantId };
   }
-  if (quote.configured) {
+  if (quote.configured && !licence) {
     // Every seat across the company still waiting on acceptance will be
     // charged when accepted; this one has to be fundable on top of them.
     const pending = ctx.ledger.listByTenant(ctx.tenantId, 'SponsoredSeat').filter((record) => record.state.status === 'RESERVED' && invitationOpen(ctx, String(record.state.invitationId), at)).length;
@@ -171,7 +187,10 @@ export function sponsorSupplierPerson(
     }
   }
   const taken = new Set(live.map((seat) => seat.slot));
-  const slot = ([1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const).find((candidate) => candidate <= terms.slots && !taken.has(candidate))!;
+  // Places 1 to the host's count are sponsored; licensed places are numbered after them.
+  const slot = licence
+    ? Array.from({ length: terms.licensedPerProject }, (_, index) => terms.slots + 1 + index).find((candidate) => !taken.has(candidate))!
+    : Array.from({ length: terms.slots }, (_, index) => index + 1).find((candidate) => !taken.has(candidate))!;
 
   const invited = inviteToProject(platform, ctx, {
     name: text(input.name, 'name', 2, 120),
@@ -205,9 +224,11 @@ export function sponsorSupplierPerson(
       invitationId: invited.invitationId,
       grantId,
       status: 'RESERVED',
-      rawCostMinorPerPeriod: terms.rawCostMinorPerPeriod,
+      rawCostMinorPerPeriod: licence ? 0 : terms.rawCostMinorPerPeriod,
       reservedAt: at,
       createdBy: { key, hash },
+      fundedBy: licence ? 'SUPPLIER_LICENCE' : 'HOST',
+      ...(licence ? { licenceTenantId: licence.tenantId } : {}),
     } satisfies SponsoredSeat,
   });
   return { seatId, grantId, invitationId: invited.invitationId, slot, extended: false, replayed: false, quote };
@@ -265,11 +286,13 @@ export function activateSponsoredSeat(ctx: EngineContext, invitationId: string, 
   if (seat.status !== 'RESERVED') return undefined;
   const at = new Date().toISOString();
   const charge = seat.rawCostMinorPerPeriod > 0 ? chargePeriod(ctx, seat, at) : undefined;
+  // A licensed seat is funded a period at a time by the supplier's licence, and lapses to read-only at its end unless renewed.
+  const licensedUntil = seat.fundedBy === 'SUPPLIER_LICENCE' ? new Date(Date.parse(at) + policy().periodDays * DAY).toISOString() : undefined;
   const { version: _seatVersion, ...seatState } = seat;
   write(ctx, {
     eventType: 'SPONSORED_SEAT_ACTIVATED',
     entity: { refType: 'SponsoredSeat', refId: seat.id },
-    nextState: { ...seatState, status: 'ACTIVE', userId, activatedAt: at, ...(charge ? { paidUntil: charge.periodEnd } : {}) },
+    nextState: { ...seatState, status: 'ACTIVE', userId, activatedAt: at, ...(charge ? { paidUntil: charge.periodEnd } : licensedUntil ? { paidUntil: licensedUntil } : {}) },
   });
   const grant = stateOf<PackageGrant>(ctx, 'PackageGrant', seat.grantId, 'GRANT_NOT_FOUND');
   const { version: _grantVersion, ...grantState } = grant;
@@ -277,12 +300,27 @@ export function activateSponsoredSeat(ctx: EngineContext, invitationId: string, 
   return { seatId: seat.id, grantId: grant.id, chargedMinor: charge?.chargedMinor ?? 0 };
 }
 
-/** Fund the next period of an active seat. Retried, it charges once. */
-export function renewSponsoredSeat(ctx: EngineContext, seatId: string): { seatId: string; paidUntil: string; chargedMinor: number } {
+/**
+ * Fund the next period of an active seat. Retried, it charges once. A seat the
+ * supplier's licence funds is renewed only while the supplier is still linked
+ * and the licence still in force — never charged to the host.
+ */
+export function renewSponsoredSeat(ctx: EngineContext, seatId: string, platform?: Platform): { seatId: string; paidUntil: string; chargedMinor: number } {
   requireCoordination(ctx);
   authorise(ctx, 'WORKPACKAGES_TASKS', 'U');
   const seat = stateOf<SponsoredSeat>(ctx, 'SponsoredSeat', seatId, 'SEAT_NOT_FOUND');
   if (seat.status !== 'ACTIVE') throw new DomainError('SEAT_NOT_ACTIVE', `That seat is ${seat.status.toLowerCase()}.`, 409);
+  if (seat.fundedBy === 'SUPPLIER_LICENCE') {
+    const link = activeSupplierLink(ctx.ledger, ctx.tenantId, seat.supplierId);
+    if (!link || link.supplierTenantId !== seat.licenceTenantId || !platform?.grantedModules(link.supplierTenantId).includes(MODULE)) {
+      throw new DomainError('LICENCE_NOT_IN_FORCE', 'The supplier’s own coordination licence no longer funds this seat (the link has ended or the licence has lapsed). It stays read-only from the end of its period.', 409);
+    }
+    const from = seat.paidUntil && seat.paidUntil > new Date().toISOString() ? seat.paidUntil : new Date().toISOString();
+    const paidUntil = new Date(Date.parse(from) + policy().periodDays * DAY).toISOString();
+    const { version: _version, ...state } = seat;
+    write(ctx, { eventType: 'SPONSORED_SEAT_RENEWED', entity: { refType: 'SponsoredSeat', refId: seatId }, nextState: { ...state, paidUntil } });
+    return { seatId, paidUntil, chargedMinor: 0 };
+  }
   if (seat.rawCostMinorPerPeriod <= 0 || !seat.paidUntil) throw new DomainError('SEAT_NOT_CHARGED', 'This seat was sponsored without a rate; there is nothing to renew.', 409);
   const quote = ctx.wallet.quote(seat.rawCostMinorPerPeriod, ctx.projectId, MODULE);
   if (quote.blockedReason) throw new DomainError('ACU_INSUFFICIENT', `The next period cannot be funded: ${quote.blockedReason}`, 402);
@@ -355,6 +393,8 @@ export function seatRegister(ctx: EngineContext, at = new Date().toISOString()) 
         paidUntil: seat.paidUntil ?? null,
         fundingLapsed: lapsed,
         charged: seat.rawCostMinorPerPeriod > 0,
+        fundedBy: seat.fundedBy ?? 'HOST',
+        renewable: seat.status === 'ACTIVE' && (seat.rawCostMinorPerPeriod > 0 || seat.fundedBy === 'SUPPLIER_LICENCE'),
         chargedMinor: charges.filter((charge) => charge.seatId === seat.id).reduce((sum, charge) => sum + charge.chargedMinor, 0),
         charges: charges.filter((charge) => charge.seatId === seat.id).map((charge) => ({ id: charge.id, periodStart: charge.periodStart, periodEnd: charge.periodEnd, chargedMinor: charge.chargedMinor })),
         grant: grant ? { id: grant.id, status: grant.status, packageIds: grant.packageIds, actions: grant.actions, validTo: grant.validTo ?? null, revision: grant.revision } : null,

@@ -68,6 +68,10 @@ export type SponsoredSeat = {
   releasedReason?: string;
   /** The Idempotency-Key and payload hash of the invitation that reserved it. */
   createdBy?: { key: string; hash: string };
+  /** Who pays: the host (sponsored), or the supplier's own coordination licence on its company. */
+  fundedBy?: 'HOST' | 'SUPPLIER_LICENCE';
+  /** The supplier's company whose licence funds it. */
+  licenceTenantId?: string;
 };
 
 export function grants(ctx: EngineContext): Array<PackageGrant & { version: number }> {

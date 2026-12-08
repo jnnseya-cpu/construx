@@ -3105,6 +3105,13 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('IDENTITY_PROVIDER_DISABLED', 'IdentityProvider', 'UPDATE', 'GOVERNANCE'),
   def('SSO_IDENTITY_BOUND', 'SsoBinding', 'CREATE', 'GOVERNANCE'),
   def('SSO_IDENTITY_RELEASED', 'SsoBinding', 'UPDATE', 'GOVERNANCE'),
+  def('SUPPLIER_LINK_OFFERED', 'SupplierLinkOffer', 'CREATE', 'PROCUREMENT'),
+  def('SUPPLIER_LINK_OFFER_USED', 'SupplierLinkOffer', 'UPDATE', 'PROCUREMENT'),
+  def('SUPPLIER_LINK_ACTIVATED', 'SupplierTenantLink', 'CREATE', 'PROCUREMENT'),
+  def('SUPPLIER_LINK_ENDED', 'SupplierTenantLink', 'UPDATE', 'PROCUREMENT'),
+  def('CLIENT_LINK_ACTIVATED', 'ClientLink', 'CREATE', 'PROCUREMENT'),
+  def('CLIENT_LINK_ENDED', 'ClientLink', 'UPDATE', 'PROCUREMENT'),
+  def('HOST_SCOPE_COPIED', 'HostScopeCopy', 'CREATE', 'DELIVERY'),
 ];
 
 /**
