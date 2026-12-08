@@ -1,7 +1,7 @@
 import { api, entityBundle } from '../lib/api.js';
 import { compareToggle, comparing, savedViewBar } from '../lib/views.js';
 import { command, commandBar, confirmCost } from '../lib/command.js';
-import { badge, date, days, html, humanise, metric, modal, pct, positionReport, raw, render, statusTone, table, toast, track } from '../lib/ui.js';
+import { badge, date, days, html, humanise, isMoneyWithheld, metric, modal, pct, positionReport, raw, render, statusTone, table, toast, track } from '../lib/ui.js';
 import { areaChart, ganttChart, heatmap, histogram, lineChart } from '../lib/charts.js';
 import { insightPanel } from '../lib/insight.js';
 import { blockedReason, can, draw, state } from '../app.js';
@@ -1713,6 +1713,7 @@ export async function programme(root) {
 }
 
 function moneyOf(minor) {
+  if (isMoneyWithheld() && (minor === null || minor === undefined)) return 'Withheld';
   return `£${(Number(minor ?? 0) / 100).toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
 }
 

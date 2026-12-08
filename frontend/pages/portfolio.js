@@ -242,7 +242,7 @@ export async function portfolio(root) {
         })}
         ${kpiCard({
           label: 'Forecast variance',
-          value: money(position.financial?.varianceMinor ?? 0, currency),
+          value: money(position.financial?.varianceMinor, currency),
           tone: (position.financial?.varianceMinor ?? 0) < 0 ? 'bad' : 'good',
           sub:
             `Whole estate, from ${position.financial?.coverage?.withCvr ?? 0} of ` +
@@ -278,7 +278,7 @@ export async function portfolio(root) {
             </div>
             <div class="row">
               <span class="lbl">Unapproved change exposure</span>
-              <span class="val">${money(position.financial?.unapprovedExposureMinor ?? 0, currency)}</span>
+              <span class="val">${money(position.financial?.unapprovedExposureMinor, currency)}</span>
             </div>
             <div class="row">
               <span class="lbl">Open issues</span>
@@ -395,9 +395,9 @@ export async function portfolio(root) {
             // reader adding this column up has to be told which rows the
             // headline leaves out.
             row.countedInTotal === false
-              ? html`${money(row.contractValueMinor ?? 0, row.currency ?? currency)}
+              ? html`${money(row.contractValueMinor, row.currency ?? currency)}
                   ${badge(`not counted · ${humanise(row.lifecycleState ?? '').toLowerCase()}`, 'warn')}`
-              : money(row.contractValueMinor ?? 0, row.currency ?? currency),
+              : money(row.contractValueMinor, row.currency ?? currency),
           ]),
           empty: 'No project matches this filter.',
         })}

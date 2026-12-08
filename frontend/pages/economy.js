@@ -222,7 +222,7 @@ export async function economy(root) {
                     // ACU column a hardcoded-looking 0 on the published price list.
                     bundle.bundle ?? bundle.label ?? '—',
                     (bundle.usableAcus ?? 0).toLocaleString('en-GB'),
-                    money(bundle.priceMinor ?? 0),
+                    money(bundle.priceMinor),
                   ]),
                   empty: 'No bundle is published.',
                 })}

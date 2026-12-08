@@ -1,7 +1,7 @@
 import { api, entityBundle, hashFile } from '../lib/api.js';
 import { command, commandBar } from '../lib/command.js';
 import { OBSERVATION_TYPE, SITE_OBSERVATION_CATEGORY, WEATHER_CONDITION, today } from '../lib/enums.js';
-import { badge, date, days, drillable, html, humanise, pct, raw, reference, render, statusTone, table, time, toast, track } from '../lib/ui.js';
+import { badge, date, days, drillable, html, humanise, isMoneyWithheld, pct, raw, reference, render, statusTone, table, time, toast, track } from '../lib/ui.js';
 import { insightPanel } from '../lib/insight.js';
 import { barChart, gauge, heatmap, lineChart, pieChart } from '../lib/charts.js';
 import * as outbox from '../lib/outbox.js';
@@ -664,7 +664,7 @@ export async function field(root) {
   // sightings the equipment reading files, never entered a second time.
   const plant = await api.read(`/v1/projects/${projectId}/plant`, 'FIELD_EXECUTION').catch(() => null);
   const register = await api.read('/v1/supply-chain?all=true', 'PROCUREMENT_AWARD').catch(() => null);
-  const gbp = (minor) => (Number(minor ?? 0) / 100).toLocaleString('en-GB', { style: 'currency', currency: 'GBP' });
+  const gbp = (minor) => (isMoneyWithheld() && (minor === null || minor === undefined) ? 'Withheld' : (Number(minor ?? 0) / 100).toLocaleString('en-GB', { style: 'currency', currency: 'GBP' }));
 
   // Whether this deployment can actually transcribe. A recording is worth
   // filing either way — it is what a delay claim is argued from — but the

@@ -1,5 +1,5 @@
-import { api, ApiError, missedOnDevice, readFromDevice, resetFromDevice, resetWithheld, ROLE_DENIAL_PREFIX, session, setAreaReadGuard, setDeviceReads, setEnrolmentGuard, setEntityReadGuard, setSessionEndedHook, withheldRecords } from './lib/api.js';
-import { esc, html, humanise, initials, money, raw, render, toast } from './lib/ui.js';
+import { api, ApiError, missedOnDevice, moneyWithheldOnScreen, readFromDevice, resetFromDevice, resetWithheld, ROLE_DENIAL_PREFIX, session, setAreaReadGuard, setDeviceReads, setEnrolmentGuard, setEntityReadGuard, setSessionEndedHook, withheldRecords } from './lib/api.js';
+import { esc, html, humanise, initials, money, raw, render, setMoneyWithheld, toast } from './lib/ui.js';
 import { wireCharts } from './lib/charttools.js';
 import { wireDrill } from './lib/drill.js';
 import { maybeShowActivation } from './lib/activation.js';
@@ -535,6 +535,7 @@ function forgetPermissions() {
   grantableRoles = [];
   heldModules = [];
   roleExperts = {};
+  setMoneyWithheld(false);
 }
 
 /**
@@ -578,6 +579,10 @@ async function loadMatrix() {
     return `${label} content withheld from this role`;
   };
   setAreaReadGuard((area, sensitivity) => (area ? blockedReason(area, 'R') : null) ?? sensitivityReason(sensitivity));
+  // Amounts of money withheld from site and design roles: only when every role held is one of them.
+  const withheldFrom = new Set(result.moneyWithheldRoles ?? []);
+  const myRoles = state.session?.user?.roles ?? [];
+  setMoneyWithheld(myRoles.length > 0 && myRoles.every((role) => withheldFrom.has(role)));
   setEntityReadGuard((refType) => {
     const classification = entityAccess[refType];
     if (!classification) return null;
@@ -1849,6 +1854,14 @@ async function draw() {
 
     // Said when any of it came from what the device kept, with the oldest time:
     // a screen read hours ago must not pass for one read now.
+    // Amounts of money withheld from this role are said to be, once, at the top.
+    if (moneyWithheldOnScreen() > 0) {
+      document.getElementById('view')?.insertAdjacentHTML(
+        'afterbegin',
+        '<div class="notice info" style="margin-bottom:14px"><div><b>Amounts of money are withheld from your role.</b><br>Rates, costs, damages, allowances and contingency show as “Withheld”. The contract value is shown.</div></div>',
+      );
+    }
+
     // And when some of it could not be read at all: a panel that shows nothing
     // recorded may simply not have been read on this device.
     const kept = readFromDevice();

@@ -160,12 +160,12 @@ export function bindRetention(root, { projectId, register, run, people = [] }) {
       const surviving = entry.surviving?.liabilities ?? [];
       const prefill = [
         ...surviving.map((item) => `${item.id} | ${item.carriable[0]} |  | ${item.description}`),
-        `final-balance | SUBCONTRACT |  | Only if the agreed sum is not the ${exact(entry.surviving?.certifiedGrossMinor ?? 0)} certified`,
+        `final-balance | SUBCONTRACT |  | Only if the agreed sum is not the ${exact(entry.surviving?.certifiedGrossMinor)} certified`,
       ].join('\n');
       run(
         {
           title: `Propose the final account of ${entry.contractReference}`,
-          intent: `${exact(entry.surviving?.certifiedGrossMinor ?? 0)} has been certified. Every liability that survives must be carried to a follow-on record: ${Object.entries(register.followOnKinds).map(([kind, label]) => `${kind} — ${label.toLowerCase()}`).join('; ')}. A subcontract or order needs its id. Somebody else closes it.`,
+          intent: `${exact(entry.surviving?.certifiedGrossMinor)} has been certified. Every liability that survives must be carried to a follow-on record: ${Object.entries(register.followOnKinds).map(([kind, label]) => `${kind} — ${label.toLowerCase()}`).join('; ')}. A subcontract or order needs its id. Somebody else closes it.`,
           path: `/v1/projects/${projectId}/subcontracts/${entry.contractId}/final-account`,
           ...(entry.finalAccount ? { ifMatch: entry.finalAccount.version } : {}),
           submitLabel: 'Propose',

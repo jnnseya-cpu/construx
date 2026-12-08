@@ -1,7 +1,7 @@
 import { api, entityBundle } from '../lib/api.js';
 import { command, commandBar } from '../lib/command.js';
 import { today as todayIso } from '../lib/enums.js';
-import { badge, date, drillable, esc, html, humanise, money, pct, positionReport, raw, render, resolveHtml, shortHash, statusTone, table, track } from '../lib/ui.js';
+import { badge, date, drillable, esc, html, humanise, money, pct, positionReport, raw, render, resolveHtml, shortHash, statusTone, sumMoney, table, track } from '../lib/ui.js';
 import { barChart, gauge, histogram, pieChart, radarChart, treemap } from '../lib/charts.js';
 import { lookupPanel, wireLookups } from '../lib/lookup.js';
 import { insightPanel } from '../lib/insight.js';
@@ -588,7 +588,7 @@ export async function handover(root) {
                   <div>
                     <div class="metric-sub">Assets</div>
                     <div class="metric">${position.assets.total}</div>
-                    <div class="metric-sub">${money(position.assets.byClass.reduce((sum, c) => sum + c.replacementCostMinor, 0))} to replace</div>
+                    <div class="metric-sub">${money(sumMoney(position.assets.byClass.map((c) => c.replacementCostMinor)))} to replace</div>
                   </div>
                   <div>
                     <div class="metric-sub">Past expected life</div>

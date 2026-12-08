@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { withholdMoney, withholdsMoney } from '../identity/money.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { config } from '../config.ts';
 import { AuthError, RateLimitError, ValidationError, toProblem, DomainError } from '../core/errors.ts';
@@ -19,6 +20,8 @@ import type { SharedLimiter } from './sharedlimiter.ts';
 export type RequestContext = {
   traceId: string;
   correlationId: string;
+  /** The route publishes the platform's own prices: its amounts are not withheld from anybody (`identity/money.ts`). */
+  moneyPublished?: boolean;
   /**
    * Hours a device may keep this read to show without signal, and whether its
    * route declared it keepable; absent, it keeps nothing (`identity/disclosure.ts`).
@@ -577,7 +580,10 @@ const BASELINE_HEADERS = {
 const CARRIES_MONEY = /"[A-Za-z0-9_]*Minor"\s*:\s*-?[1-9]/;
 
 export function sendJson(res: ServerResponse, ctx: RequestContext, status: number, body: unknown): void {
-  const payload = JSON.stringify(body);
+  // Amounts of money, withheld from site and design roles here, at the one
+  // place every JSON answer leaves — so no route can forget (`identity/money.ts`).
+  const withholding = !ctx.moneyPublished && withholdsMoney(ctx.auth?.roles) ? withholdMoney(body) : undefined;
+  const payload = JSON.stringify(withholding ? withholding.value : body);
   const keep = ctx.deviceKeep && (ctx.deviceKeep.declared || !CARRIES_MONEY.test(payload)) ? ctx.deviceKeep.hours : undefined;
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
@@ -589,6 +595,7 @@ export function sendJson(res: ServerResponse, ctx: RequestContext, status: numbe
     // The one exception, made by the application and not by any cache: the
     // signed-in person's own device may hold this read to show without signal.
     ...(keep ? { 'x-device-keep': String(keep) } : {}),
+    ...(withholding?.withheld ? { 'x-money-withheld': String(withholding.withheld) } : {}),
     ...BASELINE_HEADERS,
     'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
   });

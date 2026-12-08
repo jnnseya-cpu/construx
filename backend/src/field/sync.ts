@@ -1,4 +1,5 @@
 import { hashEvidence } from '../core/canonical.ts';
+import { keepWithheldMoney, withholdsMoney } from '../identity/money.ts';
 import { ConflictError, DomainError } from '../core/errors.ts';
 import { ulid } from '../core/ids.ts';
 import type { GoldenThreadLedger } from '../goldenthread/ledger.ts';
@@ -411,6 +412,9 @@ export class SyncEngine {
         // conflict recorded so the operative and the audit both see it.
         if (state) toCommit = state;
       }
+
+      // A withheld role's device was sent no amounts; the ones it returns as `null` are kept.
+      if (current && withholdsMoney(auth.roles)) toCommit = keepWithheldMoney(toCommit, current.state);
 
       try {
         const { event } = this.#ledger.commit({

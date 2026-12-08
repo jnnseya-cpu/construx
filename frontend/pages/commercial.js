@@ -489,7 +489,7 @@ function integrationPanel(position) {
               <div class="card">
                 <h2>Reserve held</h2>
                 <div class="metric ${raw(reserve.coverDays !== undefined && reserve.coverDays < 30 ? 'bad' : 'good')}">
-                  ${money(reserve.advanceHeldMinor ?? 0)}
+                  ${money(reserve.advanceHeldMinor)}
                 </div>
                 <div class="metric-sub">
                   ${
@@ -501,8 +501,8 @@ function integrationPanel(position) {
               </div>
               <div class="card">
                 <h2>Contingency left</h2>
-                <div class="metric ${raw((contingency.remainingMinor ?? 0) > 0 ? '' : 'warn')}">${money(contingency.remainingMinor ?? 0)}</div>
-                <div class="metric-sub">${money(contingency.drawnMinor ?? 0)} drawn of ${money(contingency.pricedMinor ?? 0)} held against risk.</div>
+                <div class="metric ${raw((contingency.remainingMinor ?? 0) > 0 ? '' : 'warn')}">${money(contingency.remainingMinor)}</div>
+                <div class="metric-sub">${money(contingency.drawnMinor)} drawn of ${money(contingency.pricedMinor)} held against risk.</div>
               </div>
             </div>
 
@@ -560,11 +560,11 @@ function integrationPanel(position) {
             <div class="split-list" style="padding:0 17px 15px">
               <div class="row">
                 <span class="lbl">Owed by the client, uncertified or unpaid</span>
-                <span class="val">${money(reserve.owedByClientMinor ?? 0)}</span>
+                <span class="val">${money(reserve.owedByClientMinor)}</span>
               </div>
               <div class="row">
                 <span class="lbl">Certified to suppliers and unpaid</span>
-                <span class="val">${money(reserve.owedToSuppliersMinor ?? 0)}</span>
+                <span class="val">${money(reserve.owedToSuppliersMinor)}</span>
               </div>
               ${
                 position?.trading

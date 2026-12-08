@@ -2,7 +2,7 @@ import { api, entityBundle } from '../lib/api.js';
 import { barChart, funnelChart, histogram, pieChart, sankeyDiagram, scatterPlot, treemap, waterfallChart } from '../lib/charts.js';
 import { command, commandBar, confirmCost } from '../lib/command.js';
 import { CHANGE_ORIGIN, DELAY_CAUSE, NOTICE_TYPE, today } from '../lib/enums.js';
-import { badge, date, days, drillable, html, humanise, money, pct, raw, render, resolveHtml, statusTone, table, toast } from '../lib/ui.js';
+import { badge, date, days, drillable, html, humanise, isMoneyWithheld, money, pct, raw, render, resolveHtml, statusTone, table, toast } from '../lib/ui.js';
 import { insightPanel } from '../lib/insight.js';
 import { lookupPanel, wireLookups } from '../lib/lookup.js';
 import { blockedReason, can, draw, state } from '../app.js';
@@ -148,7 +148,8 @@ export async function contracts(root) {
   const approvedVariations = b.Variation.filter((v) => v.status === 'AGREED');
   const openVariations = b.Variation.filter((v) => v.status !== 'AGREED' && v.status !== 'REJECTED');
   const domestic = b.Variation.filter((v) => v.isDomestic);
-  const variationValue = b.Variation.reduce((sum, v) => sum + Number(v.valuedAmountMinor ?? 0), 0);
+  // A total of amounts withheld from this role is withheld too, not a total of nothing.
+  const variationValue = isMoneyWithheld() ? null : b.Variation.reduce((sum, v) => sum + Number(v.valuedAmountMinor ?? 0), 0);
 
   // The records each figure was computed from, taken from the arrays the
   // figures came out of rather than from a description of the calculation.

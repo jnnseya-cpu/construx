@@ -1,4 +1,5 @@
 import type { ACUWallet } from '../billing/acu.ts';
+import { keepWithheldMoney, withholdsMoney } from '../identity/money.ts';
 import { ENGINE_CONTRACTS, engineActiveIn, type AIOrchestrator, type Engine } from '../ai/orchestrator.ts';
 import {
   conformToOutputStandard,
@@ -461,6 +462,13 @@ export function write(
   assertMayWrite(ctx);
   assertProjectStillRunning(ctx, input.eventType, input.projectId);
   assertVersion(ctx, input.entity);
+
+  // A site or design role is not shown amounts of money; what it sends back
+  // as `null` where the record holds one is the amount, kept (`identity/money.ts`).
+  if (withholdsMoney(ctx.auth.roles)) {
+    const previous = ctx.ledger.get(input.entity)?.state;
+    if (previous) input = { ...input, nextState: keepWithheldMoney(input.nextState, previous) };
+  }
 
   // The spread comes first and the defaults after. The other way round, a
   // caller passing `actor: undefined` — which is what an optional field looks

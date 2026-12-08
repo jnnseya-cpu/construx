@@ -55,6 +55,12 @@ export function setDeviceReads(reads) {
 
 const fromDevice = new Map();
 const notOnDevice = new Set();
+let moneyWithheldCount = 0;
+
+/** How many amounts of money the server withheld from this session's role since the last reset (`x-money-withheld`). */
+export function moneyWithheldOnScreen() {
+  return moneyWithheldCount;
+}
 
 /** Reads answered from this device since the last reset, oldest first: `{ path, at }`. */
 export function readFromDevice() {
@@ -73,6 +79,7 @@ export function missedOnDevice() {
 export function resetFromDevice() {
   fromDevice.clear();
   notOnDevice.clear();
+  moneyWithheldCount = 0;
 }
 
 /** Raised for any non-2xx response, carrying the problem+json detail. */
@@ -303,6 +310,7 @@ async function request(method, path, body, options = {}) {
     }
     throw new ApiError(payload, response.status, correlationId);
   }
+  moneyWithheldCount += Number(response.headers.get('x-money-withheld')) || 0;
   const keepHours = method === 'GET' ? Number(response.headers.get('x-device-keep')) : 0;
   if (keepHours > 0) void deviceReads?.keep(path, payload, keepHours);
   return payload;

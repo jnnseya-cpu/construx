@@ -1,4 +1,5 @@
 import { AREA_CONSOLE_PAGE } from '../../../shared/vocabulary.js';
+import { withholdsMoney } from '../identity/money.ts';
 import { guideGroundingLines, relevantGuideTopics } from './platformguide.ts';
 import { ENGINE_CONTRACTS } from './orchestrator.ts';
 import { expertPersonaForRoles } from './expertise.ts';
@@ -517,7 +518,8 @@ function gatherGrounding(
    * Money in the project's currency. The copilot quotes figures a person will
    * repeat in a meeting, and "224865000 minor units" is not one of them.
    */
-  const gbp = (minor: number): string => abbreviateMoney(minor, currency);
+  // Withheld from a site or design role here too: the copilot must not say in a sentence what the screen does not show (`identity/money.ts`).
+  const gbp = (minor: number): string => (withholdsMoney(ctx.auth.roles) ? 'withheld from your role' : abbreviateMoney(minor, currency));
 
   const count = (refType: string): number => ctx.ledger.list(ctx.projectId, refType).length;
   const latest = (refType: string): Record<string, unknown> | undefined => {

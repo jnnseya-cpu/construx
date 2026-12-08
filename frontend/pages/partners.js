@@ -218,7 +218,7 @@ export async function programme(root, { kind, title, intent, redraw }) {
               ${badge(entry.status.toLowerCase(), STATUS_TONE[entry.status] ?? 'neutral')}
               ${isPartner
                 ? badge(`${((entry.commissionBps ?? 0) / 100).toFixed(1)}% of receipts`, 'info')
-                : badge(`${money(entry.bountyMinor ?? 0)} per paying tenancy`, 'info')}
+                : badge(`${money(entry.bountyMinor)} per paying tenancy`, 'info')}
               ${extra?.overdue ? badge('payout overdue', 'bad') : ''}
               ${extra?.idleDays !== null && extra?.idleDays !== undefined && extra.idleDays > 30 ? badge('idle ' + extra.idleDays + ' days', 'warn') : ''}
             </h3>

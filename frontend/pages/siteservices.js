@@ -5054,7 +5054,7 @@ function cashCharts(cash, eac, portfolio) {
           pieChart({
             title: 'Outstanding by payer',
             data: payers,
-            centreLabel: totals ? money(totals.outstandingMinor ?? 0) : '—',
+            centreLabel: totals ? money(totals.outstandingMinor) : '—',
             format: (value) => money(value),
             empty: 'Nothing is outstanding.',
             footnote:

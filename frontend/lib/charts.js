@@ -1,6 +1,6 @@
 import { metricNote } from '../../shared/metrics.js';
 import { filterable } from './crossfilter.js';
-import { esc, html, raw } from './ui.js';
+import { esc, html, raw, WITHHELD_FROM_ROLE } from './ui.js';
 
 /**
  * The chart kit.
@@ -338,8 +338,9 @@ function emptyChart(empty, detail) {
   // chart whose data has to be *computed* rather than recorded: a distribution
   // appears once the simulation has been run, and "nothing has been recorded"
   // sends the reader looking for data entry that was never the problem.
+  // Withheld is not empty: the figures exist, and saying nothing was recorded would be untrue.
   return html`<div class="empty"><b>${empty}</b>${
-    detail ?? 'Nothing has been recorded that this can be drawn from.'
+    detail ?? (empty === WITHHELD_FROM_ROLE ? 'The figures are on the record; your role is not shown them.' : 'Nothing has been recorded that this can be drawn from.')
   }</div>`;
 }
 

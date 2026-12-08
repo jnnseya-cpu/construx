@@ -1,5 +1,5 @@
 import { api, entityBundle, isWithheld } from '../lib/api.js';
-import { badge, date, days, drillable, html, humanise, metric, money, pct, raw, render, statusTone, table, time, track } from '../lib/ui.js';
+import { badge, date, days, drillable, html, humanise, metric, money, pct, raw, render, statusTone, table, time, track, withheldOr } from '../lib/ui.js';
 import { insightPanel } from '../lib/insight.js';
 import { barChart, boxPlot, lineChart, pieChart, scatterPlot, radarChart } from '../lib/charts.js';
 import { can, draw, state } from '../app.js';
@@ -621,8 +621,9 @@ function projectCharts(bundle, commercial) {
 
   // Probability against impact. The dot is the risk; its size is what the
   // register expects it to cost.
+  // A cost withheld from this role is not a cost of nothing: such a risk is left off, not drawn at zero.
   const matrix = risks
-    .filter((risk) => risk.costImpact)
+    .filter((risk) => risk.costImpact && risk.costImpact.mostLikely !== null && risk.costImpact.mostLikely !== undefined)
     .map((risk) => ({
       x: Math.round((risk.probability ?? 0) * 100),
       y: (risk.costImpact.mostLikely ?? 0) / 100,
@@ -634,7 +635,7 @@ function projectCharts(bundle, commercial) {
   // cost is one number standing in for a range somebody actually assessed, and
   // the range is what a contingency argument turns on.
   const spreads = risks
-    .filter((risk) => risk.costImpact)
+    .filter((risk) => risk.costImpact && [risk.costImpact.optimistic, risk.costImpact.mostLikely, risk.costImpact.pessimistic].every((value) => value !== null && value !== undefined))
     .slice(0, 6)
     // `boxPlot` takes the measurements and works out the quartiles itself, so
     // the three points are handed over as three values rather than pre-chewed
@@ -683,7 +684,7 @@ function projectCharts(bundle, commercial) {
             yLabel: 'Most likely cost',
             formatX: (value) => `${value}%`,
             formatY: (value) => money(value * 100, cur),
-            empty: 'No open risk carries a three-point cost estimate.',
+            empty: withheldOr('No open risk carries a three-point cost estimate.'),
             footnote: 'Sorting a register by expected cost hides the difference between a likely small problem and an unlikely disaster.',
           }),
         )}
@@ -698,7 +699,7 @@ function projectCharts(bundle, commercial) {
             title: 'Optimistic, most likely, pessimistic',
             groups: spreads,
             format: (value) => money(value * 100, cur),
-            empty: 'No open risk carries a three-point estimate.',
+            empty: withheldOr('No open risk carries a three-point estimate.'),
             footnote: 'The range each risk was assessed at, not the single expected figure derived from it.',
           }),
         )}

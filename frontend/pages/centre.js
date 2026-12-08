@@ -1,6 +1,6 @@
 import { api } from '../lib/api.js';
 import { activeFilter, filterChip, narrow } from '../lib/crossfilter.js';
-import { badge, html, positionReport, raw, render } from '../lib/ui.js';
+import { badge, html, isMoneyWithheld, positionReport, raw, render, withheldOr } from '../lib/ui.js';
 import { barChart, pieChart } from '../lib/charts.js';
 import { state } from '../app.js';
 
@@ -34,7 +34,7 @@ const REGIONS = [
 ];
 
 function money(minor) {
-  if (minor === undefined || minor === null) return '';
+  if (minor === undefined || minor === null) return isMoneyWithheld() ? 'Withheld' : '';
   return new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP', maximumFractionDigits: 0 }).format(
     minor / 100,
   );
@@ -291,7 +291,7 @@ function centreCharts(cards, functions, available, refused) {
             data: valued,
             format: (value) =>
               new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP', maximumFractionDigits: 0 }).format(value / 100),
-            empty: 'No item raised against this project carries a value.',
+            empty: withheldOr('No item raised against this project carries a value.'),
             footnote: 'Per item, not totalled — a sum of these would read as the project’s exposure, which it is not.',
           }),
         )}

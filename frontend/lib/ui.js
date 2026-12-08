@@ -181,7 +181,25 @@ function symbolFor(currency) {
   return parts[0]?.value ?? `${currency} `;
 }
 
+/**
+ * Whether this session's roles are ones amounts of money are withheld from
+ * (`backend/src/identity/money.ts`). The server sends each amount as `null`;
+ * here it is said to be withheld, never shown as nothing or as zero.
+ */
+let moneyWithheld = false;
+export const WITHHELD = 'Withheld';
+export function setMoneyWithheld(flag) {
+  moneyWithheld = Boolean(flag);
+}
+export const isMoneyWithheld = () => moneyWithheld;
+/** What a figure or chart built from amounts says when they are withheld from this role; `otherwise` when they are not. */
+/** A total of amounts: withheld from this role where they are, never a total of nothing. */
+export const sumMoney = (values) => (moneyWithheld && values.some((value) => value === null || value === undefined) ? null : values.reduce((sum, value) => sum + Number(value ?? 0), 0));
+export const WITHHELD_FROM_ROLE = 'Withheld from your role: amounts of money are not shown.';
+export const withheldOr = (otherwise) => (moneyWithheld ? WITHHELD_FROM_ROLE : otherwise);
+
 export function money(minor, currency = 'GBP') {
+  if (moneyWithheld && (minor === null || minor === undefined)) return WITHHELD;
   const symbol = symbolFor(currency);
   const value = Number(minor ?? 0);
   if (value === 0) return `${symbol}0`;
@@ -195,6 +213,7 @@ export function money(minor, currency = 'GBP') {
 }
 
 export function exact(minor, currency = 'GBP') {
+  if (moneyWithheld && (minor === null || minor === undefined)) return WITHHELD;
   const digits = MINOR_EXPONENT[currency] ?? 2;
   return new Intl.NumberFormat(LOCALE, {
     style: 'currency',

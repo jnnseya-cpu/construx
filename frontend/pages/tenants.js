@@ -1273,7 +1273,7 @@ export async function tenants(root) {
       const result = await command({
         title: `Zero the wallet — ${tenant?.legalName ?? 'tenancy'}`,
         intent:
-          `${money(tenant?.wallet.availableMinor ?? 0)} of available credit is written off as a debit on the record. Anything held against a running ` +
+          `${money(tenant?.wallet.availableMinor)} of available credit is written off as a debit on the record. Anything held against a running ` +
           'execution is untouched, nothing already spent is rewritten, and the reason is kept. The tenancy tops up again to spend.',
         path: `/v1/admin/tenants/${tenantId}/wallet/write-off`,
         submitLabel: 'Write off the credit',

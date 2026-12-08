@@ -82,7 +82,7 @@ describe('on the wire', () => {
       assert.equal(answer.keep, null, path);
     }
     // A field read that carries an amount — the delay damages on the RFI exposure.
-    const exposure = await read('siteManager', '/v1/projects/:projectId/rfi/exposure');
+    const exposure = await read('qs', '/v1/projects/:projectId/rfi/exposure');
     assert.match(exposure.text, /"[A-Za-z]*Minor":\s*[1-9]/, 'the fixture carries money');
     assert.equal(exposure.keep, null);
     const command = await read('qs', '/v1/projects/:projectId/site-quality/plans', 'POST');

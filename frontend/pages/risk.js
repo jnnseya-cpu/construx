@@ -2,7 +2,7 @@ import { api, entityBundle } from '../lib/api.js';
 import { command, commandBar, confirmCost } from '../lib/command.js';
 import { bindRiddor, loadRiddor, riddorCard } from './riddor.js';
 import { OBSERVATION_TYPE, RISK_CATEGORY } from '../lib/enums.js';
-import { badge, date, days, drillable, html, humanise, money, pct, raw, render, resolveHtml, statusTone, table, toast, track } from '../lib/ui.js';
+import { badge, date, days, drillable, html, humanise, isMoneyWithheld, money, pct, raw, render, resolveHtml, statusTone, table, toast, track, withheldOr } from '../lib/ui.js';
 import { insightPanel } from '../lib/insight.js';
 import { barChart, heatmap, lineChart, radarChart } from '../lib/charts.js';
 import { blockedReason, can, draw, state } from '../app.js';
@@ -99,7 +99,9 @@ export async function risk(root) {
       ${riskCharts(b, contingency)}
 
       ${
-        contingency
+        contingency && isMoneyWithheld()
+          ? html`<div class="card" style="margin-bottom:14px"><h2>What the contingency is being asked to cover</h2><div class="empty"><b>Withheld</b>${withheldOr('')}</div></div>`
+          : contingency
           ? html`<div class="card" style="margin-bottom:14px">
               <h2>What the contingency is being asked to cover</h2>
               <p class="muted">
@@ -159,7 +161,7 @@ export async function risk(root) {
               days(r.expectedScheduleDays),
               badge(r.severity, statusTone(r.severity)),
               r.residual?.recommended
-                ? badge(`worth it — net ${money(r.residual.netBenefitMinor)}`, 'ok')
+                ? badge(isMoneyWithheld() ? 'worth funding' : `worth it — net ${money(r.residual.netBenefitMinor)}`, 'ok')
                 : badge('accept / monitor', 'neutral'),
             ]),
             empty: 'No open risks',
@@ -193,7 +195,7 @@ export async function risk(root) {
                     ${worthMitigating.map(
                       (r) => html`<div class="row">
                         <span class="lbl">${r.title}</span>
-                        <span class="val" style="color:var(--success)">+${money(r.residual.netBenefitMinor)}</span>
+                        <span class="val" style="color:var(--success)">${isMoneyWithheld() ? 'Withheld' : `+${money(r.residual.netBenefitMinor)}`}</span>
                       </div>`,
                     )}
                   </div>
@@ -551,13 +553,15 @@ function riskCharts(bundle, contingency) {
             title: 'The register, banded',
             rows: PROBABILITY,
             columns: IMPACT,
-            values: matrix,
+            // Impact is banded by cost; with the costs withheld from this role there is no banding to show, rather than every risk at the bottom.
+            values: isMoneyWithheld() ? [] : matrix,
             format: (value) => (value === 0 ? 'nothing here' : `${value} risk${value === 1 ? '' : 's'}`),
-            empty: 'No risk on the register carries both a probability and a cost impact.',
-            footnote:
-              `Impact is banded against the largest case on this register (${money(worst)}), so the scale is this ` +
-              'project’s rather than an invented threshold. The top-right corner is the one that needs a name against ' +
-              'it today; a register sorted by expected cost puts it next to a likely small problem.',
+            empty: withheldOr('No risk on the register carries both a probability and a cost impact.'),
+            footnote: isMoneyWithheld()
+              ? ''
+              : `Impact is banded against the largest case on this register (${money(worst)}), so the scale is this ` +
+                'project’s rather than an invented threshold. The top-right corner is the one that needs a name against ' +
+                'it today; a register sorted by expected cost puts it next to a likely small problem.',
           }),
         )}
       </div>

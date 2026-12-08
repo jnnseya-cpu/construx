@@ -595,6 +595,7 @@ async function handle(platform: Platform, req: IncomingMessage, res: ServerRespo
     // for the one thing it cannot do without: seeking in a long video.
     ctx.range = byteRange(header(req, 'range'));
     validateRequest(ctx, matched.route.schema, isPublic);
+    if (matched.route.money === 'PUBLISHED') ctx.moneyPublished = true;
 
     // Idempotency: a retried command returns the original result rather than
     // performing the state change twice.

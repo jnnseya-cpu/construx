@@ -38569,7 +38569,8 @@ or legal on a handset, nothing beyond one person's session.
   A QS's Purchasing screen, opened in signal, kept nothing commercial and with
   no signal read "Purchasing could not be read: No signal, and this has not been
   read on this device".
-- **Found, recorded, not changed** (rule 11): some routes in site areas admit
+- **Found, recorded, ~~not changed~~ since closed** — see "Amounts of money
+  withheld from site and design roles" below. Some routes in site areas admitted
   money to site roles live, unclassified — day rates on
   `/programme/resources`, delay damages on `/rfi/exposure`, the cost range on
   `/concept/options`, allowances on `/concept/due-diligence`, a pass price on
@@ -38639,3 +38640,57 @@ server reads it, the browser draws what the server read.
   registered at 1:100 — holds, projective, 0.0003 m RMS against ±0.05 m, the
   measurement calibrated, recorded as points, page 1, 1:100; the photograph laid
   on the PDF sheet lined up on the grid. No page errors.
+
+## 2026-12 Amounts of money withheld from site and design roles
+
+The owner's decision: a supervisor, construction manager, safety or quality
+lead, planner, designer, principal designer, BIM lead, facilities manager or
+regulator is not shown amounts of money. A person who also holds any other
+role (QS, PM, commercial manager, project director, executive, development
+manager, owner, admin) sees them as that role does. The project's contract
+value stays visible to everyone.
+- **One rule, at one place** (`backend/src/identity/money.ts`): money is a field
+  in minor units named `…Minor` (decision 5), so every JSON answer the gateway
+  sends one of these roles (`sendJson`) has every amount replaced with `null`
+  and says how many (`x-money-withheld`) — every route, including ones added
+  later. Two shapes found by reading every record type as each role are
+  covered too: the risk register's three-point cost (`costImpact`, an amount
+  under other names) and a JSON-patch diff whose path names a money field
+  (the audit feed and device sync). Kept: `contractValueMinor`, and routes
+  declared `money: 'PUBLISHED'` — the platform's own prices and charges shown
+  to whoever is about to pay them (AI, export and agent quotes, seat and plan
+  prices, controller licences, own security threshold, trade thresholds).
+- **What such a role sends back unseen is kept.** `write()` and the field-sync
+  push restore any amount a withheld role returns as `null` where the record
+  holds one (`keepWithheldMoney`, matching list items by their own id): a
+  supervisor's offline edit of a risk does not wipe its costs. An amount such a
+  role enters is taken.
+- **Screens:** the list is published with the permission matrix; `money()` and
+  `exact()` show "Withheld" for an absent amount, a chart built from amounts
+  says "Withheld from your role" instead of drawing zeros, a total of withheld
+  amounts is withheld (`sumMoney`), and every screen that received any says so
+  once at the top. `money(x ?? 0)` patterns that turned a withheld amount into
+  £0 were removed (no change for other roles: the helpers already treat a
+  missing amount as 0 for them). The copilot's money facts say "withheld from
+  your role".
+- **Measured:** every GET route as each of the ten roles — afterwards only the
+  published routes and the contract value carry an amount. Every screen in the
+  navigation walked in Chromium as each role, collecting every amount on it
+  (text and chart labels): afterwards only the contract value and the
+  "£10m–£250m" project-size band remain; a QS's screens are unchanged. The
+  project report PDF as a supervisor has no amount (a QS's has them); the
+  pricing schedule and payables/retention exports refuse these roles.
+- **Changed for these roles, deliberately:** a planner no longer sees resource
+  day rates, a facilities manager no longer sees asset replacement costs, a
+  designer no longer sees the cost snapshot on a design baseline they record.
+- **Tests:** `tests/money.test.ts` (9) — who is withheld from; amounts replaced
+  however deep, under other names and in diffs; kept on write by id and by
+  place; on the wire for a supervisor, a QS and a supervisor who is also a QS;
+  the contract value and a published quote kept; the published list; a
+  command and a device sync keeping risk costs; the copilot giving a QS
+  amounts and none of the ten roles any. `designchangejourney.test.ts` now
+  asserts the designer's view withheld and the PM's not.
+- **Not covered:** free text written by people or agents (a note, a reason, an
+  AI recommendation) is not scanned for amounts; export routes that need a
+  record id were not probed; e-mail notifications go to commercial roles and
+  were not reviewed for this.

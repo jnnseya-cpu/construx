@@ -2,7 +2,7 @@ import { api, entityBundle, isWithheld } from '../lib/api.js';
 import { barChart, boxPlot, funnelChart, ganttChart, radarChart, scatterPlot } from '../lib/charts.js';
 import { command, commandBar } from '../lib/command.js';
 import { CONTRACT_FORM, METHOD_OF_MEASUREMENT, PRICING_BASIS, today } from '../lib/enums.js';
-import { badge, date, days, drillable, exact, html, humanise, money, pct, positionReport, raw, reading, render, resolveHtml, statusTone, table, toast } from '../lib/ui.js';
+import { badge, date, days, drillable, exact, html, humanise, money, pct, positionReport, raw, reading, render, resolveHtml, statusTone, sumMoney, table, toast } from '../lib/ui.js';
 import { lookupPanel, wireLookups } from '../lib/lookup.js';
 import { flowPanel, loadFlow } from '../lib/flow.js';
 import { insightPanel } from '../lib/insight.js';
@@ -366,7 +366,7 @@ export async function procurement(root) {
     for (const s of bill.schedules ?? []) {
       for (const sec of s.sections ?? []) {
         const cur = map.get(sec.code) ?? { code: sec.code, amountMinor: 0, items: 0, priced: 0 };
-        cur.amountMinor += sec.amountMinor;
+        cur.amountMinor = sumMoney([cur.amountMinor, sec.amountMinor]);
         cur.items += sec.items;
         cur.priced += sec.priced;
         map.set(sec.code, cur);
@@ -1209,7 +1209,7 @@ export async function procurement(root) {
                             html`<b>Total</b>`,
                             billSections.reduce((n, sec) => n + sec.items, 0),
                             '',
-                            html`<b>${money(billSections.reduce((n, sec) => n + sec.amountMinor, 0))}</b>`,
+                            html`<b>${money(sumMoney(billSections.map((sec) => sec.amountMinor)))}</b>`,
                           ],
                         ],
                       })}`
@@ -1273,7 +1273,7 @@ export async function procurement(root) {
                 intel.comparisons.some((c) => c.carriedRiskMinor > 0)
                   ? html`<div style="padding:12px 17px 15px"><div class="notice warn">
                       <div>
-                        <b>${money(intel.comparisons.reduce((sum, c) => sum + c.carriedRiskMinor, 0))} of unresolved variance is
+                        <b>${money(sumMoney(intel.comparisons.map((c) => c.carriedRiskMinor)))} of unresolved variance is
                         being carried into adjudication.</b><br>
                         Not lost and not priced — it is what the open material queries are worth if they go the wrong way, and
                         it goes to the adjudication as a stated risk rather than as a surprise on site.
@@ -1651,9 +1651,9 @@ export async function procurement(root) {
                   rate, so the exposure is counted once and defended line by line.
                 </div>
                 <div style="display:flex;gap:22px;flex-wrap:wrap;margin-bottom:11px">
-                  <div><div class="metric">${money(contingency?.expectedMinor ?? 0)}</div><div class="metric-sub">expected value</div></div>
-                  <div><div class="metric">${money(contingency?.p80Minor ?? 0)}</div><div class="metric-sub">P80 contingency to hold</div></div>
-                  <div><div class="metric">${money(contingency?.worstCaseMinor ?? 0)}</div><div class="metric-sub">worst case</div></div>
+                  <div><div class="metric">${money(contingency?.expectedMinor)}</div><div class="metric-sub">expected value</div></div>
+                  <div><div class="metric">${money(contingency?.p80Minor)}</div><div class="metric-sub">P80 contingency to hold</div></div>
+                  <div><div class="metric">${money(contingency?.worstCaseMinor)}</div><div class="metric-sub">worst case</div></div>
                 </div>
                 ${(contingency?.topDrivers ?? []).length > 0
                   ? table({
@@ -1717,7 +1717,7 @@ export async function procurement(root) {
                         <div class="row"><span class="lbl">Pre-settlement</span><span class="val">${money(current.bridge.preSettlementMinor)}</span></div>
                         <div class="row"><span class="lbl">Adjustments (${current.bridge.adjustments.length})</span><span class="val">${money(current.bridge.adjustmentTotalMinor)}</span></div>
                         <div class="row"><span class="lbl"><b>Settled price</b></span><span class="val"><b style="color:var(--orange)">${money(current.bridge.postSettlementMinor)}</b></span></div>
-                        <div class="row"><span class="lbl">Risk contingency (P80)</span><span class="val">${money(contingency?.p80Minor ?? 0)}</span></div>
+                        <div class="row"><span class="lbl">Risk contingency (P80)</span><span class="val">${money(contingency?.p80Minor)}</span></div>
                         <div class="row"><span class="lbl">Contract departures</span><span class="val">${departures.length}${departuresOutstanding > 0 ? raw(` ${badge(`${departuresOutstanding} outstanding`, 'bad')}`) : ''}</span></div>
                         <div class="row"><span class="lbl">Programme shares the price’s cut-off</span><span class="val">${current.programmeAligned === null ? '—' : current.programmeAligned ? raw(badge('yes', 'ok')) : raw(badge('no', 'warn'))}</span></div>
                         <div class="row"><span class="lbl">Conditions carried to the submission</span><span class="val">${(current.conditions ?? []).length}</span></div>
@@ -2993,7 +2993,7 @@ export async function procurement(root) {
       submitLabel: 'Open it',
       fields: [
         { name: 'estimateId', label: 'Estimate', type: 'select',
-          options: b.Estimate.map((e) => ({ value: String(e.id), label: `${e.reference ?? e.id} · ${money(e.totalMinor ?? 0)}` })) },
+          options: b.Estimate.map((e) => ({ value: String(e.id), label: `${e.reference ?? e.id} · ${money(e.totalMinor)}` })) },
         { name: 'informationAt', label: 'Information cut-off', type: 'date',
           hint: 'The revision of the information the price is settled against — so the price and the programme can be checked to share it.' },
         { name: 'addendum', label: 'Against addendum', type: 'text', required: false,
@@ -3479,7 +3479,7 @@ export async function procurement(root) {
             .map((e) => ({
               value: e._refId,
               label:
-                `${e.packageId ?? e._refId} · ${money(e.totalMinor ?? 0)} · ` +
+                `${e.packageId ?? e._refId} · ${money(e.totalMinor)} · ` +
                 (e.status === 'INCOMPLETE' ? 'incomplete — cannot be quoted' : String(e.status ?? '').toLowerCase()),
             })),
         },

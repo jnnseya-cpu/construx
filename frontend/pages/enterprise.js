@@ -806,7 +806,7 @@ export async function enterprise(root) {
                 ${invitations.seats.assigned} Controller seat${invitations.seats.assigned === 1 ? '' : 's'} assigned and
                 ${invitations.seats.heldByInvitations} held by outstanding invitations to this organisation's own Controllers, against
                 ${invitations.seats.includedSeats} in this package. A Project Controller Pass for a guest is
-                ${money(invitations.passPriceMinor ?? 0, currency)} a month and is charged separately.
+                ${money(invitations.passPriceMinor, currency)} a month and is charged separately.
               </div>`
             : ''
         }
@@ -1370,7 +1370,7 @@ export async function enterprise(root) {
     const name = button.dataset.name ?? 'this person';
     const action = button.dataset.memberAction;
     const reason = (hint) => ({ name: 'reason', label: 'Reason', type: 'textarea', hint });
-    const passPrice = money(invitations?.passPriceMinor ?? members?.passPriceMinor ?? 0, currency);
+    const passPrice = money(invitations?.passPriceMinor ?? members?.passPriceMinor, currency);
     try {
       let done = null;
       if (action === 'pass') {

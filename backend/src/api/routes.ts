@@ -88,6 +88,7 @@ import * as consistency from '../domain/consistency.ts';
 import { CURRENCIES, JURISDICTIONS, formatMoney } from '../domain/locale.ts';
 import * as collection from '../billing/collection.ts';
 import { AuthError, DomainError, ForbiddenError, NotFoundError, ValidationError } from '../core/errors.ts';
+import { MONEY_WITHHELD } from '../identity/money.ts';
 import { hashEvidence } from '../core/canonical.ts';
 import type { Schema } from '../core/validate.ts';
 import * as units from '../core/units.ts';
@@ -530,6 +531,13 @@ export type Route = {
    * point at, the same reasoning the HTML routes already carry.
    */
   readOnly?: boolean;
+  /**
+   * `PUBLISHED`: the platform's own prices and charges, shown to the person
+   * about to pay them, and policy thresholds — kept on the response for every
+   * role. Every other route has its amounts withheld from site and design
+   * roles (`identity/money.ts`).
+   */
+  money?: 'PUBLISHED';
   /**
    * A read a device may keep to show without signal although no access
    * decision produced it: the published permission policy, a person's own
@@ -6355,6 +6363,7 @@ export const ROUTES: Route[] = [
   {
     method: 'GET',
     pattern: '/v1/supply-chain/trades',
+    money: 'PUBLISHED',
     guest: 'REFERENCE',
     description: 'The trade catalogue, and which trades require third-party accreditation',
     handler: () => ({ trades: supplychain.TRADES, scrutiny: supplychain.SCRUTINY_THRESHOLDS }),
@@ -7163,6 +7172,7 @@ export const ROUTES: Route[] = [
   {
     method: 'GET',
     pattern: '/v1/controller-licences/permissions',
+    money: 'PUBLISHED',
     guest: 'REFERENCE',
     readOnly: true,
     description: 'Which permissions make a role a Controller, and which roles are Controllers, as the platform derives them from the matrix',
@@ -7550,6 +7560,7 @@ export const ROUTES: Route[] = [
   {
     method: 'GET',
     pattern: '/v1/me/security',
+    money: 'PUBLISHED',
     guest: 'OWN',
     description: 'This person’s devices, passkeys, this session’s risk assessment and the published risk model',
     readOnly: true,
@@ -9005,6 +9016,7 @@ export const ROUTES: Route[] = [
   {
     method: 'GET',
     pattern: '/v1/billing/catalogue',
+    money: 'PUBLISHED',
     guest: 'REFERENCE',
     description: 'Seat prices, packages and ACU bundles',
     handler: () => ({
@@ -9022,6 +9034,7 @@ export const ROUTES: Route[] = [
   {
     method: 'GET',
     pattern: '/v1/billing/seats',
+    money: 'PUBLISHED',
     description: 'Seats held by this tenant against what the package charges',
     handler: (platform, ctx) => {
       const actor = auth(ctx);
@@ -9150,6 +9163,9 @@ export const ROUTES: Route[] = [
       // still be Commercial-L3 or Legal-L4, and the refusal for that comes from
       // these two sets rather than from the matrix above.
       sensitivityClearance: SENSITIVITY_CLEARANCE,
+      // The roles amounts of money are withheld from (`identity/money.ts`), so
+      // a screen shows "Withheld" where the server sent none.
+      moneyWithheldRoles: MONEY_WITHHELD,
       // The private modules this tenancy holds — the one part of this response
       // that differs between customers.
       //
@@ -9305,6 +9321,7 @@ export const ROUTES: Route[] = [
   {
     method: 'GET',
     pattern: '/v1/signup/account-types',
+    money: 'PUBLISHED',
     public: true,
     description: 'Every account type, what it includes, and whether it is self-serve',
     handler: () => ({
@@ -16825,6 +16842,7 @@ export const ROUTES: Route[] = [
   {
     method: 'GET',
     pattern: '/v1/bid-on/bids/:bidId/acu-estimate',
+    money: 'PUBLISHED',
     readOnly: true,
     description:
       'What an agent run on this pack would cost, before it starts: sized from the questions outstanding, their word limits and how much of this customer’s evidence there is to read. The quote every Bid-On AI route is shown against',
@@ -26605,6 +26623,7 @@ export const ROUTES: Route[] = [
   {
     method: 'POST',
     pattern: '/v1/projects/:projectId/offline-packs/estimate',
+    money: 'PUBLISHED',
     // A read that takes a scope in its body. `readOnly` so the gateway answers
     // 200 rather than 201 and nothing is recorded: a device asking what a
     // download would cost has not been issued anything.
@@ -26766,6 +26785,7 @@ export const ROUTES: Route[] = [
   {
     method: 'GET',
     pattern: '/v1/exports/render-quote',
+    money: 'PUBLISHED',
     guest: 'REFERENCE',
     description: 'What taking one document out costs, in either form, before anybody presses anything',
     handler: (platform, ctx) => {
@@ -29710,6 +29730,7 @@ export const ROUTES: Route[] = [
   {
     method: 'POST',
     pattern: '/v1/ai/quote',
+    money: 'PUBLISHED',
     description: 'What an AI action would cost, before anybody commits to it. Runs nothing.',
     readOnly: true,
     schema: {
@@ -31601,6 +31622,7 @@ export const ROUTES: Route[] = [
   {
     method: 'GET',
     pattern: '/v1/ims/agents/estimate',
+    money: 'PUBLISHED',
     readOnly: true,
     description: 'What each management system agent costs to run, before it starts — the quote every IMS agent route is shown against',
     handler: (platform, ctx) => {

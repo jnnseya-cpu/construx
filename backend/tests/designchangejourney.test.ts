@@ -276,13 +276,17 @@ describe('the design-baseline vertical completes through the gateway', () => {
     });
     assert.equal(baseline.status, 201, JSON.stringify(baseline.json));
 
-    const afterBaseline = await call('GET', `/v1/projects/${project()}/design-baselines`, 'designer');
-    const baselineRow = (afterBaseline.json.baselines as Array<Record<string, unknown>>).find(
-      (b) => b.reference === baselineRef,
-    );
-    assert.ok(baselineRow, `the approved baseline appears on the register: ${JSON.stringify(afterBaseline.json.baselines)}`);
+    const rowFor = async (who: Actor) => {
+      const read = await call('GET', `/v1/projects/${project()}/design-baselines`, who);
+      return (read.json.baselines as Array<Record<string, unknown>>).find((b) => b.reference === baselineRef);
+    };
+    const baselineRow = await rowFor('pm');
+    assert.ok(baselineRow, 'the approved baseline appears on the register');
     assert.deepEqual(baselineRow!.packages, [packageRef]);
     assert.equal(Number(baselineRow!.costMinor), 5_000_000);
+    // A designer records the cost snapshot and is not shown amounts of money (identity/money.ts).
+    const asDesigner = await rowFor('designer');
+    assert.deepEqual([asDesigner!.packages, asDesigner!.costMinor, asDesigner!.costSource], [[packageRef], null, 'C-101 Rev C take-off']);
   });
 
   it('refuses a cost snapshot with no source through the gateway (AC-D-WF-08-02)', async () => {

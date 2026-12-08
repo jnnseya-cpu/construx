@@ -1,5 +1,5 @@
 import { api } from '../lib/api.js';
-import { badge, html, render, table, toast } from '../lib/ui.js';
+import { badge, html, isMoneyWithheld, render, table, toast } from '../lib/ui.js';
 import { can, state } from '../app.js';
 
 /**
@@ -232,7 +232,7 @@ export async function consultancy(root) {
     return Number.isFinite(n) && String(v ?? '').trim() !== '' ? Math.round(n * 100) : undefined;
   };
   const lines = (s) => String(s ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
-  const gbp = (minor) => (minor == null ? '—' : `£${(minor / 100).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+  const gbp = (minor) => (minor == null ? (isMoneyWithheld() ? 'Withheld' : '—') : `£${(minor / 100).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
 
   const buildBusinessCase = (form) => {
     const intake = (board && board.engagement.intake) || {};
