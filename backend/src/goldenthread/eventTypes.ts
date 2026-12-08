@@ -3094,6 +3094,13 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('COORDINATION_AGENT_RUN_RECORDED', 'CoordinationAgentRun', 'CREATE', 'DELIVERY', { aiAllowed: true }),
   def('COORDINATION_AGENT_PROPOSED', 'CoordinationAgentProposal', 'CREATE', 'DELIVERY', { aiAllowed: true }),
   def('COORDINATION_AGENT_PROPOSAL_DECIDED', 'CoordinationAgentProposal', 'UPDATE', 'DELIVERY'),
+  def('CROSS_PROJECT_LINK_PROPOSED', 'CrossProjectLink', 'CREATE', 'GOVERNANCE'),
+  def('CROSS_PROJECT_LINK_DECIDED', 'CrossProjectLink', 'APPROVE', 'GOVERNANCE'),
+  def('CROSS_PROJECT_LINK_REVOKED', 'CrossProjectLink', 'UPDATE', 'GOVERNANCE'),
+  def('COORDINATION_RETENTION_POLICY_SET', 'CoordinationRetentionPolicy', 'CREATE', 'GOVERNANCE'),
+  def('COORDINATION_LEGAL_HOLD_PLACED', 'CoordinationLegalHold', 'CREATE', 'GOVERNANCE'),
+  def('COORDINATION_LEGAL_HOLD_RELEASED', 'CoordinationLegalHold', 'UPDATE', 'GOVERNANCE'),
+  def('COORDINATION_RETENTION_DECIDED', 'CoordinationRetentionDecision', 'CREATE', 'GOVERNANCE'),
 ];
 
 /**

@@ -3,6 +3,7 @@ import { authorise, authoriseAny, registerEvidence, write, type EngineContext } 
 import { currentRevision } from '../cde.ts';
 import { payloadHash, replayedCreation, replayedTransition, requireKey, requireVersion, type CommandKey } from '../purchasing/commands.ts';
 import { NO_REQUIREMENTS, supplierProblems, workFindings, type Window } from './compliance.ts';
+import { activeLink, linkedProjects, readView } from './crossproject.ts';
 import { requireGrant } from './grants.ts';
 import { successorsOf } from './lineage.ts';
 import { ENDED, coordinationOf, effectiveAssignments, issuedScope, packageOf, revisionsOf, scopeFindings, type PackageLifecycle } from './packages.ts';
@@ -41,7 +42,13 @@ import { blocked, isSupplierCaller, isoInstant, requireCoordination, scopeKey, s
 export const INTERFACE_STATES = ['DRAFT', 'AGREED', 'READY_FOR_CHECK', 'ACCEPTED', 'RELEASED', 'REJECTED', 'CANCELLED'] as const;
 export type InterfaceState = (typeof INTERFACE_STATES)[number];
 
-export type InterfaceEnd = { packageId: string; scopeKey: string };
+/** One end of an interface. A producer may be on another of the company's projects, under an active link. */
+export type InterfaceEnd = { packageId: string; scopeKey: string; projectId?: string };
+
+/** The reader for the project an end is on. */
+export function ctxOfEnd(ctx: EngineContext, end: InterfaceEnd): EngineContext {
+  return end.projectId ? readView(ctx, end.projectId) : ctx;
+}
 
 export type TradeInterface = {
   id: string;
@@ -146,7 +153,7 @@ function unitIn(ctx: EngineContext, end: InterfaceEnd, field: string): void {
 /** A path from `from` to `to` over required, live interfaces between packages, if one exists. */
 function packagePath(ctx: EngineContext, from: string, to: string): string[] | undefined {
   const edges = new Map<string, string[]>();
-  for (const face of interfaces(ctx)) {
+  for (const face of linkedProjects(ctx).flatMap((projectId) => interfaces(readView(ctx, projectId)))) {
     if (!face.required || face.state === 'CANCELLED') continue;
     edges.set(face.producer.packageId, [...(edges.get(face.producer.packageId) ?? []), face.receiver.packageId]);
   }
@@ -191,12 +198,16 @@ export function recordInterface(ctx: EngineContext, input: InterfaceInput, idemp
   const earlier = replayedCreation(interfaces(ctx), key, hash);
   if (earlier) return { interfaceId: earlier.id, version: earlier.version, state: earlier.state };
 
-  const producer = { packageId: String(input.producer?.packageId ?? ''), scopeKey: scopeKey(input.producer?.scopeKey, 'producer.scopeKey') };
+  const producerProject = input.producer?.projectId && input.producer.projectId !== ctx.projectId ? String(input.producer.projectId) : undefined;
+  if (producerProject && !activeLink(ctx, producerProject, ctx.projectId)) {
+    throw new DomainError('CROSS_PROJECT_LINK_REQUIRED', 'The producer is on another project, and there is no active link from it to this one. Propose a link and have the producing project approve it.', 409, [{ field: 'producer.projectId', message: 'No active link' }]);
+  }
+  const producer: InterfaceEnd = { ...(producerProject ? { projectId: producerProject } : {}), packageId: String(input.producer?.packageId ?? ''), scopeKey: scopeKey(input.producer?.scopeKey, 'producer.scopeKey') };
   const receiver = { packageId: String(input.receiver?.packageId ?? ''), scopeKey: scopeKey(input.receiver?.scopeKey, 'receiver.scopeKey') };
   if (producer.packageId === receiver.packageId) {
     throw new DomainError('INTERFACE_SELF_LINK', 'Both ends are in the same package. An interface is between two packages; order within a package is the programme’s.', 422, [{ field: 'receiver.packageId', message: 'Same package as the producer' }]);
   }
-  unitIn(ctx, producer, 'producer');
+  unitIn(ctxOfEnd(ctx, producer), producer, 'producer');
   unitIn(ctx, receiver, 'receiver');
   const reference = text(input.reference, 'reference', 2, 40).toUpperCase();
   if (interfaces(ctx).some((face) => face.reference === reference)) throw new DomainError('INTERFACE_REFERENCE_TAKEN', `Interface ${reference} already exists on this project.`, 409, [{ field: 'reference', message: 'Already used' }]);
@@ -344,11 +355,12 @@ export function submitInterfaceEvidence(
     return { evidenceId: ref.refId, hash, description };
   });
   // Evidence captured against a drawing since revised is kept, flagged for the receiver to review — never credited on its own.
-  const unit = issuedScope(ctx, face.producer.packageId)?.units.find((candidate) => candidate.key === face.producer.scopeKey);
+  const producerCtx = ctxOfEnd(ctx, face.producer);
+  const unit = issuedScope(producerCtx, face.producer.packageId)?.units.find((candidate) => candidate.key === face.producer.scopeKey);
   const staleAgainst = (input.revisionsSeen ?? []).flatMap((seen) => {
     const reference = String(seen.reference ?? '');
     if (unit?.cdeReference && reference !== unit.cdeReference) return [];
-    const current = currentRevision(ctx, reference);
+    const current = currentRevision(producerCtx, reference);
     return current && current.revision !== String(seen.revision) ? [{ reference, seen: String(seen.revision), current: current.revision }] : [];
   });
   const submission = {
@@ -485,11 +497,12 @@ export function repointInterface(ctx: EngineContext, interfaceId: string, input:
   if (input.end !== 'producer' && input.end !== 'receiver') throw new DomainError('FIELD_INVALID', 'end is producer or receiver.', 422);
   const current = face[input.end];
   const target = scopeKey(input.scopeKey, 'scopeKey');
-  if (!successorsOf(ctx, current.packageId, current.scopeKey).includes(target) || target === current.scopeKey) {
+  const endCtx = ctxOfEnd(ctx, current);
+  if (!successorsOf(endCtx, current.packageId, current.scopeKey).includes(target) || target === current.scopeKey) {
     throw new DomainError('NOT_A_SUCCESSOR', `${target} is not what ${current.scopeKey} became. An interface is repointed only along its unit's lineage.`, 422, [{ field: 'scopeKey', message: 'Not a successor' }]);
   }
-  unitIn(ctx, { packageId: current.packageId, scopeKey: target }, input.end);
-  const version = move(ctx, face, { eventType: 'TRADE_INTERFACE_REPOINTED', changes: { [input.end]: { packageId: current.packageId, scopeKey: target } }, to: face.state }, key, hash, `${input.end} repointed ${current.scopeKey} → ${target}`);
+  unitIn(endCtx, { packageId: current.packageId, scopeKey: target }, input.end);
+  const version = move(ctx, face, { eventType: 'TRADE_INTERFACE_REPOINTED', changes: { [input.end]: { ...current, scopeKey: target } }, to: face.state }, key, hash, `${input.end} repointed ${current.scopeKey} → ${target}`);
   return { interfaceId, version, state: face.state, nextAction: NEXT[face.state], replayed: false };
 }
 

@@ -64,7 +64,7 @@ let lookaheadWeeks = 2;
 
 export async function coordination(root) {
   const projectId = state.session.projectId;
-  const [register, board, seats, notices, ahead, inbox, money, migration, helper, helped, staffing, estate] = await Promise.all([
+  const [register, board, seats, notices, ahead, inbox, money, migration, helper, helped, staffing, estate, crossLinks, records] = await Promise.all([
     api.get(`/v1/projects/${projectId}/coordination/packages`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/exceptions`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/seats`).catch((error) => ({ error })),
@@ -78,6 +78,8 @@ export async function coordination(root) {
     api.get(`/v1/projects/${projectId}/coordination/assist/coverage`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/resources`).catch((error) => ({ error })),
     api.get('/v1/company/coordination/portfolio').catch((error) => ({ error })),
+    api.get('/v1/company/coordination/cross-project-links').catch((error) => ({ error })),
+    api.get(`/v1/projects/${projectId}/coordination/retention`).catch((error) => ({ error })),
   ]);
   if (register.error) {
     const denied = register.error.status === 403;
@@ -209,7 +211,7 @@ export async function coordination(root) {
           if (moved && moved.successors.length && canEdit) actions.push(html`<button class="btn quiet sm" data-repoint="${face.id}">Repoint ${moved.end} end</button>`);
           return [
             html`${face.reference}<div class="sub">${face.title}</div>`,
-            html`${codeOf(face.producer.packageId)} ${face.producer.scopeKey} → ${codeOf(face.receiver.packageId)} ${face.receiver.scopeKey}${face.required ? '' : html`<div class="sub">Not required for release</div>`}${superseded.get(face.id) ? html`<div class="sub">${badge('Scope changed', 'warn')} ${superseded.get(face.id).key} became ${superseded.get(face.id).successors.join(', ') || 'nothing'}</div>` : ''}`,
+            html`${face.producerProject ? `${face.producerProject}: ${face.producerCode}` : codeOf(face.producer.packageId)} ${face.producer.scopeKey} → ${codeOf(face.receiver.packageId)} ${face.receiver.scopeKey}${face.required ? '' : html`<div class="sub">Not required for release</div>`}${superseded.get(face.id) ? html`<div class="sub">${badge('Scope changed', 'warn')} ${superseded.get(face.id).key} became ${superseded.get(face.id).successors.join(', ') || 'nothing'}</div>` : ''}`,
             badge(humanise(face.state), statusTone(face.state)),
             html`${date(face.dueAt)}${face.late ? html`<div class="sub">${badge(`${face.late} day${face.late === 1 ? '' : 's'} late`, 'bad')}</div>` : ''}`,
             html`${face.producerLead} → ${face.receiverLead ?? html`<span class="sub">no receiver named</span>`}<div class="sub">Host: ${face.hostOwner}</div>`,
@@ -436,6 +438,69 @@ export async function coordination(root) {
         })}
       </div>`;
 
+  const otherProjects = estate.error ? [] : estate.projects.filter((row) => row.readable && row.projectId !== projectId);
+  const crossCard =
+    crossLinks.error || (!crossLinks.links.length && !otherProjects.length && !register.crossProject.dependents.length)
+      ? ''
+      : html`<div class="card pad0" style="margin-bottom:14px">
+          <div style="padding:15px 17px 0;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">
+            <div><h2>Links to other projects</h2><div class="sub">An interface here may name a producer on another of the company’s projects only under an active link: proposed for this project, approved by somebody else for the producing one. A link discloses that project’s package codes, scope keys and drawing revisions, nothing more.</div></div>
+            <div class="actions">${canApprove && otherProjects.length ? html`<button class="btn quiet" data-propose-link>Depend on another project</button>` : ''}</div>
+          </div>
+          ${table({
+            headers: ['From → to', 'Why', 'State', ''],
+            rows: crossLinks.links.map((link) => [
+              `${link.fromName} → ${link.toName}`,
+              html`${link.reason}${link.decisionNote ? html`<div class="sub">${link.decisionNote}</div>` : ''}${link.revokeReason ? html`<div class="sub">Ended: ${link.revokeReason}</div>` : ''}`,
+              badge(humanise(link.status), link.status === 'ACTIVE' ? 'ok' : link.status === 'PROPOSED' ? 'warn' : 'neutral'),
+              html`${link.mayDecide ? html`<button class="btn sm" data-decide-link="${link.id}">Approve or reject</button>` : ''}${link.mayRevoke ? html`<button class="btn quiet sm" data-revoke-link="${link.id}">End</button>` : ''}`,
+            ]),
+            empty: 'No links between projects',
+          })}
+          ${register.crossProject.dependents.length
+            ? table({
+                headers: ['Waiting on this project', 'This project’s work', 'Their work', 'State', 'Due'],
+                rows: register.crossProject.dependents.map((entry) => [html`${entry.reference} · ${entry.projectName}<div class="sub">${entry.title}</div>`, entry.producer, entry.receiver, html`${badge(humanise(entry.state), statusTone(entry.state))}${entry.linkStatus === 'REVOKED' ? html`<div class="sub">Link ended</div>` : ''}`, date(entry.dueAt)]),
+              })
+            : ''}
+        </div>`;
+
+  const canHold = can('CONTRACTS_CLAIMS', 'A');
+  const recordsCard = records.error
+    ? ''
+    : html`<div class="card pad0" style="margin-bottom:14px">
+        <div style="padding:15px 17px 0;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">
+          <div><h2>Records and legal holds</h2><div class="sub">Nothing is deleted from the record. A class’s period says when a record is reviewed for disposal; a legal hold stops that, and stops the erasure of anybody tied to it, until it is released. ${records.policy.version ? `Company policy version ${records.policy.version}.` : 'Deployment defaults: no company policy set.'}</div></div>
+          <div class="actions">
+            ${can('ENTERPRISE_STRUCTURE', 'A') ? html`<button class="btn quiet" data-retention-policy>Set the periods</button>` : ''}
+            ${canHold ? html`<button class="btn quiet" data-place-hold>Place a legal hold</button>` : ''}
+          </div>
+        </div>
+        ${table({ headers: ['Class', 'Kept for'], rows: records.classes.map((entry) => [entry.label, `${entry.years} year${entry.years === 1 ? '' : 's'}`]) })}
+        ${records.holds.length
+          ? table({
+              headers: ['Hold', 'Covers', 'Placed', ''],
+              rows: records.holds.map((hold) => [
+                html`${badge(humanise(hold.status), hold.status === 'ACTIVE' ? 'bad' : 'neutral')} ${hold.matter}<div class="sub">${hold.reason}${hold.releaseReason ? ` · released: ${hold.releaseReason}` : ''}</div>`,
+                html`${hold.scope.kind === 'PROJECT' ? 'The whole project' : hold.scope.kind === 'PACKAGE' ? `Package ${codeOf(hold.scope.packageId)}` : `Supplier ${supplierName(hold.scope.supplierId)}`}<div class="sub">${hold.classes === 'ALL' ? 'Every class' : hold.classes.map(humanise).join(', ')}</div>`,
+                date(hold.placedAt),
+                hold.status === 'ACTIVE' && canHold ? html`<button class="btn quiet sm" data-release-hold="${hold.id}">Release</button>` : '',
+              ]),
+            })
+          : ''}
+        ${table({
+          headers: ['Past its period', 'Since', 'Kept until', 'Hold', ''],
+          rows: records.due.map((item) => [
+            html`${item.label}<div class="sub">${humanise(item.retentionClass)}${item.decision ? ` · ${humanise(item.decision.decision)}: ${item.decision.reason}` : ''}</div>`,
+            date(item.triggerAt),
+            date(item.retainUntil),
+            item.held.length ? badge(item.held.map((entry) => entry.matter).join(', '), 'bad') : '—',
+            canHold && item.decision?.decision !== 'DISPOSAL_APPROVED' ? html`<button class="btn quiet sm" data-retention-decide="${item.retentionClass}|${item.refType}|${item.refId}">Decide</button>` : '',
+          ]),
+          empty: 'Nothing has reached the end of its period',
+        })}
+      </div>`;
+
   const estateCard = estate.error
     ? ''
     : html`<div class="card pad0" style="margin-bottom:14px">
@@ -503,6 +568,8 @@ export async function coordination(root) {
               emptyDetail: 'Exceptions of medium severity and above are routed to their owners by a sweep every hour, and stops at once.',
             })}
           </div>`}
+      ${crossCard}
+      ${recordsCard}
       ${estateCard}
     `,
   );
@@ -701,7 +768,7 @@ export async function coordination(root) {
         fields: [
           { name: 'reference', label: 'Reference', type: 'text', required: true },
           { name: 'title', label: 'What is handed over', type: 'text', required: true },
-          { name: 'producerPackage', label: 'Producing package', type: 'select', required: true, options: packageOptions },
+          { name: 'producerPackage', label: 'Producing package', type: 'select', required: true, options: [...packageOptions, ...register.crossProject.producers.map((entry) => ({ value: `${entry.projectId}::${entry.packageId}`, label: `${entry.projectName}: ${entry.code} — ${entry.name}` }))], hint: register.crossProject.producers.length ? 'Packages on a linked project are listed by project.' : undefined },
           { name: 'producerKey', label: 'Producing scope key', type: 'text', required: true },
           { name: 'receiverPackage', label: 'Receiving package', type: 'select', required: true, options: packageOptions },
           { name: 'receiverKey', label: 'Receiving scope key', type: 'text', required: true },
@@ -716,7 +783,7 @@ export async function coordination(root) {
         transform: (values) => ({
           reference: values.reference,
           title: values.title,
-          producer: { packageId: values.producerPackage, scopeKey: values.producerKey },
+          producer: String(values.producerPackage).includes('::') ? { projectId: String(values.producerPackage).split('::')[0], packageId: String(values.producerPackage).split('::')[1], scopeKey: values.producerKey } : { packageId: values.producerPackage, scopeKey: values.producerKey },
           receiver: { packageId: values.receiverPackage, scopeKey: values.receiverKey },
           producerLead: values.producerLead,
           ...(values.receiverLead ? { receiverLead: values.receiverLead } : {}),
@@ -1152,6 +1219,104 @@ export async function coordination(root) {
         'Transfer proposed',
       );
     }),
+  );
+
+  // --- Records and legal holds ---------------------------------------------------------------
+  const classOptions = records.error ? [] : records.classes.map((entry) => ({ value: entry.key, label: humanise(entry.key) }));
+  root.querySelector('[data-retention-policy]')?.addEventListener('click', () =>
+    run(
+      {
+        title: 'Set the retention periods',
+        intent: 'In whole years, for every coordination record of this company. A new version; earlier ones stay on the record.',
+        path: '/v1/company/coordination/retention-policy',
+        submitLabel: 'Set',
+        fields: [...records.classes.map((entry) => ({ name: entry.key, label: entry.label, type: 'number', required: true, value: String(entry.years) })), { name: 'reason', label: 'On whose authority, and why', type: 'textarea', required: true }],
+        transform: (values) => ({ years: Object.fromEntries(records.classes.map((entry) => [entry.key, Number(values[entry.key])])), reason: values.reason }),
+      },
+      'Retention periods set',
+    ),
+  );
+  root.querySelector('[data-place-hold]')?.addEventListener('click', () =>
+    run(
+      {
+        title: 'Place a legal hold',
+        intent: 'Held records are not disposed of, and nobody tied to them is erased, until it is released.',
+        path: `/v1/projects/${projectId}/coordination/legal-holds`,
+        submitLabel: 'Place the hold',
+        fields: [
+          { name: 'target', label: 'Covers', type: 'select', required: true, options: [{ value: 'PROJECT', label: 'The whole project' }, ...packageOptions.map((option) => ({ value: `PACKAGE:${option.value}`, label: `Package ${option.label}` })), ...register.suppliers.map((supplier) => ({ value: `SUPPLIER:${supplier.id}`, label: `Supplier ${supplier.name}` }))] },
+          { name: 'classes', label: 'Classes (none ticked: every class)', type: 'multiselect', required: false, options: classOptions },
+          { name: 'matter', label: 'Matter', type: 'text', required: true },
+          { name: 'reason', label: 'Why', type: 'textarea', required: true },
+        ],
+        transform: (values) => {
+          const [kind, id] = String(values.target).split(':');
+          return { scope: kind === 'PROJECT' ? { kind } : kind === 'PACKAGE' ? { kind, packageId: id } : { kind, supplierId: id }, ...(values.classes?.length ? { classes: values.classes } : {}), matter: values.matter, reason: values.reason };
+        },
+      },
+      'Legal hold placed',
+    ),
+  );
+  root.querySelectorAll('[data-release-hold]').forEach((button) =>
+    button.addEventListener('click', () => run({ title: 'Release the legal hold', intent: 'Erasures it deferred are carried out on the next scheduled run.', path: `/v1/projects/${projectId}/coordination/legal-holds/${button.dataset.releaseHold}/release`, submitLabel: 'Release', fields: [{ name: 'reason', label: 'Why it can be released', type: 'textarea', required: true }] }, 'Hold released')),
+  );
+  root.querySelectorAll('[data-retention-decide]').forEach((button) =>
+    button.addEventListener('click', () => {
+      const [retentionClass, refType, refId] = button.dataset.retentionDecide.split('|');
+      run(
+        {
+          title: 'Decide a record past its period',
+          intent: retentionClass === 'SUPPLIER_CONTACTS' ? 'Approving disposal asks for the person’s identity to be erased, with its grace period, where they hold no other access. Refused while a hold covers it.' : 'Refused while a hold covers it.',
+          path: `/v1/projects/${projectId}/coordination/retention/decisions`,
+          submitLabel: 'Record the decision',
+          fields: [
+            { name: 'decision', label: 'Decision', type: 'select', required: true, options: [{ value: 'EXTEND', label: 'Keep it longer' }, { value: 'DISPOSAL_APPROVED', label: 'Approve disposal' }] },
+            { name: 'until', label: 'Kept until (when keeping it longer)', type: 'date', required: false },
+            { name: 'reason', label: 'Why', type: 'textarea', required: true },
+          ],
+          transform: (values) => ({ retentionClass, refType, refId, decision: values.decision, ...(values.decision === 'EXTEND' && values.until ? { until: values.until } : {}), reason: values.reason }),
+        },
+        (result) => ['Decision recorded', result.erasure ?? ''],
+      );
+    }),
+  );
+
+  // --- Links to other projects ---------------------------------------------------------------
+  root.querySelector('[data-propose-link]')?.addEventListener('click', () =>
+    run(
+      {
+        title: 'Depend on another project',
+        intent: 'Propose a link from the project that produces to this one. Somebody who approves work on that project, other than you, approves it.',
+        path: '/v1/company/coordination/cross-project-links',
+        submitLabel: 'Propose',
+        fields: [
+          { name: 'fromProjectId', label: 'The project this one waits on', type: 'select', required: true, options: otherProjects.map((row) => ({ value: row.projectId, label: row.name })) },
+          { name: 'reason', label: 'What this project waits on there', type: 'textarea', required: true },
+        ],
+        transform: (values) => ({ fromProjectId: values.fromProjectId, toProjectId: projectId, reason: values.reason }),
+      },
+      'Link proposed',
+    ),
+  );
+  root.querySelectorAll('[data-decide-link]').forEach((button) =>
+    button.addEventListener('click', () =>
+      run(
+        {
+          title: 'Decide the link',
+          intent: 'For the producing project: approving lets the other project read its package codes, scope keys and drawing revisions, and name them as producers.',
+          path: `/v1/company/coordination/cross-project-links/${button.dataset.decideLink}/decision`,
+          submitLabel: 'Record the decision',
+          fields: [
+            { name: 'decision', label: 'Decision', type: 'select', required: true, options: [{ value: 'APPROVE', label: 'Approve' }, { value: 'REJECT', label: 'Reject' }] },
+            { name: 'note', label: 'Why', type: 'textarea', required: true },
+          ],
+        },
+        'Link decided',
+      ),
+    ),
+  );
+  root.querySelectorAll('[data-revoke-link]').forEach((button) =>
+    button.addEventListener('click', () => run({ title: 'End the link', intent: 'Interfaces still open across it are raised on the dependent project’s board.', path: `/v1/company/coordination/cross-project-links/${button.dataset.revokeLink}/revoke`, submitLabel: 'End it', fields: [{ name: 'reason', label: 'Why', type: 'textarea', required: true }] }, 'Link ended')),
   );
 
   // --- Scope in bulk ----------------------------------------------------------------------

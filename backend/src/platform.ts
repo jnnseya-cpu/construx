@@ -2,6 +2,7 @@ import { AIOrchestrator } from './ai/orchestrator.ts';
 import { IssueRegister } from './ops/issues.ts';
 import { MODULE_INCLUDED_SEATS, MODULE_MAX_SEATS, moduleCharges, type ModuleCharge } from './billing/modules.ts';
 import { grantedClearance } from './domain/aiclearance.ts';
+import { heldIdentities } from './domain/subcoord/retention.ts';
 import { EvidenceStore } from './evidence/store.ts';
 import { SigningAuthority } from './signing/signature.ts';
 import { ExportService } from './export/exporter.ts';
@@ -2488,6 +2489,11 @@ export class Platform {
     }
     if (user.erasureRequestedAt === undefined) {
       throw new DomainError('NO_ERASURE_REQUEST', 'Erasure has not been requested for that identity', 409);
+    }
+    // A legal hold on a coordination record keeps the identity behind it resolvable until it is released.
+    const held = heldIdentities(this.ledger, user.tenantId, user.id);
+    if (held.length > 0) {
+      throw new DomainError('LEGAL_HOLD', `${user.name} is tied to records under legal hold (${held.map((hold) => hold.matter).join(', ')}). The erasure stays requested and is carried out once the hold is released.`, 409);
     }
     if (input.force !== true && !isDue({ dueAt: user.erasureDueAt }, now)) {
       throw new DomainError(

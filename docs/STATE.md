@@ -38812,12 +38812,12 @@ reserve-and-settle, like a render. The package-level responsibility matrix
 names that phase 1 does not yet have: ~~AI assistance (§10)~~ (built below, four of the catalogue's tasks); ~~the event envelope,
 transactional outbox~~ (built below) and consumer inbox of §11; ~~notifications
 and their routing policy~~ (built below); ~~scope split, merge and rename with
-lineage and quantity reconciliation~~ (built below); ~~spatial or semantic overlap findings~~ (built below); cross-project interfaces; ~~a programme-activity
+lineage and quantity reconciliation~~ (built below); ~~spatial or semantic overlap findings~~ (built below); ~~cross-project interfaces~~ (built below); ~~a programme-activity
 binding and 2/6-week lookahead; permit, insurance and competency expiry as
 gates~~ (built below);
 ~~supplier replacement and transfer with an as-at cutoff~~ (built below); licensed supplier
 workspaces (a third person is refused, not offered a licence); ~~host preview of a
-supplier's effective rights~~ (built below); retention and legal holds by record class.
+supplier's effective rights~~ (built below); ~~retention and legal holds by record class~~ (built below).
 **Phases 2 and 3**: ~~contract, PO and claim links, QA and EVM events, mobile
 evidence queue, closeout, read-only migration preview~~ (built below; the
 programme adapter is the consumer inbox of the section on the programme);
@@ -39198,3 +39198,75 @@ The first of the phase-1 gaps listed above, closed.
   three in `tests/subcoord.test.ts` (an issued grant previewed exactly as the
   person's own My Work; a proposed grant with nothing written and bad input
   refused; a supplier refused). Walked in Chromium.
+
+## 2026-12 Subcontractor coordination — interfaces across projects
+
+- **Links** (`domain/subcoord/crossproject.ts`, company records). One way, from
+  the project that produces to the project that depends on it. **Proposed** by
+  somebody who approves work on the dependent project (`WORKPACKAGES_TASKS A`
+  there); **approved** by somebody else who approves work on the producing one —
+  that project consenting to its package codes, scope keys and drawing revisions
+  being read from the other, which is all a link discloses (`SAME_PERSON`,
+  `LINK_AUTHORITY`, `LINK_EXISTS`). Either side may end it. Refused to suppliers.
+- **An interface may then name a producer on the linked project**
+  (`producer.projectId`), refused without an active link
+  (`CROSS_PROJECT_LINK_REQUIRED`). The producer's unit is checked on its own
+  project; the dependency-cycle check runs over every project joined by active
+  links, so a loop across two projects is refused; evidence staleness, the
+  producer's drawing, superseded ends and repointing all read the producing
+  project. It gates the dependent release like any interface, and the host on the
+  dependent project acts for the producer (a supplier's grant is per project).
+- **Both sides see it.** The dependent project's interface form lists the linked
+  projects' packages by project; the register names the producer by project and
+  code; the producing project's register lists what other projects wait on its
+  work. An interface left open when its link ends raises
+  `CROSS_PROJECT_LINK_ENDED` (high) on the dependent project's board.
+- **Screens:** *Links to other projects* (depend on another project, approve or
+  reject, end; what waits on this project), and producers from linked projects in
+  *Record an interface*.
+- **Found by driving it, fixed:** a cross-project producer was shown by its
+  package id; the register now names it by project and code.
+- **Tests** (`tests/subcoordcross.test.ts`, 4): refused before a link, a reader
+  refused to propose, a duplicate refused, the proposer refused to approve; then
+  recorded, gating the release, named by code, listed both ways; a loop across
+  two projects refused; an ended link raised on the board and refusing a new
+  interface. Walked in Chromium: the PM proposes, the owner approves, the PM
+  records an interface on the enabling project's slab.
+
+## 2026-12 Subcontractor coordination — retention and legal holds by record class
+
+- **Nothing is deleted from the ledger** (`domain/subcoord/retention.ts`).
+  Retention says when a record has been kept long enough to be **reviewed for
+  disposal**; a legal hold says it must not be, nor the identity of anybody tied
+  to it erased.
+- **Classes and periods.** A package's coordination record (from its close,
+  cancellation or termination), interface evidence (from release or
+  cancellation), supplier people's contact details (from the end of their
+  grant), assistant runs, and outside-tool messages. Defaults are deployment
+  configuration (`COORDINATION_RETAIN_*_YEARS`: 12, 12, 6, 2, 2); a company sets
+  its own as a new **policy version** with a reason (`ENTERPRISE_STRUCTURE A`),
+  and every version stays on the record.
+- **Legal holds** cover the project, a package or a supplier, for every class or
+  named ones, with a matter and a reason; placed and released with a reason by
+  somebody who approves contract matters (`CONTRACTS_CLAIMS A`).
+- **Review** lists every record past its period with its trigger, its end, any
+  hold and the latest decision. **Extend** to a future date, or **approve
+  disposal** — refused while held (`LEGAL_HOLD`), before the period has run
+  (`NOT_DUE_FOR_REVIEW`) or twice. Approving disposal of a supplier person's
+  contact details requests the erasure of their identity, with its grace period,
+  where they hold no other access on the platform; otherwise it says why not.
+- **Erasure respects holds.** `platform.eraseUser`, which the scheduled run and an
+  administrator's immediate deletion both go through, is refused for anybody tied
+  to a record under an active hold — a project hold covers everybody who
+  authored a record on the project or held a grant there; a package or supplier
+  hold covers the supplier people granted on it. The request stays outstanding
+  and the scheduled run carries it out once the hold is released.
+- **Screen:** *Records and legal holds* on Subcontractor coordination: the
+  periods, *Set the periods*, *Place a legal hold*, *Release*, and what is past
+  its period with *Decide*.
+- **Tests** (`tests/subcoordretention.test.ts`, 5): deployment periods until a
+  versioned company policy, with refusals; records listed only once their period
+  has run; a hold refused to a non-approver, blocking disposal, an extension
+  moving the date; erasure refused both ways while held and carried out once
+  released; disposal approved after release, naming the identity to erase, and
+  refused a second time. Walked in Chromium.

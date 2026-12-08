@@ -440,6 +440,8 @@ import * as subAssist from '../domain/subcoord/assist.ts';
 import * as subImport from '../domain/subcoord/importer.ts';
 import * as subPortfolio from '../domain/subcoord/portfolio.ts';
 import * as subPreview from '../domain/subcoord/preview.ts';
+import * as subCross from '../domain/subcoord/crossproject.ts';
+import * as subRetention from '../domain/subcoord/retention.ts';
 import { coordinationAlertPosition, coordinationNotices, sweepCoordinationAlerts } from '../ops/coordinationalerts.ts';
 import { PLATFORM_TENANT_ID, type Platform } from '../platform.ts';
 import { parseVerification, VERIFICATION_SCHEME, type ExportAudience, type ExportFormat } from '../export/exporter.ts';
@@ -12309,6 +12311,95 @@ export const ROUTES: Route[] = [
   },
   {
     method: 'GET',
+    pattern: '/v1/projects/:projectId/coordination/retention',
+    readOnly: true,
+    description: 'Retention by class of coordination record: the periods in force (and the policy version), the legal holds, and every record past its period with its trigger, its end, any hold and the latest decision',
+    handler: (platform, ctx) => subRetention.retentionReview(projectContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/legal-holds',
+    description: 'Place a legal hold on the project, a package or a supplier, for every class or named ones, with the matter and the reason. Held records are not disposed of and the people tied to them are not erased until it is released',
+    schema: {
+      type: 'object',
+      required: ['scope', 'matter', 'reason'],
+      properties: {
+        scope: { type: 'object', required: ['kind'], properties: { kind: { type: 'string', enum: ['PROJECT', 'PACKAGE', 'SUPPLIER'] }, packageId: stringField, supplierId: stringField }, additionalProperties: false },
+        // Omitted: every class.
+        classes: { type: 'array', minItems: 1, items: { type: 'string', enum: [...subRetention.RETENTION_CLASSES] } },
+        matter: { type: 'string', minLength: 3, maxLength: 200 },
+        reason: { type: 'string', minLength: 10, maxLength: 1000 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => subRetention.placeHold(projectContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/legal-holds/:holdId/release',
+    description: 'Release a legal hold, with the reason. Erasures it deferred are carried out on the next scheduled run',
+    schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 10, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => subRetention.releaseHold(projectContext(platform, ctx), ctx.params.holdId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/retention/decisions',
+    description: 'Decide a record past its retention period: extend it to a date, or approve its disposal — refused while it is held. Approving disposal of a supplier person’s contact details asks for their identity to be erased, with its grace period, where they hold no other access',
+    schema: {
+      type: 'object',
+      required: ['retentionClass', 'refType', 'refId', 'decision', 'reason'],
+      properties: { retentionClass: { type: 'string', enum: [...subRetention.RETENTION_CLASSES] }, refType: stringField, refId: stringField, decision: { type: 'string', enum: ['EXTEND', 'DISPOSAL_APPROVED'] }, until: stringField, reason: { type: 'string', minLength: 10, maxLength: 1000 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => {
+      const decided = subRetention.decideRetention(projectContext(platform, ctx), body(ctx));
+      if (!decided.erasureFor) return { ...decided, erasure: null };
+      const person = platform.users(auth(ctx).tenantId).find((user) => user.id === decided.erasureFor);
+      const otherAccess = platform.ledger.listByTenant(auth(ctx).tenantId, 'PackageGrant').some((record) => record.state.userId === decided.erasureFor && record.state.status === 'ACTIVE');
+      if (!person || person.erasedAt) return { ...decided, erasure: 'Nothing to erase: the identity is gone already.' };
+      if (otherAccess || person.roles.some((role) => role !== 'SUPPLIER' && role !== 'VIEWER')) return { ...decided, erasure: 'Not requested: the person still holds other access on the platform.' };
+      if (person.erasureRequestedAt) return { ...decided, erasure: 'Already requested.' };
+      platform.requestErasure(auth(ctx), { userId: person.id, reason: `Retention of coordination contact details ended: ${decided.reason}` });
+      return { ...decided, erasure: 'Requested: the identity is erased when the grace period ends, unless a hold applies then.' };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/company/coordination/retention-policy',
+    description: 'Set this company’s own retention periods for coordination records, by class in whole years, as a new policy version with the reason. Earlier versions stay on the record',
+    schema: { type: 'object', required: ['years', 'reason'], properties: { years: { type: 'object' }, reason: { type: 'string', minLength: 10, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => subRetention.setPolicy(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/company/coordination/cross-project-links',
+    readOnly: true,
+    description: 'Links between this company’s projects that let an interface on one name a producer on another: each one’s direction, reason and state, and whether you may decide or end it',
+    handler: (platform, ctx) => ({ links: subCross.linksFor(platform, auth(ctx), tenantContext(platform, ctx)) }),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/company/coordination/cross-project-links',
+    description: 'Propose a link from a producing project to a project that depends on it — by somebody who approves work on the dependent project. It is active only once somebody else approves it for the producing project',
+    schema: { type: 'object', required: ['fromProjectId', 'toProjectId', 'reason'], properties: { fromProjectId: stringField, toProjectId: stringField, reason: { type: 'string', minLength: 10, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => subCross.proposeLink(platform, auth(ctx), tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/company/coordination/cross-project-links/:linkId/decision',
+    description: 'Approve or reject a proposed link, for the producing project — by somebody who approves work on it, other than the proposer',
+    schema: { type: 'object', required: ['decision', 'note'], properties: { decision: { type: 'string', enum: ['APPROVE', 'REJECT'] }, note: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => subCross.decideLink(platform, auth(ctx), tenantContext(platform, ctx), ctx.params.linkId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/company/coordination/cross-project-links/:linkId/revoke',
+    description: 'End a link, from either project. Interfaces left open across it are raised on the dependent project’s board',
+    schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => subCross.revokeLink(platform, auth(ctx), tenantContext(platform, ctx), ctx.params.linkId as string, body(ctx)),
+  },
+  {
+    method: 'GET',
     pattern: '/v1/company/coordination/portfolio',
     readOnly: true,
     description: 'Subcontractor coordination across this company’s live projects, as the person asking may read them: packages by lifecycle, exceptions by severity, late interfaces, stops, unowned scope, supplier seats and the assistant’s coverage. A project they cannot read is listed as such, never counted as zero',
@@ -12461,7 +12552,7 @@ export const ROUTES: Route[] = [
       properties: {
         reference: stringField,
         title: stringField,
-        producer: { type: 'object', required: ['packageId', 'scopeKey'], properties: { packageId: stringField, scopeKey: stringField }, additionalProperties: false },
+        producer: { type: 'object', required: ['packageId', 'scopeKey'], properties: { packageId: stringField, scopeKey: stringField, projectId: stringField }, additionalProperties: false },
         receiver: { type: 'object', required: ['packageId', 'scopeKey'], properties: { packageId: stringField, scopeKey: stringField }, additionalProperties: false },
         producerLead: stringField,
         receiverLead: stringField,

@@ -613,6 +613,21 @@ export const config = {
     coordinationAlertEnabled: bool('COORDINATION_ALERT_ENABLED', true),
     coordinationAlertIntervalMinutes: num('COORDINATION_ALERT_INTERVAL_MINUTES', 60),
     coordinationEscalateAfterDays: num('COORDINATION_ESCALATE_AFTER_DAYS', 2),
+    /**
+     * How long each class of coordination record is kept after its trigger
+     * (`domain/subcoord/retention.ts`), in years. Defaults: twelve for the
+     * record of who owned, released and accepted what, and its evidence — the
+     * limitation period for a contract under deed; six for supplier people's
+     * contact details after their access ends; two for assistant runs and
+     * outside-tool messages. A company may set its own, versioned.
+     */
+    coordinationRetentionYears: {
+      records: num('COORDINATION_RETAIN_RECORDS_YEARS', 12),
+      evidence: num('COORDINATION_RETAIN_EVIDENCE_YEARS', 12),
+      supplierContacts: num('COORDINATION_RETAIN_SUPPLIER_CONTACTS_YEARS', 6),
+      assistant: num('COORDINATION_RETAIN_ASSISTANT_YEARS', 2),
+      inbox: num('COORDINATION_RETAIN_INBOX_YEARS', 2),
+    },
     paymentDeadlineEnabled: bool('PAYMENT_DEADLINE_ENABLED', true),
     paymentDeadlineLeadDays: num('PAYMENT_DEADLINE_LEAD_DAYS', 3),
     paymentDeadlineIntervalMinutes: num('PAYMENT_DEADLINE_INTERVAL_MINUTES', 360),

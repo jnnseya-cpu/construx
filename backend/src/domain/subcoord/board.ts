@@ -1,5 +1,6 @@
 import { DomainError } from '../../core/errors.ts';
 import { currentRevision } from '../cde.ts';
+import { activeLink, allLinks, readView } from './crossproject.ts';
 import type { EngineContext } from '../../engines/context.ts';
 import type { Role } from '../../identity/roles.ts';
 import { closeoutFindings, reversalsSinceReview, supplierCommercial } from './commercial.ts';
@@ -8,7 +9,7 @@ import { callerGrants, seatWritable, seats, type PackageGrant, type SponsoredSea
 import { supersededEnds } from './lineage.ts';
 import { outstandingOf, reviews, supplierDates } from './programme.ts';
 import { TRANSFERABLE, transfers } from './transfer.ts';
-import { INTERFACE_ACTIONS, type ReleaseWork, activeStops, interfaces, releaseFindings, releaseStatusNow, releases, stops, supersededPins, type TradeInterface } from './interfaces.ts';
+import { INTERFACE_ACTIONS, ctxOfEnd, type ReleaseWork, activeStops, interfaces, releaseFindings, releaseStatusNow, releases, stops, supersededPins, type TradeInterface } from './interfaces.ts';
 import {
   ASSIGNMENT_ROLES,
   ENDED,
@@ -84,12 +85,24 @@ export function packageRegister(ctx: EngineContext, at = new Date().toISOString(
         interfacesIn: faces.filter((face) => face.receiver.packageId === pkg.id).map((face) => face.id),
       };
     }),
-    interfaces: faces.map((face) => ({ ...face, late: lateness(face, at), actions: INTERFACE_ACTIONS[face.state] })),
+    interfaces: faces.map((face) => ({
+      ...face,
+      late: lateness(face, at),
+      actions: INTERFACE_ACTIONS[face.state],
+      // A producer on another project, named as that project and its package code.
+      ...(face.producer.projectId
+        ? {
+            producerProject: String(ctx.ledger.get({ refType: 'Project', refId: face.producer.projectId })?.state.name ?? face.producer.projectId),
+            producerCode: String((ctx.ledger.get({ refType: 'ScopePackage', refId: face.producer.packageId })?.state.coordination as { code?: string } | undefined)?.code ?? face.producer.packageId),
+          }
+        : {}),
+    })),
     releases: releases(ctx).map((release) => ({ ...release, statusNow: releaseStatusNow(ctx, release), superseded: supersededPins(ctx, release) })),
     stops: stops(ctx),
     impactReviews: reviews(ctx).map((review) => ({ ...review, outstanding: outstandingOf(review) })),
     transfers: transfers(ctx),
     supersededEnds: supersededEnds(ctx),
+    crossProject: crossProjectView(ctx),
     // For the release form's pickers, and only for somebody who may read safety records.
     workRecords: may(ctx, 'SAFETY_RAMS', 'R')
       ? {
@@ -100,9 +113,35 @@ export function packageRegister(ctx: EngineContext, at = new Date().toISOString(
   };
 }
 
+/**
+ * Across projects: the packages of projects linked *to* this one, which an
+ * interface may name as producer, and the interfaces on other projects that
+ * depend on this one's work — read-only here, decided where they live.
+ */
+function crossProjectView(ctx: EngineContext) {
+  const links = allLinks(ctx.ledger, ctx.tenantId);
+  const producers = links
+    .filter((link) => link.status === 'ACTIVE' && link.toProjectId === ctx.projectId)
+    .flatMap((link) => {
+      const there = readView(ctx, link.fromProjectId);
+      return states<ScopePackage>(there, 'ScopePackage')
+        .filter((pkg) => pkg.coordination && !ENDED.includes(pkg.coordination.lifecycle))
+        .map((pkg) => ({ projectId: link.fromProjectId, projectName: link.fromName, packageId: pkg.id, code: pkg.coordination!.code, name: pkg.name, keys: (issuedScope(there, pkg.id)?.units ?? []).map((unit) => unit.key) }));
+    });
+  const dependents = links
+    .filter((link) => link.fromProjectId === ctx.projectId && (link.status === 'ACTIVE' || link.status === 'REVOKED'))
+    .flatMap((link) =>
+      interfaces(readView(ctx, link.toProjectId))
+        .filter((face) => face.producer.projectId === ctx.projectId && face.state !== 'CANCELLED')
+        .map((face) => ({ projectName: link.toName, linkStatus: link.status, reference: face.reference, title: face.title, state: face.state, dueAt: face.dueAt, producer: `${String((ctx.ledger.get({ refType: 'ScopePackage', refId: face.producer.packageId })?.state.coordination as { code?: string } | undefined)?.code ?? '—')} ${face.producer.scopeKey}`, receiver: `${String((ctx.ledger.get({ refType: 'ScopePackage', refId: face.receiver.packageId })?.state.coordination as { code?: string } | undefined)?.code ?? '—')} ${face.receiver.scopeKey}` })),
+    );
+  return { producers, dependents };
+}
+
 function producerDrawing(ctx: EngineContext, face: TradeInterface): { reference: string; revision: string } | null {
-  const reference = issuedScope(ctx, face.producer.packageId)?.units.find((unit) => unit.key === face.producer.scopeKey)?.cdeReference;
-  const current = reference ? currentRevision(ctx, reference) : undefined;
+  const producerCtx = ctxOfEnd(ctx, face.producer);
+  const reference = issuedScope(producerCtx, face.producer.packageId)?.units.find((unit) => unit.key === face.producer.scopeKey)?.cdeReference;
+  const current = reference ? currentRevision(producerCtx, reference) : undefined;
   return reference && current ? { reference, revision: current.revision } : null;
 }
 
@@ -153,7 +192,8 @@ export function exceptionBoard(ctx: EngineContext, input: { horizonDays?: number
   const rows: CoordinationException[] = [];
   const packages = profiled(ctx);
   const byId = new Map(packages.map((pkg) => [pkg.id, pkg]));
-  const code = (id: string) => byId.get(id)?.coordination?.code ?? id;
+  // A producer on a linked project is named by its code too, read where it lives.
+  const code = (id: string) => byId.get(id)?.coordination?.code ?? String((ctx.ledger.get({ refType: 'ScopePackage', refId: id })?.state.coordination as { code?: string } | undefined)?.code ?? id);
   const owner = (id: string) => byId.get(id)?.coordination?.ownerName ?? 'Package owner not named';
 
   for (const pkg of packages) {
@@ -189,6 +229,9 @@ export function exceptionBoard(ctx: EngineContext, input: { horizonDays?: number
     if (face.state === 'CANCELLED' || face.state === 'RELEASED') continue;
     const tag = `${face.id}:${face.version}`;
     const late = lateness(face, at);
+    if (face.producer.projectId && !activeLink(ctx, face.producer.projectId, ctx.projectId)) {
+      rows.push({ id: `CROSS_PROJECT_LINK_ENDED:${tag}`, rule: 'CROSS_PROJECT_LINK_ENDED', severity: 'HIGH', package: code(face.receiver.packageId), subject: face.reference, title: `${face.reference} depends on another project, and the link to it has ended`, impact: `${face.receiver.scopeKey} still waits on it; the producing project’s scope can no longer be read from here.`, owner: face.hostOwner, dueAt: at, nextAction: 'Agree a new link with the producing project, or cancel the interface with a reason.', escalateTo: owner(face.receiver.packageId), ids: [face.id], routing: route([face.receiver.packageId], [], ['PROJECT_DIRECTOR']) });
+    }
     if (face.state === 'DRAFT' && !face.receiverLead) {
       rows.push({ id: `RECEIVER_MISSING:${tag}`, rule: 'RECEIVER_MISSING', severity: 'HIGH', package: code(face.receiver.packageId), subject: face.reference, title: `${face.reference} has nobody named to receive it`, impact: 'The interface cannot be agreed, and the receiving work cannot be released.', owner: face.hostOwner, dueAt: at, nextAction: 'Name the receiving lead and agree the interface.', escalateTo: owner(face.receiver.packageId), ids: [face.id], routing: route([face.receiver.packageId], [], ['PROJECT_DIRECTOR']) });
     }

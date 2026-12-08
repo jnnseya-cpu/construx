@@ -282,9 +282,12 @@ export function supersededEnds(ctx: EngineContext): Array<{ interfaceId: string;
     if (face.state === 'CANCELLED' || face.state === 'RELEASED') continue;
     for (const end of ['producer', 'receiver'] as const) {
       const { packageId, scopeKey: key } = face[end];
-      const units = issuedScope(ctx, packageId)?.units ?? [];
+      // A producer on another project is read on that project, under its link.
+      const projectId = (face[end] as { projectId?: string }).projectId;
+      const where = projectId && projectId !== ctx.projectId ? { ...ctx, projectId } : ctx;
+      const units = issuedScope(where, packageId)?.units ?? [];
       if (units.some((unit) => unit.key === key)) continue;
-      found.push({ interfaceId: face.id, reference: face.reference, end, packageId, key, successors: successorsOf(ctx, packageId, key).filter((successor) => units.some((unit) => unit.key === successor)) });
+      found.push({ interfaceId: face.id, reference: face.reference, end, packageId, key, successors: successorsOf(where, packageId, key).filter((successor) => units.some((unit) => unit.key === successor)) });
     }
   }
   return found;
