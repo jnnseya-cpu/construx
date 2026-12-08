@@ -427,6 +427,10 @@ import { COMMERCIAL_OUTCOMES, DELIVERY_STATUSES, LIFECYCLE_STATES, LIFECYCLE_STA
 import * as inheritance from '../domain/inheritance.ts';
 import * as workstreams from '../lifecycle/workstreams.ts';
 import * as family from '../domain/family.ts';
+import * as subPackages from '../domain/subcoord/packages.ts';
+import * as subInterfaces from '../domain/subcoord/interfaces.ts';
+import * as subSponsorship from '../domain/subcoord/sponsorship.ts';
+import * as subBoard from '../domain/subcoord/board.ts';
 import { PLATFORM_TENANT_ID, type Platform } from '../platform.ts';
 import { parseVerification, VERIFICATION_SCHEME, type ExportAudience, type ExportFormat } from '../export/exporter.ts';
 import { posture as envelopePosture, verifyTag } from '../evidence/envelope.ts';
@@ -986,6 +990,14 @@ function evidenceUploadTarget(
 
   authorise(engineCtx, 'EVIDENCE_AUDIT', 'R');
   const capturedBy = (record.state as { capturedBy?: string }).capturedBy;
+  // A guest — a supplier's person on a sponsored seat, a consultant on one
+  // job — stores the bytes of evidence they recorded themselves, on a project
+  // they are on, and nothing else. The routes that reach this are classified
+  // `guest: 'SCOPED'` on the strength of this check.
+  const guest = platform.externalScope(actor);
+  if (guest && (!guest.projectIds.includes(record.projectId) || capturedBy !== actor.actorId)) {
+    throw new ForbiddenError('You are on this organisation’s project as a guest, and may store only the files of evidence you recorded yourself.', 'EXTERNAL_MEMBER_SCOPE');
+  }
   if (capturedBy !== actor.actorId) authorise(engineCtx, 'EVIDENCE_AUDIT', 'I');
 
   return { record, engineCtx };
@@ -7103,37 +7115,41 @@ export const ROUTES: Route[] = [
       properties: { reason: { type: 'string', minLength: 5 } },
       additionalProperties: false,
     },
-    handler: (platform, ctx) =>
-      invitation.withdrawInvitation(
-        projectContext(platform, ctx),
-        {
-          invitationId: ctx.params.invitationId as string,
-          reason: body<{ reason: string }>(ctx).reason,
-        },
-        new Date(),
-        platform,
-      ),
+    handler: (platform, ctx) => {
+      const engine = projectContext(platform, ctx);
+      const reason = body<{ reason: string }>(ctx).reason;
+      const withdrawn = invitation.withdrawInvitation(engine, { invitationId: ctx.params.invitationId as string, reason }, new Date(), platform);
+      subSponsorship.releaseForInvitation(engine, withdrawn.invitationId, `Invitation withdrawn: ${reason}`);
+      return withdrawn;
+    },
   },
   {
     method: 'POST',
     pattern: '/v1/projects/:projectId/invitations/:invitationId/accept',
     description: 'Accept an invitation: the identity is created, the membership goes live, and a seat is taken only where the person is the host’s own Controller',
     schema: { type: 'object', properties: {}, additionalProperties: false },
-    handler: (platform, ctx) =>
-      invitation.acceptInvitation(platform, projectContext(platform, ctx), {
-        invitationId: ctx.params.invitationId as string,
-      }),
+    handler: (platform, ctx) => {
+      const engine = projectContext(platform, ctx);
+      const invitationId = ctx.params.invitationId as string;
+      // A sponsored supplier seat behind the invitation is funded before the
+      // identity exists, and goes live with it in the same request.
+      subSponsorship.assertAcceptanceFundable(engine, invitationId);
+      const accepted = invitation.acceptInvitation(platform, engine, { invitationId });
+      const sponsored = subSponsorship.activateSponsoredSeat(engine, invitationId, accepted.userId);
+      return sponsored ? { ...accepted, sponsoredSeat: sponsored } : accepted;
+    },
   },
   {
     method: 'POST',
     pattern: '/v1/projects/:projectId/invitations/:invitationId/decline',
     description: 'Record that the invitee declined. Nothing was charged; the record shows a refusal rather than a withdrawal',
     schema: { type: 'object', properties: { reason: { type: 'string' } }, additionalProperties: false },
-    handler: (platform, ctx) =>
-      invitation.declineInvitation(platform, projectContext(platform, ctx), {
-        invitationId: ctx.params.invitationId as string,
-        reason: body<{ reason?: string }>(ctx).reason,
-      }),
+    handler: (platform, ctx) => {
+      const engine = projectContext(platform, ctx);
+      const declined = invitation.declineInvitation(platform, engine, { invitationId: ctx.params.invitationId as string, reason: body<{ reason?: string }>(ctx).reason });
+      subSponsorship.releaseForInvitation(engine, declined.invitationId, 'Invitation declined');
+      return declined;
+    },
   },
   // ---------------------------------------------- memberships and licences
   //
@@ -12125,6 +12141,345 @@ export const ROUTES: Route[] = [
       additionalProperties: false,
     },
     handler: (platform, ctx) => structure.createScopePackage(projectContext(platform, ctx), body(ctx)),
+  },
+  // --------------------------------------------- Subcontractor coordination
+  //
+  // `domain/subcoord/`. Every command requires the SUBCONTRACTOR_COORDINATION
+  // module. Commands that move a record need the version read (If-Match) and
+  // an Idempotency-Key; a supplier reaches only `my-work` and the commands its
+  // package grant allows, checked on the server on every request.
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/coordination/packages',
+    readOnly: true,
+    description: 'The package register for coordination: every package with its code, trade, owner, lifecycle, issued and draft scope, named executors and findings; the interfaces between them, the workfront releases as they stand now, and the stops',
+    handler: (platform, ctx) => subBoard.packageRegister(projectContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/packages/:packageId/profile',
+    description: 'Give a package the code, trade, accountable owner and locations coordination needs. The code is fixed once set',
+    schema: {
+      type: 'object',
+      required: ['code', 'trade', 'ownerName'],
+      properties: { code: stringField, trade: stringField, ownerName: stringField, ownerUserId: stringField, locations: { type: 'array', items: stringField, maxItems: 200 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => subPackages.profilePackage(projectContext(platform, ctx), ctx.params.packageId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/packages/:packageId/scope-revisions',
+    description: 'Draft the package scope as scope units (canonical key, deliverable, location, work type, quantity, acceptance criteria, CDE reference), inclusions, exclusions with who does each instead, and assumptions. States the issued revision it was drafted on; returns the findings',
+    schema: {
+      type: 'object',
+      required: ['basedOn', 'units'],
+      properties: {
+        basedOn: { type: 'integer', minimum: 0 },
+        units: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 2000,
+          items: {
+            type: 'object',
+            required: ['key', 'deliverable', 'location', 'workType', 'acceptanceCriteria'],
+            properties: {
+              key: stringField,
+              deliverable: stringField,
+              location: stringField,
+              workType: { type: 'string', enum: [...subPackages.WORK_TYPES] },
+              phase: stringField,
+              quantity: stringField,
+              unit: stringField,
+              acceptanceCriteria: { type: 'array', items: stringField, minItems: 1 },
+              cdeReference: stringField,
+            },
+            additionalProperties: false,
+          },
+        },
+        inclusions: { type: 'array', items: stringField },
+        exclusions: {
+          type: 'array',
+          items: {
+            type: 'object',
+            required: ['text'],
+            properties: {
+              text: stringField,
+              resolvedBy: {
+                type: 'object',
+                required: ['kind'],
+                properties: { kind: { type: 'string', enum: ['PACKAGE', 'CLIENT', 'HOST'] }, packageId: stringField },
+                additionalProperties: false,
+              },
+            },
+            additionalProperties: false,
+          },
+        },
+        assumptions: { type: 'array', items: stringField },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => subPackages.draftScope(projectContext(platform, ctx), ctx.params.packageId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/packages/:packageId/scope-revisions/issue',
+    description: 'Issue the draft scope revision. Every unit naming a CDE reference is pinned to its current published revision; a reference that is not published is refused',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => subPackages.issueScope(projectContext(platform, ctx), ctx.params.packageId as string),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/packages/:packageId/commands/:verb',
+    description: 'Move a package through its lifecycle: review, return, award, mobilise, activate, handover, close, suspend, resume, cancel or terminate. Re-validated when made; refused with the blocking findings, or asking for a written disposition of soft ones. Needs If-Match and an Idempotency-Key',
+    schema: {
+      type: 'object',
+      properties: {
+        reason: stringField,
+        supplierId: { type: ['string', 'null'] },
+        commitmentReference: stringField,
+        dispositions: { type: 'array', items: { type: 'object', required: ['code', 'subject', 'reason'], properties: { code: stringField, subject: stringField, reason: stringField }, additionalProperties: false } },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => subPackages.transitionPackage(projectContext(platform, ctx), ctx.params.packageId as string, ctx.params.verb as subPackages.PackageVerb, body(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/assignments',
+    description: 'Name who does a scope unit, from when to when (half-open). EXECUTE is exclusive: a second executor over an overlapping window is refused with the holder named',
+    schema: {
+      type: 'object',
+      required: ['packageId', 'scopeKey', 'role', 'supplierId', 'primaryName', 'from'],
+      properties: {
+        packageId: stringField,
+        scopeKey: stringField,
+        role: { type: 'string', enum: [...subPackages.ASSIGNMENT_ROLES] },
+        supplierId: { type: ['string', 'null'] },
+        primaryName: stringField,
+        backupName: stringField,
+        from: stringField,
+        to: stringField,
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => subPackages.assignScope(projectContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/assignments/:assignmentId/end',
+    description: 'End an assignment at an instant, with a reason. The history stays',
+    schema: { type: 'object', required: ['at', 'reason'], properties: { at: stringField, reason: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => subPackages.endAssignment(projectContext(platform, ctx), ctx.params.assignmentId as string, body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/coordination/responsibilities',
+    readOnly: true,
+    description: 'Who owns this? Search issued scope by key, deliverable, trade or package (?q=) and location (?location=), or list a package (?packageId=): the executing organisation and lead, backup, designer, tester, acceptor, the host owner, the dates and the source revision. Says plainly when nothing matches or the answer is ambiguous',
+    handler: (platform, ctx) =>
+      subBoard.whoOwns(projectContext(platform, ctx), {
+        ...(ctx.query.get('q') ? { q: ctx.query.get('q')! } : {}),
+        ...(ctx.query.get('location') ? { location: ctx.query.get('location')! } : {}),
+        ...(ctx.query.get('packageId') ? { packageId: ctx.query.get('packageId')! } : {}),
+      }),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/interfaces',
+    description: 'Record a handover between two trades: the producing and receiving scope units, both leads, the host owner, the criteria the receiver checks, the due date and lag. A required interface that would close a loop between packages is refused. Needs an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['reference', 'title', 'producer', 'receiver', 'producerLead', 'hostOwner', 'criteria', 'dueAt'],
+      properties: {
+        reference: stringField,
+        title: stringField,
+        producer: { type: 'object', required: ['packageId', 'scopeKey'], properties: { packageId: stringField, scopeKey: stringField }, additionalProperties: false },
+        receiver: { type: 'object', required: ['packageId', 'scopeKey'], properties: { packageId: stringField, scopeKey: stringField }, additionalProperties: false },
+        producerLead: stringField,
+        receiverLead: stringField,
+        hostOwner: stringField,
+        criteria: { type: 'array', items: stringField },
+        dueAt: stringField,
+        lagDays: { type: 'integer', minimum: 0, maximum: 365 },
+        required: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => subInterfaces.recordInterface(projectContext(platform, ctx), body(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/interfaces/:interfaceId/agree',
+    description: 'Agree an interface: both leads named, criteria and date settled. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', properties: { receiverLead: stringField }, additionalProperties: false },
+    handler: (platform, ctx) => subInterfaces.agreeInterface(projectContext(platform, ctx), ctx.params.interfaceId as string, body(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/interfaces/:interfaceId/submit',
+    description: 'The producer submits evidence that its side is done (file hashes registered as evidence). A supplier submits through its grant on the producing package. Needs an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['note', 'evidence'],
+      properties: {
+        note: stringField,
+        evidence: { type: 'array', minItems: 1, maxItems: 50, items: { type: 'object', required: ['hash', 'description'], properties: { hash: HASH_FIELD, description: stringField }, additionalProperties: false } },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => subInterfaces.submitInterfaceEvidence(projectContext(platform, ctx), ctx.params.interfaceId as string, body(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/interfaces/:interfaceId/decisions',
+    description: 'The receiver accepts or rejects, citing the evidence versions decided on — never the person who submitted it. The host decides for its own forces, or as a recorded resolution of a dispute. Needs If-Match and an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['decision', 'evidenceVersions', 'reason'],
+      properties: {
+        decision: { type: 'string', enum: ['accept', 'reject'] },
+        evidenceVersions: { type: 'array', items: stringField },
+        reason: stringField,
+        effectiveAt: stringField,
+        asHostResolution: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => subInterfaces.decideInterface(projectContext(platform, ctx), ctx.params.interfaceId as string, body(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/interfaces/:interfaceId/release',
+    description: 'Release an accepted interface. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', properties: { note: stringField }, additionalProperties: false },
+    handler: (platform, ctx) => subInterfaces.releaseInterface(projectContext(platform, ctx), ctx.params.interfaceId as string, body(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/interfaces/:interfaceId/reopen',
+    description: 'Reopen an acceptance: back to the producer; releases relying on it are blocked if not started and flagged for a decision if started. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 10, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => subInterfaces.reopenInterface(projectContext(platform, ctx), ctx.params.interfaceId as string, body(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/interfaces/:interfaceId/cancel',
+    description: 'Cancel an interface that is no longer needed, with a reason. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 10, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => subInterfaces.cancelInterface(projectContext(platform, ctx), ctx.params.interfaceId as string, body(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/coordination/releases/check',
+    readOnly: true,
+    description: 'What would stop releasing these scope units now (?packageId=&scopeKeys=A,B): every finding, with its remedy',
+    handler: (platform, ctx) =>
+      subBoard.releaseCheck(
+        projectContext(platform, ctx),
+        String(ctx.query.get('packageId') ?? ''),
+        String(ctx.query.get('scopeKeys') ?? '').split(',').map((key) => key.trim().toUpperCase()).filter(Boolean),
+      ),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/releases',
+    description: 'Release a workfront: checks every required incoming interface, the package state, the named executors, the pinned drawing revisions and any stop, and keeps a snapshot of what it checked. Needs an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['packageId', 'scopeKeys', 'location'],
+      properties: { packageId: stringField, scopeKeys: { type: 'array', minItems: 1, items: stringField }, location: stringField, note: stringField },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => subInterfaces.releaseWorkfront(projectContext(platform, ctx), body(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/releases/:releaseId/started',
+    description: 'Report that work has started on a released workfront',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => subInterfaces.reportWorkStarted(projectContext(platform, ctx), ctx.params.releaseId as string),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/releases/:releaseId/review',
+    description: 'Decide a flagged release: continue on the record, or revoke it',
+    schema: { type: 'object', required: ['decision', 'reason'], properties: { decision: { type: 'string', enum: ['CONTINUE', 'REVOKE'] }, reason: { type: 'string', minLength: 10, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => subInterfaces.reviewRelease(projectContext(platform, ctx), ctx.params.releaseId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/stops',
+    description: 'Stop work at once on a package or named scope units — safety, quality, access or design. Needs an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['packageId', 'kind', 'reason'],
+      properties: { packageId: stringField, scopeKeys: { type: 'array', items: stringField }, kind: { type: 'string', enum: ['SAFETY', 'QUALITY', 'ACCESS', 'DESIGN'] }, reason: { type: 'string', minLength: 10, maxLength: 1000 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => subInterfaces.stopWorkfront(projectContext(platform, ctx), body(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/stops/:stopId/lift',
+    description: 'Lift a stop, with a reason',
+    schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 10, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => subInterfaces.liftStop(projectContext(platform, ctx), ctx.params.stopId as string, body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/coordination/exceptions',
+    readOnly: true,
+    description: 'The exception board: unowned and double-owned scope, unresolved exclusions, superseded drawings, late and rejected interfaces, flagged releases, stops and seat funding — each with its impact, owner, due date, next action and escalation (?horizonDays=)',
+    handler: (platform, ctx) => subBoard.exceptionBoard(projectContext(platform, ctx), ctx.query.get('horizonDays') ? { horizonDays: Number(ctx.query.get('horizonDays')) } : {}),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/coordination/seats',
+    readOnly: true,
+    description: 'Sponsored supplier seats on the project: who holds each, its grant, funding and charges, and the terms in force',
+    handler: (platform, ctx) => subSponsorship.seatRegister(projectContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/supplier-invitations',
+    description: 'Invite a supplier’s person onto named packages on a sponsored seat (two per supplier per project), or widen an existing person’s grant. Refused when the places are taken or the wallet cannot fund it. Needs an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['supplierId', 'name', 'email', 'packageIds', 'because'],
+      properties: {
+        supplierId: stringField,
+        name: stringField,
+        email: stringField,
+        packageIds: { type: 'array', minItems: 1, items: stringField },
+        actions: { type: 'array', items: { type: 'string', enum: ['VIEW', 'SUBMIT_EVIDENCE', 'DECIDE_INTERFACE'] } },
+        because: { type: 'string', minLength: 10, maxLength: 500 },
+        validTo: stringField,
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => subSponsorship.sponsorSupplierPerson(platform, projectContext(platform, ctx), body(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/grants/:grantId/revoke',
+    description: 'Revoke a supplier person’s package grant: access ends on their next request, the seat is given back, an outstanding invitation is withdrawn',
+    schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 10, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => subSponsorship.revokeGrant(platform, projectContext(platform, ctx), ctx.params.grantId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/seats/:seatId/renew',
+    description: 'Fund the next period of a sponsored seat from the ACU wallet. Retried, it charges once',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => subSponsorship.renewSponsoredSeat(projectContext(platform, ctx), ctx.params.seatId as string),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/my-work',
+    readOnly: true,
+    description: 'A supplier’s own work on this project: the packages it is granted, their issued scope and its assignments, the interfaces on its side with what is its move, releases and stops, and what is due — nothing of any other trade’s prices, budget or contract',
+    handler: (platform, ctx) => subBoard.myWork(projectContext(platform, ctx)),
   },
   // --------------------------------------------- ETABLIX site services (§2)
   //
@@ -32239,6 +32594,8 @@ export const ROUTES: Route[] = [
     method: 'POST',
     pattern: '/v1/evidence/:hash',
     upload: true,
+    // A guest stores the bytes of its own evidence only (`evidenceUploadTarget`).
+    guest: 'SCOPED',
     // Not buffered. A drawing set, a federated model or an hour of site video
     // in the heap of the one process that serves everybody is a ceiling
     // pretending to be a configuration value; this route moves the bytes to
@@ -32396,6 +32753,8 @@ export const ROUTES: Route[] = [
   {
     method: 'GET',
     pattern: '/v1/evidence/:hash/chunks',
+    // Resuming an upload: the same rule as storing it (`evidenceUploadTarget`).
+    guest: 'SCOPED',
     readOnly: true,
     description: 'Which parts of a resumable upload the platform already holds, so a device knows where to resume',
     handler: (platform, ctx) => {
@@ -32414,6 +32773,8 @@ export const ROUTES: Route[] = [
   {
     method: 'DELETE',
     pattern: '/v1/evidence/:hash/chunks',
+    // Resuming an upload: the same rule as storing it (`evidenceUploadTarget`).
+    guest: 'SCOPED',
     description: 'Give up an unfinished upload and take its parts off the volume',
     // No body. A closed empty object refuses a stray one rather than ignoring it.
     schema: { type: 'object', properties: {}, additionalProperties: false },

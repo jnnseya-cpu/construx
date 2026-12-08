@@ -463,6 +463,17 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   EvProgressProposal: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
   EvCredit: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
   AuthorityRefusal: { area: 'BUDGET_COST' },
+  // Subcontractor coordination. Read through the coordination routes, which
+  // confine a supplier to its granted packages; through the generic entity
+  // route only the host's delivery and setup roles reach them, never SUPPLIER.
+  ScopeRevision: { area: 'WORKPACKAGES_TASKS' },
+  ScopeAssignment: { area: 'WORKPACKAGES_TASKS' },
+  TradeInterface: { area: 'WORKPACKAGES_TASKS' },
+  WorkfrontRelease: { area: 'WORKPACKAGES_TASKS' },
+  WorkfrontStop: { area: 'WORKPACKAGES_TASKS' },
+  PackageGrant: { area: 'WORKPACKAGES_TASKS' },
+  SponsoredSeat: { area: 'WORKPACKAGES_TASKS' },
+  SponsoredSeatCharge: { area: 'WORKPACKAGES_TASKS', sensitivity: 'COMMERCIAL_L3' },
   ImsAcknowledgement: { area: 'MANAGEMENT_SYSTEM' },
   ImsAudit: { area: 'MANAGEMENT_SYSTEM' },
   ImsAuditFinding: { area: 'MANAGEMENT_SYSTEM' },

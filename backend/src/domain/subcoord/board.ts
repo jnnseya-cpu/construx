@@ -1,0 +1,328 @@
+import { DomainError } from '../../core/errors.ts';
+import type { EngineContext } from '../../engines/context.ts';
+import { callerGrants, seatWritable, seats, type PackageGrant } from './grants.ts';
+import { INTERFACE_ACTIONS, activeStops, interfaces, releaseFindings, releaseStatusNow, releases, stops, supersededPins, type TradeInterface } from './interfaces.ts';
+import {
+  ASSIGNMENT_ROLES,
+  ENDED,
+  WORK_TYPES,
+  assertHostReader,
+  verbsFrom,
+  effectiveAssignments,
+  issuedScope,
+  reviewFindings,
+  revisionsOf,
+  scopeFindings,
+  type ScopePackage,
+} from './packages.ts';
+import { isSupplierCaller, requireCoordination, states } from './shared.ts';
+
+/**
+ * What the host and the supplier each see.
+ *
+ * Everything here is derived from the records at the moment it is asked. An
+ * exception is not a row somebody remembered to close: it exists while the
+ * condition that raises it exists, under an id made of the rule, the record and
+ * the record's version, so the same case is one exception however often the
+ * board is read, and it goes when the evidence changes.
+ */
+
+const DAY = 86_400_000;
+const suppliersOf = (ctx: EngineContext) => new Map(ctx.ledger.listByTenant(ctx.tenantId, 'Supplier').map((record) => [record.refId, String(record.state.legalName)]));
+const profiled = (ctx: EngineContext) => states<ScopePackage>(ctx, 'ScopePackage').filter((pkg) => pkg.coordination);
+
+// --- The host's register --------------------------------------------------------
+
+export function packageRegister(ctx: EngineContext, at = new Date().toISOString()) {
+  assertHostReader(ctx);
+  const suppliers = suppliersOf(ctx);
+  const assignments = effectiveAssignments(ctx, at);
+  const faces = interfaces(ctx);
+  return {
+    asOf: at,
+    vocabulary: { workTypes: WORK_TYPES, assignmentRoles: ASSIGNMENT_ROLES, stopKinds: ['SAFETY', 'QUALITY', 'ACCESS', 'DESIGN'] },
+    suppliers: [...suppliers].map(([id, name]) => ({ id, name })),
+    packages: states<ScopePackage>(ctx, 'ScopePackage').map((pkg) => {
+      const revisions = revisionsOf(ctx, pkg.id);
+      const issued = revisions.filter((revision) => revision.status === 'ISSUED').at(-1);
+      const draft = revisions.at(-1)?.status === 'DRAFT' ? revisions.at(-1) : undefined;
+      const coordination = pkg.coordination;
+      return {
+        id: pkg.id,
+        version: pkg.version,
+        name: pkg.name,
+        discipline: pkg.discipline,
+        profiled: Boolean(coordination),
+        code: coordination?.code ?? null,
+        trade: coordination?.trade ?? null,
+        ownerName: coordination?.ownerName ?? null,
+        locations: coordination?.locations ?? [],
+        lifecycle: coordination?.lifecycle ?? null,
+        verbs: coordination ? verbsFrom(coordination.lifecycle) : [],
+        awardedSupplierId: coordination?.awardedSupplierId ?? null,
+        awardedSupplier: coordination?.awardedSupplierId ? suppliers.get(coordination.awardedSupplierId) ?? coordination.awardedSupplierId : null,
+        commitmentReference: coordination?.commitmentReference ?? null,
+        history: coordination?.history ?? [],
+        issued: issued ?? null,
+        draft: draft ?? null,
+        assignments: assignments.filter((assignment) => assignment.packageId === pkg.id).map((assignment) => ({ ...assignment, supplier: assignment.supplierId ? suppliers.get(assignment.supplierId) ?? assignment.supplierId : 'Host' })),
+        findings: coordination && !ENDED.includes(coordination.lifecycle) ? scopeFindings(ctx, pkg.id, undefined, at) : [],
+        reviewFindings: coordination?.lifecycle === 'DRAFT' ? reviewFindings(ctx, pkg.id, at) : [],
+        interfacesOut: faces.filter((face) => face.producer.packageId === pkg.id).map((face) => face.id),
+        interfacesIn: faces.filter((face) => face.receiver.packageId === pkg.id).map((face) => face.id),
+      };
+    }),
+    interfaces: faces.map((face) => ({ ...face, late: lateness(face, at), actions: INTERFACE_ACTIONS[face.state] })),
+    releases: releases(ctx).map((release) => ({ ...release, statusNow: releaseStatusNow(ctx, release), superseded: supersededPins(ctx, release) })),
+    stops: stops(ctx),
+  };
+}
+
+function lateness(face: TradeInterface, at: string): number {
+  if (face.state === 'ACCEPTED' || face.state === 'RELEASED' || face.state === 'CANCELLED') return 0;
+  return face.dueAt < at ? Math.ceil((Date.parse(at) - Date.parse(face.dueAt)) / DAY) : 0;
+}
+
+/** What would block releasing these units now — the screen asks before the button is pressed. */
+export function releaseCheck(ctx: EngineContext, packageId: string, keys: string[]) {
+  assertHostReader(ctx);
+  const findings = releaseFindings(ctx, packageId, keys);
+  return { packageId, scopeKeys: keys, releasable: findings.length === 0, findings };
+}
+
+// --- Exceptions -------------------------------------------------------------------
+
+export type CoordinationException = {
+  id: string;
+  rule: string;
+  severity: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+  package: string;
+  subject: string;
+  title: string;
+  impact: string;
+  owner: string;
+  dueAt: string;
+  nextAction: string;
+  escalateTo: string;
+  ids: string[];
+};
+
+const RANK = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 } as const;
+
+export function exceptionBoard(ctx: EngineContext, input: { horizonDays?: number } = {}, at = new Date().toISOString()) {
+  assertHostReader(ctx);
+  const horizonDays = Math.min(56, Math.max(1, Math.floor(input.horizonDays ?? 14)));
+  const horizon = new Date(Date.parse(at) + horizonDays * DAY).toISOString();
+  const rows: CoordinationException[] = [];
+  const packages = profiled(ctx);
+  const byId = new Map(packages.map((pkg) => [pkg.id, pkg]));
+  const code = (id: string) => byId.get(id)?.coordination?.code ?? id;
+  const owner = (id: string) => byId.get(id)?.coordination?.ownerName ?? 'Package owner not named';
+
+  for (const pkg of packages) {
+    const coordination = pkg.coordination!;
+    if (ENDED.includes(coordination.lifecycle)) continue;
+    const issued = issuedScope(ctx, pkg.id);
+    if (!issued) {
+      if (coordination.lifecycle !== 'DRAFT') rows.push({ id: `NO_ISSUED_SCOPE:${pkg.id}:${pkg.version}`, rule: 'NO_ISSUED_SCOPE', severity: 'HIGH', package: coordination.code, subject: coordination.code, title: `${coordination.code} has no issued scope`, impact: 'Nobody can be held to scope that was never issued.', owner: coordination.ownerName, dueAt: at, nextAction: 'Draft and issue the scope.', escalateTo: 'Project manager', ids: [pkg.id] });
+      continue;
+    }
+    const live = coordination.lifecycle !== 'DRAFT';
+    for (const finding of scopeFindings(ctx, pkg.id, undefined, at)) {
+      const blocking = ['REVIEW', 'AWARDED', 'MOBILISING', 'ACTIVE'].includes(coordination.lifecycle);
+      rows.push({
+        id: `${finding.code}:${pkg.id}:${finding.subject}:${issued.version}`,
+        rule: finding.code,
+        severity: finding.code === 'REVISION_SUPERSEDED' && ['MOBILISING', 'ACTIVE'].includes(coordination.lifecycle) ? 'CRITICAL' : blocking ? 'HIGH' : live ? 'MEDIUM' : 'LOW',
+        package: coordination.code,
+        subject: finding.subject,
+        title: finding.message,
+        impact: finding.code === 'REVISION_SUPERSEDED' ? 'New starts on this unit are paused until the revision is reviewed; installed work needs an impact review.' : 'Blocks the package’s award and the release of this scope.',
+        owner: coordination.ownerName,
+        dueAt: at,
+        nextAction: finding.remedy,
+        escalateTo: finding.code === 'REVISION_SUPERSEDED' ? 'Document controller and the executing lead' : 'Project lead',
+        ids: finding.ids,
+      });
+    }
+  }
+
+  for (const face of interfaces(ctx)) {
+    if (face.state === 'CANCELLED' || face.state === 'RELEASED') continue;
+    const tag = `${face.id}:${face.version}`;
+    const late = lateness(face, at);
+    if (face.state === 'DRAFT' && !face.receiverLead) {
+      rows.push({ id: `RECEIVER_MISSING:${tag}`, rule: 'RECEIVER_MISSING', severity: 'HIGH', package: code(face.receiver.packageId), subject: face.reference, title: `${face.reference} has nobody named to receive it`, impact: 'The interface cannot be agreed, and the receiving work cannot be released.', owner: face.hostOwner, dueAt: at, nextAction: 'Name the receiving lead and agree the interface.', escalateTo: owner(face.receiver.packageId), ids: [face.id] });
+    }
+    if (face.state === 'REJECTED') {
+      rows.push({ id: `INTERFACE_REJECTED:${tag}`, rule: 'INTERFACE_REJECTED', severity: 'HIGH', package: code(face.producer.packageId), subject: face.reference, title: `${face.reference} was ${face.reopened ? 'reopened' : 'rejected'}: ${face.history.at(-1)?.reason ?? ''}`.trim(), impact: `${code(face.receiver.packageId)} cannot be released on ${face.receiver.scopeKey}.`, owner: face.producerLead, dueAt: face.dueAt, nextAction: 'Correct the work and submit fresh evidence.', escalateTo: face.hostOwner, ids: [face.id] });
+    }
+    if (face.state === 'READY_FOR_CHECK') {
+      rows.push({ id: `AWAITING_CHECK:${tag}`, rule: 'AWAITING_CHECK', severity: late > 0 ? 'HIGH' : 'MEDIUM', package: code(face.receiver.packageId), subject: face.reference, title: `${face.reference} is waiting for ${face.receiverLead ?? 'the receiver'} to check it`, impact: `The producer says ${face.producer.scopeKey} is ready; ${face.receiver.scopeKey} waits on the check.`, owner: face.receiverLead ?? face.hostOwner, dueAt: face.dueAt, nextAction: 'Check the evidence against the criteria and accept or reject.', escalateTo: face.hostOwner, ids: [face.id] });
+    }
+    if (face.required && late > 0 && face.state !== 'READY_FOR_CHECK' && face.state !== 'ACCEPTED') {
+      rows.push({ id: `INTERFACE_LATE:${tag}`, rule: 'INTERFACE_LATE', severity: 'HIGH', package: code(face.producer.packageId), subject: face.reference, title: `${face.reference} is ${late} day${late === 1 ? '' : 's'} late`, impact: `${code(face.receiver.packageId)} cannot start ${face.receiver.scopeKey}. Successor dates need reviewing.`, owner: `${face.producerLead} and ${face.receiverLead ?? 'the receiving lead'}`, dueAt: face.dueAt, nextAction: 'Producer submits a recovery date; the planner reviews successor dates.', escalateTo: 'Planner', ids: [face.id] });
+    } else if (face.required && face.state !== 'ACCEPTED' && face.state !== 'READY_FOR_CHECK' && face.dueAt <= horizon && face.dueAt >= at) {
+      rows.push({ id: `INTERFACE_DUE:${tag}`, rule: 'INTERFACE_DUE', severity: 'LOW', package: code(face.producer.packageId), subject: face.reference, title: `${face.reference} is due ${face.dueAt.slice(0, 10)}`, impact: `${code(face.receiver.packageId)} is waiting on it.`, owner: face.producerLead, dueAt: face.dueAt, nextAction: 'Submit the evidence when the work is done.', escalateTo: face.hostOwner, ids: [face.id] });
+    }
+  }
+
+  for (const release of releases(ctx)) {
+    const now = releaseStatusNow(ctx, release);
+    const tag = `${release.id}:${release.version}`;
+    if (now === 'NEEDS_REVIEW') rows.push({ id: `RELEASE_NEEDS_REVIEW:${tag}`, rule: 'RELEASE_NEEDS_REVIEW', severity: 'CRITICAL', package: code(release.packageId), subject: release.scopeKeys.join(', '), title: `Work started on ${release.location} after an interface it relied on was reopened`, impact: release.flags.at(-1)?.reason ?? 'An acceptance this front relied on no longer stands.', owner: owner(release.packageId), dueAt: at, nextAction: 'Stop or continue the work, with a reason.', escalateTo: 'Construction manager', ids: [release.id] });
+    if (now === 'BLOCKED') rows.push({ id: `RELEASE_BLOCKED:${tag}`, rule: 'RELEASE_BLOCKED', severity: 'HIGH', package: code(release.packageId), subject: release.scopeKeys.join(', '), title: `The release of ${release.location} is blocked: an interface it relied on was reopened`, impact: 'Work must not start on this front.', owner: owner(release.packageId), dueAt: at, nextAction: 'Release it again once the interface is accepted, or revoke it.', escalateTo: 'Construction manager', ids: [release.id] });
+    if (now === 'RELEASED') {
+      const moved = supersededPins(ctx, release);
+      if (moved.length > 0) rows.push({ id: `RELEASED_ON_SUPERSEDED:${tag}`, rule: 'RELEASED_ON_SUPERSEDED', severity: 'CRITICAL', package: code(release.packageId), subject: moved.map((pin) => pin.scopeKey).join(', '), title: `${release.location} was released against ${moved.map((pin) => `${pin.reference} ${pin.pinned}`).join(', ')}, since superseded by ${moved.map((pin) => pin.current).join(', ')}`, impact: release.started ? 'Installed work needs an impact review against the current revision.' : 'Do not start: the drawing has changed since release.', owner: owner(release.packageId), dueAt: at, nextAction: release.started ? 'Review the installed work against the new revision.' : 'Revoke this release and release against the current revision.', escalateTo: 'Document controller', ids: [release.id] });
+    }
+  }
+
+  for (const stop of stops(ctx)) {
+    if (stop.liftedAt) continue;
+    rows.push({ id: `STOP_ACTIVE:${stop.id}:${stop.version}`, rule: 'STOP_ACTIVE', severity: 'CRITICAL', package: code(stop.packageId), subject: stop.scopeKeys.length ? stop.scopeKeys.join(', ') : code(stop.packageId), title: `${stop.kind.toLowerCase()} stop: ${stop.reason}`, impact: 'No release, and no work, on the stopped scope.', owner: owner(stop.packageId), dueAt: stop.raisedAt, nextAction: 'Resolve the cause; a person with authority lifts the stop with a reason.', escalateTo: stop.kind === 'SAFETY' ? 'Safety lead' : 'Construction manager', ids: [stop.id] });
+  }
+
+  for (const seat of seats(ctx)) {
+    if (seat.status !== 'ACTIVE' || !seat.paidUntil || seat.paidUntil > horizon) continue;
+    const lapsed = seat.paidUntil <= at;
+    rows.push({ id: `SEAT_FUNDING:${seat.id}:${seat.version}`, rule: 'SEAT_FUNDING', severity: lapsed ? (seatWritable(seat, at) ? 'HIGH' : 'CRITICAL') : 'MEDIUM', package: '—', subject: seat.name, title: lapsed ? `${seat.name}'s sponsored seat ran out on ${seat.paidUntil.slice(0, 10)}` : `${seat.name}'s sponsored seat is funded to ${seat.paidUntil.slice(0, 10)}`, impact: seatWritable(seat, at) ? 'After the grace days the person can read but not submit.' : 'The person can read but not submit until it is renewed.', owner: 'Host billing administrator', dueAt: seat.paidUntil, nextAction: 'Renew the seat, or revoke it.', escalateTo: 'Project owner', ids: [seat.id] });
+  }
+
+  rows.sort((a, b) => RANK[a.severity] - RANK[b.severity] || a.dueAt.localeCompare(b.dueAt) || a.id.localeCompare(b.id));
+  return {
+    asOf: at,
+    horizonDays,
+    counts: { CRITICAL: rows.filter((row) => row.severity === 'CRITICAL').length, HIGH: rows.filter((row) => row.severity === 'HIGH').length, MEDIUM: rows.filter((row) => row.severity === 'MEDIUM').length, LOW: rows.filter((row) => row.severity === 'LOW').length },
+    exceptions: rows,
+  };
+}
+
+// --- Who owns this? -----------------------------------------------------------------
+
+export function whoOwns(ctx: EngineContext, input: { q?: string; location?: string; packageId?: string }, at = new Date().toISOString()) {
+  assertHostReader(ctx);
+  const q = (input.q ?? '').trim().toLowerCase();
+  const location = (input.location ?? '').trim().toLowerCase();
+  if (!q && !location && !input.packageId) throw new DomainError('QUERY_REQUIRED', 'Say what you are looking for: a scope key, a deliverable, a location or a package.', 422);
+  const suppliers = suppliersOf(ctx);
+  const effective = effectiveAssignments(ctx, at);
+  const rows = profiled(ctx)
+    .filter((pkg) => !ENDED.includes(pkg.coordination!.lifecycle) && (!input.packageId || pkg.id === input.packageId))
+    .flatMap((pkg) => {
+      const issued = issuedScope(ctx, pkg.id);
+      const coordination = pkg.coordination!;
+      return (issued?.units ?? [])
+        .filter((unit) => {
+          const haystack = `${unit.key} ${unit.deliverable} ${unit.workType} ${coordination.code} ${coordination.trade} ${unit.cdeReference ?? ''}`.toLowerCase();
+          return (!q || haystack.includes(q)) && (!location || unit.location.toLowerCase().includes(location));
+        })
+        .map((unit) => {
+          const mine = effective.filter((assignment) => assignment.scopeKey === unit.key && assignment.packageId === pkg.id);
+          const executors = mine.filter((assignment) => assignment.role === 'EXECUTE');
+          const named = (role: string) => mine.filter((assignment) => assignment.role === role).map((assignment) => ({ name: assignment.primaryName, organisation: assignment.supplierId ? suppliers.get(assignment.supplierId) ?? assignment.supplierId : 'Host' }));
+          return {
+            scopeKey: unit.key,
+            deliverable: unit.deliverable,
+            location: unit.location,
+            workType: unit.workType,
+            package: { id: pkg.id, code: coordination.code, trade: coordination.trade, lifecycle: coordination.lifecycle },
+            hostOwner: coordination.ownerName,
+            executor: executors[0] ? { organisation: executors[0].supplierId ? suppliers.get(executors[0].supplierId) ?? executors[0].supplierId : 'Host', supplierId: executors[0].supplierId, lead: executors[0].primaryName, backup: executors[0].backupName ?? null, from: executors[0].from, to: executors[0].to ?? null } : null,
+            designer: named('DESIGN'),
+            tester: named('TEST'),
+            acceptor: named('ACCEPT'),
+            contributors: named('CONTRIBUTE'),
+            source: { revisionId: issued!.id, revision: issued!.revision, issuedAt: issued!.issuedAt ?? null },
+            pinned: unit.pinned ?? null,
+          };
+        });
+    });
+  const keys = new Map<string, number>();
+  for (const row of rows) keys.set(row.scopeKey, (keys.get(row.scopeKey) ?? 0) + 1);
+  const ambiguities = [
+    ...[...keys].filter(([, count]) => count > 1).map(([key]) => `${key} is in more than one package's issued scope.`),
+    ...rows.filter((row) => !row.executor).map((row) => `${row.scopeKey} in ${row.package.code} has nobody assigned to execute it.`),
+  ];
+  return {
+    asOf: at,
+    status: rows.length === 0 ? 'NONE' : ambiguities.length > 0 ? 'AMBIGUOUS' : rows.length === 1 ? 'UNIQUE' : 'MATCHES',
+    message: rows.length === 0 ? 'Nothing in any issued scope matches. If the work exists, it is in nobody’s package — which is itself the answer to raise.' : undefined,
+    ambiguities,
+    rows,
+  };
+}
+
+// --- The supplier's own view --------------------------------------------------------
+
+export function myWork(ctx: EngineContext, at = new Date().toISOString()) {
+  requireCoordination(ctx);
+  if (!isSupplierCaller(ctx)) throw new DomainError('NOT_A_SUPPLIER', 'My Work is the supplier’s view of its assigned packages. The host uses the package register.', 409);
+  const mine = callerGrants(ctx, at).filter((grant) => grant.actions.includes('VIEW'));
+  const project = ctx.ledger.get({ refType: 'Project', refId: ctx.projectId });
+  const tenant = ctx.ledger.listByTenant(ctx.tenantId, 'Enterprise')[0];
+  const context = { hostOrganisation: String(tenant?.state.name ?? ctx.tenantId), project: String(project?.state.name ?? ctx.projectId) };
+  if (mine.length === 0) return { asOf: at, context, grants: [], packages: [], interfaces: [], releases: [], stops: [], due: [], message: 'No packages are assigned to you on this project.' };
+
+  const granted = new Map<string, PackageGrant>();
+  for (const grant of mine) for (const packageId of grant.packageIds) if (!granted.has(packageId)) granted.set(packageId, grant);
+  const allSeats = seats(ctx);
+  const packages = states<ScopePackage>(ctx, 'ScopePackage').filter((pkg) => granted.has(pkg.id) && pkg.coordination);
+  const supplierId = mine[0]!.supplierId;
+  const effective = effectiveAssignments(ctx, at);
+  const codeOf = (packageId: string) => String((ctx.ledger.get({ refType: 'ScopePackage', refId: packageId })?.state.coordination as { code?: string } | undefined)?.code ?? '—');
+
+  const faces = interfaces(ctx)
+    .filter((face) => face.state !== 'CANCELLED' && (granted.has(face.producer.packageId) || granted.has(face.receiver.packageId)))
+    .map((face) => {
+      const side = granted.has(face.producer.packageId) ? 'PRODUCER' : 'RECEIVER';
+      const grant = granted.get(side === 'PRODUCER' ? face.producer.packageId : face.receiver.packageId)!;
+      const myMove = side === 'PRODUCER' ? face.state === 'AGREED' || face.state === 'REJECTED' : face.state === 'READY_FOR_CHECK';
+      const latest = face.submissions.at(-1);
+      return {
+        id: face.id,
+        version: face.version,
+        reference: face.reference,
+        title: face.title,
+        side,
+        myScopeKey: side === 'PRODUCER' ? face.producer.scopeKey : face.receiver.scopeKey,
+        otherPackage: codeOf(side === 'PRODUCER' ? face.receiver.packageId : face.producer.packageId),
+        otherScopeKey: side === 'PRODUCER' ? face.receiver.scopeKey : face.producer.scopeKey,
+        producerLead: face.producerLead,
+        receiverLead: face.receiverLead ?? null,
+        state: face.state,
+        dueAt: face.dueAt,
+        criteria: face.criteria,
+        evidence: latest ? latest.evidence.map((item) => ({ evidenceId: item.evidenceId, hash: item.hash, description: item.description })) : [],
+        lastDecision: face.decisions.at(-1) ? { decision: face.decisions.at(-1)!.decision, at: face.decisions.at(-1)!.at, reason: face.decisions.at(-1)!.reason } : null,
+        yourMove: myMove,
+        mayAct: myMove && grant.actions.includes(side === 'PRODUCER' ? 'SUBMIT_EVIDENCE' : 'DECIDE_INTERFACE') && seatWritable(allSeats.find((seat) => seat.id === grant.seatId), at),
+      };
+    });
+
+  return {
+    asOf: at,
+    context,
+    grants: mine.map((grant) => {
+      const seat = allSeats.find((candidate) => candidate.id === grant.seatId);
+      return { id: grant.id, actions: grant.actions, packages: grant.packageIds.map(codeOf), validTo: grant.validTo ?? null, writable: seatWritable(seat, at), fundedUntil: seat?.paidUntil ?? null };
+    }),
+    packages: packages.map((pkg) => {
+      const issued = issuedScope(ctx, pkg.id);
+      return {
+        id: pkg.id,
+        code: pkg.coordination!.code,
+        name: pkg.name,
+        trade: pkg.coordination!.trade,
+        lifecycle: pkg.coordination!.lifecycle,
+        hostOwner: pkg.coordination!.ownerName,
+        scope: issued ? { revision: issued.revision, issuedAt: issued.issuedAt ?? null, units: issued.units, exclusions: issued.exclusions.map((exclusion) => exclusion.text), inclusions: issued.inclusions } : null,
+        yourAssignments: effective.filter((assignment) => assignment.packageId === pkg.id && assignment.supplierId === supplierId).map((assignment) => ({ scopeKey: assignment.scopeKey, role: assignment.role, lead: assignment.primaryName, backup: assignment.backupName ?? null, from: assignment.from, to: assignment.to ?? null })),
+      };
+    }),
+    interfaces: faces,
+    releases: releases(ctx).filter((release) => granted.has(release.packageId)).map((release) => ({ id: release.id, package: codeOf(release.packageId), scopeKeys: release.scopeKeys, location: release.location, status: releaseStatusNow(ctx, release), started: release.started, releasedAt: release.releasedAt })),
+    stops: [...granted.keys()].flatMap((packageId) => activeStops(ctx, packageId).map((stop) => ({ id: stop.id, package: codeOf(packageId), scopeKeys: stop.scopeKeys, kind: stop.kind, reason: stop.reason, raisedAt: stop.raisedAt }))),
+    due: faces.filter((face) => face.yourMove).sort((a, b) => a.dueAt.localeCompare(b.dueAt)).map((face) => ({ interfaceId: face.id, reference: face.reference, action: face.side === 'PRODUCER' ? 'Submit evidence' : 'Check and decide', dueAt: face.dueAt, overdue: face.dueAt < at })),
+  };
+}

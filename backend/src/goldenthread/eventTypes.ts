@@ -3042,6 +3042,41 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('BID_ON_INVOICE_PAID', 'BidOnInvoice', 'UPDATE', 'COMMERCIAL'),
   def('BID_ON_INVOICE_WAIVED', 'BidOnInvoice', 'UPDATE', 'COMMERCIAL'),
   def('BID_ON_INVOICE_VOIDED', 'BidOnInvoice', 'UPDATE', 'COMMERCIAL'),
+
+  // Subcontractor coordination (`domain/subcoord/`). Every one human-only:
+  // who owns scope, who accepts a handover and when work may start are
+  // decisions people are accountable for, and so is spending ACUs on a seat.
+  def('PACKAGE_PROFILED', 'ScopePackage', 'UPDATE', 'PROCUREMENT'),
+  def('PACKAGE_LIFECYCLE_CHANGED', 'ScopePackage', 'UPDATE', 'PROCUREMENT'),
+  def('PACKAGE_AWARDED', 'ScopePackage', 'APPROVE', 'PROCUREMENT'),
+  def('SCOPE_REVISION_DRAFTED', 'ScopeRevision', 'CREATE', 'PROCUREMENT'),
+  def('SCOPE_REVISION_AMENDED', 'ScopeRevision', 'UPDATE', 'PROCUREMENT'),
+  def('SCOPE_REVISION_ISSUED', 'ScopeRevision', 'ISSUE', 'PROCUREMENT'),
+  def('SCOPE_ASSIGNED', 'ScopeAssignment', 'CREATE', 'PROCUREMENT'),
+  def('SCOPE_ASSIGNMENT_ENDED', 'ScopeAssignment', 'UPDATE', 'PROCUREMENT'),
+  def('TRADE_INTERFACE_RECORDED', 'TradeInterface', 'CREATE', 'DELIVERY'),
+  def('TRADE_INTERFACE_AGREED', 'TradeInterface', 'UPDATE', 'DELIVERY'),
+  def('TRADE_INTERFACE_SUBMITTED', 'TradeInterface', 'UPDATE', 'DELIVERY'),
+  def('TRADE_INTERFACE_ACCEPTED', 'TradeInterface', 'APPROVE', 'DELIVERY'),
+  def('TRADE_INTERFACE_REJECTED', 'TradeInterface', 'REJECT', 'DELIVERY'),
+  def('TRADE_INTERFACE_RELEASED', 'TradeInterface', 'APPROVE', 'DELIVERY'),
+  def('TRADE_INTERFACE_REOPENED', 'TradeInterface', 'UPDATE', 'DELIVERY'),
+  def('TRADE_INTERFACE_CANCELLED', 'TradeInterface', 'UPDATE', 'DELIVERY'),
+  def('WORKFRONT_RELEASED', 'WorkfrontRelease', 'APPROVE', 'DELIVERY', { creates: true }),
+  def('WORKFRONT_STARTED', 'WorkfrontRelease', 'UPDATE', 'DELIVERY'),
+  def('WORKFRONT_RELEASE_FLAGGED', 'WorkfrontRelease', 'UPDATE', 'DELIVERY'),
+  def('WORKFRONT_RELEASE_REVIEWED', 'WorkfrontRelease', 'UPDATE', 'DELIVERY'),
+  def('WORKFRONT_STOPPED', 'WorkfrontStop', 'CREATE', 'RISK_SAFETY'),
+  def('WORKFRONT_STOP_LIFTED', 'WorkfrontStop', 'UPDATE', 'RISK_SAFETY'),
+  def('PACKAGE_GRANT_ISSUED', 'PackageGrant', 'CREATE', 'GOVERNANCE'),
+  def('PACKAGE_GRANT_ACTIVATED', 'PackageGrant', 'UPDATE', 'GOVERNANCE'),
+  def('PACKAGE_GRANT_EXTENDED', 'PackageGrant', 'UPDATE', 'GOVERNANCE'),
+  def('PACKAGE_GRANT_REVOKED', 'PackageGrant', 'UPDATE', 'GOVERNANCE'),
+  def('SPONSORED_SEAT_RESERVED', 'SponsoredSeat', 'CREATE', 'AI_BILLING'),
+  def('SPONSORED_SEAT_ACTIVATED', 'SponsoredSeat', 'UPDATE', 'AI_BILLING'),
+  def('SPONSORED_SEAT_RENEWED', 'SponsoredSeat', 'UPDATE', 'AI_BILLING'),
+  def('SPONSORED_SEAT_RELEASED', 'SponsoredSeat', 'UPDATE', 'AI_BILLING'),
+  def('SPONSORED_SEAT_DEBITED', 'SponsoredSeatCharge', 'CREATE', 'AI_BILLING'),
 ];
 
 /**

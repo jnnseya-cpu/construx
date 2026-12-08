@@ -285,6 +285,33 @@ export const MODULES = {
       customerSelfActivation: false,
     },
   },
+  /**
+   * Subcontractor coordination: packages with a code, a trade, an owner and a
+   * lifecycle; scope units with one named executor each; interfaces between
+   * trades accepted by the receiver; workfront releases and stops; and two
+   * sponsored seats per supplier per project, funded from the host's ACUs.
+   */
+  SUBCONTRACTOR_COORDINATION: {
+    name: 'CONSTRUX Subcontractor Coordination',
+    summary:
+      'Who owns each part of each package and who accepts it: packages taken from draft to close with every step ' +
+      're-validated, scope units with one named executor, handovers between trades checked by the trade receiving ' +
+      'them, workfronts released only when every gate behind them has passed, stops that take effect at once, and ' +
+      'subcontractors brought onto their own packages on sponsored seats — with an exception board that says what is ' +
+      'wrong, whose it is and when it is due.',
+    restricted:
+      `Released company by company. ${BILLED}`,
+    /** Charged monthly on the subscription (`billing/modules.ts`). */
+    billed: true,
+    registry: {
+      moduleKey: 'construx.subcontractor.coordination',
+      productCode: 'construx',
+      visibility: 'restricted',
+      requires: ['construx.core'],
+      eligibilityPolicy: 'explicit_tenant_grant',
+      customerSelfActivation: false,
+    },
+  },
 } as const;
 
 export type ModuleId = keyof typeof MODULES;

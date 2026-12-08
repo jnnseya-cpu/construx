@@ -1,0 +1,631 @@
+import { api } from '../lib/api.js';
+import { command } from '../lib/command.js';
+import { badge, date, exact, html, humanise, metric, modal, notice, render, statusTone, table, toast } from '../lib/ui.js';
+import { can, state } from '../app.js';
+
+/**
+ * Subcontractor coordination — the host's screen.
+ *
+ * What is wrong first (the exception board), then the question everybody asks
+ * (who owns this?), then the packages, the interfaces between trades, the
+ * workfronts and stops, and the supplier people on sponsored seats. Every rule
+ * is the server's: which lifecycle commands a package accepts and which
+ * actions an interface takes are published with the register, and a refusal
+ * comes back with its findings, each with its remedy.
+ */
+
+const ISSUE_TONE = { CRITICAL: 'bad', HIGH: 'bad', MEDIUM: 'warn', LOW: 'neutral' };
+const VERB_LABEL = { review: 'Put up for review', return: 'Return to draft', award: 'Award', mobilise: 'Mobilise', activate: 'Activate', handover: 'Hand over', close: 'Close', suspend: 'Suspend', resume: 'Resume', cancel: 'Cancel', terminate: 'Terminate' };
+const NEEDS_REASON = new Set(['return', 'suspend', 'resume', 'cancel', 'terminate']);
+
+/** Scope units written one per row: KEY | deliverable | location | work type | quantity | unit | criterion; criterion | CDE reference */
+function unitsToText(units = []) {
+  return units.map((unit) => [unit.key, unit.deliverable, unit.location, unit.workType, unit.quantity ?? '', unit.unit ?? '', unit.acceptanceCriteria.join('; '), unit.cdeReference ?? ''].join(' | ')).join('\n');
+}
+function textToUnits(text) {
+  return String(text ?? '')
+    .split('\n')
+    .map((row) => row.split('|').map((part) => part.trim()))
+    .filter(([key]) => key)
+    .map(([key, deliverable, location, workType, quantity, unit, criteria, cdeReference]) => ({
+      key,
+      deliverable,
+      location,
+      workType: String(workType ?? '').toUpperCase(),
+      ...(quantity ? { quantity, unit } : {}),
+      acceptanceCriteria: String(criteria ?? '').split(';').map((item) => item.trim()).filter(Boolean),
+      ...(cdeReference ? { cdeReference } : {}),
+    }));
+}
+/** Exclusions one per row: text | PACKAGE:CODE, CLIENT, HOST or blank */
+function exclusionsToText(exclusions = [], codeOf) {
+  return exclusions.map((item) => [item.text, item.resolvedBy ? (item.resolvedBy.kind === 'PACKAGE' ? `PACKAGE:${codeOf(item.resolvedBy.packageId)}` : item.resolvedBy.kind) : ''].join(' | ')).join('\n');
+}
+function textToExclusions(text, idOfCode) {
+  return String(text ?? '')
+    .split('\n')
+    .map((row) => row.split('|').map((part) => part.trim()))
+    .filter(([line]) => line)
+    .map(([line, by]) => {
+      const upper = String(by ?? '').toUpperCase();
+      if (upper.startsWith('PACKAGE:')) return { text: line, resolvedBy: { kind: 'PACKAGE', packageId: idOfCode(upper.slice(8)) } };
+      if (upper === 'CLIENT' || upper === 'HOST') return { text: line, resolvedBy: { kind: upper } };
+      return { text: line };
+    });
+}
+
+function findingList(findings) {
+  if (!findings?.length) return html`<span class="sub">None</span>`;
+  return html`${findings.map((finding) => html`<div class="sub">${badge(humanise(finding.code), finding.severity === 'HARD' ? 'bad' : 'warn')} ${finding.message}</div>`)}`;
+}
+
+export async function coordination(root) {
+  const projectId = state.session.projectId;
+  const [register, board, seats] = await Promise.all([
+    api.get(`/v1/projects/${projectId}/coordination/packages`).catch((error) => ({ error })),
+    api.get(`/v1/projects/${projectId}/coordination/exceptions`).catch((error) => ({ error })),
+    api.get(`/v1/projects/${projectId}/coordination/seats`).catch((error) => ({ error })),
+  ]);
+  if (register.error) {
+    const denied = register.error.status === 403;
+    render(root, html`<div class="view-head"><div><h1>Subcontractor coordination</h1></div></div>${notice(denied ? register.error.message || 'Your role does not read package coordination on this project.' : `Coordination could not be read: ${register.error.message}`, denied ? 'warn' : 'bad')}`);
+    return;
+  }
+  const refresh = () => coordination(root);
+  const run = async (spec, done) => {
+    try {
+      const result = await command(spec);
+      if (result) {
+        toast(typeof done === 'function' ? done(result) : done);
+        await refresh();
+      }
+    } catch (error) {
+      toast(spec.title, error.message, 'err');
+    }
+  };
+
+  const canEdit = can('WORKPACKAGES_TASKS', 'U');
+  const canApprove = can('WORKPACKAGES_TASKS', 'A');
+  const canAward = can('PROCUREMENT_AWARD', 'A');
+  const canRelease = can('FIELD_EXECUTION', 'A');
+  const canStop = can('FIELD_EXECUTION', 'U') || can('SAFETY_RAMS', 'U') || can('QUALITY_COMMISSIONING', 'U');
+  const canLift = can('FIELD_EXECUTION', 'A') || can('SAFETY_RAMS', 'A') || can('QUALITY_COMMISSIONING', 'A');
+  const packages = register.packages;
+  const live = packages.filter((pkg) => pkg.profiled);
+  const byId = new Map(packages.map((pkg) => [pkg.id, pkg]));
+  const codeOf = (id) => byId.get(id)?.code ?? id;
+  const idOfCode = (code) => live.find((pkg) => pkg.code === code)?.id ?? code;
+  const supplierOptions = [{ value: '', label: 'The host’s own forces' }, ...register.suppliers.map((supplier) => ({ value: supplier.id, label: supplier.name }))];
+  const packageOptions = live.map((pkg) => ({ value: pkg.id, label: `${pkg.code} — ${pkg.name}` }));
+  const faces = new Map(register.interfaces.map((face) => [face.id, face]));
+  const releases = new Map(register.releases.map((release) => [release.id, release]));
+
+  const exceptionsCard = board.error
+    ? notice(`The exception board could not be read: ${board.error.message}`, 'bad')
+    : html`<div class="card pad0" style="margin-bottom:14px">
+        <div style="padding:15px 17px 0"><h2>What needs attention</h2><div class="sub">Each exception exists while its cause does, with the owner, the date and the next action. Next ${board.horizonDays} days.</div></div>
+        <div class="grid g4" style="padding:12px 17px 0">
+          ${metric({ label: 'Critical', value: String(board.counts.CRITICAL), tone: board.counts.CRITICAL ? 'bad' : '' })}
+          ${metric({ label: 'High', value: String(board.counts.HIGH), tone: board.counts.HIGH ? 'warn' : '' })}
+          ${metric({ label: 'Medium', value: String(board.counts.MEDIUM) })}
+          ${metric({ label: 'Low', value: String(board.counts.LOW) })}
+        </div>
+        ${table({
+          headers: ['', 'Package', 'What', 'Owner', 'Due', 'Next action', 'Escalates to'],
+          rows: board.exceptions.map((row) => [badge(humanise(row.severity), ISSUE_TONE[row.severity]), row.package, html`${row.title}<div class="sub">${row.impact}</div>`, row.owner, date(row.dueAt), row.nextAction, row.escalateTo]),
+          empty: 'Nothing needs attention',
+          emptyDetail: 'Unowned or double-owned scope, unresolved exclusions, superseded drawings, late or rejected interfaces, flagged releases, stops and seat funding appear here.',
+        })}
+      </div>`;
+
+  const lookup = html`<div class="card" style="margin-bottom:14px">
+      <h2>Who owns this?</h2>
+      <div class="sub">Search the issued scope by key, deliverable, trade or package, and by location.</div>
+      <form data-lookup style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+        <input name="q" placeholder="e.g. duct, CIV-DUCT-ROUTE, fire stopping" aria-label="What" style="flex:2;min-width:180px">
+        <input name="location" placeholder="Location, e.g. trench T1" aria-label="Location" style="flex:1;min-width:140px">
+        <button class="btn">Find the owner</button>
+      </form>
+      <div data-lookup-result></div>
+    </div>`;
+
+  const packagesCard = html`<div class="card pad0" style="margin-bottom:14px">
+      <div style="padding:15px 17px 0;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">
+        <div><h2>Packages</h2><div class="sub">Each step re-validated when it is taken. Hard findings block; soft ones need a written disposition.</div></div>
+        <div class="actions">${canEdit && live.length ? html`<button class="btn quiet" data-assign>Assign scope</button>` : ''}</div>
+      </div>
+      ${table({
+        headers: ['Package', 'Trade and owner', 'State', 'Scope', 'Executing', 'Findings', ''],
+        rows: packages.map((pkg) => {
+          const actions = [];
+          if (!pkg.profiled && canEdit) actions.push(html`<button class="btn sm" data-profile="${pkg.id}">Set code, trade and owner</button>`);
+          if (pkg.profiled && canEdit) actions.push(html`<button class="btn quiet sm" data-draft="${pkg.id}">${pkg.draft ? 'Edit the draft scope' : 'Draft a scope revision'}</button>`);
+          if (pkg.draft && canApprove) actions.push(html`<button class="btn quiet sm" data-issue="${pkg.id}">Issue revision ${pkg.draft.revision}</button>`);
+          for (const verb of pkg.verbs) {
+            const allowed = verb === 'award' ? canAward : ['close', 'cancel', 'terminate'].includes(verb) ? canApprove : canEdit;
+            if (allowed) actions.push(html`<button class="btn quiet sm" data-verb="${verb}" data-package="${pkg.id}">${VERB_LABEL[verb]}</button>`);
+          }
+          return [
+            html`${pkg.code ?? '—'}<div class="sub">${pkg.name}</div>`,
+            pkg.profiled ? html`${pkg.trade}<div class="sub">${pkg.ownerName}</div>` : html`<span class="sub">Not set up for coordination</span>`,
+            pkg.lifecycle ? badge(humanise(pkg.lifecycle), statusTone(pkg.lifecycle)) : '—',
+            pkg.issued ? html`Revision ${pkg.issued.revision}<div class="sub">${pkg.issued.units.length} unit${pkg.issued.units.length === 1 ? '' : 's'}, issued ${date(pkg.issued.issuedAt)}${pkg.draft ? ` · draft ${pkg.draft.revision} open` : ''}</div>` : pkg.draft ? html`Draft ${pkg.draft.revision}` : '—',
+            html`${pkg.awardedSupplier ?? (pkg.awardedSupplierId === null && pkg.lifecycle && pkg.lifecycle !== 'DRAFT' && pkg.lifecycle !== 'REVIEW' ? 'Host' : '—')}${pkg.assignments.map((row) => html`<div class="sub">${humanise(row.role)} ${row.scopeKey}: ${row.primaryName} (${row.supplier})${canEdit ? html` <button class="btn quiet sm" data-end-assignment="${row.id}">End</button>` : ''}</div>`)}`,
+            findingList(pkg.findings),
+            html`${actions}`,
+          ];
+        }),
+        empty: 'No packages on this project',
+        emptyDetail: 'Packages are defined on Project Control; each is then given a code, a trade and an owner here.',
+      })}
+    </div>`;
+
+  const interfacesCard = html`<div class="card pad0" style="margin-bottom:14px">
+      <div style="padding:15px 17px 0;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">
+        <div><h2>Interfaces between trades</h2><div class="sub">The producer submits evidence; the receiving trade checks it against the criteria; the host releases it.</div></div>
+        <div class="actions">${can('WORKPACKAGES_TASKS', 'C') && live.length > 1 ? html`<button class="btn" data-interface>Record an interface</button>` : ''}</div>
+      </div>
+      ${table({
+        headers: ['Interface', 'From → to', 'State', 'Due', 'Leads', ''],
+        rows: register.interfaces.map((face) => {
+          const actions = face.actions
+            .filter((action) => (action === 'release' || action === 'reopen' || action === 'cancel' || action === 'decisions' ? canApprove : canEdit))
+            .map((action) => html`<button class="btn quiet sm" data-face-action="${action}" data-face="${face.id}">${{ agree: 'Agree', submit: 'Submit evidence', decisions: 'Decide as host', release: 'Release', reopen: 'Reopen', cancel: 'Cancel' }[action]}</button>`);
+          return [
+            html`${face.reference}<div class="sub">${face.title}</div>`,
+            html`${codeOf(face.producer.packageId)} ${face.producer.scopeKey} → ${codeOf(face.receiver.packageId)} ${face.receiver.scopeKey}${face.required ? '' : html`<div class="sub">Not required for release</div>`}`,
+            badge(humanise(face.state), statusTone(face.state)),
+            html`${date(face.dueAt)}${face.late ? html`<div class="sub">${badge(`${face.late} day${face.late === 1 ? '' : 's'} late`, 'bad')}</div>` : ''}`,
+            html`${face.producerLead} → ${face.receiverLead ?? html`<span class="sub">no receiver named</span>`}<div class="sub">Host: ${face.hostOwner}</div>`,
+            html`${actions}`,
+          ];
+        }),
+        empty: 'No interfaces recorded',
+        emptyDetail: 'An interface is one trade’s output another trade’s work depends on — a duct route before a cable pull.',
+      })}
+    </div>`;
+
+  const workfrontCard = html`<div class="card pad0" style="margin-bottom:14px">
+      <div style="padding:15px 17px 0;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">
+        <div><h2>Workfronts and stops</h2><div class="sub">A release checks every gate behind it at the moment it is made and keeps what it checked. A stop takes effect at once.</div></div>
+        <div class="actions">
+          ${canRelease && live.length ? html`<button class="btn" data-release>Release a workfront</button>` : ''}
+          ${canStop && live.length ? html`<button class="btn quiet" data-stop>Stop work</button>` : ''}
+        </div>
+      </div>
+      <div data-release-result></div>
+      ${table({
+        headers: ['Workfront', 'Package and scope', 'Now', 'Released', ''],
+        rows: register.releases.map((release) => {
+          const actions = [];
+          if (release.statusNow === 'RELEASED' && !release.started && can('FIELD_EXECUTION', 'U')) actions.push(html`<button class="btn quiet sm" data-started="${release.id}">Work started</button>`);
+          if ((release.status === 'NEEDS_REVIEW' || release.status === 'BLOCKED' || release.status === 'RELEASED') && canRelease) actions.push(html`<button class="btn quiet sm" data-review="${release.id}">${release.status === 'NEEDS_REVIEW' ? 'Continue or revoke' : 'Revoke'}</button>`);
+          return [
+            html`${release.location}<div class="sub">${release.id}</div>`,
+            html`${codeOf(release.packageId)}<div class="sub">${release.scopeKeys.join(', ')}</div>`,
+            html`${badge(humanise(release.statusNow), statusTone(release.statusNow))}${release.started ? html`<div class="sub">Work started</div>` : ''}${release.superseded.length ? html`<div class="sub">${badge('Drawing superseded', 'bad')} ${release.superseded.map((pin) => `${pin.reference} ${pin.pinned} → ${pin.current}`).join(', ')}</div>` : ''}`,
+            date(release.releasedAt),
+            html`${actions}`,
+          ];
+        }),
+        empty: 'No workfront released yet',
+      })}
+      ${table({
+        headers: ['Stop', 'Package and scope', 'Raised', 'Lifted', ''],
+        rows: register.stops.map((stop) => [
+          html`${badge(humanise(stop.kind), stop.liftedAt ? 'neutral' : 'bad')} ${stop.reason}`,
+          html`${codeOf(stop.packageId)}<div class="sub">${stop.scopeKeys.length ? stop.scopeKeys.join(', ') : 'Whole package'}</div>`,
+          date(stop.raisedAt),
+          stop.liftedAt ? html`${date(stop.liftedAt)}<div class="sub">${stop.liftReason}</div>` : 'In force',
+          !stop.liftedAt && canLift ? html`<button class="btn quiet sm" data-lift="${stop.id}">Lift</button>` : '',
+        ]),
+        empty: 'No stops recorded',
+      })}
+    </div>`;
+
+  const seatsCard = seats.error
+    ? notice(`Sponsored seats could not be read: ${seats.error.message}`, seats.error.status === 403 ? 'warn' : 'bad')
+    : html`<div class="card pad0" style="margin-bottom:14px">
+        <div style="padding:15px 17px 0;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">
+          <div><h2>Supplier people on sponsored seats</h2><div class="sub">${seats.terms.slots} named people per supplier per project, free to the supplier. ${seats.terms.note}${seats.terms.configured ? ` Each costs ${exact(seats.terms.chargeMinorPerPeriod)} per ${seats.terms.periodDays} days.` : ''}</div></div>
+          <div class="actions">${canEdit && live.length ? html`<button class="btn" data-invite>Bring a supplier’s person on</button>` : ''}</div>
+        </div>
+        ${table({
+          headers: ['Person', 'Supplier', 'Seat', 'Packages and actions', 'Funded to', ''],
+          rows: seats.seats.map((seat) => {
+            const actions = [];
+            if (seat.grant && seat.grant.status !== 'REVOKED' && canEdit) actions.push(html`<button class="btn quiet sm" data-revoke="${seat.grant.id}">Revoke</button>`);
+            if (seat.status === 'ACTIVE' && seat.charged && canEdit) actions.push(html`<button class="btn quiet sm" data-renew="${seat.id}">Renew</button>`);
+            return [
+              html`${seat.name}<div class="sub">${seat.email}</div>`,
+              seat.supplier,
+              html`${badge(humanise(seat.status), seat.holdsPlace ? 'ok' : 'neutral')}<div class="sub">Place ${seat.slot}${seat.holdsPlace ? '' : ', given back'}</div>`,
+              seat.grant ? html`${seat.grant.packageIds.map(codeOf).join(', ')}<div class="sub">${seat.grant.actions.map(humanise).join(', ')} · grant ${humanise(seat.grant.status)}</div>` : '—',
+              seat.charged ? html`${seat.paidUntil ? date(seat.paidUntil) : '—'}${seat.fundingLapsed ? html`<div class="sub">${badge('Lapsed', 'bad')}</div>` : ''}<div class="sub">${exact(seat.chargedMinor)} charged</div>` : html`<span class="sub">Not charged</span>`,
+              html`${actions}`,
+            ];
+          }),
+          empty: 'Nobody is on a sponsored seat',
+          emptyDetail: 'Bring a supplier’s person onto their packages: they see their own scope, interfaces and releases, and nothing of anybody else’s money.',
+        })}
+      </div>`;
+
+  render(
+    root,
+    html`
+      <div class="view-head">
+        <div>
+          <h1>Subcontractor coordination</h1>
+          <div class="sub">Who owns each part of each package, who accepts it, and whether the work behind it may start.</div>
+        </div>
+      </div>
+      ${exceptionsCard}
+      ${lookup}
+      ${packagesCard}
+      ${interfacesCard}
+      ${workfrontCard}
+      ${seatsCard}
+    `,
+  );
+
+  // --- Who owns this? -------------------------------------------------------------
+  root.querySelector('[data-lookup]')?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const params = new URLSearchParams();
+    for (const name of ['q', 'location']) if (String(form.get(name) ?? '').trim()) params.set(name, String(form.get(name)).trim());
+    const target = root.querySelector('[data-lookup-result]');
+    try {
+      const answer = await api.get(`/v1/projects/${projectId}/coordination/responsibilities?${params}`);
+      render(
+        target,
+        html`<div style="margin-top:10px">
+          ${answer.status === 'NONE' ? notice(answer.message, 'warn') : ''}
+          ${answer.ambiguities.length ? notice(html`${answer.ambiguities.map((line) => html`<div>${line}</div>`)}`, 'warn') : ''}
+          ${answer.rows.length
+            ? table({
+                headers: ['Scope', 'Package', 'Executes', 'Accepts', 'Host owner', 'Source'],
+                rows: answer.rows.map((row) => [
+                  html`${row.scopeKey}<div class="sub">${row.deliverable} · ${row.location}</div>`,
+                  html`${row.package.code}<div class="sub">${row.package.trade} · ${humanise(row.package.lifecycle)}</div>`,
+                  row.executor ? html`${row.executor.organisation}<div class="sub">${row.executor.lead}${row.executor.backup ? `, backup ${row.executor.backup}` : ''} · from ${date(row.executor.from)}</div>` : badge('Nobody', 'bad'),
+                  row.acceptor.length ? row.acceptor.map((item) => `${item.name} (${item.organisation})`).join(', ') : '—',
+                  row.hostOwner,
+                  html`Revision ${row.source.revision}${row.pinned ? html`<div class="sub">${row.pinned.reference} ${row.pinned.revision}</div>` : ''}`,
+                ]),
+              })
+            : ''}
+        </div>`,
+      );
+    } catch (error) {
+      render(target, notice(error.message, error.status === 422 ? 'warn' : 'bad'));
+    }
+  });
+
+  // --- Packages -------------------------------------------------------------------
+  root.querySelectorAll('[data-profile]').forEach((button) =>
+    button.addEventListener('click', () => {
+      const pkg = byId.get(button.dataset.profile);
+      run(
+        {
+          title: `Set up ${pkg.name} for coordination`,
+          intent: 'The code is how every scope unit, interface and release cites this package, and cannot change once set.',
+          path: `/v1/projects/${projectId}/packages/${pkg.id}/profile`,
+          submitLabel: 'Save',
+          fields: [
+            { name: 'code', label: 'Package code', type: 'text', required: true },
+            { name: 'trade', label: 'Trade', type: 'text', required: true, value: pkg.discipline },
+            { name: 'ownerName', label: 'Accountable owner at the host', type: 'text', required: true, value: state.session?.user?.name ?? '' },
+            { name: 'locations', label: 'Locations, one per line', type: 'textarea', required: false },
+          ],
+          transform: (values) => ({ code: values.code, trade: values.trade, ownerName: values.ownerName, locations: String(values.locations ?? '').split('\n').map((line) => line.trim()).filter(Boolean) }),
+        },
+        'Package set up',
+      );
+    }),
+  );
+
+  root.querySelectorAll('[data-draft]').forEach((button) =>
+    button.addEventListener('click', () => {
+      const pkg = byId.get(button.dataset.draft);
+      const from = pkg.draft ?? pkg.issued;
+      run(
+        {
+          title: `${pkg.draft ? 'Edit the draft scope' : 'Draft a scope revision'} of ${pkg.code}`,
+          intent: `Drafted on issued revision ${pkg.issued?.revision ?? 0}. If somebody issues another first, this is refused and you read it again. Work types: ${register.vocabulary.workTypes.join(', ')}.`,
+          path: `/v1/projects/${projectId}/packages/${pkg.id}/scope-revisions`,
+          submitLabel: 'Save the draft',
+          fields: [
+            { name: 'units', label: 'Scope units, one per row', type: 'textarea', rows: 8, required: true, value: unitsToText(from?.units), hint: 'KEY | deliverable | location | work type | quantity | unit | criterion; criterion | CDE reference' },
+            { name: 'exclusions', label: 'Exclusions, one per row, with who does each instead', type: 'textarea', rows: 3, required: false, value: exclusionsToText(from?.exclusions, codeOf), hint: 'what is excluded | PACKAGE:CODE, CLIENT or HOST (blank blocks the award)' },
+            { name: 'inclusions', label: 'Inclusions, one per line', type: 'textarea', rows: 3, required: false, value: (from?.inclusions ?? []).join('\n') },
+            { name: 'assumptions', label: 'Assumptions, one per line', type: 'textarea', rows: 3, required: false, value: (from?.assumptions ?? []).join('\n') },
+          ],
+          transform: (values) => ({
+            basedOn: pkg.issued?.revision ?? 0,
+            units: textToUnits(values.units),
+            exclusions: textToExclusions(values.exclusions, idOfCode),
+            inclusions: String(values.inclusions ?? '').split('\n').map((line) => line.trim()).filter(Boolean),
+            assumptions: String(values.assumptions ?? '').split('\n').map((line) => line.trim()).filter(Boolean),
+          }),
+        },
+        (result) => ['Draft saved', result.findings.length ? `${result.findings.length} finding${result.findings.length === 1 ? '' : 's'} to resolve before award` : 'No findings'],
+      );
+    }),
+  );
+
+  root.querySelectorAll('[data-issue]').forEach((button) =>
+    button.addEventListener('click', () => {
+      const pkg = byId.get(button.dataset.issue);
+      run(
+        {
+          title: `Issue revision ${pkg.draft.revision} of ${pkg.code}`,
+          intent: 'Every unit naming a drawing is pinned to its current published revision. An issued revision never changes; a change is the next revision.',
+          path: `/v1/projects/${projectId}/packages/${pkg.id}/scope-revisions/issue`,
+          submitLabel: 'Issue',
+          fields: [],
+        },
+        'Scope issued',
+      );
+    }),
+  );
+
+  root.querySelectorAll('[data-verb]').forEach((button) =>
+    button.addEventListener('click', () => {
+      const pkg = byId.get(button.dataset.package);
+      const verb = button.dataset.verb;
+      // Which findings review would weigh as soft is the server's, published with the register.
+      const soft = verb === 'review' ? pkg.reviewFindings.filter((finding) => finding.severity === 'SOFT') : [];
+      const fields = [];
+      if (verb === 'award') {
+        fields.push({ name: 'supplierId', label: 'Executing organisation', type: 'select', required: false, options: supplierOptions });
+        fields.push({ name: 'commitmentReference', label: 'Subcontract or order reference (optional)', type: 'text', required: false });
+      }
+      if (NEEDS_REASON.has(verb)) fields.push({ name: 'reason', label: 'Why', type: 'textarea', required: true });
+      if (soft.length) fields.push({ name: 'dispositions', label: 'Disposition of each finding, one per row', type: 'textarea', rows: soft.length + 1, required: false, value: soft.map((finding) => `${finding.code} | ${finding.subject} | `).join('\n'), hint: 'CODE | subject | what will be done about it, and by when' });
+      run(
+        {
+          title: `${VERB_LABEL[verb]}: ${pkg.code}`,
+          intent: verb === 'award' ? 'Somebody other than the person who put it up for review. Refused if any scope unit is unowned, overlaps another package, or is executed by another organisation.' : 'Re-validated now. A refusal lists each blocking finding with its remedy.',
+          path: `/v1/projects/${projectId}/packages/${pkg.id}/commands/${verb}`,
+          ifMatch: pkg.version,
+          submitLabel: VERB_LABEL[verb],
+          fields,
+          transform: (values) => ({
+            ...(verb === 'award' ? { supplierId: values.supplierId || null, ...(values.commitmentReference ? { commitmentReference: values.commitmentReference } : {}) } : {}),
+            ...(values.reason ? { reason: values.reason } : {}),
+            ...(values.dispositions
+              ? { dispositions: String(values.dispositions).split('\n').map((row) => row.split('|').map((part) => part.trim())).filter((parts) => parts[0] && parts[2]).map(([code, subject, reason]) => ({ code, subject, reason })) }
+              : {}),
+          }),
+        },
+        (result) => [`${pkg.code}: ${humanise(result.lifecycle)}`],
+      );
+    }),
+  );
+
+  root.querySelector('[data-assign]')?.addEventListener('click', () =>
+    run(
+      {
+        title: 'Assign scope',
+        intent: 'Execute is exclusive: one organisation and one named lead per unit at a time. The window is half-open — it ends at “to”.',
+        path: `/v1/projects/${projectId}/coordination/assignments`,
+        submitLabel: 'Assign',
+        fields: [
+          { name: 'packageId', label: 'Package', type: 'select', required: true, options: packageOptions },
+          { name: 'scopeKey', label: 'Scope key', type: 'text', required: true },
+          { name: 'role', label: 'Role', type: 'select', required: true, options: register.vocabulary.assignmentRoles.map((role) => ({ value: role, label: humanise(role) })) },
+          { name: 'supplierId', label: 'Organisation', type: 'select', required: false, options: supplierOptions },
+          { name: 'primaryName', label: 'Named lead', type: 'text', required: true },
+          { name: 'backupName', label: 'Backup', type: 'text', required: false },
+          { name: 'from', label: 'From', type: 'date', required: true },
+          { name: 'to', label: 'To (optional)', type: 'date', required: false },
+        ],
+        transform: (values) => ({ packageId: values.packageId, scopeKey: values.scopeKey, role: values.role, supplierId: values.supplierId || null, primaryName: values.primaryName, ...(values.backupName ? { backupName: values.backupName } : {}), from: values.from, ...(values.to ? { to: values.to } : {}) }),
+      },
+      'Assigned',
+    ),
+  );
+
+  root.querySelectorAll('[data-end-assignment]').forEach((button) =>
+    button.addEventListener('click', () =>
+      run(
+        {
+          title: 'End this assignment',
+          intent: 'The history stays; the window closes at the date given.',
+          path: `/v1/projects/${projectId}/coordination/assignments/${button.dataset.endAssignment}/end`,
+          submitLabel: 'End it',
+          fields: [
+            { name: 'at', label: 'Ends at', type: 'date', required: true },
+            { name: 'reason', label: 'Why', type: 'textarea', required: true },
+          ],
+        },
+        'Assignment ended',
+      ),
+    ),
+  );
+
+  // --- Interfaces -----------------------------------------------------------------
+  root.querySelector('[data-interface]')?.addEventListener('click', () =>
+    run(
+      {
+        title: 'Record an interface',
+        intent: 'One trade’s output another trade’s work depends on. A required interface that would close a loop between packages is refused.',
+        path: `/v1/projects/${projectId}/coordination/interfaces`,
+        submitLabel: 'Record',
+        fields: [
+          { name: 'reference', label: 'Reference', type: 'text', required: true },
+          { name: 'title', label: 'What is handed over', type: 'text', required: true },
+          { name: 'producerPackage', label: 'Producing package', type: 'select', required: true, options: packageOptions },
+          { name: 'producerKey', label: 'Producing scope key', type: 'text', required: true },
+          { name: 'receiverPackage', label: 'Receiving package', type: 'select', required: true, options: packageOptions },
+          { name: 'receiverKey', label: 'Receiving scope key', type: 'text', required: true },
+          { name: 'producerLead', label: 'Producing lead', type: 'text', required: true },
+          { name: 'receiverLead', label: 'Receiving lead', type: 'text', required: false },
+          { name: 'hostOwner', label: 'Host owner', type: 'text', required: true },
+          { name: 'criteria', label: 'Criteria the receiver checks, one per line', type: 'textarea', required: true },
+          { name: 'dueAt', label: 'Due', type: 'date', required: true },
+          { name: 'lagDays', label: 'Lag in days', type: 'number', required: false, value: '0' },
+          { name: 'required', label: 'Required before the receiving work is released', type: 'select', required: true, options: [{ value: 'yes', label: 'Yes' }, { value: 'no', label: 'No' }] },
+        ],
+        transform: (values) => ({
+          reference: values.reference,
+          title: values.title,
+          producer: { packageId: values.producerPackage, scopeKey: values.producerKey },
+          receiver: { packageId: values.receiverPackage, scopeKey: values.receiverKey },
+          producerLead: values.producerLead,
+          ...(values.receiverLead ? { receiverLead: values.receiverLead } : {}),
+          hostOwner: values.hostOwner,
+          criteria: String(values.criteria).split('\n').map((line) => line.trim()).filter(Boolean),
+          dueAt: values.dueAt,
+          lagDays: Number(values.lagDays || 0),
+          required: values.required !== 'no',
+        }),
+      },
+      'Interface recorded',
+    ),
+  );
+
+  root.querySelectorAll('[data-face-action]').forEach((button) =>
+    button.addEventListener('click', () => {
+      const face = faces.get(button.dataset.face);
+      const action = button.dataset.faceAction;
+      const path = `/v1/projects/${projectId}/coordination/interfaces/${face.id}/${action}`;
+      const latest = face.submissions.at(-1);
+      const specs = {
+        agree: { title: `Agree ${face.reference}`, intent: 'Both leads named, the criteria and the date settled.', fields: [{ name: 'receiverLead', label: 'Receiving lead', type: 'text', required: !face.receiverLead, value: face.receiverLead ?? '' }], transform: (values) => (values.receiverLead ? { receiverLead: values.receiverLead } : {}) },
+        submit: { title: `Submit evidence for ${face.reference}`, intent: `For the host’s own forces, or on the producer’s behalf. Criteria: ${face.criteria.join('; ')}.`, fields: [{ name: 'hash', label: 'Evidence', type: 'file', required: true }, { name: 'description', label: 'What it shows', type: 'text', required: true }, { name: 'note', label: 'Note to the receiver', type: 'textarea', required: true }], transform: (values) => ({ note: values.note, evidence: [{ hash: values.hash, description: values.description }] }) },
+        decisions: {
+          title: `Decide ${face.reference} as the host`,
+          intent: 'Where the receiving package is the host’s own; otherwise only as a recorded resolution of a dispute. Never by the person who submitted it.',
+          fields: [
+            { name: 'decision', label: 'Decision', type: 'select', required: true, options: [{ value: 'accept', label: 'Accept' }, { value: 'reject', label: 'Reject' }] },
+            { name: 'reason', label: 'What you checked, against which criteria', type: 'textarea', required: true },
+            { name: 'asHostResolution', label: 'Resolving a dispute for a supplier-delivered receiver', type: 'select', required: true, options: [{ value: 'no', label: 'No' }, { value: 'yes', label: 'Yes' }] },
+          ],
+          transform: (values) => ({ decision: values.decision, reason: values.reason, evidenceVersions: (latest?.evidence ?? []).map((item) => item.evidenceId), asHostResolution: values.asHostResolution === 'yes' }),
+        },
+        release: { title: `Release ${face.reference}`, intent: 'The receiving trade may rely on it.', fields: [{ name: 'note', label: 'Note', type: 'textarea', required: false }], transform: (values) => (values.note ? { note: values.note } : {}) },
+        reopen: { title: `Reopen ${face.reference}`, intent: 'Back to the producer. Releases that relied on it are blocked if not started, and flagged for a decision if started. The original acceptance stays on the record.', fields: [{ name: 'reason', label: 'Why', type: 'textarea', required: true }] },
+        cancel: { title: `Cancel ${face.reference}`, intent: 'It is no longer needed.', fields: [{ name: 'reason', label: 'Why', type: 'textarea', required: true }] },
+      };
+      run({ ...specs[action], path, ifMatch: face.version, submitLabel: specs[action].title.split(' ')[0] }, `${face.reference} updated`);
+    }),
+  );
+
+  // --- Workfronts and stops ------------------------------------------------------------
+  root.querySelector('[data-release]')?.addEventListener('click', async () => {
+    const asked = await modal({
+      title: 'Check a workfront before releasing it',
+      submitLabel: 'Check',
+      fields: [
+        { name: 'packageId', label: 'Package', type: 'select', options: packageOptions },
+        { name: 'scopeKeys', label: 'Scope keys, separated by commas', type: 'text' },
+      ],
+    });
+    if (!asked) return;
+    const target = root.querySelector('[data-release-result]');
+    let values;
+    try {
+      const keys = String(asked.scopeKeys ?? '').split(',').map((key) => key.trim()).filter(Boolean);
+      values = await api.get(`/v1/projects/${projectId}/coordination/releases/check?${new URLSearchParams({ packageId: asked.packageId, scopeKeys: keys.join(',') })}`);
+    } catch (error) {
+      render(target, notice(`The check could not be made: ${error.message}`, 'bad'));
+      return;
+    }
+    if (!values.releasable) {
+      render(target, html`<div style="padding:0 17px 12px">${notice(html`<b>${codeOf(values.packageId)} ${values.scopeKeys.join(', ')} cannot be released yet.</b>${values.findings.map((finding) => html`<div>${humanise(finding.code)} — ${finding.message} ${finding.remedy}</div>`)}`, 'warn')}</div>`);
+      return;
+    }
+    render(target, '');
+    run(
+      {
+        title: `Release ${codeOf(values.packageId)} ${values.scopeKeys.join(', ')}`,
+        intent: 'Every check passed just now, and is made again when you release.',
+        path: `/v1/projects/${projectId}/coordination/releases`,
+        submitLabel: 'Release',
+        fields: [
+          { name: 'location', label: 'Where exactly', type: 'text', required: true },
+          { name: 'note', label: 'Note', type: 'textarea', required: false },
+        ],
+        transform: (form) => ({ packageId: values.packageId, scopeKeys: values.scopeKeys, location: form.location, ...(form.note ? { note: form.note } : {}) }),
+      },
+      'Workfront released',
+    );
+  });
+
+  root.querySelectorAll('[data-started]').forEach((button) =>
+    button.addEventListener('click', () => run({ title: 'Record that work has started', intent: 'If an interface behind it is reopened later, the release is flagged for a decision rather than blocked.', path: `/v1/projects/${projectId}/coordination/releases/${button.dataset.started}/started`, submitLabel: 'Record', fields: [] }, 'Recorded')),
+  );
+
+  root.querySelectorAll('[data-review]').forEach((button) =>
+    button.addEventListener('click', () => {
+      const release = releases.get(button.dataset.review);
+      run(
+        {
+          title: `Decide the release of ${release.location}`,
+          intent: release.flags.at(-1)?.reason ?? 'Revoke a release that should no longer stand.',
+          path: `/v1/projects/${projectId}/coordination/releases/${release.id}/review`,
+          submitLabel: 'Record the decision',
+          fields: [
+            { name: 'decision', label: 'Decision', type: 'select', required: true, options: release.status === 'NEEDS_REVIEW' ? [{ value: 'CONTINUE', label: 'Continue the work' }, { value: 'REVOKE', label: 'Revoke the release' }] : [{ value: 'REVOKE', label: 'Revoke the release' }] },
+            { name: 'reason', label: 'Why', type: 'textarea', required: true },
+          ],
+        },
+        'Decision recorded',
+      );
+    }),
+  );
+
+  root.querySelector('[data-stop]')?.addEventListener('click', () =>
+    run(
+      {
+        title: 'Stop work',
+        intent: 'Takes effect at once, on the whole package or on named scope units, until a person lifts it with a reason.',
+        path: `/v1/projects/${projectId}/coordination/stops`,
+        submitLabel: 'Stop',
+        fields: [
+          { name: 'packageId', label: 'Package', type: 'select', required: true, options: packageOptions },
+          { name: 'scopeKeys', label: 'Scope keys (blank for the whole package)', type: 'text', required: false },
+          { name: 'kind', label: 'Kind', type: 'select', required: true, options: register.vocabulary.stopKinds.map((kind) => ({ value: kind, label: humanise(kind) })) },
+          { name: 'reason', label: 'Why', type: 'textarea', required: true },
+        ],
+        transform: (values) => ({ packageId: values.packageId, kind: values.kind, reason: values.reason, scopeKeys: String(values.scopeKeys ?? '').split(',').map((key) => key.trim()).filter(Boolean) }),
+      },
+      'Work stopped',
+    ),
+  );
+
+  root.querySelectorAll('[data-lift]').forEach((button) =>
+    button.addEventListener('click', () => run({ title: 'Lift the stop', intent: 'Say what changed.', path: `/v1/projects/${projectId}/coordination/stops/${button.dataset.lift}/lift`, submitLabel: 'Lift', fields: [{ name: 'reason', label: 'Why it can be lifted', type: 'textarea', required: true }] }, 'Stop lifted')),
+  );
+
+  // --- Sponsored seats --------------------------------------------------------------
+  root.querySelector('[data-invite]')?.addEventListener('click', () =>
+    run(
+      {
+        title: 'Bring a supplier’s person onto their packages',
+        intent: `On a sponsored seat: ${seats.terms?.slots ?? 2} per supplier per project. The same person on another package widens their grant and takes no further seat. ${seats.terms?.note ?? ''}`,
+        path: `/v1/projects/${projectId}/coordination/supplier-invitations`,
+        submitLabel: 'Invite',
+        fields: [
+          { name: 'supplierId', label: 'Supplier', type: 'select', required: true, options: register.suppliers.map((supplier) => ({ value: supplier.id, label: supplier.name })) },
+          { name: 'name', label: 'Name', type: 'text', required: true },
+          { name: 'email', label: 'E-mail', type: 'email', required: true },
+          { name: 'packageIds', label: 'Packages', type: 'multiselect', required: true, options: packageOptions },
+          { name: 'actions', label: 'What they may do', type: 'multiselect', required: true, options: [{ value: 'VIEW', label: 'See their scope, interfaces and releases' }, { value: 'SUBMIT_EVIDENCE', label: 'Submit evidence on interfaces they produce' }, { value: 'DECIDE_INTERFACE', label: 'Accept or reject interfaces they receive' }] },
+          { name: 'because', label: 'What they are being brought on to do', type: 'textarea', required: true },
+        ],
+      },
+      (result) => (result.extended ? 'Grant widened — no further seat' : `Invited on place ${result.slot}`),
+    ),
+  );
+
+  root.querySelectorAll('[data-revoke]').forEach((button) =>
+    button.addEventListener('click', () => run({ title: 'Revoke this person’s access', intent: 'Access ends on their next request and the seat is given back. What they submitted stays on the record.', path: `/v1/projects/${projectId}/coordination/grants/${button.dataset.revoke}/revoke`, submitLabel: 'Revoke', fields: [{ name: 'reason', label: 'Why', type: 'textarea', required: true }] }, 'Access revoked')),
+  );
+
+  root.querySelectorAll('[data-renew]').forEach((button) =>
+    button.addEventListener('click', () => run({ title: 'Fund the next period', intent: `Charged to this company’s ACU wallet${seats.terms?.configured ? `: ${exact(seats.terms.chargeMinorPerPeriod)} for the next ${seats.terms.periodDays}-day period` : ''}. A retry charges once.`, path: `/v1/projects/${projectId}/coordination/seats/${button.dataset.renew}/renew`, submitLabel: 'Renew', fields: [] }, 'Seat renewed')),
+  );
+}

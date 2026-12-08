@@ -1612,6 +1612,25 @@ export const config = {
      */
     freeTrialGrantMinor: num('FREE_TRIAL_GRANT_MINOR', 100),
     /**
+     * Sponsored supplier seats in subcontractor coordination
+     * (`domain/subcoord/sponsorship.ts`): how many named people a host funds
+     * per supplier per project, and what each costs it per period.
+     *
+     * The specification proposes two seats, free to the supplier and funded
+     * from the host's ACUs, and leaves the rate to the deployment. The rate is
+     * a provider-cost-equivalent in minor units, charged through the wallet at
+     * the same markup as a render or a spatial stage, so the host sees one
+     * price list. **Unset (0) means the deployment has not priced it**: seats
+     * are still capped and journalled, nothing is charged, and every screen
+     * that shows a seat says so rather than inventing a figure.
+     */
+    sponsoredSupplierSeat: {
+      slots: num('SPONSORED_SUPPLIER_SEATS', 2),
+      rawCostMinorPerPeriod: num('SPONSORED_SUPPLIER_SEAT_RAW_MINOR', 0),
+      periodDays: num('SPONSORED_SUPPLIER_SEAT_PERIOD_DAYS', 30),
+      graceDays: num('SPONSORED_SUPPLIER_SEAT_GRACE_DAYS', 7),
+    },
+    /**
      * What one 100 GB block of extra storage costs per month.
      *
      * Recurring, not one-off, and that is the whole design. The record is

@@ -216,6 +216,11 @@ export const NAV = [
       // Requisitions, purchase orders, receipts and returns. Site reaches it to
       // receive against issued orders; a supplier to see and acknowledge its own.
       { id: 'purchasing', label: 'Purchasing', area: 'PROCUREMENT_AWARD', alsoArea: ['FIELD_EXECUTION', 'SUPPLIER_SUBMISSION'], icon: 'clipboard' },
+      // Subcontractor coordination: packages, scope ownership, interfaces between
+      // trades, workfront releases and sponsored supplier seats — the host's screen.
+      { id: 'coordination', label: 'Subcontractor coordination', area: 'WORKPACKAGES_TASKS', module: 'SUBCONTRACTOR_COORDINATION', icon: 'checklist', hostOnly: true },
+      // The supplier's own side of it: the packages its person is granted, and nothing else.
+      { id: 'mywork', label: 'My work', area: 'SUPPLIER_SUBMISSION', module: 'SUBCONTRACTOR_COORDINATION', icon: 'clipboard', guestOnly: true },
       // Earned value by work package and the period close: the Treasury & Earned Value module.
       { id: 'earnedvalue', label: 'Earned value', area: 'BUDGET_COST', alsoArea: ['FIELD_EXECUTION'], module: 'TREASURY_EVM', icon: 'chart' },
       // Site evidence to signed quality decisions to accepted earned value: the same module.

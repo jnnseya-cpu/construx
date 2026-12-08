@@ -38694,3 +38694,132 @@ value stays visible to everyone.
   AI recommendation) is not scanned for amounts; export routes that need a
   record id were not probed; e-mail notifications go to commercial roles and
   were not reviewed for this.
+
+## 2026-12 Subcontractor coordination — phase 1 (foundation)
+
+From the owner's specification *CONSTRUX.AI Subcontractor Coordination v1.0*,
+phase 1 of its three (§12): packages and scope ownership, shared interfaces,
+workfront gates, supplier invitations on sponsored seats with their ledger,
+package-scoped grants, CDE references and the exception board. A module,
+`SUBCONTRACTOR_COORDINATION`, held company by company and billed like the others.
+Code in `backend/src/domain/subcoord/`; screens `frontend/pages/coordination.js`
+(host) and `frontend/pages/mywork.js` (supplier).
+
+**Reused, not duplicated.** The package is the existing `ScopePackage`
+(`POST /v1/projects/:projectId/packages`); coordination gives it a code, trade,
+owner and lifecycle. Suppliers are the supply-chain register; people arrive
+through the existing invitation and membership (an external `SUPPLIER`, which
+takes no host seat — the settled rule stands); drawings are pinned through the
+CDE's `currentRevision`; evidence through `registerEvidence`; idempotency and
+If-Match through the purchasing command helpers; the charge through the wallet's
+reserve-and-settle, like a render. The package-level responsibility matrix
+(`responsibility.ts`) stays; this works one level below it, per scope unit.
+
+- **Packages** — DRAFT → REVIEW → AWARDED → MOBILISING → ACTIVE → HANDOVER →
+  CLOSED, with SUSPENDED (resume returns to where it was), CANCELLED and
+  TERMINATED. Each command needs If-Match and an Idempotency-Key, re-validates
+  when it is made, and answers a refusal with every blocking finding and its
+  remedy. Soft findings at review need a written disposition, kept on the
+  history. Award is by somebody holding award approval who did not put the
+  package up for review (`APPROVER_REQUIRED`), names the executing organisation,
+  and is refused if any unit is executed by another (`EXECUTOR_MISMATCH`). Close
+  is refused while a required interface is open. The commands a state accepts are
+  published with the register.
+- **Scope** — revisions of scope units (canonical key, deliverable, location,
+  work type, quantity as decimal text with its unit, acceptance criteria, CDE
+  reference), inclusions, exclusions with who does each instead, assumptions. A
+  draft states the issued revision it was written on (`REVISION_STALE`). Issue
+  pins each unit's drawing to its current published revision and refuses one not
+  published. Findings: `SCOPE_OWNER_MISSING`, `SCOPE_OVERLAP` (the same key in two
+  live packages' issued scope), `EXCLUSION_UNRESOLVED`, `REVISION_SUPERSEDED`.
+- **Ownership** — assignments per scope unit (EXECUTE, DESIGN, TEST, ACCEPT,
+  CONTRIBUTE) with a named lead and backup over a half-open window. EXECUTE is
+  exclusive: a second over an overlapping window is refused with the holder
+  named. Commands run one at a time against the chain, so two concurrent
+  assignments are one commit and one refusal.
+- **Who owns this?** — search issued scope by key, deliverable, trade or package
+  and by location; answers the executing organisation and lead, backup,
+  designer, tester, acceptor, host owner, dates and source revision, and says
+  NONE, UNIQUE, MATCHES or AMBIGUOUS with the reasons.
+- **Interfaces** — between scope units of two packages: DRAFT → AGREED →
+  READY_FOR_CHECK → ACCEPTED → RELEASED, REJECTED back to the producer. Self-links
+  and cycles between packages are refused, the loop named. Agreement needs a
+  receiving lead and criteria. The producer submits hashed evidence; the
+  receiving supplier decides through its grant, citing the evidence it decided
+  on, never the person who submitted it; the host decides only for its own forces
+  or as a recorded dispute resolution. Reopening returns it to the producer,
+  keeps the original acceptance, blocks releases that relied on it and had not
+  started, and flags those that had for a person to continue or revoke.
+- **Workfronts and stops** — a release checks, when it is made, the package
+  state, the issued scope, the named executors, every required incoming
+  interface, the pinned drawings and any stop, and keeps a snapshot of what it
+  checked. A stop (safety, quality, access, design) on a package or named units
+  takes effect at once and is lifted by a person with a reason. A release's
+  current standing is derived: a stop or a suspension overrides it without
+  rewriting it.
+- **Sponsored seats** — two named people (configurable) per host, supplier and
+  project, counted across active seats and invitations still open. The same
+  person on another package widens their grant and takes no further seat.
+  Charged on acceptance and on each renewal, once per period, keyed by seat and
+  period start; a retried acceptance or renewal charges nothing more. Before an
+  invitation goes out the wallet must fund it on top of every other sponsored
+  invitation still awaiting acceptance (`ACU_INSUFFICIENT`). Withdrawn, declined
+  or lapsed invitations give the place back; revocation ends access on the next
+  request, frees the seat and withdraws an outstanding invitation. A lapsed
+  funding period leaves access readable and refuses writes after the grace days.
+  **The rate is deployment configuration and is unset**:
+  `SPONSORED_SUPPLIER_SEAT_RAW_MINOR` (provider-cost-equivalent, charged at the
+  wallet's markup), with `SPONSORED_SUPPLIER_SEATS`, `…_PERIOD_DAYS`,
+  `…_GRACE_DAYS`. Unset, seats are capped and journalled and nothing is charged,
+  and every screen that shows a seat says so.
+- **Grants** — a supplier's person reaches only `GET /my-work` and the commands
+  its package grant allows (VIEW, SUBMIT_EVIDENCE, DECIDE_INTERFACE), checked on
+  the server on every request. A package not granted is a 404, not a 403. The
+  coordination entity types are classified under `WORKPACKAGES_TASKS`, so the
+  generic entity route never serves them to a supplier. My Work carries no
+  amount, no other trade's commitment, and names the host and project at the top.
+- **Exception board** — derived at each read, one row per rule, record and
+  record version: unowned or overlapping scope, unresolved exclusions,
+  superseded drawings (critical once mobilising), missing receivers, rejected or
+  late interfaces (escalating to the planner), interfaces waiting on a check,
+  flagged and blocked releases, fronts released on a drawing since superseded,
+  stops, and seat funding due — each with impact, owner, due date, next action
+  and escalation.
+- **Found by driving it, and fixed.** A supplier's evidence file could never be
+  stored: `POST /v1/evidence/:hash` is tenant-scoped and refused every guest. A
+  guest may now store, and resume storing, only the bytes of evidence they
+  recorded themselves on a project they are on (`evidenceUploadTarget`); the
+  three upload routes are classified `guest: 'SCOPED'` on that check, and a test
+  proves both halves. This also opens uploads to any other external member's own
+  evidence, which had the same gap. Interface evidence hashes are normalised to
+  the store's `sha256:<hex>` form.
+- **Verified.** `tests/subcoord.test.ts` (25) walks the specification's
+  acceptance scenarios that phase 1 reaches: concurrent exclusive assignment,
+  an award omitting testing and leaving an exclusion unresolved, overlapping
+  scope, three sponsor invites against two places, a retried acceptance and
+  renewal charging once, a predecessor failing acceptance after its successor
+  was released (started and unstarted), a drawing superseded after release, a
+  revocation, and the substation example of §9 — civils' duct accepted by
+  electrical with nothing of civils' money visible. Driven in Chromium end to
+  end: the host agrees the interface, the civils supplier submits evidence (the
+  file stored), the electrical supplier accepts it, the host releases it, award,
+  mobilise and release the workfront.
+- **Found, recorded, not changed** (rule 11): a guest's app shell requests
+  `GET /v1/enterprises` on every page and is refused (`EXTERNAL_MEMBER_SCOPE`);
+  harmless, but a console error on every supplier page.
+
+**Not built — phase 1 of the specification, stated.** Records the specification
+names that phase 1 does not yet have: AI assistance (§10); the event envelope,
+transactional outbox and consumer inbox of §11 (events are on the chain as every
+other module's are); notifications and their routing policy (the board names the
+owner and escalation, nothing is sent); scope split, merge and rename with
+lineage and quantity reconciliation; spatial or semantic overlap findings (only
+identical keys are compared); cross-project interfaces; a programme-activity
+binding and 2/6-week lookahead; permit, insurance and competency expiry as gates
+(the mobilisation workflow checks these per work package, not per scope unit);
+supplier replacement and transfer with an as-at cutoff; licensed supplier
+workspaces (a third person is refused, not offered a licence); host preview of a
+supplier's effective rights; retention and legal holds by record class.
+**Phases 2 and 3** (contract, PO and claim links, QA and EVM events, programme
+adapter, mobile evidence queue, closeout; federated identity, delegated
+administration, portfolio rollups, bulk import, event replay) are not started.
