@@ -38360,7 +38360,8 @@ anything.
     capture with the kept inspections, held a photograph, and on signal filed
     it and drew the full shell. No page errors.
 - **Not covered:** there is no Node test of the IndexedDB queue itself; it was
-  exercised in Chromium as above.
+  exercised in Chromium as above. (Since covered: see "The device's offline
+  storage in the suite" below.)
 
 ## 2026-12 Fingerprints that hold on plain pictures
 
@@ -38413,3 +38414,32 @@ caught. Its bits in the sky were decided by noise.
   photographs of identical-looking work (repeated bays shot from the same spot)
   can be a near match. The reviewer corroborates; an exact copy remains
   "reused, not counted".
+
+## 2026-12 The device's offline storage in the suite
+
+What a phone holds without signal (`frontend/lib/outbox.js`) was tested only
+in a real browser. It now runs in `npm test`: the real module, unchanged,
+against an in-memory IndexedDB (`tests/fixtures/indexeddb.ts`) that answers
+requests and completes transactions asynchronously, copies values in and out,
+and refuses writes in a read-only transaction, so code that forgets to wait or
+mutates what it read fails here as it would on a handset.
+- **Tests** (`tests/deviceOutbox.test.ts`, 7): captures held one per capture
+  id with the shutter time; a flush that files what is accepted, keeps a
+  refusal (422) with its reason and never retries it, and keeps waiting on no
+  answer, an expired sign-in (401) or a server fault (503); a refusal let go
+  only when the person discards it; files uploaded after, kept on no answer,
+  let go on a hash mismatch, with the bytes themselves held; field operations
+  pushed per project with the project in the path, decided ones let go,
+  unanswered ones kept, a governance event (from the sync engine's own
+  `FIELD_FORBIDDEN_EVENTS`) refused at queue time; the last read remembered
+  with its time; sign-out emptying every store; and a device still on
+  database version 2 upgraded to 3 with its queued field record kept.
+- **Defect found and fixed:** reading a key that was never stored returned the
+  IndexedDB request object, not `undefined` — `transact` fell back from an
+  undefined `result` to the request itself, in a real browser as here. Site
+  capture without a kept list happened to behave (the request has no `value`),
+  but `recall` said "something is kept" when nothing was. `transact` now
+  returns a request's result as it is.
+- **Still browser-only:** the resumable multi-part upload of a file larger than
+  the chunk threshold (`uploadInParts`) remains covered by `tools/outbox.mjs`
+  in Chromium against a live gateway; the suite's files are below the threshold.

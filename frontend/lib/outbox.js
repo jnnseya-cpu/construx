@@ -153,7 +153,9 @@ function transact(db, mode, run, storeName = STORE) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(storeName, mode);
     const result = run(tx.objectStore(storeName));
-    tx.oncomplete = () => resolve(result?.result ?? result);
+    // A request answers with its result — which is `undefined` for a key that is
+    // not there, and must stay `undefined` rather than fall back to the request.
+    tx.oncomplete = () => resolve(result !== null && typeof result === 'object' && 'result' in result ? result.result : result);
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error);
   });
