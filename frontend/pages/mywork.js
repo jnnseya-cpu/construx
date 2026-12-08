@@ -83,6 +83,28 @@ export async function mywork(root) {
           })}
         </div>`,
       )}
+      ${(work.impactReviews ?? []).length
+        ? html`<div class="card pad0" style="margin-bottom:14px">
+            <div style="padding:15px 17px 0"><h2>Dates that have moved</h2><div class="sub">The host is telling you of a slip or a change that reaches your work. Acknowledge it, with your revised finish where you have one. This is not a contractual notice.</div></div>
+            ${table({
+              headers: ['What moved', 'Your work affected', ''],
+              rows: work.impactReviews.map((review) => [
+                html`${humanise(review.kind)}: ${review.reason}<div class="sub">${date(review.raisedAt)}</div>`,
+                review.yourUnits.join(', '),
+                review.acknowledged ? badge('Acknowledged', 'ok') : readOnly ? '' : html`<button class="btn sm" data-ack="${review.id}">Acknowledge</button>`,
+              ]),
+            })}
+          </div>`
+        : ''}
+      ${(work.programme ?? []).length
+        ? html`<div class="card pad0" style="margin-bottom:14px">
+            <div style="padding:15px 17px 0"><h2>Programme</h2><div class="sub">The activities your scope is delivered by, and when they are forecast to finish.</div></div>
+            ${table({
+              headers: ['Scope', 'Activity', 'Forecast finish'],
+              rows: work.programme.flatMap((entry) => entry.activities.map((activity) => [entry.scopeKey, `${activity.activityCode} ${activity.name}`, activity.forecastFinish ? date(activity.forecastFinish) : '—'])),
+            })}
+          </div>`
+        : ''}
       ${work.interfaces.length
         ? html`<div class="card pad0" style="margin-bottom:14px">
             <div style="padding:15px 17px 0"><h2>Interfaces</h2><div class="sub">As producer you submit evidence; as receiver you check it against the criteria and accept or reject it.</div></div>
@@ -156,6 +178,25 @@ export async function mywork(root) {
         'Decision recorded',
       );
     }),
+  );
+
+  root.querySelectorAll('[data-ack]').forEach((button) =>
+    button.addEventListener('click', () =>
+      run(
+        {
+          title: 'Acknowledge the change',
+          intent: 'You have seen it. Give your revised finish if your dates move.',
+          path: `/v1/projects/${projectId}/coordination/impact-reviews/${button.dataset.ack}/acknowledge`,
+          submitLabel: 'Acknowledge',
+          fields: [
+            { name: 'note', label: 'What it means for your work', type: 'textarea', required: true },
+            { name: 'revisedFinish', label: 'Your revised finish, if any', type: 'date', required: false, iso: true },
+          ],
+          transform: (values) => ({ note: values.note, ...(values.revisedFinish ? { revisedFinish: values.revisedFinish } : {}) }),
+        },
+        'Acknowledged',
+      ),
+    ),
   );
 
   root.querySelectorAll('[data-started]').forEach((button) =>

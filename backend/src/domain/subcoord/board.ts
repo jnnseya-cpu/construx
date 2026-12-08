@@ -1,8 +1,10 @@
 import { DomainError } from '../../core/errors.ts';
 import type { EngineContext } from '../../engines/context.ts';
 import type { Role } from '../../identity/roles.ts';
+import { permitLapsed, supplierExpiries, supplierProblems } from './compliance.ts';
 import { callerGrants, seatWritable, seats, type PackageGrant } from './grants.ts';
-import { INTERFACE_ACTIONS, activeStops, interfaces, releaseFindings, releaseStatusNow, releases, stops, supersededPins, type TradeInterface } from './interfaces.ts';
+import { outstandingOf, reviews, supplierDates } from './programme.ts';
+import { INTERFACE_ACTIONS, type ReleaseWork, activeStops, interfaces, releaseFindings, releaseStatusNow, releases, stops, supersededPins, type TradeInterface } from './interfaces.ts';
 import {
   ASSIGNMENT_ROLES,
   ENDED,
@@ -16,7 +18,7 @@ import {
   scopeFindings,
   type ScopePackage,
 } from './packages.ts';
-import { isSupplierCaller, requireCoordination, states } from './shared.ts';
+import { isSupplierCaller, may, requireCoordination, states } from './shared.ts';
 
 /**
  * What the host and the supplier each see.
@@ -58,6 +60,7 @@ export function packageRegister(ctx: EngineContext, at = new Date().toISOString(
         trade: coordination?.trade ?? null,
         ownerName: coordination?.ownerName ?? null,
         locations: coordination?.locations ?? [],
+        releaseRequirements: coordination?.releaseRequirements ?? null,
         lifecycle: coordination?.lifecycle ?? null,
         verbs: coordination ? verbsFrom(coordination.lifecycle) : [],
         awardedSupplierId: coordination?.awardedSupplierId ?? null,
@@ -76,6 +79,14 @@ export function packageRegister(ctx: EngineContext, at = new Date().toISOString(
     interfaces: faces.map((face) => ({ ...face, late: lateness(face, at), actions: INTERFACE_ACTIONS[face.state] })),
     releases: releases(ctx).map((release) => ({ ...release, statusNow: releaseStatusNow(ctx, release), superseded: supersededPins(ctx, release) })),
     stops: stops(ctx),
+    impactReviews: reviews(ctx).map((review) => ({ ...review, outstanding: outstandingOf(review) })),
+    // For the release form's pickers, and only for somebody who may read safety records.
+    workRecords: may(ctx, 'SAFETY_RAMS', 'R')
+      ? {
+          permits: ctx.ledger.list(ctx.projectId, 'Permit').map((record) => ({ id: record.refId, reference: String(record.state.reference ?? record.refId), activity: String(record.state.activity ?? ''), location: String(record.state.location ?? ''), status: String(record.state.status ?? ''), validFrom: String(record.state.validFrom ?? ''), validTo: String(record.state.validTo ?? '') })),
+          rams: ctx.ledger.list(ctx.projectId, 'RAMS').map((record) => ({ id: record.refId, title: String(record.state.activityDescription ?? record.state.title ?? record.refId), status: String(record.state.status ?? '') })),
+        }
+      : null,
   };
 }
 
@@ -85,9 +96,9 @@ function lateness(face: TradeInterface, at: string): number {
 }
 
 /** What would block releasing these units now — the screen asks before the button is pressed. */
-export function releaseCheck(ctx: EngineContext, packageId: string, keys: string[]) {
+export function releaseCheck(ctx: EngineContext, packageId: string, keys: string[], work?: ReleaseWork) {
   assertHostReader(ctx);
-  const findings = releaseFindings(ctx, packageId, keys);
+  const findings = releaseFindings(ctx, packageId, keys, undefined, work);
   return { packageId, scopeKeys: keys, releasable: findings.length === 0, findings };
 }
 
@@ -200,6 +211,41 @@ export function exceptionBoard(ctx: EngineContext, input: { horizonDays?: number
     rows.push({ id: `SEAT_FUNDING:${seat.id}:${seat.version}`, rule: 'SEAT_FUNDING', severity: lapsed ? (seatWritable(seat, at) ? 'HIGH' : 'CRITICAL') : 'MEDIUM', package: '—', subject: seat.name, title: lapsed ? `${seat.name}'s sponsored seat ran out on ${seat.paidUntil.slice(0, 10)}` : `${seat.name}'s sponsored seat is funded to ${seat.paidUntil.slice(0, 10)}`, impact: seatWritable(seat, at) ? 'After the grace days the person can read but not submit.' : 'The person can read but not submit until it is renewed.', owner: 'Host billing administrator', dueAt: seat.paidUntil, nextAction: 'Renew the seat, or revoke it.', escalateTo: 'Project owner', ids: [seat.id], routing: route([], [], ['OWNER'], ['ENTERPRISE_ADMIN']) });
   }
 
+  // Compliance: the executing organisations' standing, now and inside the horizon.
+  const liveReleases = releases(ctx).filter((release) => releaseStatusNow(ctx, release) === 'RELEASED');
+  const effective = effectiveAssignments(ctx, at);
+  const bySupplier = new Map<string, Set<string>>();
+  for (const pkg of packages) {
+    const coordination = pkg.coordination!;
+    if (ENDED.includes(coordination.lifecycle) || coordination.lifecycle === 'DRAFT' || coordination.lifecycle === 'REVIEW') continue;
+    const ids = new Set([...(coordination.awardedSupplierId ? [coordination.awardedSupplierId] : []), ...effective.filter((assignment) => assignment.packageId === pkg.id && assignment.role === 'EXECUTE' && assignment.supplierId).map((assignment) => assignment.supplierId!)]);
+    for (const id of ids) bySupplier.set(id, new Set([...(bySupplier.get(id) ?? []), pkg.id]));
+  }
+  for (const [supplierId, held] of bySupplier) {
+    const packageIds = [...held];
+    const name = String(ctx.ledger.get({ refType: 'Supplier', refId: supplierId })?.state.legalName ?? supplierId);
+    const working = liveReleases.some((release) => held.has(release.packageId));
+    for (const problem of supplierProblems(ctx, supplierId, at)) {
+      rows.push({ id: `COMPLIANCE_LAPSED:${supplierId}:${problem.code}:${problem.message}`, rule: 'COMPLIANCE_LAPSED', severity: working ? 'CRITICAL' : 'HIGH', package: packageIds.map(code).join(', '), subject: name, title: problem.message, impact: working ? 'Work is released to an organisation that is no longer fit to do it: the releases need reviewing now.' : 'No front can be released to this organisation until it is put right.', owner: 'Host compliance owner', dueAt: at, nextAction: 'Renew it on the supply-chain register, or stop and revoke the releases.', escalateTo: 'Commercial manager and safety lead', ids: [supplierId], routing: route(packageIds, packageIds, ['COMMERCIAL_MANAGER', 'SAFETY'], ['COMMERCIAL_MANAGER']) });
+    }
+    for (const expiry of supplierExpiries(ctx, supplierId)) {
+      if (expiry.on < at.slice(0, 10) || expiry.on > horizon.slice(0, 10)) continue;
+      rows.push({ id: `COMPLIANCE_EXPIRING:${supplierId}:${expiry.what}:${expiry.on}`, rule: 'COMPLIANCE_EXPIRING', severity: 'MEDIUM', package: packageIds.map(code).join(', '), subject: name, title: `${name}'s ${expiry.what} expires on ${expiry.on}`, impact: 'From that date nothing can be released to it, and live releases are reviewed.', owner: 'Host compliance owner and the supplier', dueAt: `${expiry.on}T00:00:00.000Z`, nextAction: 'Ask the supplier for the renewal and record it.', escalateTo: 'Commercial manager', ids: [supplierId], routing: route(packageIds, packageIds, ['COMMERCIAL_MANAGER'], ['COMMERCIAL_MANAGER']) });
+    }
+  }
+  for (const release of liveReleases) {
+    const lapsed = (release.snapshot.work?.permitIds ?? []).filter((permitId) => permitLapsed(ctx, permitId, at));
+    if (lapsed.length > 0) rows.push({ id: `PERMIT_LAPSED:${release.id}:${release.version}:${lapsed.join(',')}`, rule: 'PERMIT_LAPSED', severity: 'HIGH', package: code(release.packageId), subject: release.scopeKeys.join(', '), title: `The permit ${release.location} was released under has lapsed`, impact: 'Work on this front needs a current permit.', owner: owner(release.packageId), dueAt: at, nextAction: 'Issue a new permit and release again, or revoke the release.', escalateTo: 'Safety lead', ids: [release.id, ...lapsed], routing: route([release.packageId], [release.packageId], ['SAFETY']) });
+  }
+  for (const review of reviews(ctx)) {
+    if (review.status !== 'OPEN') continue;
+    const outstanding = outstandingOf(review);
+    if (outstanding.length === 0) continue;
+    const affected = review.affected.filter((entry) => entry.supplierId && outstanding.includes(entry.supplierId));
+    const packageIds = [...new Set(affected.map((entry) => entry.packageId))];
+    rows.push({ id: `IMPACT_ACK_PENDING:${review.id}:${review.version}`, rule: 'IMPACT_ACK_PENDING', severity: affected.some((entry) => entry.started) ? 'HIGH' : 'MEDIUM', package: [...new Set(affected.map((entry) => entry.packageCode))].join(', '), subject: review.id, title: `${outstanding.length} supplier${outstanding.length === 1 ? ' has' : 's have'} not acknowledged a ${review.kind.toLowerCase().replace(/_/g, ' ')}: ${review.reason}`, impact: `${affected.map((entry) => `${entry.packageCode} ${entry.scopeKey}`).join(', ')} may be working to dates that have moved. This is not a contractual notice.`, owner: 'The affected suppliers', dueAt: review.raisedAt, nextAction: 'Acknowledge it, with a revised finish where there is one.', escalateTo: 'Planner', ids: [review.id], routing: route(packageIds, packageIds, ['PLANNER']) });
+  }
+
   rows.sort((a, b) => RANK[a.severity] - RANK[b.severity] || a.dueAt.localeCompare(b.dueAt) || a.id.localeCompare(b.id));
   return {
     asOf: at,
@@ -273,7 +319,7 @@ export function myWork(ctx: EngineContext, at = new Date().toISOString()) {
   const project = ctx.ledger.get({ refType: 'Project', refId: ctx.projectId });
   const tenant = ctx.ledger.listByTenant(ctx.tenantId, 'Enterprise')[0];
   const context = { hostOrganisation: String(tenant?.state.name ?? ctx.tenantId), project: String(project?.state.name ?? ctx.projectId) };
-  if (mine.length === 0) return { asOf: at, context, grants: [], packages: [], interfaces: [], releases: [], stops: [], due: [], message: 'No packages are assigned to you on this project.' };
+  if (mine.length === 0) return { asOf: at, context, grants: [], packages: [], interfaces: [], releases: [], stops: [], programme: [], impactReviews: [], due: [], message: 'No packages are assigned to you on this project.' };
 
   const granted = new Map<string, PackageGrant>();
   for (const grant of mine) for (const packageId of grant.packageIds) if (!granted.has(packageId)) granted.set(packageId, grant);
@@ -334,6 +380,10 @@ export function myWork(ctx: EngineContext, at = new Date().toISOString()) {
     interfaces: faces,
     releases: releases(ctx).filter((release) => granted.has(release.packageId)).map((release) => ({ id: release.id, package: codeOf(release.packageId), scopeKeys: release.scopeKeys, location: release.location, status: releaseStatusNow(ctx, release), started: release.started, releasedAt: release.releasedAt })),
     stops: [...granted.keys()].flatMap((packageId) => activeStops(ctx, packageId).map((stop) => ({ id: stop.id, package: codeOf(packageId), scopeKeys: stop.scopeKeys, kind: stop.kind, reason: stop.reason, raisedAt: stop.raisedAt }))),
+    programme: supplierDates(ctx, [...granted.keys()], at),
+    impactReviews: reviews(ctx)
+      .filter((review) => review.status === 'OPEN' && review.affected.some((entry) => entry.supplierId === supplierId && granted.has(entry.packageId)))
+      .map((review) => ({ id: review.id, kind: review.kind, reason: review.reason, raisedAt: review.raisedAt, yourUnits: review.affected.filter((entry) => entry.supplierId === supplierId).map((entry) => `${entry.packageCode} ${entry.scopeKey}`), acknowledged: review.acknowledgements.some((entry) => entry.supplierId === supplierId) })),
     due: faces.filter((face) => face.yourMove).sort((a, b) => a.dueAt.localeCompare(b.dueAt)).map((face) => ({ interfaceId: face.id, reference: face.reference, action: face.side === 'PRODUCER' ? 'Submit evidence' : 'Check and decide', dueAt: face.dueAt, overdue: face.dueAt < at })),
   };
 }

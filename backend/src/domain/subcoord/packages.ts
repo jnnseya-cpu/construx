@@ -2,6 +2,7 @@ import { DomainError, ForbiddenError } from '../../core/errors.ts';
 import { ulid } from '../../core/ids.ts';
 import { authorise, write, type EngineContext } from '../../engines/context.ts';
 import { currentRevision } from '../cde.ts';
+import type { ReleaseRequirements } from './compliance.ts';
 import { payloadHash, replayedTransition, requireKey, requireVersion } from '../purchasing/commands.ts';
 import {
   blocked,
@@ -70,6 +71,8 @@ export type PackageCoordination = {
   ownerName: string;
   ownerUserId?: string;
   locations: string[];
+  /** What every release of this package must be made under. Absent means none beyond the standing checks. */
+  releaseRequirements?: ReleaseRequirements;
   lifecycle: PackageLifecycle;
   /** Where SUSPENDED returns to. */
   resumeTo?: PackageLifecycle;
@@ -184,7 +187,7 @@ export function effectiveAssignments(ctx: EngineContext, at = new Date().toISOSt
 export function profilePackage(
   ctx: EngineContext,
   packageId: string,
-  input: { code: string; trade: string; ownerName: string; ownerUserId?: string; locations?: string[] },
+  input: { code: string; trade: string; ownerName: string; ownerUserId?: string; locations?: string[]; releaseRequirements?: Partial<ReleaseRequirements> },
 ): { packageId: string; code: string; lifecycle: PackageLifecycle } {
   requireCoordination(ctx);
   authorise(ctx, 'WORKPACKAGES_TASKS', 'U');
@@ -204,6 +207,7 @@ export function profilePackage(
     ownerName: text(input.ownerName, 'ownerName', 2, 120),
     ...(input.ownerUserId ? { ownerUserId: input.ownerUserId } : {}),
     locations: (input.locations ?? []).map((location, index) => text(location, `locations[${index}]`, 1, 160)),
+    ...(input.releaseRequirements ? { releaseRequirements: { permit: Boolean(input.releaseRequirements.permit), rams: Boolean(input.releaseRequirements.rams), competency: Boolean(input.releaseRequirements.competency) } } : {}),
   };
   if (!existing) coordination.history = [{ verb: 'profile', from: null, to: 'DRAFT', at, by: ctx.auth.actorId }];
   const { version: _version, ...state } = pkg;

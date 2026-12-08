@@ -12,6 +12,9 @@ import * as board from '../src/domain/subcoord/board.ts';
 import * as faces from '../src/domain/subcoord/interfaces.ts';
 import * as packages from '../src/domain/subcoord/packages.ts';
 import * as sponsorship from '../src/domain/subcoord/sponsorship.ts';
+import * as subProgramme from '../src/domain/subcoord/programme.ts';
+import * as safety from '../src/engines/safety.ts';
+import * as planning from '../src/engines/planning.ts';
 import type { EngineContext } from '../src/engines/context.ts';
 import { issueTokens, type AuthContext } from '../src/identity/auth.ts';
 import { Platform } from '../src/platform.ts';
@@ -70,6 +73,33 @@ function bringOn(supplierId: string, email: string, packageIds: string[], action
   return { auth: authOf(platform, accepted.userId), ...invited, userId: accepted.userId };
 }
 
+/** Prequalify a firm the way the seed does, so it may be released work. */
+function prequalify(supplierId: string, labour: Record<string, number>, insuranceExpiresOn = '2027-06-30') {
+  return supplychain.prequalifySupplier(as('pm'), supplierId, {
+    packageValueMinor: 1_000_000_00,
+    identity: { companyNumber: '09876543', companyStatus: 'active', incorporatedOn: '2012-01-01', registeredAddress: 'Stafford, United Kingdom', sicCodes: ['43210'], vatNumber: 'GB123456789', utr: '1234567890', cisStatus: 'GROSS' },
+    financial: { turnoverMinorByYear: [24_000_000_00, 22_000_000_00, 20_500_000_00], netAssetsMinor: 6_400_000_00, creditScore: 78, creditAgency: 'Creditsafe', accountsFiledUpToDate: true, accountsMadeUpTo: '2026-03-31' },
+    insurances: [
+      { type: 'PUBLIC_LIABILITY', insurer: 'Aviva', limitMinor: 1_000_000_000, expiresOn: insuranceExpiresOn },
+      { type: 'EMPLOYERS_LIABILITY', insurer: 'Aviva', limitMinor: 1_000_000_000, expiresOn: insuranceExpiresOn },
+      { type: 'PROFESSIONAL_INDEMNITY', insurer: 'Hiscox', limitMinor: 500_000_000, expiresOn: insuranceExpiresOn },
+    ],
+    safetyAccreditations: ['CHAS', 'NICEIC'],
+    qualityAccreditations: ['ISO 9001', 'ISO 45001'],
+    riddorLastThreeYears: 0,
+    ramsCapability: { producesInHouse: true, sampleReviewed: true, sampleAcceptable: true },
+    competenceCards: [{ scheme: 'ECS', holders: 20, earliestExpiry: '2028-01-31' }],
+    training: [{ qualification: 'SMSTS', holders: 2, earliestExpiry: '2029-04-30' }],
+    references: [{ clientName: 'National Grid', projectName: 'Substation B', valueMinor: 2_100_000_00, verified: true, rating: 5, completedOn: '2025-06-02' }],
+    capacity: { maxPackageValueMinor: 9_000_000_00, maxConcurrentPackages: 4, labourByTrade: labour, subcontractedLabourPercent: 10, plant: [], mobilisationDays: 10 },
+    dayRates: [],
+    coverage: { regions: ['West Midlands'], countryCodes: ['GB'], maxTravelMiles: 60, officeLocations: ['Stafford'] },
+    performance: { packagesCompleted: 4, onTimePercent: 90, defectsPerPackage: 0.3, disputes: 0 },
+    complianceConfirmed: true,
+    evidenceHash: h(`pqq-${supplierId}`),
+  } as never);
+}
+
 before(async () => {
   platform = new Platform(undefined, new EvidenceStore(join(mkdtempSync(join(tmpdir(), 'construx-subcoord-')), 'store')));
   seed = await seedDemoProject(platform);
@@ -82,6 +112,8 @@ before(async () => {
   civils = String(platform.ledger.listByTenant(seed.tenantId, 'Supplier').find((record) => record.state.partyId === 'SUP-NORTHSTONE')!.refId);
   electrical = supplychain.registerSupplier(as('qs'), { partyId: 'SUP-VOLTLINE', legalName: 'Voltline Electrical Ltd', trades: ['ELECTRICAL'], contactName: 'Contracts', contactEmail: 'contracts@voltline.example', countryCode: 'GB' }).supplierId;
   mechanical = supplychain.registerSupplier(as('qs'), { partyId: 'SUP-AIRFLOW', legalName: 'Airflow Mechanical Ltd', trades: ['MECHANICAL'], contactName: 'Contracts', contactEmail: 'contracts@airflow.example', countryCode: 'GB' }).supplierId;
+  assert.notEqual(prequalify(electrical, { ELECTRICAL: 20 }).status, 'REGISTERED');
+  assert.notEqual(prequalify(mechanical, { MECHANICAL: 12 }).status, 'REGISTERED');
   publish('DWG-C-100', 'C1');
   publish('DWG-E-200', 'C1');
   publish('DWG-X-900', 'P1', false);
@@ -540,5 +572,115 @@ describe('telling people, and telling integrations (phase 1 gaps)', () => {
     assert.ok(replayed.queued >= 2, 'both stops and the accepted interface in the window are sent again');
     const eventIds = new Set(platform.ledger.events({ tenantId: seed.tenantId, projectId: project }).filter((event) => ['WORKFRONT_STOPPED', 'TRADE_INTERFACE_ACCEPTED'].includes(event.eventType)).map((event) => event.eventId));
     assert.ok(deliveries().filter((delivery) => (delivery as { replayed?: boolean }).replayed).every((delivery) => eventIds.has(delivery.eventId)));
+  });
+});
+
+
+let TRY: string;
+let tasks: { duct: string; pull: string; tray: string };
+
+describe('compliance at release, the programme, and impact (phase 1 gaps)', () => {
+  it('releases only under the permit, RAMS and current competence a package requires, for the whole window', async () => {
+    const { packageId } = structure.createScopePackage(as('pm'), { name: 'Cable tray', discipline: 'Electrical', scopeOfWorks: 'Cable tray at high level in the switchroom', inclusions: [], exclusions: [], acceptanceCriteria: [], estimatedValueMinor: 0, designResponsibility: 'CONTRACTOR' });
+    TRY = packageId;
+    packages.profilePackage(as('pm'), TRY, { code: 'TRY', trade: 'Electrical', ownerName: 'Priya Shah (PM)', releaseRequirements: { permit: true, competency: true } });
+    packages.draftScope(as('pm'), TRY, { basedOn: 0, units: [{ key: 'TRY-RUN', deliverable: 'Tray run at 4m', location: 'Substation A / switchroom', workType: 'INSTALL', acceptanceCriteria: ['Fixed at 1.2m centres'] }] });
+    packages.issueScope(as('pm'), TRY);
+    packages.assignScope(as('pm'), { packageId: TRY, scopeKey: 'TRY-RUN', role: 'EXECUTE', supplierId: electrical, primaryName: 'Kim Lowe', from: iso(-1) });
+    packages.transitionPackage(as('pm', v('ScopePackage', TRY)), TRY, 'review', {}, key());
+    packages.transitionPackage(ctxOf(commercial, v('ScopePackage', TRY)), TRY, 'award', { supplierId: electrical }, key());
+    packages.transitionPackage(as('pm', v('ScopePackage', TRY)), TRY, 'mobilise', {}, key());
+
+    const bare = board.releaseCheck(as('pm'), TRY, ['TRY-RUN']).findings.map((finding) => finding.code);
+    assert.ok(bare.includes('PERMIT_REQUIRED') && bare.includes('COMPETENCY_REQUIRED'));
+
+    safety.recordCompetency(as('safety'), { operativeId: 'OP-E1', qualification: 'Work at height (IPAF)', issuedAt: '2025-01-01', expiresAt: iso(1), certificateHash: h('ipaf-e1') });
+    safety.recordCompetency(as('safety'), { operativeId: 'OP-E2', qualification: 'Work at height (IPAF)', issuedAt: '2025-01-01', expiresAt: '2029-01-01T00:00:00.000Z', certificateHash: h('ipaf-e2') });
+    const { workPackageId } = planning.createWorkPackage(as('pm'), { wbsCode: 'SUB.TRY', title: 'Cable tray', indicativeDurationDays: 5 });
+    const { ramsId } = await safety.draftRAMS(as('safety'), { workPackageId, activityDescription: 'Install tray at height from a MEWP', location: 'Switchroom', steps: [{ description: 'Fix tray from MEWP', activityType: 'WORK_AT_HEIGHT' }] });
+    safety.approveRAMS(as('safety'), ramsId, 'Reviewed against the work-at-height procedure.');
+    safety.acknowledgeRAMS(as('safety'), ramsId, ['OP-E2'], 'briefing-try');
+    const from = new Date(Date.now() + 60_000).toISOString();
+    const { permitId } = safety.issuePermit(as('safety'), { activity: 'WORK_AT_HEIGHT', location: 'Switchroom', operativeIds: ['OP-E2'], validFrom: new Date(Date.now() + 30_000).toISOString(), validTo: iso(1), ramsId, precautions: 'MEWP inspected, exclusion zone set.', evidenceHash: h('ptw-try') });
+
+    const tooLong = board.releaseCheck(as('pm'), TRY, ['TRY-RUN'], { window: { from, to: iso(2) }, permitIds: [permitId], operativeIds: ['OP-E1', 'OP-E2'] }).findings;
+    assert.deepEqual(tooLong.map((finding) => finding.code).sort(), ['COMPETENCY_EXPIRED', 'PERMIT_NOT_CURRENT'], 'the permit and OP-E1 both run out inside the window');
+    assert.ok(tooLong.find((finding) => finding.code === 'COMPETENCY_EXPIRED')!.message.includes('OP-E1'));
+    const released = faces.releaseWorkfront(as('pm'), { packageId: TRY, scopeKeys: ['TRY-RUN'], location: 'Switchroom bay 1', window: { from, to: new Date(Date.now() + 6 * 3_600_000).toISOString() }, permitIds: [permitId], ramsId, operativeIds: ['OP-E2'] }, key());
+    const snapshot = faces.releases(as('pm')).find((row) => row.id === released.releaseId)!.snapshot;
+    assert.deepEqual(snapshot.work!.permitIds, [permitId]);
+    assert.equal(snapshot.work!.ramsId, ramsId);
+  });
+
+  it('refuses work to a supplier whose insurance runs out inside the window, and says it is coming', () => {
+    prequalify(electrical, { ELECTRICAL: 20 }, iso(5).slice(0, 10));
+    const inside = board.releaseCheck(as('pm'), TRY, ['TRY-RUN'], { window: { from: new Date(Date.now() + 60_000).toISOString(), to: iso(7) } }).findings;
+    assert.ok(inside.some((finding) => finding.code === 'INSURANCE_EXPIRED' && finding.message.includes('Voltline')));
+    const expiring = board.exceptionBoard(as('pm')).exceptions.filter((row) => row.rule === 'COMPLIANCE_EXPIRING' && row.subject === 'Voltline Electrical Ltd');
+    assert.ok(expiring.length >= 1);
+    assert.ok(expiring[0]!.routing.supplierPackageIds.includes(TRY));
+    prequalify(electrical, { ELECTRICAL: 20 });
+  });
+
+  it('links scope to the programme and shows the lookahead with planned and forecast dates', () => {
+    const wp = planning.createWorkPackage(as('pm'), { wbsCode: 'SUB.PRG', title: 'Substation programme', indicativeDurationDays: 30 }).workPackageId;
+    const [duct, pull, tray] = planning.createTasks(as('pm'), [
+      { activityCode: 'A100', name: 'Lay HV ducts', workPackageId: wp, durationDays: 5 },
+      { activityCode: 'A200', name: 'Pull HV cable', workPackageId: wp, durationDays: 3 },
+      { activityCode: 'A300', name: 'Install cable tray', workPackageId: wp, durationDays: 4 },
+    ]);
+    tasks = { duct: duct!, pull: pull!, tray: tray! };
+    planning.linkTasks(as('pm'), [{ predecessorId: tasks.duct, successorId: tasks.pull, type: 'FS', lagDays: 0 } as never, { predecessorId: tasks.pull, successorId: tasks.tray, type: 'FS', lagDays: 0 } as never]);
+    refused(() => subProgramme.linkActivities(as('pm'), { packageId: CIV, scopeKey: 'CIV-DUCT-ROUTE', taskIds: ['NOT-A-TASK'] }), 'ACTIVITY_UNKNOWN');
+    subProgramme.linkActivities(as('pm'), { packageId: CIV, scopeKey: 'CIV-DUCT-ROUTE', taskIds: [tasks.pull] });
+    subProgramme.linkActivities(as('pm'), { packageId: CIV, scopeKey: 'CIV-DUCT-ROUTE', taskIds: [tasks.duct], reason: 'Bound to the wrong activity' });
+    assert.equal((platform.ledger.get({ refType: 'ScopeProgrammeLink', refId: `${CIV}:CIV-DUCT-ROUTE` })!.state as unknown as subProgramme.ProgrammeLink).previous[0]!.taskIds[0], tasks.pull, 'the earlier binding is kept');
+    subProgramme.linkActivities(as('pm'), { packageId: ELE, scopeKey: 'ELE-PULL', taskIds: [tasks.pull] });
+    subProgramme.linkActivities(as('pm'), { packageId: TRY, scopeKey: 'TRY-RUN', taskIds: [tasks.tray] });
+    const view = subProgramme.lookahead(as('pm'), { weeks: 6 });
+    const row = view.rows.find((entry) => entry.scopeKey === 'CIV-DUCT-ROUTE')!;
+    assert.ok(row, JSON.stringify(view.rows.map((entry) => entry.scopeKey)));
+    assert.equal(row.activities[0]!.activityCode, 'A100');
+    assert.ok(row.activities[0]!.forecastStart && row.activities[0]!.forecastFinish);
+    assert.equal(row.executor!.lead, 'Dan Hale');
+    assert.ok(view.unlinked.some((entry) => entry.scopeKey === 'ELE-JOINT'));
+  });
+
+  it('follows a slip downstream through the programme and the interfaces, and asks each supplier to acknowledge', () => {
+    const affected = subProgramme.downstreamOf(as('pm'), [tasks.duct]);
+    const keys = affected.map((entry) => `${entry.packageCode} ${entry.scopeKey} ${entry.via}`);
+    assert.ok(keys.includes('CIV CIV-DUCT-ROUTE PROGRAMME'));
+    assert.ok(keys.includes('ELE ELE-PULL PROGRAMME'));
+    assert.ok(keys.includes('TRY TRY-RUN PROGRAMME'));
+    assert.ok(affected.find((entry) => entry.scopeKey === 'TRY-RUN')!.released, 'the tray front already released is shown');
+    const { reviewId } = subProgramme.raiseImpactReview(as('pm'), { kind: 'FORECAST_SLIP', reason: 'Duct laying slipped five days: rock at chainage 40', taskIds: [tasks.duct] });
+    assert.ok(board.exceptionBoard(as('pm')).exceptions.some((row) => row.rule === 'IMPACT_ACK_PENDING' && row.subject === reviewId));
+    const mine = board.myWork(ctxOf(eleLead.auth));
+    const review = mine.impactReviews.find((entry) => entry.id === reviewId)!;
+    assert.ok(review && !review.acknowledged);
+    assert.ok(mine.programme.some((entry) => entry.scopeKey === 'ELE-PULL' && entry.activities[0]!.activityCode === 'A200'));
+    const after = subProgramme.acknowledgeImpact(ctxOf(eleLead.auth), reviewId, { note: 'Pull moves to follow the ducts', revisedFinish: iso(20) });
+    assert.ok(!after.outstanding.includes(electrical));
+    refused(() => subProgramme.acknowledgeImpact(ctxOf(eleLead.auth), reviewId, { note: 'Again' }), 'ALREADY_ACKNOWLEDGED');
+    refused(() => subProgramme.closeImpactReview(as('pm'), reviewId, { reason: 'Done' }), 'FIELD_INVALID');
+    subProgramme.closeImpactReview(as('pm'), reviewId, { reason: 'Civils acknowledged by phone; recorded in the minutes of 9 December' });
+  });
+
+  it('takes forecasts from an outside tool once, keeps a late one as stale, and stages an activity it does not know', () => {
+    const message = { source: 'p6', messageId: 'm-1', activityCode: 'A200', sourceVersion: 2, start: iso(10), finish: iso(13), logic: ['FS', 'SNET'] };
+    const first = subProgramme.receiveInboxMessage(as('pm'), message);
+    assert.equal(first.outcome, 'APPLIED');
+    assert.match(String(first.reason), /SNET/);
+    assert.equal(subProgramme.receiveInboxMessage(as('pm'), message).replayed, true);
+    refused(() => subProgramme.receiveInboxMessage(as('pm'), { ...message, finish: iso(14) }), 'MESSAGE_ID_CONFLICT');
+    assert.equal(subProgramme.receiveInboxMessage(as('pm'), { ...message, messageId: 'm-0', sourceVersion: 1 }).outcome, 'STALE');
+    assert.equal(subProgramme.receiveInboxMessage(as('pm'), { ...message, messageId: 'm-9', activityCode: 'Z999' }).outcome, 'UNMAPPED');
+    const inbox = subProgramme.inboxRegister(as('pm'));
+    assert.deepEqual(inbox.counts, { applied: 1, stale: 1, unmapped: 1 });
+    const view = subProgramme.lookahead(as('pm'), { weeks: 6 });
+    const pull = view.rows.find((entry) => entry.scopeKey === 'ELE-PULL')!.activities[0]!;
+    assert.equal(pull.outsideForecast!.source, 'P6');
+    assert.deepEqual(pull.outsideForecast!.unsupportedLogic, ['SNET']);
+    assert.ok(view.unmappedInbox.some((entry) => entry.activityCode === 'Z999'));
   });
 });

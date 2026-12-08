@@ -3079,6 +3079,12 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('SPONSORED_SEAT_RENEWED', 'SponsoredSeat', 'UPDATE', 'AI_BILLING'),
   def('SPONSORED_SEAT_RELEASED', 'SponsoredSeat', 'UPDATE', 'AI_BILLING'),
   def('SPONSORED_SEAT_DEBITED', 'SponsoredSeatCharge', 'CREATE', 'AI_BILLING'),
+  def('SCOPE_PROGRAMME_LINKED', 'ScopeProgrammeLink', 'UPDATE', 'DELIVERY', { creates: true }),
+  def('IMPACT_REVIEW_RAISED', 'ImpactReview', 'CREATE', 'DELIVERY'),
+  def('IMPACT_ACKNOWLEDGED', 'ImpactReview', 'UPDATE', 'DELIVERY'),
+  def('IMPACT_REVIEW_CLOSED', 'ImpactReview', 'UPDATE', 'DELIVERY'),
+  def('COORDINATION_INBOX_RECEIVED', 'CoordinationInboxMessage', 'IMPORT', 'DELIVERY'),
+  def('EXTERNAL_FORECAST_APPLIED', 'ExternalForecast', 'UPDATE', 'DELIVERY', { creates: true }),
 ];
 
 /**

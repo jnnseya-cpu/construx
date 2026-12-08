@@ -2,6 +2,7 @@ import { DomainError, ForbiddenError } from '../../core/errors.ts';
 import { authorise, authoriseAny, registerEvidence, write, type EngineContext } from '../../engines/context.ts';
 import { currentRevision } from '../cde.ts';
 import { payloadHash, replayedCreation, replayedTransition, requireKey, requireVersion, type CommandKey } from '../purchasing/commands.ts';
+import { NO_REQUIREMENTS, supplierProblems, workFindings, type Window } from './compliance.ts';
 import { requireGrant } from './grants.ts';
 import { ENDED, coordinationOf, effectiveAssignments, issuedScope, packageOf, revisionsOf, scopeFindings, type PackageLifecycle } from './packages.ts';
 import { blocked, isSupplierCaller, isoInstant, requireCoordination, scopeKey, stateOf, states, text, type Finding } from './shared.ts';
@@ -78,6 +79,8 @@ export type WorkfrontRelease = {
     interfaces: Array<{ id: string; reference: string; version: number; state: InterfaceState }>;
     pinned: Array<{ scopeKey: string; reference: string; revision: string }>;
     executors: Array<{ scopeKey: string; assignmentId: string; supplierId: string | null; primaryName: string }>;
+    /** Absent on a release made before releases carried their window and permits. */
+    work?: { window: Window; permitIds: string[]; ramsId?: string; operativeIds: string[] };
   };
   note?: string;
   releasedBy: string;
@@ -443,10 +446,25 @@ export function cancelInterface(ctx: EngineContext, interfaceId: string, input: 
 // --- Workfront release --------------------------------------------------------------
 
 /** Everything that would stop a release of these units now. */
-export function releaseFindings(ctx: EngineContext, packageId: string, keys: readonly string[], at = new Date().toISOString()): Finding[] {
+/** What a release is for: the window it covers, and the permit, RAMS and operatives it is made under. */
+export type ReleaseWork = { window?: Window; permitIds?: string[]; ramsId?: string; operativeIds?: string[] };
+
+/** The window a release covers: as given, or the rest of the day it is made. */
+export function windowOf(work: ReleaseWork | undefined, at: string): Window {
+  if (work?.window) {
+    const from = isoInstant(work.window.from, 'window.from');
+    const to = isoInstant(work.window.to, 'window.to');
+    if (to <= from) throw new DomainError('FIELD_INVALID', 'window.to must be after window.from.', 422);
+    return { from, to };
+  }
+  return { from: at, to: `${at.slice(0, 10)}T23:59:59.999Z` };
+}
+
+export function releaseFindings(ctx: EngineContext, packageId: string, keys: readonly string[], at = new Date().toISOString(), work?: ReleaseWork): Finding[] {
   const pkg = packageOf(ctx, packageId);
   const coordination = coordinationOf(pkg);
   const findings: Finding[] = [];
+  const window = windowOf(work, at);
   if (coordination.lifecycle !== 'MOBILISING' && coordination.lifecycle !== 'ACTIVE') {
     findings.push({ code: 'PACKAGE_NOT_RELEASABLE', severity: 'HARD', subject: coordination.code, message: `Package ${coordination.code} is ${coordination.lifecycle}.`, remedy: 'Work is released on a mobilising or active package.', ids: [packageId] });
   }
@@ -466,12 +484,20 @@ export function releaseFindings(ctx: EngineContext, packageId: string, keys: rea
   for (const stop of activeStops(ctx, packageId, keys)) {
     findings.push({ code: 'WORKFRONT_STOPPED', severity: 'HARD', subject: stop.scopeKeys.length ? stop.scopeKeys.join(', ') : coordination.code, message: `${stop.kind.toLowerCase()} stop in force since ${stop.raisedAt.slice(0, 16).replace('T', ' ')}: ${stop.reason}`, remedy: 'The stop is lifted by a person with the authority to lift it.', ids: [stop.id] });
   }
+  // The executing organisations must be fit to work for the whole window: status, prequalification, insurances.
+  const executing = [...new Set(effectiveAssignments(ctx, at).filter((assignment) => assignment.packageId === packageId && assignment.role === 'EXECUTE' && keys.includes(assignment.scopeKey) && assignment.supplierId).map((assignment) => assignment.supplierId!))];
+  for (const supplierId of executing) {
+    for (const problem of supplierProblems(ctx, supplierId, window.to)) {
+      findings.push({ code: problem.code, severity: 'HARD', subject: supplierId, message: problem.message, remedy: 'Renew it on the supply-chain register before the work is released.', ids: [supplierId] });
+    }
+  }
+  findings.push(...workFindings(ctx, coordination.code, coordination.releaseRequirements ?? NO_REQUIREMENTS, { window, ...(work?.permitIds ? { permitIds: work.permitIds } : {}), ...(work?.ramsId ? { ramsId: work.ramsId } : {}), ...(work?.operativeIds ? { operativeIds: work.operativeIds } : {}) }));
   return findings;
 }
 
 export function releaseWorkfront(
   ctx: EngineContext,
-  input: { packageId: string; scopeKeys: string[]; location: string; note?: string },
+  input: { packageId: string; scopeKeys: string[]; location: string; note?: string } & ReleaseWork,
   idempotencyKey: string | undefined,
 ): { releaseId: string; status: WorkfrontRelease['status']; replayed: boolean } {
   requireCoordination(ctx);
@@ -483,7 +509,8 @@ export function releaseWorkfront(
   if (!input.scopeKeys?.length) throw new DomainError('FIELD_INVALID', 'Name the scope units being released.', 422, [{ field: 'scopeKeys', message: 'At least one' }]);
   const keys = [...new Set(input.scopeKeys.map((raw, index) => scopeKey(raw, `scopeKeys[${index}]`)))];
   const at = new Date().toISOString();
-  const findings = releaseFindings(ctx, input.packageId, keys, at);
+  const findings = releaseFindings(ctx, input.packageId, keys, at, input);
+  const window = windowOf(input, at);
   if (findings.length > 0) throw blocked('RELEASE_BLOCKED', `The workfront cannot be released: ${findings.length} blocking finding${findings.length === 1 ? '' : 's'}.`, findings);
 
   const pkg = packageOf(ctx, input.packageId);
@@ -509,6 +536,7 @@ export function releaseWorkfront(
           .map((face) => ({ id: face.id, reference: face.reference, version: face.version, state: face.state })),
         pinned: scope.units.filter((unit) => keys.includes(unit.key) && unit.pinned).map((unit) => ({ scopeKey: unit.key, reference: unit.pinned!.reference, revision: unit.pinned!.revision })),
         executors: executors.map((assignment) => ({ scopeKey: assignment.scopeKey, assignmentId: assignment.id, supplierId: assignment.supplierId, primaryName: assignment.primaryName })),
+        work: { window, permitIds: input.permitIds ?? [], ...(input.ramsId ? { ramsId: input.ramsId } : {}), operativeIds: input.operativeIds ?? [] },
       },
       ...(input.note ? { note: text(input.note, 'note', 1, 1000) } : {}),
       releasedBy: ctx.auth.actorId,

@@ -59,13 +59,18 @@ function findingList(findings) {
   return html`${findings.map((finding) => html`<div class="sub">${badge(humanise(finding.code), finding.severity === 'HARD' ? 'bad' : 'warn')} ${finding.message}</div>`)}`;
 }
 
+/** Two or six weeks, remembered for the session only. */
+let lookaheadWeeks = 2;
+
 export async function coordination(root) {
   const projectId = state.session.projectId;
-  const [register, board, seats, notices] = await Promise.all([
+  const [register, board, seats, notices, ahead, inbox] = await Promise.all([
     api.get(`/v1/projects/${projectId}/coordination/packages`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/exceptions`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/seats`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/notifications`).catch((error) => ({ error })),
+    api.get(`/v1/projects/${projectId}/coordination/lookahead?weeks=${lookaheadWeeks}`).catch((error) => ({ error })),
+    api.get(`/v1/projects/${projectId}/coordination/inbox`).catch((error) => ({ error })),
   ]);
   if (register.error) {
     const denied = register.error.status === 403;
@@ -141,6 +146,7 @@ export async function coordination(root) {
           const actions = [];
           if (!pkg.profiled && canEdit) actions.push(html`<button class="btn sm" data-profile="${pkg.id}">Set code, trade and owner</button>`);
           if (pkg.profiled && canEdit) actions.push(html`<button class="btn quiet sm" data-draft="${pkg.id}">${pkg.draft ? 'Edit the draft scope' : 'Draft a scope revision'}</button>`);
+          if (pkg.profiled && canEdit) actions.push(html`<button class="btn quiet sm" data-requirements="${pkg.id}">Release requirements</button>`);
           if (pkg.draft && canApprove) actions.push(html`<button class="btn quiet sm" data-issue="${pkg.id}">Issue revision ${pkg.draft.revision}</button>`);
           for (const verb of pkg.verbs) {
             const allowed = verb === 'award' ? canAward : ['close', 'cancel', 'terminate'].includes(verb) ? canApprove : canEdit;
@@ -251,6 +257,53 @@ export async function coordination(root) {
         })}
       </div>`;
 
+  const activityOptions = (ahead.activities ?? []).map((activity) => ({ value: activity.id, label: `${activity.activityCode} — ${activity.name}` }));
+  const programmeCard = ahead.error
+    ? notice(`The lookahead could not be read: ${ahead.error.message}`, ahead.error.status === 403 ? 'warn' : 'bad')
+    : html`<div class="card pad0" style="margin-bottom:14px">
+        <div style="padding:15px 17px 0;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">
+          <div><h2>Lookahead: the next ${ahead.weeks} weeks</h2><div class="sub">Scope forecast to start or under way, with planned and forecast dates side by side, whether its front is released and the first thing in its way.${ahead.programmeDates === 'FULL' ? '' : ' Your role reads forecast finishes only.'}</div></div>
+          <div class="actions">
+            <button class="btn quiet" data-weeks="${ahead.weeks === 2 ? 6 : 2}">Show ${ahead.weeks === 2 ? 6 : 2} weeks</button>
+            ${canEdit && activityOptions.length ? html`<button class="btn quiet" data-link>Link scope to the programme</button>` : ''}
+            ${canEdit && activityOptions.length ? html`<button class="btn quiet" data-impact>Raise an impact review</button>` : ''}
+            ${canEdit ? html`<button class="btn quiet" data-forecast>Record an outside forecast</button>` : ''}
+          </div>
+        </div>
+        ${table({
+          headers: ['Scope', 'Activity', 'Planned', 'Forecast', 'Front', 'Executes'],
+          rows: ahead.rows.map((row) => [
+            html`${row.package} ${row.scopeKey}<div class="sub">${row.deliverable} · ${row.location}</div>`,
+            html`${row.activities.map((activity) => html`<div>${activity.activityCode} ${activity.name}${activity.outsideForecast ? html`<div class="sub">${activity.outsideForecast.source} v${activity.outsideForecast.version}: ${date(activity.outsideForecast.start)}–${date(activity.outsideForecast.finish)}, ${activity.outsideForecast.ageHours}h old${activity.outsideForecast.unsupportedLogic.length ? ` · not modelled here: ${activity.outsideForecast.unsupportedLogic.join(', ')}` : ''}</div>` : ''}</div>`)}`,
+            html`${row.activities.map((activity) => html`<div>${activity.plannedStart ? `${date(activity.plannedStart)}–${date(activity.plannedFinish)}` : '—'}</div>`)}`,
+            html`${row.activities.map((activity) => html`<div>${activity.forecastStart ? date(activity.forecastStart) : ''}${activity.forecastStart ? '–' : ''}${activity.forecastFinish ? date(activity.forecastFinish) : '—'}</div>`)}`,
+            row.released ? badge('Released', 'ok') : row.firstConstraint ? html`${badge(humanise(row.firstConstraint.code), 'warn')}<div class="sub">${row.firstConstraint.message}</div>` : badge('Not released', 'neutral'),
+            row.executor ? html`${row.executor.organisation}<div class="sub">${row.executor.lead}</div>` : badge('Nobody', 'bad'),
+          ]),
+          empty: 'Nothing linked to the programme starts in this window',
+          emptyDetail: ahead.unlinked.length ? `${ahead.unlinked.length} scope unit${ahead.unlinked.length === 1 ? ' is' : 's are'} not linked to the programme yet.` : 'Link scope units to the activities that deliver them.',
+        })}
+        ${ahead.unlinked.length ? html`<div class="sub" style="padding:0 17px 10px">Not linked to the programme: ${ahead.unlinked.map((unit) => `${unit.package} ${unit.scopeKey}`).join(', ')}</div>` : ''}
+        ${register.impactReviews.length
+          ? table({
+              headers: ['Impact review', 'Affected', 'Acknowledged', ''],
+              rows: register.impactReviews.map((review) => [
+                html`${humanise(review.kind)}: ${review.reason}<div class="sub">${date(review.raisedAt)} · ${humanise(review.status)} · not a contractual notice</div>`,
+                html`${review.affected.map((entry) => html`<div class="sub">${entry.packageCode} ${entry.scopeKey} (${humanise(entry.via)})${entry.started ? ' — work started' : entry.released ? ' — released' : ''}</div>`)}`,
+                review.outstanding.length ? html`${badge(`${review.outstanding.length} outstanding`, 'warn')}<div class="sub">${review.outstanding.map((id) => register.suppliers.find((supplier) => supplier.id === id)?.name ?? id).join(', ')}</div>` : badge('All', 'ok'),
+                review.status === 'OPEN' && canEdit
+                  ? html`${review.outstanding.length ? html`<button class="btn quiet sm" data-ack="${review.id}">Record an acknowledgement</button>` : ''}<button class="btn quiet sm" data-close-review="${review.id}">Close</button>`
+                  : '',
+              ]),
+            })
+          : ''}
+        ${inbox.error
+          ? ''
+          : inbox.messages.length
+            ? html`<div class="sub" style="padding:0 17px 12px">From outside tools: ${inbox.counts.applied} applied, ${inbox.counts.stale} stale (arrived after a newer one), ${inbox.counts.unmapped} for an activity this programme does not hold${ahead.unmappedInbox.length ? ` (${ahead.unmappedInbox.map((entry) => `${entry.source} ${entry.activityCode}`).join(', ')})` : ''}.</div>`
+            : ''}
+      </div>`;
+
   render(
     root,
     html`
@@ -265,6 +318,7 @@ export async function coordination(root) {
       ${packagesCard}
       ${interfacesCard}
       ${workfrontCard}
+      ${programmeCard}
       ${seatsCard}
       ${notices.error
         ? notice(`The notices sent could not be read: ${notices.error.message}`, notices.error.status === 403 ? 'warn' : 'bad')
@@ -538,14 +592,34 @@ export async function coordination(root) {
       fields: [
         { name: 'packageId', label: 'Package', type: 'select', options: packageOptions },
         { name: 'scopeKeys', label: 'Scope keys, separated by commas', type: 'text' },
+        { name: 'from', label: 'Work from (blank: now)', type: 'datetime-local' },
+        { name: 'to', label: 'Work to (blank: end of today)', type: 'datetime-local' },
+        ...(register.workRecords
+          ? [
+              { name: 'permitId', label: 'Permit to work, if any', type: 'select', options: [{ value: '', label: 'None' }, ...register.workRecords.permits.map((permit) => ({ value: permit.id, label: `${permit.reference} · ${humanise(permit.activity)} · ${permit.location} · ${humanise(permit.status)}` }))] },
+              { name: 'ramsId', label: 'RAMS, if any', type: 'select', options: [{ value: '', label: 'None' }, ...register.workRecords.rams.map((rams) => ({ value: rams.id, label: `${rams.title} · ${humanise(rams.status)}` }))] },
+            ]
+          : []),
+        { name: 'operativeIds', label: 'Operatives, separated by commas (if the package requires them)', type: 'text' },
       ],
     });
     if (!asked) return;
     const target = root.querySelector('[data-release-result]');
+    const work = {
+      ...(asked.from && asked.to ? { window: { from: new Date(asked.from).toISOString(), to: new Date(asked.to).toISOString() } } : {}),
+      ...(asked.permitId ? { permitIds: [asked.permitId] } : {}),
+      ...(asked.ramsId ? { ramsId: asked.ramsId } : {}),
+      ...(String(asked.operativeIds ?? '').trim() ? { operativeIds: String(asked.operativeIds).split(',').map((id) => id.trim()).filter(Boolean) } : {}),
+    };
     let values;
     try {
       const keys = String(asked.scopeKeys ?? '').split(',').map((key) => key.trim()).filter(Boolean);
-      values = await api.get(`/v1/projects/${projectId}/coordination/releases/check?${new URLSearchParams({ packageId: asked.packageId, scopeKeys: keys.join(',') })}`);
+      const query = new URLSearchParams({ packageId: asked.packageId, scopeKeys: keys.join(',') });
+      if (work.window) { query.set('from', work.window.from); query.set('to', work.window.to); }
+      if (work.permitIds) query.set('permitIds', work.permitIds.join(','));
+      if (work.ramsId) query.set('ramsId', work.ramsId);
+      if (work.operativeIds) query.set('operativeIds', work.operativeIds.join(','));
+      values = await api.get(`/v1/projects/${projectId}/coordination/releases/check?${query}`);
     } catch (error) {
       render(target, notice(`The check could not be made: ${error.message}`, 'bad'));
       return;
@@ -565,7 +639,7 @@ export async function coordination(root) {
           { name: 'location', label: 'Where exactly', type: 'text', required: true },
           { name: 'note', label: 'Note', type: 'textarea', required: false },
         ],
-        transform: (form) => ({ packageId: values.packageId, scopeKeys: values.scopeKeys, location: form.location, ...(form.note ? { note: form.note } : {}) }),
+        transform: (form) => ({ packageId: values.packageId, scopeKeys: values.scopeKeys, location: form.location, ...(form.note ? { note: form.note } : {}), ...work }),
       },
       'Workfront released',
     );
@@ -644,5 +718,125 @@ export async function coordination(root) {
 
   root.querySelectorAll('[data-renew]').forEach((button) =>
     button.addEventListener('click', () => run({ title: 'Fund the next period', intent: `Charged to this company’s ACU wallet${seats.terms?.configured ? `: ${exact(seats.terms.chargeMinorPerPeriod)} for the next ${seats.terms.periodDays}-day period` : ''}. A retry charges once.`, path: `/v1/projects/${projectId}/coordination/seats/${button.dataset.renew}/renew`, submitLabel: 'Renew', fields: [] }, 'Seat renewed')),
+  );
+
+  // --- Requirements, the programme and impact -------------------------------------------
+  root.querySelectorAll('[data-requirements]').forEach((button) =>
+    button.addEventListener('click', () => {
+      const pkg = byId.get(button.dataset.requirements);
+      const now = pkg.releaseRequirements ?? {};
+      const yesNo = (value) => [{ value: value ? 'yes' : 'no', label: value ? 'Yes' : 'No' }, { value: value ? 'no' : 'yes', label: value ? 'No' : 'Yes' }];
+      run(
+        {
+          title: `What every release of ${pkg.code} must be made under`,
+          intent: 'Checked at each release against the window it is for. The supplier’s prequalification and insurances are always checked.',
+          path: `/v1/projects/${projectId}/packages/${pkg.id}/profile`,
+          submitLabel: 'Save',
+          fields: [
+            { name: 'permit', label: 'A permit to work', type: 'select', required: true, options: yesNo(now.permit) },
+            { name: 'rams', label: 'An approved RAMS', type: 'select', required: true, options: yesNo(now.rams) },
+            { name: 'competency', label: 'Named operatives with current competence', type: 'select', required: true, options: yesNo(now.competency) },
+          ],
+          transform: (values) => ({ code: pkg.code, trade: pkg.trade, ownerName: pkg.ownerName, locations: pkg.locations, releaseRequirements: { permit: values.permit === 'yes', rams: values.rams === 'yes', competency: values.competency === 'yes' } }),
+        },
+        'Requirements saved',
+      );
+    }),
+  );
+
+  root.querySelector('[data-weeks]')?.addEventListener('click', (event) => {
+    lookaheadWeeks = Number(event.currentTarget.dataset.weeks) === 6 ? 6 : 2;
+    refresh();
+  });
+
+  root.querySelector('[data-link]')?.addEventListener('click', () =>
+    run(
+      {
+        title: 'Link a scope unit to the programme',
+        intent: 'The activities that deliver it. A new link keeps the old one on the record, with your reason.',
+        path: `/v1/projects/${projectId}/coordination/programme-links`,
+        submitLabel: 'Link',
+        fields: [
+          { name: 'packageId', label: 'Package', type: 'select', required: true, options: packageOptions },
+          { name: 'scopeKey', label: 'Scope key', type: 'text', required: true },
+          { name: 'taskIds', label: 'Activities', type: 'multiselect', required: true, options: activityOptions },
+          { name: 'reason', label: 'Why, if it replaces an earlier link', type: 'text', required: false },
+        ],
+        transform: (values) => ({ packageId: values.packageId, scopeKey: values.scopeKey, taskIds: values.taskIds, ...(values.reason ? { reason: values.reason } : {}) }),
+      },
+      'Linked',
+    ),
+  );
+
+  root.querySelector('[data-impact]')?.addEventListener('click', async () => {
+    const asked = await modal({ title: 'Which activities moved?', submitLabel: 'Show what is affected', fields: [{ name: 'taskId', label: 'Activity', type: 'select', options: activityOptions }] });
+    if (!asked) return;
+    let preview;
+    try {
+      preview = await api.get(`/v1/projects/${projectId}/coordination/impact-reviews/preview?taskIds=${encodeURIComponent(asked.taskId)}`);
+    } catch (error) {
+      toast('Impact', error.message, 'err');
+      return;
+    }
+    run(
+      {
+        title: 'Raise an impact review',
+        intent: `${preview.affected.length} scope unit${preview.affected.length === 1 ? '' : 's'} downstream: ${preview.affected.map((entry) => `${entry.packageCode} ${entry.scopeKey}${entry.started ? ' (started)' : entry.released ? ' (released)' : ''}`).join(', ') || 'none'}. Each supplier affected is asked to acknowledge. This is not a contractual notice and rewrites nothing.`,
+        path: `/v1/projects/${projectId}/coordination/impact-reviews`,
+        submitLabel: 'Raise',
+        fields: [
+          { name: 'kind', label: 'What happened', type: 'select', required: true, options: [{ value: 'FORECAST_SLIP', label: 'A forecast slip' }, { value: 'DESIGN_CHANGE', label: 'A design change' }, { value: 'BASELINE_CHANGE', label: 'A baseline change' }] },
+          { name: 'reason', label: 'What moved, and why', type: 'textarea', required: true },
+        ],
+        transform: (values) => ({ kind: values.kind, reason: values.reason, taskIds: [asked.taskId] }),
+      },
+      'Impact review raised',
+    );
+  });
+
+  root.querySelectorAll('[data-ack]').forEach((button) =>
+    button.addEventListener('click', () => {
+      const review = register.impactReviews.find((entry) => entry.id === button.dataset.ack);
+      run(
+        {
+          title: 'Record a supplier’s acknowledgement',
+          intent: 'Where the supplier told you rather than pressing the button themselves.',
+          path: `/v1/projects/${projectId}/coordination/impact-reviews/${review.id}/acknowledge`,
+          submitLabel: 'Record',
+          fields: [
+            { name: 'supplierId', label: 'Supplier', type: 'select', required: true, options: review.outstanding.map((id) => ({ value: id, label: register.suppliers.find((supplier) => supplier.id === id)?.name ?? id })) },
+            { name: 'note', label: 'What they said', type: 'textarea', required: true },
+            { name: 'revisedFinish', label: 'Their revised finish, if any', type: 'date', required: false, iso: true },
+          ],
+          transform: (values) => ({ supplierId: values.supplierId, note: values.note, ...(values.revisedFinish ? { revisedFinish: values.revisedFinish } : {}) }),
+        },
+        'Acknowledgement recorded',
+      );
+    }),
+  );
+
+  root.querySelectorAll('[data-close-review]').forEach((button) =>
+    button.addEventListener('click', () => run({ title: 'Close the impact review', intent: 'With acknowledgements outstanding, say fully why it can close.', path: `/v1/projects/${projectId}/coordination/impact-reviews/${button.dataset.closeReview}/close`, submitLabel: 'Close', fields: [{ name: 'reason', label: 'Why', type: 'textarea', required: true }] }, 'Review closed')),
+  );
+
+  root.querySelector('[data-forecast]')?.addEventListener('click', () =>
+    run(
+      {
+        title: 'Record an outside forecast',
+        intent: 'From another scheduling tool’s export, by hand. Shown beside the platform’s own dates with its age, never merged into them. An older version than one already held is kept as stale.',
+        path: `/v1/projects/${projectId}/coordination/inbox`,
+        submitLabel: 'Record',
+        fields: [
+          { name: 'source', label: 'Tool', type: 'text', required: true, value: 'P6' },
+          { name: 'messageId', label: 'Export reference', type: 'text', required: true },
+          { name: 'activityCode', label: 'Activity code', type: 'text', required: true },
+          { name: 'sourceVersion', label: 'Version in that tool', type: 'number', required: true },
+          { name: 'start', label: 'Start', type: 'date', required: true, iso: true },
+          { name: 'finish', label: 'Finish', type: 'date', required: true, iso: true },
+        ],
+        transform: (values) => ({ ...values, sourceVersion: Number(values.sourceVersion) }),
+      },
+      (result) => `Forecast ${String(result.outcome).toLowerCase()}`,
+    ),
   );
 }

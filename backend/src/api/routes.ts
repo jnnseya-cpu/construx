@@ -431,6 +431,7 @@ import * as subPackages from '../domain/subcoord/packages.ts';
 import * as subInterfaces from '../domain/subcoord/interfaces.ts';
 import * as subSponsorship from '../domain/subcoord/sponsorship.ts';
 import * as subBoard from '../domain/subcoord/board.ts';
+import * as subProgramme from '../domain/subcoord/programme.ts';
 import { coordinationAlertPosition, coordinationNotices, sweepCoordinationAlerts } from '../ops/coordinationalerts.ts';
 import { PLATFORM_TENANT_ID, type Platform } from '../platform.ts';
 import { parseVerification, VERIFICATION_SCHEME, type ExportAudience, type ExportFormat } from '../export/exporter.ts';
@@ -12163,7 +12164,7 @@ export const ROUTES: Route[] = [
     schema: {
       type: 'object',
       required: ['code', 'trade', 'ownerName'],
-      properties: { code: stringField, trade: stringField, ownerName: stringField, ownerUserId: stringField, locations: { type: 'array', items: stringField, maxItems: 200 } },
+      properties: { code: stringField, trade: stringField, ownerName: stringField, ownerUserId: stringField, locations: { type: 'array', items: stringField, maxItems: 200 }, releaseRequirements: { type: 'object', properties: { permit: { type: 'boolean' }, rams: { type: 'boolean' }, competency: { type: 'boolean' } }, additionalProperties: false } },
       additionalProperties: false,
     },
     handler: (platform, ctx) => subPackages.profilePackage(projectContext(platform, ctx), ctx.params.packageId as string, body(ctx)),
@@ -12385,6 +12386,12 @@ export const ROUTES: Route[] = [
         projectContext(platform, ctx),
         String(ctx.query.get('packageId') ?? ''),
         String(ctx.query.get('scopeKeys') ?? '').split(',').map((key) => key.trim().toUpperCase()).filter(Boolean),
+        {
+          ...(ctx.query.get('from') && ctx.query.get('to') ? { window: { from: ctx.query.get('from')!, to: ctx.query.get('to')! } } : {}),
+          ...(ctx.query.get('permitIds') ? { permitIds: ctx.query.get('permitIds')!.split(',').filter(Boolean) } : {}),
+          ...(ctx.query.get('ramsId') ? { ramsId: ctx.query.get('ramsId')! } : {}),
+          ...(ctx.query.get('operativeIds') ? { operativeIds: ctx.query.get('operativeIds')!.split(',').filter(Boolean) } : {}),
+        },
       ),
   },
   {
@@ -12394,7 +12401,16 @@ export const ROUTES: Route[] = [
     schema: {
       type: 'object',
       required: ['packageId', 'scopeKeys', 'location'],
-      properties: { packageId: stringField, scopeKeys: { type: 'array', minItems: 1, items: stringField }, location: stringField, note: stringField },
+      properties: {
+        packageId: stringField,
+        scopeKeys: { type: 'array', minItems: 1, items: stringField },
+        location: stringField,
+        note: stringField,
+        window: { type: 'object', required: ['from', 'to'], properties: { from: stringField, to: stringField }, additionalProperties: false },
+        permitIds: { type: 'array', items: stringField },
+        ramsId: stringField,
+        operativeIds: { type: 'array', items: stringField },
+      },
       additionalProperties: false,
     },
     handler: (platform, ctx) => subInterfaces.releaseWorkfront(projectContext(platform, ctx), body(ctx), ctx.idempotencyKey),
@@ -12436,6 +12452,71 @@ export const ROUTES: Route[] = [
     description: 'Lift a stop, with a reason',
     schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 10, maxLength: 1000 } }, additionalProperties: false },
     handler: (platform, ctx) => subInterfaces.liftStop(projectContext(platform, ctx), ctx.params.stopId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/programme-links',
+    description: 'Bind a scope unit to the programme activities that deliver it. A re-binding keeps the previous one on the record, with the reason',
+    schema: { type: 'object', required: ['packageId', 'scopeKey', 'taskIds'], properties: { packageId: stringField, scopeKey: stringField, taskIds: { type: 'array', minItems: 1, items: stringField }, reason: stringField }, additionalProperties: false },
+    handler: (platform, ctx) => subProgramme.linkActivities(projectContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/coordination/lookahead',
+    readOnly: true,
+    description: 'The next two or six weeks (?weeks=2|6) seen from the scope: each unit forecast to start or under way, planned and forecast dates side by side (and an outside tool’s forecast with its age), whether its front is released, the first thing in its way, and who executes it. Lists scope not yet linked to the programme',
+    handler: (platform, ctx) => subProgramme.lookahead(projectContext(platform, ctx), { weeks: Number(ctx.query.get('weeks') ?? 2) }),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/coordination/impact-reviews/preview',
+    readOnly: true,
+    description: 'What lies downstream of these activities (?taskIds=A,B): by the programme’s logic, then across interfaces to the receiving trades, with what is already released or started',
+    handler: (platform, ctx) => {
+      const engine = projectContext(platform, ctx);
+      subPackages.assertHostReader(engine);
+      return { affected: subProgramme.downstreamOf(engine, String(ctx.query.get('taskIds') ?? '').split(',').filter(Boolean)) };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/impact-reviews',
+    description: 'Raise an impact review after a slip or a change: the affected scope downstream and an acknowledgement asked of every supplier affected. Not a contractual notice; nothing accepted is rewritten',
+    schema: { type: 'object', required: ['kind', 'reason', 'taskIds'], properties: { kind: { type: 'string', enum: ['FORECAST_SLIP', 'DESIGN_CHANGE', 'BASELINE_CHANGE'] }, reason: { type: 'string', minLength: 10, maxLength: 1000 }, taskIds: { type: 'array', minItems: 1, items: stringField } }, additionalProperties: false },
+    handler: (platform, ctx) => subProgramme.raiseImpactReview(projectContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/impact-reviews/:reviewId/acknowledge',
+    description: 'Acknowledge an impact review — a supplier through its grant, or the host recording it for one — with a revised finish where there is one',
+    schema: { type: 'object', required: ['note'], properties: { note: stringField, revisedFinish: stringField, supplierId: stringField }, additionalProperties: false },
+    handler: (platform, ctx) => subProgramme.acknowledgeImpact(projectContext(platform, ctx), ctx.params.reviewId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/impact-reviews/:reviewId/close',
+    description: 'Close an impact review. Closing with acknowledgements outstanding needs a fuller reason, and says so on the record',
+    schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => subProgramme.closeImpactReview(projectContext(platform, ctx), ctx.params.reviewId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/inbox',
+    description: 'Where an outside scheduling tool posts an activity forecast. Kept once per source and message id (a retry answers as the first did); older than the newest applied for that activity is kept as stale; an unknown activity is staged unmapped; logic this platform does not model is flagged',
+    schema: {
+      type: 'object',
+      required: ['source', 'messageId', 'activityCode', 'sourceVersion', 'start', 'finish'],
+      properties: { source: stringField, messageId: stringField, activityCode: stringField, sourceVersion: { type: 'integer', minimum: 0 }, start: stringField, finish: stringField, percentComplete: { type: 'number', minimum: 0, maximum: 100 }, logic: { type: 'array', items: stringField } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => subProgramme.receiveInboxMessage(projectContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/coordination/inbox',
+    readOnly: true,
+    description: 'Messages from outside scheduling tools — applied, stale and unmapped — and the forecasts held from them',
+    handler: (platform, ctx) => subProgramme.inboxRegister(projectContext(platform, ctx)),
   },
   {
     method: 'GET',

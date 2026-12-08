@@ -38813,9 +38813,9 @@ names that phase 1 does not yet have: AI assistance (§10); ~~the event envelope
 transactional outbox~~ (built below) and consumer inbox of §11; ~~notifications
 and their routing policy~~ (built below); scope split, merge and rename with
 lineage and quantity reconciliation; spatial or semantic overlap findings (only
-identical keys are compared); cross-project interfaces; a programme-activity
-binding and 2/6-week lookahead; permit, insurance and competency expiry as gates
-(the mobilisation workflow checks these per work package, not per scope unit);
+identical keys are compared); cross-project interfaces; ~~a programme-activity
+binding and 2/6-week lookahead; permit, insurance and competency expiry as
+gates~~ (built below);
 supplier replacement and transfer with an as-at cutoff; licensed supplier
 workspaces (a third person is refused, not offered a licence); host preview of a
 supplier's effective rights; retention and legal holds by record class.
@@ -38866,3 +38866,59 @@ The first of the phase-1 gaps listed above, closed.
 - **Not built:** a consumer inbox for inbound integration messages (with the
   programme adapter, next); SMS and push still record rather than send, as for
   every notice on the platform.
+
+## 2026-12 Subcontractor coordination — compliance at release, the programme, impact
+
+- **What a release is made under.** A release now covers a window (as given, or
+  the rest of the day) and is checked over the whole of it: every executing
+  organisation's standing on the supply-chain register — status,
+  prequalification, and each insurance's expiry (`SUPPLIER_NOT_COMPLIANT`,
+  `INSURANCE_EXPIRED`) — and, where the package requires them
+  (`releaseRequirements`, set on the package), a permit issued for the whole
+  window, an approved RAMS, and named operatives each with competence current to
+  the window's end (`PERMIT_REQUIRED`/`_NOT_CURRENT`, `RAMS_REQUIRED`/`_NOT_APPROVED`,
+  `COMPETENCY_REQUIRED`/`_EXPIRED`). Read from `Permit`, `RAMS`, `Competency` and
+  the supplier record, never restated. The window, permits, RAMS and operatives
+  are kept in the release's snapshot. **This changes behaviour**: a supplier only
+  registered, never prequalified, can no longer be released work.
+- **On the board:** compliance lapsed for an organisation executing live work
+  (critical where a front is released to it), compliance expiring inside the
+  horizon, and a permit that has lapsed under a live release — each routed to the
+  host and the supplier and escalated to the commercial manager and safety.
+- **The programme.** A scope unit is bound to the activities (`Task`) that
+  deliver it; a re-binding keeps the previous one with its reason. The
+  **lookahead** (`GET …/coordination/lookahead?weeks=2|6`) shows each unit
+  forecast to start or under way: planned (baseline) and forecast dates side by
+  side, an outside tool's forecast beside them with its age, whether its front is
+  released and the first finding in its way, and who executes it; plus the scope
+  not yet linked. A role that cannot read the programme sees forecast finishes
+  only. A supplier sees its own units' activities and forecast finish on My Work.
+- **Impact reviews.** `downstreamOf` follows the programme's own logic from the
+  activities that moved, then the interfaces to the receiving trades,
+  transitively, and marks what is already released or started. A review asks
+  every affected supplier to acknowledge (through its grant, or recorded by the
+  host), with a revised finish where there is one; closing with acknowledgements
+  outstanding needs a fuller reason and says so. It is labelled a forecast slip,
+  not a contractual notice, and rewrites nothing. Outstanding acknowledgements
+  are on the board and on the supplier's screen.
+- **The inbox — the consumer side of §11.** An outside scheduling tool (or a
+  person from its export) posts activity forecasts to
+  `POST …/coordination/inbox`. Kept once per source and message id — a retry
+  answers as the first did, the same id with a different body is refused
+  (`MESSAGE_ID_CONFLICT`); a version older than the newest applied is kept as
+  stale and not applied; an activity the programme does not hold is staged
+  unmapped; relationship types or constraints this platform does not model are
+  flagged and the source's dates shown as the source computed them.
+- **Tests** (`tests/subcoord.test.ts`, 32): a release refused for a permit that
+  ends inside the window and an operative whose ticket does, then made within
+  it with the permit, RAMS and operative kept; a supplier's insurance expiring
+  inside the window refused and raised as expiring; a re-binding keeping the old
+  link; the lookahead's dates and executor; a slip followed through the
+  programme to two trades; acknowledgement by the supplier, refused twice, and a
+  close needing a reason; the inbox applied, replayed, conflicting, stale and
+  unmapped. The test suppliers are now prequalified the way the seed's are.
+  Walked in Chromium: the lookahead with an outside forecast, the 6-week view,
+  the release form's new fields, and a supplier acknowledging a slip.
+- **Not built here:** an outside tool's forecast does not move the platform's own
+  schedule (deliberately: it is shown beside it); a resource or crew conflict
+  across suppliers (phase 3).
