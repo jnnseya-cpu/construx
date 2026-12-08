@@ -115,6 +115,11 @@ describe('what an anonymous caller can obtain', () => {
       // somebody who has never signed in can book one, and it discloses nothing
       // about anybody: a taken slot is simply absent from the list, so the
       // response cannot be read as a diary of who the company is meeting.
+      // Where a company's identity provider returns. It exchanges the code and
+      // verifies the ID token server-side, and hands the browser on with a
+      // one-time code — never a token — so a captured return address is worth
+      // nothing without the browser state that started it.
+      'GET /v1/auth/sso/callback',
       'GET /v1/booking/availability',
       'GET /v1/evidence/:hash',
       'GET /v1/signup/account-types',
@@ -151,6 +156,11 @@ describe('what an anonymous caller can obtain', () => {
       'POST /v1/auth/passkey/begin',
       'POST /v1/auth/passkey/complete',
       'POST /v1/auth/refresh',
+      // Company sign-on: the one-time code from the callback, exchanged once
+      // within a minute; and the start, which names a provider by its id from
+      // the company's own sign-in link and returns its authorisation address.
+      'POST /v1/auth/sso/redeem',
+      'POST /v1/auth/sso/start',
       // Booking one. Public for the same reason, and it creates a record rather
       // than an account — a stranger's name and address, not an identity that
       // can sign in. Rate limited by the gateway like every other public route.
@@ -219,6 +229,10 @@ describe('what an anonymous caller can obtain', () => {
       // pair like the code path does. Named here deliberately, which is the
       // point of the list.
       'POST /v1/auth/passkey/complete',
+      // The end of a company sign-on: the provider has authenticated the person
+      // and the platform verified its signed answer; the code redeemed here is
+      // single-use and lived for a minute.
+      'POST /v1/auth/sso/redeem',
     ]);
 
     await asProduction(async () => {

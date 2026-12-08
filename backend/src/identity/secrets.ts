@@ -42,7 +42,7 @@ import { config } from '../config.ts';
  * would change every key they hold.
  */
 
-export type Purpose = 'session' | 'evidence-link' | 'export-tag' | 'unsubscribe' | 'signup-link' | 'offline-pack';
+export type Purpose = 'session' | 'evidence-link' | 'export-tag' | 'unsubscribe' | 'signup-link' | 'offline-pack' | 'idp-secret';
 
 /**
  * How each purpose signed before keys were derived, so what is out there still

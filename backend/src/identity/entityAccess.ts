@@ -485,6 +485,8 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   CoordinationRetentionPolicy: { area: 'WORKPACKAGES_TASKS' },
   CoordinationLegalHold: { area: 'CONTRACTS_CLAIMS' },
   CoordinationRetentionDecision: { area: 'CONTRACTS_CLAIMS' },
+  IdentityProvider: { area: 'ENTERPRISE_STRUCTURE' },
+  SsoBinding: { area: 'ENTERPRISE_STRUCTURE' },
   ImsAcknowledgement: { area: 'MANAGEMENT_SYSTEM' },
   ImsAudit: { area: 'MANAGEMENT_SYSTEM' },
   ImsAuditFinding: { area: 'MANAGEMENT_SYSTEM' },

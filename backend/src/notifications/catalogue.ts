@@ -177,6 +177,7 @@ def('password.reset.successful', 'Password reset successful', 'Your password was
 def('password.changed', 'Password changed', 'Your password was changed', 'SUCCESS', [E, I], MANDATORY);
 def('password.expiry_warning', 'Password expiry warning', 'Your password expires soon', 'WARNING', [E, I]);
 def('mfa.otp_code', 'OTP code', 'Your CONSTRUX verification code', 'INFO', [E, I, S]);
+def('auth.sso_required', 'Company sign-on required', 'Sign in through your company', 'INFO', [E, I], MANDATORY);
 def('mfa.enabled', 'MFA enabled', 'Two-factor authentication enabled', 'SUCCESS', [E, I], MANDATORY);
 def('mfa.disabled', 'MFA disabled', 'Two-factor authentication disabled', 'WARNING', [E, I, S], MANDATORY);
 def('mfa.backup_code_generated', 'Backup codes generated', 'New MFA backup codes generated', 'INFO', [E, I]);

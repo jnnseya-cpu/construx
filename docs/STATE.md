@@ -11877,8 +11877,9 @@ timeout parked, charged once, and a replayed settlement moving nothing; the
 §17 figures read live.
 
 **Still not built on this side, stated so it is not mistaken for missing by
-accident:** VERYX and product workspaces (one product); external identity
-providers and OIDC; the asynchronous document job with ACU reservation
+accident:** VERYX and product workspaces (one product); ~~external identity
+providers and OIDC~~ (company sign-on through OpenID Connect is built — see
+"Company sign-on" at the end); the asynchronous document job with ACU reservation
 (rendering is synchronous); cross-tenant credit transfer (disabled by default
 in the specification; absent here); FX conversion and intercompany
 elimination rules (original currency is kept and totals are per currency);
@@ -38823,9 +38824,8 @@ evidence queue, closeout, read-only migration preview~~ (built below; the
 programme adapter is the consumer inbox of the section on the programme);
 ~~portfolio rollups, bulk import, multi-entity reporting, resource reporting,
 validated AI coverage dashboards~~ (built below; event replay is the webhook
-replay built with telling people and integrations). **Not built:** federated
-identity (there is no SAML or OIDC sign-in on the platform at all, and none can
-be verified against a real identity provider from here), delegated
+replay built with telling people and integrations). ~~Federated identity~~
+(OpenID Connect company sign-on, built below; SAML is not). **Not built:** delegated
 administration of coordination below the permission matrix, and downstream
 private workspaces (a supplier's own licensed workspace beside the host's
 grant).
@@ -39270,3 +39270,53 @@ The first of the phase-1 gaps listed above, closed.
   moving the date; erasure refused both ways while held and carried out once
   released; disposal approved after release, naming the identity to erase, and
   refused a second time. Walked in Chromium.
+
+## 2026-12 Company sign-on (OpenID Connect)
+
+- **One provider per company, reached by its own link** (`identity/federation.ts`).
+  A company administrator registers the provider — issuer, client id, and a
+  client secret where the provider issues one — on *Security → Company
+  sign-on*. The provider's published configuration is read first: the issuer
+  must match exactly, the authorisation, token and key endpoints must be https
+  (plain http only to this machine outside production, for testing), and PKCE
+  S256 must be supported. People sign in from the company's link
+  (`/app#sso=<provider id>`). Sign-in is **not routed by e-mail domain**: a
+  company could claim a domain it does not own and send other people's staff to
+  its own provider to type their passwords, and nothing could tell.
+- **The flow:** authorisation code with PKCE (S256), `state` and a `nonce`. The
+  code is exchanged server-side; the ID token's signature is verified against
+  the provider's published keys (RS256, PS256, ES256 only — never `none` or a
+  shared-secret algorithm), then its issuer, audience and authorised party,
+  expiry, issue time and nonce. The browser never sees a provider token: the
+  callback page sends it on with a one-time code (one minute, once) that it
+  exchanges for the platform's own session.
+- **Existing people only, held to one identity.** The vouched e-mail must belong
+  to an active person of that company; access is never created by a sign-in. The
+  first sign-in binds the person to the provider's subject; a later sign-in with
+  another subject is refused (`SSO_SUBJECT_MISMATCH`) until an administrator
+  resets the binding (*Reset company sign-on* on the person's row).
+- **Second factor:** satisfied where the token reports one (`amr`) or the
+  administrator states the provider always requires one; otherwise the session is
+  held to enrolment exactly as a code sign-in is.
+- **Enforcement:** a company may require its provider. A one-time code asked for
+  by one of its people is then not sent; the sign-in link is e-mailed instead
+  (`auth.sso_required`, mandatory), and the answer is the same decoy any address
+  gets — the route still says nothing about who has an account.
+- **The client secret** is stored encrypted (AES-256-GCM under a key derived from
+  the platform secret for this purpose alone, `idp-secret`), readable after a
+  rotation while the previous secret is kept, and never returned.
+- **Not built:** SAML; automatic provisioning or de-provisioning from the
+  provider (SCIM) — people are added on the platform as before; signing in
+  through a provider into a supplier's sponsored seat (supplier people use their
+  invitation and code).
+- **Tests** (`tests/federation.test.ts`, 6, against an OpenID provider running in
+  the test with real RSA keys, published configuration and keys, and a token
+  endpoint that checks the PKCE verifier and client secret): registration refused
+  to a non-administrator, an unreachable provider and an issuer that does not
+  match, the secret never returned or kept in the clear; a sign-in completed,
+  the code redeemed once, the callback not replayable; tokens refused for another
+  nonce, audience, key, issuer, an expired one and an unsigned one; a stranger
+  refused, a second identity refused until a reset; enforcement answering exactly
+  like an unknown address; disabling. Walked in Chromium: the owner sets the
+  provider up on Security, and a browser with no session goes from the company
+  link to the provider and back, signed in as that person.

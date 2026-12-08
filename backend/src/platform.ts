@@ -3,6 +3,7 @@ import { IssueRegister } from './ops/issues.ts';
 import { MODULE_INCLUDED_SEATS, MODULE_MAX_SEATS, moduleCharges, type ModuleCharge } from './billing/modules.ts';
 import { grantedClearance } from './domain/aiclearance.ts';
 import { heldIdentities } from './domain/subcoord/retention.ts';
+import { bindIdentityProviders } from './identity/federation.ts';
 import { EvidenceStore } from './evidence/store.ts';
 import { SigningAuthority } from './signing/signature.ts';
 import { ExportService } from './export/exporter.ts';
@@ -415,6 +416,8 @@ export class Platform {
     // in-process store, so an unbound build would appear to work and would
     // forget every revocation on restart.
     bindCredentialStores(this.ledger);
+    // Company sign-in links resolve to their provider from here on, the same way.
+    bindIdentityProviders(this.ledger);
 
     // The platform's own tenancy exists from the start, not from the first
     // operator being created.

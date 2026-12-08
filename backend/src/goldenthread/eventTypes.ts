@@ -3101,6 +3101,10 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('COORDINATION_LEGAL_HOLD_PLACED', 'CoordinationLegalHold', 'CREATE', 'GOVERNANCE'),
   def('COORDINATION_LEGAL_HOLD_RELEASED', 'CoordinationLegalHold', 'UPDATE', 'GOVERNANCE'),
   def('COORDINATION_RETENTION_DECIDED', 'CoordinationRetentionDecision', 'CREATE', 'GOVERNANCE'),
+  def('IDENTITY_PROVIDER_CONFIGURED', 'IdentityProvider', 'UPDATE', 'GOVERNANCE', { creates: true }),
+  def('IDENTITY_PROVIDER_DISABLED', 'IdentityProvider', 'UPDATE', 'GOVERNANCE'),
+  def('SSO_IDENTITY_BOUND', 'SsoBinding', 'CREATE', 'GOVERNANCE'),
+  def('SSO_IDENTITY_RELEASED', 'SsoBinding', 'UPDATE', 'GOVERNANCE'),
 ];
 
 /**

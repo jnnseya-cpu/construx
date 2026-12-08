@@ -45,12 +45,13 @@ export async function security(root) {
   // client-side rule that had drifted from the server's. `can()` is the
   // server's own matrix, and cannot drift from it.
   const administers = can('ENTERPRISE_STRUCTURE', 'R');
-  const [mine, tenancy, protection] = await Promise.all([
+  const [mine, tenancy, protection, sso] = await Promise.all([
     api.get('/v1/me/security'),
     administers ? api.get('/v1/admin/credentials').catch((error) => ({ error })) : Promise.resolve({ error: 'not asked' }),
     administers
       ? api.get('/v1/admin/data-protection').catch((error) => ({ error }))
       : Promise.resolve({ error: 'not asked' }),
+    administers ? api.get('/v1/company/identity-providers').catch((error) => ({ error })) : Promise.resolve({ error: 'not asked' }),
   ]);
 
   const mayAdminister = !tenancy.error;
@@ -68,14 +69,46 @@ export async function security(root) {
           ${mayAdminister
             ? html`<button class="btn ${raw(chosenTab === 'mine' ? '' : 'ghost')}" data-tab="mine">My credentials</button>
                 <button class="btn ${raw(chosenTab === 'tenancy' ? '' : 'ghost')}" data-tab="tenancy">Across the company</button>
-                <button class="btn ${raw(chosenTab === 'protection' ? '' : 'ghost')}" data-tab="protection">Data protection</button>`
+                <button class="btn ${raw(chosenTab === 'protection' ? '' : 'ghost')}" data-tab="protection">Data protection</button>
+                ${sso.error ? '' : html`<button class="btn ${raw(chosenTab === 'sso' ? '' : 'ghost')}" data-tab="sso">Company sign-on</button>`}`
             : ''}
         </div>
       </div>
 
-      ${chosenTab === 'mine' ? mineView(mine) : chosenTab === 'protection' ? protectionView(protection) : tenancyView(tenancy)}
+      ${chosenTab === 'mine' ? mineView(mine) : chosenTab === 'protection' ? protectionView(protection) : chosenTab === 'sso' && !sso.error ? ssoView(sso) : tenancyView(tenancy)}
     `,
   );
+
+  const provider = sso.error ? undefined : sso.providers.find((entry) => entry.status === 'ACTIVE');
+  root.querySelector('[data-sso-configure]')?.addEventListener('click', () =>
+    command({
+      title: provider ? `Change ${provider.displayName}` : 'Set up company sign-on',
+      intent: `OpenID Connect. Register this platform with your provider using the redirect address ${sso.redirectUri}. The provider’s published configuration is checked before anything is saved; a client secret is stored encrypted and never shown again.`,
+      method: 'POST',
+      path: '/v1/company/identity-providers',
+      fields: [
+        { name: 'displayName', label: 'Name people will see', required: true, value: provider?.displayName ?? '' },
+        { name: 'issuer', label: 'Issuer (exactly as the provider publishes it)', required: true, value: provider?.issuer ?? '' },
+        { name: 'clientId', label: 'Client id', required: true, value: provider?.clientId ?? '' },
+        { name: 'clientSecret', label: provider?.hasSecret ? 'Client secret (leave blank to keep the one held)' : 'Client secret, if the provider issued one', required: false },
+        { name: 'assertsMfa', label: 'Does the provider always require a second factor?', type: 'select', options: [{ value: 'no', label: 'No — use what each sign-in reports' }, { value: 'yes', label: 'Yes — it always does' }], value: provider?.assertsMfa ? 'yes' : 'no' },
+        { name: 'enforce', label: 'Require everybody in the company to use it?', type: 'select', options: [{ value: 'no', label: 'No — codes still work' }, { value: 'yes', label: 'Yes — e-mail the sign-in link instead of a code' }], value: provider?.enforce ? 'yes' : 'no' },
+      ],
+      transform: (values) => ({ ...(provider ? { id: provider.id } : {}), displayName: values.displayName, issuer: values.issuer, clientId: values.clientId, ...(values.clientSecret ? { clientSecret: values.clientSecret } : {}), assertsMfa: values.assertsMfa === 'yes', enforce: values.enforce === 'yes' }),
+      onDone: () => security(root),
+    }),
+  );
+  root.querySelector('[data-sso-disable]')?.addEventListener('click', () =>
+    command({ title: `Stop using ${provider.displayName}`, intent: 'People sign in with a one-time code again. The record of who signed in through it stays.', method: 'POST', path: `/v1/company/identity-providers/${provider.id}/disable`, fields: [], onDone: () => security(root) }),
+  );
+  root.querySelector('[data-sso-copy]')?.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(provider.signInLink);
+      toast('Copied', 'Share the sign-in link with your people.', 'ok');
+    } catch {
+      toast('Sign-in link', provider.signInLink, 'ok');
+    }
+  });
 
   for (const button of root.querySelectorAll('[data-tab]')) {
     button.addEventListener('click', () => {
@@ -473,6 +506,26 @@ const SIGNAL_NAMES = {
 const humanSignal = (signal) => SIGNAL_NAMES[signal] ?? signal;
 
 // --- The tenancy's posture ---------------------------------------------------
+
+function ssoView(sso) {
+  const provider = sso.providers.find((entry) => entry.status === 'ACTIVE');
+  return html`<div class="card">
+    <h2>Company sign-on</h2>
+    <p class="sub">People sign in through your own identity provider (OpenID Connect, with PKCE). Only people who already have an account here can sign in that way — a successful sign-in never creates access. Each person is bound to their identity at the provider the first time; if that identity is replaced, an administrator resets the binding from the person’s record.</p>
+    ${provider
+      ? html`<table class="table"><tbody>
+          <tr><th>Provider</th><td>${provider.displayName} ${badge(provider.enforce ? 'Required' : 'Offered', provider.enforce ? 'ok' : 'neutral')}</td></tr>
+          <tr><th>Issuer</th><td class="mono">${provider.issuer}</td></tr>
+          <tr><th>Client id</th><td class="mono">${provider.clientId}</td></tr>
+          <tr><th>Client secret</th><td>${provider.hasSecret ? 'Held, encrypted' : 'None (public client)'}</td></tr>
+          <tr><th>Second factor</th><td>${provider.assertsMfa ? 'The provider always requires one' : 'Taken from each sign-in'}</td></tr>
+          <tr><th>Sign-in link</th><td class="mono">${provider.signInLink}</td></tr>
+          <tr><th>Redirect address</th><td class="mono">${provider.redirectUri}</td></tr>
+        </tbody></table>
+        <div class="actions" style="margin-top:10px"><button class="btn" data-sso-copy>Copy the sign-in link</button><button class="btn quiet" data-sso-configure>Change</button><button class="btn quiet" data-sso-disable>Stop using it</button></div>`
+      : html`${notice('No identity provider is set up. People sign in with a one-time code.', 'info')}<div class="actions" style="margin-top:10px"><button class="btn" data-sso-configure>Set up company sign-on</button></div>`}
+  </div>`;
+}
 
 function tenancyView(tenancy) {
   const { adoption } = tenancy;

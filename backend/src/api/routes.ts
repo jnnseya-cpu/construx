@@ -22,6 +22,7 @@ import { notAnImage, SIGNATURES } from '../site/media.ts';
 import * as notifications from '../notifications/catalogue.ts';
 import { CATEGORIES, CATEGORY_TITLES, NOTIFICATION_EVENTS } from '../notifications/catalogue.ts';
 import * as notifyEngine from '../notifications/notify.ts';
+import * as federation from '../identity/federation.ts';
 import { PLATFORM_BRANDING } from '../notifications/render.ts';
 import * as preferences from '../notifications/preferences.ts';
 import * as notificationRender from '../notifications/render.ts';
@@ -2133,6 +2134,25 @@ export const ROUTES: Route[] = [
       // nobody to send it to.
       if (!user) return decoyMfaResponse();
 
+      // A company that requires its own identity provider: no code is sent. The
+      // sign-in link is e-mailed instead, and the answer is the same decoy any
+      // address gets — so this still says nothing about who has an account.
+      const enforced = federation.enforcedProvider(platform.ledger, user.tenantId);
+      if (enforced) {
+        await notifyEngine
+          .notify(platform, {
+            code: 'auth.sso_required',
+            recipients: [{ id: user.id, name: user.name, email: user.email, tenantId: user.tenantId }],
+            payload: { detail: `Your company signs in through ${enforced.displayName}. Use this link to sign in: ${federation.describe(enforced).signInLink}` },
+            channels: ['EMAIL'],
+            branding: platform.exports.brandingIfConfigured(user.tenantId) ?? PLATFORM_BRANDING,
+            actorId: user.id,
+            correlationId: ctx.correlationId,
+          })
+          .catch(() => undefined);
+        return decoyMfaResponse();
+      }
+
       const challenge = createMfaChallenge(user.id);
 
       // A published demonstration account, or somebody's real one?
@@ -2563,6 +2583,91 @@ export const ROUTES: Route[] = [
       additionalProperties: false,
     },
     handler: (_platform, ctx) => refreshTokens(body<{ refreshToken: string }>(ctx).refreshToken),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/auth/sso/start',
+    public: true,
+    readOnly: true,
+    description: 'Start signing in through a company’s identity provider, from its sign-in link: answers the provider’s authorisation address (code flow, PKCE S256, nonce)',
+    schema: { type: 'object', required: ['providerId'], properties: { providerId: stringField }, additionalProperties: false },
+    handler: (platform, ctx) => federation.startSignIn(platform.ledger, body<{ providerId: string }>(ctx).providerId),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/auth/sso/callback',
+    public: true,
+    html: true,
+    description: 'Where the identity provider returns: the code is exchanged and the ID token verified server-side, and the browser is sent on with a one-time code for its session — never a provider token',
+    handler: async (platform, ctx) => {
+      const escape = (text: string) => text.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
+      const page = (title: string, body: string, refresh?: string) =>
+        `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">${refresh ? `<meta http-equiv="refresh" content="0;url=${escape(refresh)}">` : ''}<title>${escape(title)}</title></head><body style="font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;line-height:1.5"><h1 style="font-size:1.25rem">${escape(title)}</h1>${body}</body></html>`;
+      try {
+        const done = await federation.completeSignIn(
+          platform.ledger,
+          { usersOf: (tenantId) => platform.users(tenantId), secondFactorRequiredFor: (userId) => platform.secondFactorRequiredFor(userId) },
+          { ...(ctx.query.get('code') ? { code: ctx.query.get('code')! } : {}), ...(ctx.query.get('state') ? { state: ctx.query.get('state')! } : {}), ...(ctx.query.get('error') ? { error: ctx.query.get('error')! } : {}) },
+        );
+        const next = `/app#sso-done=${done.redeem}`;
+        return page('Signing you in…', `<p><a href="${escape(next)}">Continue</a></p>`, next);
+      } catch (error) {
+        return page('You are not signed in', `<p>${escape((error as Error).message)}</p><p><a href="/app">Back to sign-in</a></p>`);
+      }
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/auth/sso/redeem',
+    public: true,
+    description: 'Exchange the one-time code from a company sign-in for the platform’s session. Once, within a minute',
+    schema: { type: 'object', required: ['code'], properties: { code: stringField }, additionalProperties: false },
+    handler: (platform, ctx) => {
+      const done = federation.redeem(body<{ code: string }>(ctx).code);
+      const user = platform.user(done.userId);
+      if (user.status !== 'ACTIVE') throw new DomainError('USER_SUSPENDED', 'This identity has been suspended', 403);
+      const tokens = issueTokens({ actorId: user.id, tenantId: user.tenantId, partyId: user.partyId, roles: user.roles, mfaSatisfied: done.mfaSatisfied, authenticatedAt: Date.now() });
+      return { user: { id: user.id, name: user.name, roles: user.roles }, ...tokens, ...(done.mfaSatisfied ? {} : { enrolmentRequired: true }) };
+    },
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/company/identity-providers',
+    readOnly: true,
+    description: 'This company’s identity provider for single sign-on: issuer, client id, whether a secret is held (never the secret), the sign-in link to share and the redirect address to register with the provider',
+    handler: (platform, ctx) => {
+      const actor = requireTenantAdministrator(ctx, 'manage company sign-on');
+      return { providers: federation.providers(platform.ledger, actor.tenantId).map(federation.describe), redirectUri: federation.redirectUri() };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/company/identity-providers',
+    description: 'Register or change this company’s OpenID Connect provider. Its published configuration is read and checked first; a client secret is stored encrypted and never returned',
+    schema: {
+      type: 'object',
+      required: ['displayName', 'issuer', 'clientId'],
+      properties: { id: stringField, displayName: stringField, issuer: { type: 'string', maxLength: 500 }, clientId: { type: 'string', maxLength: 300 }, clientSecret: { type: 'string', maxLength: 2000 }, enforce: { type: 'boolean' }, assertsMfa: { type: 'boolean' } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => {
+      const actor = requireTenantAdministrator(ctx, 'manage company sign-on');
+      return federation.configureProvider(platform.ledger, actor, body(ctx));
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/company/identity-providers/:providerId/disable',
+    description: 'Stop using the company’s identity provider. People sign in with a one-time code again',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => federation.disableProvider(platform.ledger, requireTenantAdministrator(ctx, 'manage company sign-on'), ctx.params.providerId as string),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/company/people/:userId/sso-reset',
+    description: 'Release a person’s binding to an identity at the company’s provider, so their next sign-in binds afresh — after their account there was replaced',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => federation.resetBinding(platform.ledger, requireTenantAdministrator(ctx, 'reset a person’s sign-on'), ctx.params.userId as string),
   },
   {
     method: 'POST',

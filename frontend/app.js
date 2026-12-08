@@ -1677,6 +1677,27 @@ async function withoutSignal(page) {
 
 async function draw() {
   state.session = session.get();
+
+  // Company sign-on. A company's sign-in link (#sso=<provider>) sends the
+  // browser to its identity provider; the provider's return (#sso-done=<code>)
+  // is exchanged, once, for this platform's session. The fragment is removed
+  // first, so a reload or a shared screenshot never carries it again.
+  const sso = /^#sso(-done)?=([A-Za-z0-9_-]{8,200})$/.exec(location.hash);
+  if (sso) {
+    history.replaceState(null, '', location.pathname + location.search);
+    try {
+      if (sso[1]) {
+        await establishSession(await api.post('/v1/auth/sso/redeem', { code: sso[2] }, { anonymous: true }));
+        return;
+      }
+      const started = await api.post('/v1/auth/sso/start', { providerId: sso[2] }, { anonymous: true });
+      location.assign(started.authorizationUrl);
+      return;
+    } catch (error) {
+      toast('Company sign-on', error.message ?? String(error), 'err');
+    }
+  }
+
   const { page, params } = currentRoute();
 
   // A demonstration link carries the identity in the query string, and clicking

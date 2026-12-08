@@ -197,7 +197,7 @@ function personActions(person) {
     html`<button class="btn ${tone} sm" data-person-action="${action}" data-user="${person.id}" data-name="${person.name}">${label}</button>`;
   if (person.erasureDueAt) return html`${act('cancel-erasure', 'Cancel deletion')} ${act('erase', 'Delete now', 'quiet danger')}`;
   if (person.status === 'SUSPENDED') return html`${act('reactivate', 'Reactivate')} ${act('delete', 'Delete', 'quiet danger')} ${act('erase', 'Delete now', 'quiet danger')}`;
-  return act('deactivate', 'Deactivate');
+  return html`${act('deactivate', 'Deactivate')} ${act('sso-reset', 'Reset company sign-on')}`;
 }
 
 export async function enterprise(root) {
@@ -1247,6 +1247,10 @@ export async function enterprise(root) {
           toast('Deleted', `${name} has been erased.`, 'warn');
           await draw();
         }
+      } else if (action === 'sso-reset') {
+        if (!confirm(`Release ${name}'s binding to their identity at the company's provider? Their next company sign-in binds afresh. Use it when their account at the provider was replaced.`)) return;
+        const done = await api.post(`/v1/company/people/${userId}/sso-reset`, {});
+        toast('Company sign-on', done.reset ? `${name} binds afresh at their next sign-in.` : `${name} had not signed in through the company provider.`, 'ok');
       } else if (action === 'cancel-erasure') {
         if (!confirm(`Keep ${name}? The scheduled deletion is cancelled and their access is restored.`)) return;
         await api.delete(`/v1/users/${userId}/erasure`);
