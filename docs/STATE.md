@@ -38811,17 +38811,20 @@ reserve-and-settle, like a render. The package-level responsibility matrix
 **Not built — phase 1 of the specification, stated.** Records the specification
 names that phase 1 does not yet have: AI assistance (§10); ~~the event envelope,
 transactional outbox~~ (built below) and consumer inbox of §11; ~~notifications
-and their routing policy~~ (built below); scope split, merge and rename with
-lineage and quantity reconciliation; spatial or semantic overlap findings (only
+and their routing policy~~ (built below); ~~scope split, merge and rename with
+lineage and quantity reconciliation~~ (built below); spatial or semantic overlap findings (only
 identical keys are compared); cross-project interfaces; ~~a programme-activity
 binding and 2/6-week lookahead; permit, insurance and competency expiry as
 gates~~ (built below);
 ~~supplier replacement and transfer with an as-at cutoff~~ (built below); licensed supplier
 workspaces (a third person is refused, not offered a licence); host preview of a
 supplier's effective rights; retention and legal holds by record class.
-**Phases 2 and 3** (contract, PO and claim links, QA and EVM events, programme
-adapter, mobile evidence queue, closeout; federated identity, delegated
-administration, portfolio rollups, bulk import, event replay) are not started.
+**Phases 2 and 3**: ~~contract, PO and claim links, QA and EVM events, mobile
+evidence queue, closeout, read-only migration preview~~ (built below; the
+programme adapter is the consumer inbox of the section on the programme);
+federated identity, delegated administration, portfolio rollups, bulk import,
+downstream private workspaces, multi-entity reporting and resource reporting are
+not started (webhook replay is built, with telling people and integrations).
 
 ## 2026-12 Subcontractor coordination — telling people and integrations
 
@@ -38969,3 +38972,81 @@ The first of the phase-1 gaps listed above, closed.
   to its proposer, applied with the front recorded, the outgoing grant narrowed
   and the outgoing assignment kept; a transfer from a cutoff before a
   restructure. Walked in Chromium end to end.
+
+## 2026-12 Subcontractor coordination — phase 2: money, measurement, closeout, offline evidence, migration
+
+- **The commercial position by package** (`domain/subcoord/commercial.ts`). A
+  package is linked to the commitments it is delivered under — an executed
+  subcontract or an issued construction-operations order, the two things the
+  payment cycle already runs on (`paymentContractOf`) — and to the earned-value
+  packages of the approved baseline that measure it. Nothing is a second ledger:
+  contracted is original plus approved changes; potential change (an order
+  revision not yet issued) is shown beside it, never added; claimed, approved
+  for payment, paid, due and retention come from the payment requests, their
+  obligations and the settlements against them; earned is accepted-measurement
+  credit (`earnedFromCredits`) against the baseline budget. A commitment's
+  organisation must be the one the package is awarded to
+  (`COMMITMENT_SUPPLIER_MISMATCH`) and it is linked to one package only
+  (`COMMITMENT_ALREADY_LINKED`), so it is counted once; the same for
+  earned-value codes. Linking is `PROCUREMENT_AWARD U` / `BUDGET_COST U` (the QS
+  and PM author; the commercial manager approves and so does not link). The
+  position is `PROCUREMENT_AWARD R` at `COMMERCIAL_L3`; it publishes what may be
+  linked next, so the screen offers real choices, not an id box.
+- **A reversed credit asks for a commercial review.** When accepted measurement
+  on a linked code is reversed after the package was last reviewed, the board
+  raises `COMMERCIAL_REVIEW_DUE` (high, owned by the QS, escalating to the
+  commercial manager); recording the review (`PAYMENT_APPLICATIONS U`) closes it.
+- **A supplier sees its own money, and only with the grant.** A new grant action,
+  `COMMERCIAL`, never a default, opens `GET …/my-work/commercial`: the
+  supplier's own commitments on those packages and its own applications —
+  nothing of another trade's. Applications are still made under Purchasing.
+- **Closeout.** Closing a package asks a written disposition for each linked
+  subcontract whose final account is open, retention still held, applications
+  undecided, and snags open against its subcontracts or its trade; the register
+  publishes them (`closeoutFindings`) so the close form offers each one. After
+  close, the supplier people read their packages and can do nothing else
+  (`PACKAGE_CLOSED` on every action but view).
+- **Evidence captured without signal** (`frontend/pages/mywork.js`). The
+  producer's form hashes the file, makes a key on the device (`clientKey`),
+  records when it was captured and the drawing revision it was captured against
+  (published per interface as `drawing`), and — offline or with no answer —
+  holds the command and the file in the device outbox; the shell sends them when
+  the connection returns, and the platform files a submission sent twice once.
+  If the drawing was revised in between, the submission is kept with
+  `staleAgainst`, the receiver is told, and an acceptance is refused until the
+  receiver says it was checked against the current revision
+  (`REVISION_REVIEW_REQUIRED`). A refused held submission stays on the device
+  with the reason until the person lets it go.
+- **My work is kept on the device; money is not.** `GET …/my-work` now declares
+  `deviceKeep` so a supplier on site can read its work without signal; it
+  carries no money (a test holds that), which is why the commercial half is its
+  own read and is never kept.
+- **Read-only migration preview** (`domain/subcoord/migration.ts`,
+  `GET …/coordination/migration-preview`). For packages not yet coordinated: a
+  suggested code, the trade, the supplier and commitment where exactly one
+  executed subcontract names the package, the responsibility-matrix rows as
+  suggested scope units (each needing a location and acceptance criteria), and
+  why each needs mapping. Writes nothing; approval history and access are never
+  inferred; supplier people already on the project are listed, granted nothing.
+  *Set it up* opens the existing profile form with the suggested code.
+- **Screens:** *Commercial position by package* (link a commitment, what
+  measures it, record the review) and *Bringing existing packages into
+  coordination* on the host screen; *Held on this device*, *Your commitments and
+  applications*, the offline evidence form and the revision check on My work;
+  closeout dispositions on the close form; the commercial action on the invite.
+- **Found by driving it, fixed:** the receiver's "evidence relied on" was labelled
+  optional while an acceptance requires one — now labelled as required to
+  accept; a suggested package code could end in a hyphen.
+- **Tests** (`tests/subcoord.test.ts`, 45): a commitment refused for another
+  organisation and when already linked, counted once, with no application shown
+  as none rather than zero; what may be linked next; a supplier's commercial
+  view only with the grant and only its own, and its work list free of money;
+  earned by accepted credit, a reversal raising the review and the review closing
+  it; closeout refused without dispositions, offered by the register, and the
+  supplier left read-only; evidence held offline sent twice and filed once,
+  flagged against a revised drawing, refused to accept until the revision is
+  reviewed; the migration preview writing nothing. Walked in Chromium: the PM
+  links the subcontract and the position updates; civils captures evidence
+  offline, the drawing is revised, the device reconnects and files it once; the
+  electrical receiver is warned, refused until it confirms the revision, then
+  accepts.

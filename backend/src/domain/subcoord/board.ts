@@ -1,6 +1,8 @@
 import { DomainError } from '../../core/errors.ts';
+import { currentRevision } from '../cde.ts';
 import type { EngineContext } from '../../engines/context.ts';
 import type { Role } from '../../identity/roles.ts';
+import { closeoutFindings, reversalsSinceReview, supplierCommercial } from './commercial.ts';
 import { permitLapsed, supplierExpiries, supplierProblems } from './compliance.ts';
 import { callerGrants, seatWritable, seats, type PackageGrant } from './grants.ts';
 import { supersededEnds } from './lineage.ts';
@@ -75,6 +77,8 @@ export function packageRegister(ctx: EngineContext, at = new Date().toISOString(
         assignments: assignments.filter((assignment) => assignment.packageId === pkg.id).map((assignment) => ({ ...assignment, supplier: assignment.supplierId ? suppliers.get(assignment.supplierId) ?? assignment.supplierId : 'Host' })),
         findings: coordination && !ENDED.includes(coordination.lifecycle) ? scopeFindings(ctx, pkg.id, undefined, at) : [],
         reviewFindings: coordination?.lifecycle === 'DRAFT' ? reviewFindings(ctx, pkg.id, at) : [],
+        // What closing would ask a disposition for, so the form can offer each one.
+        closeoutFindings: coordination?.lifecycle === 'HANDOVER' ? closeoutFindings(ctx, pkg).map((item) => ({ ...item, severity: 'SOFT' as const })) : [],
         interfacesOut: faces.filter((face) => face.producer.packageId === pkg.id).map((face) => face.id),
         interfacesIn: faces.filter((face) => face.receiver.packageId === pkg.id).map((face) => face.id),
       };
@@ -93,6 +97,12 @@ export function packageRegister(ctx: EngineContext, at = new Date().toISOString(
         }
       : null,
   };
+}
+
+function producerDrawing(ctx: EngineContext, face: TradeInterface): { reference: string; revision: string } | null {
+  const reference = issuedScope(ctx, face.producer.packageId)?.units.find((unit) => unit.key === face.producer.scopeKey)?.cdeReference;
+  const current = reference ? currentRevision(ctx, reference) : undefined;
+  return reference && current ? { reference, revision: current.revision } : null;
 }
 
 function lateness(face: TradeInterface, at: string): number {
@@ -242,6 +252,11 @@ export function exceptionBoard(ctx: EngineContext, input: { horizonDays?: number
     const lapsed = (release.snapshot.work?.permitIds ?? []).filter((permitId) => permitLapsed(ctx, permitId, at));
     if (lapsed.length > 0) rows.push({ id: `PERMIT_LAPSED:${release.id}:${release.version}:${lapsed.join(',')}`, rule: 'PERMIT_LAPSED', severity: 'HIGH', package: code(release.packageId), subject: release.scopeKeys.join(', '), title: `The permit ${release.location} was released under has lapsed`, impact: 'Work on this front needs a current permit.', owner: owner(release.packageId), dueAt: at, nextAction: 'Issue a new permit and release again, or revoke the release.', escalateTo: 'Safety lead', ids: [release.id, ...lapsed], routing: route([release.packageId], [release.packageId], ['SAFETY']) });
   }
+  for (const pkg of packages) {
+    const reversals = reversalsSinceReview(ctx, pkg);
+    if (reversals.length === 0) continue;
+    rows.push({ id: `COMMERCIAL_REVIEW_DUE:${pkg.id}:${reversals.map((entry) => entry.id).join(',')}`, rule: 'COMMERCIAL_REVIEW_DUE', severity: 'HIGH', package: pkg.coordination!.code, subject: reversals.map((entry) => entry.packageCode).join(', '), title: `Accepted measurement on ${pkg.coordination!.code} was reversed (${reversals.length} credit${reversals.length === 1 ? '' : 's'})`, impact: 'Earned value has gone down; what was certified or paid against it needs a commercial review.', owner: 'Quantity surveyor', dueAt: reversals.at(-1)!.postedAt, nextAction: 'Review the application position and record the review.', escalateTo: 'Commercial manager', ids: reversals.map((entry) => entry.id), routing: route([pkg.id], [], ['COMMERCIAL_MANAGER'], ['QS']) });
+  }
   for (const end of supersededEnds(ctx)) {
     rows.push({ id: `INTERFACE_END_SUPERSEDED:${end.interfaceId}:${end.end}:${end.key}`, rule: 'INTERFACE_END_SUPERSEDED', severity: 'HIGH', package: code(end.packageId), subject: end.reference, title: `${end.reference}'s ${end.end} end names ${end.key}, which the scope no longer has${end.successors.length ? ` (it became ${end.successors.join(', ')})` : ''}`, impact: end.successors.length ? 'The release gate still follows it to what it became; the record should say so.' : 'Nothing in the scope now delivers this end of the interface.', owner: owner(end.packageId), dueAt: at, nextAction: end.successors.length ? 'Repoint the interface to the unit it became.' : 'Cancel the interface, or restore the scope.', escalateTo: 'Project manager', ids: [end.interfaceId], routing: route([end.packageId], [], ['PM']) });
   }
@@ -324,6 +339,19 @@ export function whoOwns(ctx: EngineContext, input: { q?: string; location?: stri
 
 // --- The supplier's own view --------------------------------------------------------
 
+/**
+ * A supplier's own commitments and applications, on the packages its grant
+ * opens commercially — and nothing else's. Apart from My work, so the work list
+ * a person needs on site without signal carries no money and may be kept on the
+ * device; this read is never kept there.
+ */
+export function myCommercial(ctx: EngineContext, at = new Date().toISOString()) {
+  requireCoordination(ctx);
+  if (!isSupplierCaller(ctx)) throw new DomainError('NOT_A_SUPPLIER', 'This is the supplier’s view of its own commitments. The host uses the commercial position.', 409);
+  const opened = callerGrants(ctx, at).filter((grant) => grant.actions.includes('COMMERCIAL'));
+  return { asOf: at, packages: supplierCommercial(ctx, opened.flatMap((grant) => grant.packageIds), ctx.auth.partyId) };
+}
+
 export function myWork(ctx: EngineContext, at = new Date().toISOString()) {
   requireCoordination(ctx);
   if (!isSupplierCaller(ctx)) throw new DomainError('NOT_A_SUPPLIER', 'My Work is the supplier’s view of its assigned packages. The host uses the package register.', 409);
@@ -363,6 +391,9 @@ export function myWork(ctx: EngineContext, at = new Date().toISOString()) {
         dueAt: face.dueAt,
         criteria: face.criteria,
         evidence: latest ? latest.evidence.map((item) => ({ evidenceId: item.evidenceId, hash: item.hash, description: item.description })) : [],
+        revisionChanged: latest?.staleAgainst ?? [],
+        // The drawing the producing work is built to, at its current revision: what a device captures against.
+        drawing: side === 'PRODUCER' ? producerDrawing(ctx, face) : null,
         lastDecision: face.decisions.at(-1) ? { decision: face.decisions.at(-1)!.decision, at: face.decisions.at(-1)!.at, reason: face.decisions.at(-1)!.reason } : null,
         yourMove: myMove,
         mayAct: myMove && grant.actions.includes(side === 'PRODUCER' ? 'SUBMIT_EVIDENCE' : 'DECIDE_INTERFACE') && seatWritable(allSeats.find((seat) => seat.id === grant.seatId), at),

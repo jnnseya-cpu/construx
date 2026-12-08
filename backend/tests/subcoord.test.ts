@@ -15,6 +15,10 @@ import * as sponsorship from '../src/domain/subcoord/sponsorship.ts';
 import * as subProgramme from '../src/domain/subcoord/programme.ts';
 import * as lineage from '../src/domain/subcoord/lineage.ts';
 import * as transfer from '../src/domain/subcoord/transfer.ts';
+import * as commercialPkg from '../src/domain/subcoord/commercial.ts';
+import * as migration from '../src/domain/subcoord/migration.ts';
+import * as procurement from '../src/domain/procurement.ts';
+import * as cost from '../src/engines/cost.ts';
 import * as safety from '../src/engines/safety.ts';
 import * as planning from '../src/engines/planning.ts';
 import type { EngineContext } from '../src/engines/context.ts';
@@ -357,6 +361,7 @@ describe('the interface between civils and electrical', () => {
     const mine = board.myWork(civ);
     assert.deepEqual(mine.packages.map((pkg) => pkg.code).sort(), ['CIV', 'MEC']);
     assert.equal(mine.due[0]!.reference, 'IF-DUCT');
+    assert.deepEqual(mine.interfaces.find((row) => row.reference === 'IF-DUCT')!.drawing, { reference: 'DWG-C-100', revision: 'C1' }, 'what a device captures against, so a later revision is caught');
     refused(() => faces.decideInterface(ctxOf(civLead.auth, v('TradeInterface', duct)), duct, { decision: 'accept', evidenceVersions: [], reason: 'Looks fine' }, key()), 'PACKAGE_NOT_FOUND');
     const submitted = faces.submitInterfaceEvidence(civ, duct, { note: 'Mandrel run complete', evidence: [{ hash: h('mandrel log'), description: 'Mandrel log, ducts 1–12' }, { hash: h('route survey'), description: 'As-laid route survey' }] }, key());
     assert.equal(submitted.state, 'READY_FOR_CHECK');
@@ -782,5 +787,115 @@ describe('scope that changes shape, and a supplier replaced (phase 1 gaps)', () 
     assert.equal(ownerOf('CIV-DUCT-ALL')!.executor!.lead, 'Sam Calder');
     const dans = packages.assignments(as('pm')).filter((row) => row.packageId === CIV && row.primaryName === 'Dan Hale' && row.role === 'EXECUTE');
     assert.ok(dans.length > 0 && dans.every((row) => row.status === 'ENDED' || (row.to && row.to <= new Date().toISOString())), 'every Northstone execution is closed, none deleted');
+  });
+});
+
+
+/** Fixtures for records whose own flows are long, committed as the purchasing tests commit them. */
+function fixture(eventType: string, refType: string, refId: string, nextState: Record<string, unknown>) {
+  platform.ledger.commit({ eventType, entity: { refType, refId }, nextState, tenantId: seed.tenantId, projectId: project, actor: { refType: 'User', refId: seed.users.pm!.id }, source: 'WEB', correlationId: `fixture-${refId}-${randomUUID()}` });
+}
+let budgeted = false;
+function executedSubcontract(id: string, partyId: string, valueMinor: number, packageId?: string) {
+  if (!budgeted) {
+    cost.approveBudget(as('owner'), { version: 'B1', byCostCode: [{ costCode: '1.1', description: 'Subcontracts', budgetMinor: 1_000_000_00 }], contingencyMinor: 0, managementReserveMinor: 0, tenderMarginPercent: 8 });
+    budgeted = true;
+  }
+  fixture('SUBCONTRACT_ASSEMBLED', 'Subcontract', id, { id, projectId: project, reference: id, valueMinor, retentionPercent: 3, supplierPartyId: partyId, status: 'ASSEMBLED', ...(packageId ? { packageId } : {}) });
+  procurement.executeSubcontract(as('pm'), { subcontractId: id, signedDocumentHash: h(`signed-${id}`), signatureMethod: 'E_SIGNATURE' });
+}
+
+describe('phase 2: the commercial position, measurement, closeout, offline evidence and migration', () => {
+  it('links the commitment a package is delivered under — its own supplier\'s, counted once', () => {
+    executedSubcontract('SC-TRY-1', 'SUP-AIRFLOW', 50_000_00);
+    executedSubcontract('SC-CAL-1', 'SUP-CALDER', 20_000_00);
+    refused(() => commercialPkg.linkCommitment(as('pm'), TRY, { contractId: 'SC-CAL-1' }), 'COMMITMENT_SUPPLIER_MISMATCH');
+    refused(() => commercialPkg.linkCommitment(as('pm'), TRY, { contractId: 'NOT-A-CONTRACT' }), 'COMMITMENT_NOT_FOUND');
+    commercialPkg.linkCommitment(as('pm'), TRY, { contractId: 'SC-TRY-1' });
+    refused(() => commercialPkg.linkCommitment(as('pm'), MEC, { contractId: 'SC-TRY-1' }), 'COMMITMENT_ALREADY_LINKED');
+    const position = commercialPkg.commercialPosition(as('qs'));
+    const tray = position.packages.find((entry) => entry.code === 'TRY')!;
+    assert.equal(tray.totals.contractedMinor, 50_000_00);
+    assert.equal(tray.totals.originalMinor, 50_000_00);
+    assert.equal(tray.totals.potentialChangeMinor, 0);
+    assert.equal(tray.totals.paidMinor, 0);
+    assert.equal(tray.commitments[0]!.latestClaimedMinor, null, 'no application is not the same as a zero application');
+    assert.deepEqual(position.linkable.map((entry) => entry.reference), ['SC-CAL-1'], 'what may be linked next: live, and not linked anywhere');
+    assert.equal(position.linkable[0]!.supplier, 'Calder Construction Ltd');
+    forbidden(() => commercialPkg.commercialPosition(as('constructionManager')));
+  });
+
+  it('shows a supplier with the commercial grant its own commitment, and nobody else theirs', () => {
+    refused(() => sponsorship.sponsorSupplierPerson(platform, as('pm'), { supplierId: mechanical, name: 'New Person', email: 'new@airflow.example', packageIds: [TRY], actions: ['BOGUS' as never], because: 'Testing an unknown action' }, key()), 'FIELD_INVALID');
+    const ola = authOf(platform, platform.users(seed.tenantId).find((user) => user.email === 'ola@airflow.example')!.id);
+    assert.equal(board.myCommercial(ctxOf(ola)).packages.length, 0, 'commercial access is never a default');
+    sponsorship.sponsorSupplierPerson(platform, as('pm'), { supplierId: mechanical, name: 'Ola Price', email: 'ola@airflow.example', packageIds: [TRY], actions: ['VIEW', 'SUBMIT_EVIDENCE', 'COMMERCIAL'], because: 'Airflow commercial lead for the tray' }, key());
+    const mine = board.myCommercial(ctxOf(ola)).packages;
+    assert.doesNotMatch(JSON.stringify(board.myWork(ctxOf(ola))), /Minor"/, 'the work list, kept on a device for use without signal, carries no money');
+    const tray = mine.find((entry) => entry.package === 'TRY')!;
+    assert.equal(tray.commitments[0]!.reference, 'SC-TRY-1');
+    assert.equal(tray.commitments[0]!.contractedMinor, 50_000_00);
+    assert.deepEqual(mine.find((entry) => entry.package === 'MEC')!.commitments, [], 'a package with nothing linked shows nothing, not somebody else\'s');
+    assert.equal(board.myCommercial(ctxOf(eleLead.auth)).packages.length, 0);
+  });
+
+  it('measures by accepted credit against the approved budget, and asks for a commercial review when one is reversed', () => {
+    refused(() => commercialPkg.linkEvm(as('qs'), TRY, { evmCodes: ['EV-TRY'] }), 'NO_EVM_BASELINE');
+    fixture('EVM_BASELINE_DRAFTED', 'EvmBaseline', `evm:${project}`, { versions: [{ version: 1, status: 'APPROVED', approval: { by: seed.users.owner!.id, at: new Date().toISOString() }, currency: 'GBP', packages: [{ code: 'EV-TRY', name: 'Tray', costCodes: [], activityIds: [], method: 'UNITS', bacMinor: 40_000_00, units: { total: '100', unit: 'm' } }] }] });
+    refused(() => commercialPkg.linkEvm(as('qs'), TRY, { evmCodes: ['EV-NOPE'] }), 'EVM_PACKAGE_UNKNOWN');
+    commercialPkg.linkEvm(as('qs'), TRY, { evmCodes: ['EV-TRY'] });
+    const credit = { packageCode: 'EV-TRY', location: 'Switchroom', baselineVersion: 1, checkpoint: 'C1', quantity: '25', evDeltaMinor: 10_000_00, achievementDate: new Date().toISOString().slice(0, 10), postedAt: new Date().toISOString(), proposalId: 'P1', inspectionIds: [] };
+    fixture('EV_CREDIT_POSTED', 'EvCredit', 'CR-1', { id: 'CR-1', ...credit });
+    assert.ok(!board.exceptionBoard(as('pm')).exceptions.some((row) => row.rule === 'COMMERCIAL_REVIEW_DUE'));
+    fixture('EV_CREDIT_REVERSED', 'EvCredit', 'CR-1R', { id: 'CR-1R', ...credit, postedAt: new Date().toISOString(), reverses: 'CR-1', reason: 'Failed reinspection' });
+    const tray = commercialPkg.commercialPosition(as('qs')).packages.find((entry) => entry.code === 'TRY')!;
+    assert.equal(tray.earned!.bacMinor, 40_000_00);
+    assert.equal(tray.earned!.evMinor, 0, 'the reversed credit is not earned');
+    assert.ok(board.exceptionBoard(as('pm')).exceptions.some((row) => row.rule === 'COMMERCIAL_REVIEW_DUE' && row.routing.escalateRoles.includes('COMMERCIAL_MANAGER')));
+    commercialPkg.recordCommercialReview(as('qs'), TRY, { note: 'Application 3 to be assessed net of the reversed 25 m' });
+    assert.ok(!board.exceptionBoard(as('pm')).exceptions.some((row) => row.rule === 'COMMERCIAL_REVIEW_DUE'));
+  });
+
+  it('closes a package only with what is still open resolved or formally carried, and leaves its suppliers read-only', () => {
+    packages.transitionPackage(as('pm', v('ScopePackage', TRY)), TRY, 'activate', {}, key());
+    packages.transitionPackage(as('pm', v('ScopePackage', TRY)), TRY, 'handover', {}, key());
+    assert.deepEqual(board.packageRegister(as('pm')).packages.find((pkg) => pkg.id === TRY)!.closeoutFindings.map((item) => `${item.code} ${item.subject}`), ['FINAL_ACCOUNT_OPEN SC-TRY-1'], 'the close form is offered each disposition it will need');
+    assert.throws(
+      () => packages.transitionPackage(as('pm', v('ScopePackage', TRY)), TRY, 'close', {}, key()),
+      (error: { code?: string; fieldErrors?: Array<{ message: string }> }) => error.code === 'DISPOSITION_REQUIRED' && error.fieldErrors!.some((item) => item.message.startsWith('FINAL_ACCOUNT_OPEN')),
+    );
+    packages.transitionPackage(as('pm', v('ScopePackage', TRY)), TRY, 'close', { dispositions: [{ code: 'FINAL_ACCOUNT_OPEN', subject: 'SC-TRY-1', reason: 'Final account agreed in principle; closing in the commercial register by 31 January' }] }, key());
+    const ola = authOf(platform, platform.users(seed.tenantId).find((user) => user.email === 'ola@airflow.example')!.id);
+    const tray = faces.releases(as('pm')).find((release) => release.packageId === TRY)!;
+    refused(() => faces.reportWorkStarted(ctxOf(ola), tray.id), 'PACKAGE_CLOSED');
+    assert.ok(board.myWork(ctxOf(ola)).packages.some((pkg) => pkg.code === 'TRY'), 'still readable for closeout');
+  });
+
+  it('keeps evidence captured offline against a since-revised drawing, sends it once, and makes the receiver review the revision', () => {
+    publish('DWG-C-100', 'C2');
+    const duct = faces.interfaces(as('pm')).find((face) => face.reference === 'IF-DUCT')!;
+    const body = { note: 'Re-proved after repair, captured on site without signal', evidence: [{ hash: `sha256:${h('re-proved')}`, description: 'Mandrel log after repair' }], clientKey: `device-${randomUUID()}`, capturedAt: iso(-0.1), revisionsSeen: [{ reference: 'DWG-C-100', revision: 'C1' }] };
+    const first = faces.submitInterfaceEvidence(as('pm'), duct.id, body, undefined);
+    assert.equal(faces.submitInterfaceEvidence(as('pm'), duct.id, body, undefined).replayed, true, 'held on the device and sent twice: one submission');
+    assert.equal(first.state, 'READY_FOR_CHECK');
+    const view = board.myWork(ctxOf(eleLead.auth)).interfaces.find((face) => face.reference === 'IF-DUCT')!;
+    assert.deepEqual(view.revisionChanged, [{ reference: 'DWG-C-100', seen: 'C1', current: 'C2' }]);
+    const evidenceVersions = view.evidence.map((item) => item.evidenceId);
+    refused(() => faces.decideInterface(ctxOf(eleLead.auth, v('TradeInterface', duct.id)), duct.id, { decision: 'accept', evidenceVersions, reason: 'Looks right' }, key()), 'REVISION_REVIEW_REQUIRED');
+    assert.equal(faces.decideInterface(ctxOf(eleLead.auth, v('TradeInterface', duct.id)), duct.id, { decision: 'accept', evidenceVersions, reason: 'Checked the route against C2: unchanged in this section', revisionReviewed: true }, key()).state, 'ACCEPTED');
+  });
+
+  it('previews migration of an existing package without writing anything, and stages what is uncertain', () => {
+    const { packageId } = structure.createScopePackage(as('pm'), { name: 'Earthing grid', discipline: 'Electrical', scopeOfWorks: 'Earthing grid under the compound', inclusions: [], exclusions: [], acceptanceCriteria: [], estimatedValueMinor: 0, designResponsibility: 'CONTRACTOR' });
+    executedSubcontract('SC-EARTH-1', 'SUP-VOLTLINE', 12_000_00, packageId);
+    const before = platform.ledger.events({ projectId: project }).length;
+    const preview = migration.migrationPreview(as('pm'));
+    assert.equal(platform.ledger.events({ projectId: project }).length, before, 'nothing was written');
+    const earth = preview.packages.find((entry) => entry.packageId === packageId)!;
+    assert.equal(earth.status, 'NEEDS_MAPPING');
+    assert.equal(earth.proposed.supplier!.name, 'Voltline Electrical Ltd');
+    assert.equal(earth.proposed.commitment!.contractId, 'SC-EARTH-1');
+    assert.ok(earth.reasons.some((reason) => reason.includes('owner')));
+    assert.ok(preview.suppliersOnProject.length > 0 && preview.suppliersOnProject.every((entry) => /not inferred/.test(entry.note)));
   });
 });

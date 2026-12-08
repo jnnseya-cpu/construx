@@ -1083,7 +1083,7 @@ async function drainOutbox() {
   // files, for the same reason as the operations.
   const commands = await outbox.flushCommands((path, body) => api.post(path, body)).catch(() => ({ accepted: 0, refused: 0, waiting: 0 }));
   if (commands.accepted > 0) toast('Captures filed', `${commands.accepted} capture${commands.accepted === 1 ? '' : 's'} taken without signal now on the record`, 'ok');
-  if (commands.refused > 0) toast('Capture not accepted', `${commands.refused} capture${commands.refused === 1 ? ' was' : 's were'} refused; it is kept on Site capture with the reason.`, 'err');
+  if (commands.refused > 0) toast('Capture not accepted', `${commands.refused} capture${commands.refused === 1 ? ' was' : 's were'} refused; it is kept, with the reason, on the screen it was captured from.`, 'err');
 
   // Files after operations, never before: an upload is refused unless a ledger
   // record already names its hash, so the record has to land first. A file the

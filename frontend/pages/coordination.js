@@ -64,13 +64,16 @@ let lookaheadWeeks = 2;
 
 export async function coordination(root) {
   const projectId = state.session.projectId;
-  const [register, board, seats, notices, ahead, inbox] = await Promise.all([
+  const [register, board, seats, notices, ahead, inbox, money, migration] = await Promise.all([
     api.get(`/v1/projects/${projectId}/coordination/packages`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/exceptions`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/seats`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/notifications`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/lookahead?weeks=${lookaheadWeeks}`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/inbox`).catch((error) => ({ error })),
+    // Money is read only by those who may see it; a refusal hides the card, it never shows zero.
+    can('PROCUREMENT_AWARD', 'R') ? api.get(`/v1/projects/${projectId}/coordination/commercial`).catch((error) => ({ error })) : Promise.resolve(null),
+    api.get(`/v1/projects/${projectId}/coordination/migration-preview`).catch((error) => ({ error })),
   ]);
   if (register.error) {
     const denied = register.error.status === 403;
@@ -322,6 +325,62 @@ export async function coordination(root) {
             : ''}
       </div>`;
 
+  const pct = (value) => (value === null || value === undefined ? '—' : `${value}%`);
+  const commercialCard = !money
+    ? ''
+    : money.error
+      ? notice(`The commercial position could not be read: ${money.error.message}`, money.error.status === 403 ? 'warn' : 'bad')
+      : html`<div class="card pad0" style="margin-bottom:14px">
+          <div style="padding:15px 17px 0"><h2>Commercial position by package</h2><div class="sub">From the subcontracts and orders each package is delivered under, and the measurement accepted against the approved budget. Potential change is shown beside the contracted figure, never added to it; approved is not paid until a settlement says so.</div></div>
+          <div class="grid g4" style="padding:12px 17px 0">
+            ${metric({ label: 'Contracted', value: exact(money.totals.contractedMinor) })}
+            ${metric({ label: 'Potential change', value: exact(money.totals.potentialChangeMinor) })}
+            ${metric({ label: 'Paid', value: exact(money.totals.paidMinor) })}
+            ${metric({ label: 'Not yet linked', value: String(money.linkable.length), tone: money.linkable.length ? 'warn' : '' })}
+          </div>
+          ${table({
+            headers: ['Package', 'Commitments', 'Contracted', 'Approved / paid', 'Retention', 'Earned', ''],
+            rows: money.packages.map((entry) => {
+              const actions = [];
+              if (can('PROCUREMENT_AWARD', 'U') && money.linkable.length) actions.push(html`<button class="btn quiet sm" data-link-commitment="${entry.packageId}">Link a commitment</button>`);
+              if (can('BUDGET_COST', 'U') && (money.evmPackages.length || entry.evmCodes.length)) actions.push(html`<button class="btn quiet sm" data-link-evm="${entry.packageId}">Measured by…</button>`);
+              if (entry.reversalsSinceReview.length && can('PAYMENT_APPLICATIONS', 'U')) actions.push(html`<button class="btn sm" data-commercial-review="${entry.packageId}">Record the review</button>`);
+              return [
+                html`${entry.code}<div class="sub">${humanise(entry.lifecycle)}</div>`,
+                entry.commitments.length
+                  ? html`${entry.commitments.map((item) => html`<div>${item.reference} <span class="sub">${humanise(item.kind)}${item.live ? '' : ' · not live'}</span>${item.pendingApplications || item.disputedApplications ? html`<div class="sub">${item.pendingApplications} pending, ${item.disputedApplications} disputed application${item.pendingApplications + item.disputedApplications === 1 ? '' : 's'}</div>` : ''}</div>`)}`
+                  : html`<span class="sub">None linked</span>`,
+                html`${exact(entry.totals.contractedMinor)}${entry.totals.approvedChangesMinor ? html`<div class="sub">${exact(entry.totals.originalMinor)} + ${exact(entry.totals.approvedChangesMinor)} changes</div>` : ''}${entry.totals.potentialChangeMinor ? html`<div class="sub">${badge('Potential', 'warn')} ${exact(entry.totals.potentialChangeMinor)}</div>` : ''}`,
+                html`${exact(entry.totals.approvedForPaymentMinor)}<div class="sub">${exact(entry.totals.paidMinor)} paid${entry.totals.dueUnpaidMinor ? ` · ${exact(entry.totals.dueUnpaidMinor)} due` : ''}</div>`,
+                exact(entry.totals.retentionHeldMinor),
+                entry.earned
+                  ? html`${pct(entry.earned.percentComplete)}<div class="sub">${exact(entry.earned.evMinor)} of ${exact(entry.earned.bacMinor)} · ${entry.evmCodes.join(', ')}</div>${entry.reversalsSinceReview.length ? html`<div class="sub">${badge(`${entry.reversalsSinceReview.length} reversal${entry.reversalsSinceReview.length === 1 ? '' : 's'} to review`, 'bad')}</div>` : ''}`
+                  : html`<span class="sub">Not linked to measurement</span>`,
+                html`${actions}`,
+              ];
+            }),
+            empty: 'No package is set up for coordination',
+          })}
+        </div>`;
+
+  const migrationCard =
+    migration.error || !migration.packages.length
+      ? ''
+      : html`<div class="card pad0" style="margin-bottom:14px">
+          <div style="padding:15px 17px 0"><h2>Bringing existing packages into coordination</h2><div class="sub">${migration.note} ${migration.totals.packagesToMap} package${migration.totals.packagesToMap === 1 ? '' : 's'} to map, ${migration.totals.withOneSubcontract} with one executed subcontract, ${migration.totals.ambiguous} needing a decision first.</div></div>
+          ${table({
+            headers: ['Package', 'Suggested', 'Supplier and commitment', 'Responsibilities found', 'Needs mapping because'],
+            rows: migration.packages.map((entry) => [
+              html`${entry.name}<div class="sub">${badge(humanise(entry.status), 'warn')}</div>`,
+              html`${entry.proposed.code}<div class="sub">${entry.proposed.trade}</div>`,
+              entry.proposed.supplier ? html`${entry.proposed.supplier.name}${entry.proposed.commitment ? html`<div class="sub">${entry.proposed.commitment.reference}</div>` : ''}` : html`<span class="sub">None certain</span>`,
+              entry.proposed.scopeUnits.length ? html`${entry.proposed.scopeUnits.map((unit) => html`<div class="sub">${unit.from}: ${unit.deliverable} — ${unit.executing}</div>`)}` : html`<span class="sub">None</span>`,
+              html`${entry.reasons.map((reason) => html`<div class="sub">${reason}</div>`)}${canEdit ? html`<button class="btn quiet sm" data-profile="${entry.packageId}">Set it up</button>` : ''}`,
+            ]),
+          })}
+          ${migration.suppliersOnProject.length ? html`<div class="sub" style="padding:0 17px 12px">Supplier people already on the project, granted nothing by this: ${migration.suppliersOnProject.map((person) => `${person.name}${person.organisation ? ` (${person.organisation})` : ''}`).join(', ')}.</div>` : ''}
+        </div>`;
+
   render(
     root,
     html`
@@ -333,7 +392,9 @@ export async function coordination(root) {
       </div>
       ${exceptionsCard}
       ${lookup}
+      ${migrationCard}
       ${packagesCard}
+      ${commercialCard}
       ${interfacesCard}
       ${workfrontCard}
       ${programmeCard}
@@ -395,6 +456,7 @@ export async function coordination(root) {
   root.querySelectorAll('[data-profile]').forEach((button) =>
     button.addEventListener('click', () => {
       const pkg = byId.get(button.dataset.profile);
+      const suggested = migration.error ? undefined : migration.packages.find((entry) => entry.packageId === pkg.id)?.proposed;
       run(
         {
           title: `Set up ${pkg.name} for coordination`,
@@ -402,7 +464,7 @@ export async function coordination(root) {
           path: `/v1/projects/${projectId}/packages/${pkg.id}/profile`,
           submitLabel: 'Save',
           fields: [
-            { name: 'code', label: 'Package code', type: 'text', required: true },
+            { name: 'code', label: 'Package code', type: 'text', required: true, value: suggested?.code ?? '' },
             { name: 'trade', label: 'Trade', type: 'text', required: true, value: pkg.discipline },
             { name: 'ownerName', label: 'Accountable owner at the host', type: 'text', required: true, value: state.session?.user?.name ?? '' },
             { name: 'locations', label: 'Locations, one per line', type: 'textarea', required: false },
@@ -464,7 +526,7 @@ export async function coordination(root) {
       const pkg = byId.get(button.dataset.package);
       const verb = button.dataset.verb;
       // Which findings review would weigh as soft is the server's, published with the register.
-      const soft = verb === 'review' ? pkg.reviewFindings.filter((finding) => finding.severity === 'SOFT') : [];
+      const soft = verb === 'review' ? pkg.reviewFindings.filter((finding) => finding.severity === 'SOFT') : verb === 'close' ? pkg.closeoutFindings : [];
       const fields = [];
       if (verb === 'award') {
         fields.push({ name: 'supplierId', label: 'Executing organisation', type: 'select', required: false, options: supplierOptions });
@@ -475,7 +537,12 @@ export async function coordination(root) {
       run(
         {
           title: `${VERB_LABEL[verb]}: ${pkg.code}`,
-          intent: verb === 'award' ? 'Somebody other than the person who put it up for review. Refused if any scope unit is unowned, overlaps another package, or is executed by another organisation.' : 'Re-validated now. A refusal lists each blocking finding with its remedy.',
+          intent:
+            verb === 'award'
+              ? 'Somebody other than the person who put it up for review. Refused if any scope unit is unowned, overlaps another package, or is executed by another organisation.'
+              : verb === 'close' && soft.length
+                ? `Still open: ${soft.map((finding) => finding.message).join(' ')} Close each, or say where it is formally carried. The supplier people keep read-only access for closeout.`
+                : 'Re-validated now. A refusal lists each blocking finding with its remedy.',
           path: `/v1/projects/${projectId}/packages/${pkg.id}/commands/${verb}`,
           ifMatch: pkg.version,
           submitLabel: VERB_LABEL[verb],
@@ -722,7 +789,7 @@ export async function coordination(root) {
           { name: 'name', label: 'Name', type: 'text', required: true },
           { name: 'email', label: 'E-mail', type: 'email', required: true },
           { name: 'packageIds', label: 'Packages', type: 'multiselect', required: true, options: packageOptions },
-          { name: 'actions', label: 'What they may do', type: 'multiselect', required: true, options: [{ value: 'VIEW', label: 'See their scope, interfaces and releases' }, { value: 'SUBMIT_EVIDENCE', label: 'Submit evidence on interfaces they produce' }, { value: 'DECIDE_INTERFACE', label: 'Accept or reject interfaces they receive' }] },
+          { name: 'actions', label: 'What they may do', type: 'multiselect', required: true, options: [{ value: 'VIEW', label: 'See their scope, interfaces and releases' }, { value: 'SUBMIT_EVIDENCE', label: 'Submit evidence on interfaces they produce' }, { value: 'DECIDE_INTERFACE', label: 'Accept or reject interfaces they receive' }, { value: 'COMMERCIAL', label: 'See their own commitments and applications' }] },
           { name: 'because', label: 'What they are being brought on to do', type: 'textarea', required: true },
         ],
       },
@@ -950,6 +1017,55 @@ export async function coordination(root) {
           }),
         },
         'Transfer proposed',
+      );
+    }),
+  );
+
+  // --- The commercial position --------------------------------------------------------
+  const commercialOf = (id) => money.packages.find((entry) => entry.packageId === id);
+  root.querySelectorAll('[data-link-commitment]').forEach((button) =>
+    button.addEventListener('click', () => {
+      const entry = commercialOf(button.dataset.linkCommitment);
+      run(
+        {
+          title: `Link a commitment to ${entry.code}`,
+          intent: 'The executed subcontract or construction-operations order it is delivered under. Its organisation must be the one the package is awarded to, and it is linked to one package only.',
+          path: `/v1/projects/${projectId}/packages/${entry.packageId}/commitments`,
+          submitLabel: 'Link',
+          fields: [{ name: 'contractId', label: 'Commitment', type: 'select', required: true, options: money.linkable.map((item) => ({ value: item.contractId, label: `${item.reference} · ${item.supplier ?? 'unknown organisation'} · ${exact(item.valueMinor)}` })) }],
+        },
+        'Commitment linked',
+      );
+    }),
+  );
+  root.querySelectorAll('[data-link-evm]').forEach((button) =>
+    button.addEventListener('click', () => {
+      const entry = commercialOf(button.dataset.linkEvm);
+      const options = [...entry.evmCodes.map((code) => ({ value: code, label: `${code} (linked now)` })), ...money.evmPackages.map((item) => ({ value: item.code, label: `${item.code} — ${item.name} · ${exact(item.bacMinor)}` }))];
+      run(
+        {
+          title: `What measures ${entry.code}`,
+          intent: 'The earned-value packages in the approved baseline. Earned is the accepted-measurement credit against their budget; the list replaces the one held.',
+          path: `/v1/projects/${projectId}/packages/${entry.packageId}/evm-links`,
+          submitLabel: 'Save',
+          fields: [{ name: 'evmCodes', label: 'Earned-value packages', type: 'multiselect', required: true, options }],
+        },
+        'Measurement linked',
+      );
+    }),
+  );
+  root.querySelectorAll('[data-commercial-review]').forEach((button) =>
+    button.addEventListener('click', () => {
+      const entry = commercialOf(button.dataset.commercialReview);
+      run(
+        {
+          title: `Review ${entry.code} after a reversal`,
+          intent: `Accepted measurement was reversed (${entry.reversalsSinceReview.map((item) => `${item.id} on ${date(item.postedAt)}`).join(', ')}). Record what it means for the next assessment; the exception closes.`,
+          path: `/v1/projects/${projectId}/packages/${entry.packageId}/commercial-review`,
+          submitLabel: 'Record',
+          fields: [{ name: 'note', label: 'What was reviewed and what follows', type: 'textarea', required: true }],
+        },
+        'Review recorded',
       );
     }),
   );

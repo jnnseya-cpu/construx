@@ -59,7 +59,7 @@ export type TradeInterface = {
   required: boolean;
   state: InterfaceState;
   reopened: boolean;
-  submissions: Array<{ at: string; by: string; note: string; evidence: Array<{ evidenceId: string; hash: string; description: string }> }>;
+  submissions: Array<{ at: string; by: string; note: string; evidence: Array<{ evidenceId: string; hash: string; description: string }>; capturedAt?: string; staleAgainst?: Array<{ reference: string; seen: string; current: string }> }>;
   decisions: Array<{ id: string; decision: 'ACCEPT' | 'REJECT'; at: string; effectiveAt: string; by: string; asHost: boolean; reason: string; evidenceVersions: string[] }>;
   history: Array<{ to: InterfaceState; at: string; by: string; reason?: string }>;
   createdBy: CommandKey;
@@ -317,10 +317,19 @@ export function agreeInterface(ctx: EngineContext, interfaceId: string, input: {
 export function submitInterfaceEvidence(
   ctx: EngineContext,
   interfaceId: string,
-  input: { note: string; evidence: Array<{ hash: string; description: string }> },
+  input: {
+    note: string;
+    evidence: Array<{ hash: string; description: string }>;
+    /** A key the device made when it captured this, so a submission held offline and sent twice is one submission. */
+    clientKey?: string;
+    /** When it was captured, where that was before it was sent. */
+    capturedAt?: string;
+    /** The drawing revisions the device held when it captured. */
+    revisionsSeen?: Array<{ reference: string; revision: string }>;
+  },
   idempotencyKey: string | undefined,
 ): Moved {
-  const { key, hash, face, replayed } = begin(ctx, interfaceId, 'submit', input, idempotencyKey);
+  const { key, hash, face, replayed } = begin(ctx, interfaceId, 'submit', input, input.clientKey ?? idempotencyKey);
   if (isSupplierCaller(ctx)) requireGrant(ctx, face.producer.packageId, 'SUBMIT_EVIDENCE');
   else authorise(ctx, 'WORKPACKAGES_TASKS', 'U');
   if (replayed) return { interfaceId, version: face.version, state: face.state, nextAction: NEXT[face.state], replayed };
@@ -334,7 +343,22 @@ export function submitInterfaceEvidence(
     const ref = registerEvidence(ctx, { type: 'INTERFACE_EVIDENCE', hash, description: `${face.reference}: ${description}`, linkedEntities: [FACE(face.id)] });
     return { evidenceId: ref.refId, hash, description };
   });
-  const submission = { at: new Date().toISOString(), by: ctx.auth.actorId, note: text(input.note, 'note', 3, 1000), evidence };
+  // Evidence captured against a drawing since revised is kept, flagged for the receiver to review — never credited on its own.
+  const unit = issuedScope(ctx, face.producer.packageId)?.units.find((candidate) => candidate.key === face.producer.scopeKey);
+  const staleAgainst = (input.revisionsSeen ?? []).flatMap((seen) => {
+    const reference = String(seen.reference ?? '');
+    if (unit?.cdeReference && reference !== unit.cdeReference) return [];
+    const current = currentRevision(ctx, reference);
+    return current && current.revision !== String(seen.revision) ? [{ reference, seen: String(seen.revision), current: current.revision }] : [];
+  });
+  const submission = {
+    at: new Date().toISOString(),
+    by: ctx.auth.actorId,
+    note: text(input.note, 'note', 3, 1000),
+    evidence,
+    ...(input.capturedAt ? { capturedAt: isoInstant(input.capturedAt, 'capturedAt') } : {}),
+    ...(staleAgainst.length ? { staleAgainst } : {}),
+  };
   const version = move(ctx, face, { eventType: 'TRADE_INTERFACE_SUBMITTED', changes: { submissions: [...face.submissions, submission] }, to: 'READY_FOR_CHECK' }, key, hash);
   return { interfaceId, version, state: 'READY_FOR_CHECK', nextAction: NEXT.READY_FOR_CHECK, replayed: false };
 }
@@ -347,7 +371,7 @@ export function submitInterfaceEvidence(
 export function decideInterface(
   ctx: EngineContext,
   interfaceId: string,
-  input: { decision: 'accept' | 'reject'; evidenceVersions: string[]; reason: string; effectiveAt?: string; asHostResolution?: boolean },
+  input: { decision: 'accept' | 'reject'; evidenceVersions: string[]; reason: string; effectiveAt?: string; asHostResolution?: boolean; revisionReviewed?: boolean },
   idempotencyKey: string | undefined,
 ): Moved {
   const { key, hash, face, replayed } = begin(ctx, interfaceId, 'decide', input, idempotencyKey);
@@ -372,6 +396,9 @@ export function decideInterface(
   if (input.decision !== 'accept' && input.decision !== 'reject') throw new DomainError('FIELD_INVALID', 'decision is accept or reject.', 422);
   const submission = face.submissions.at(-1)!;
   if (submission.by === ctx.auth.actorId) throw new ForbiddenError('You submitted this evidence; somebody else checks it.', 'SAME_PERSON');
+  if (input.decision === 'accept' && submission.staleAgainst?.length && !input.revisionReviewed) {
+    throw new DomainError('REVISION_REVIEW_REQUIRED', `This evidence was captured against ${submission.staleAgainst.map((entry) => `${entry.reference} ${entry.seen}`).join(', ')}, since revised to ${submission.staleAgainst.map((entry) => entry.current).join(', ')}. Check it against the current revision and say so (revisionReviewed), or reject it.`, 422, [{ field: 'revisionReviewed', message: 'Required' }]);
+  }
   const submitted = new Set(submission.evidence.map((item) => item.evidenceId));
   const cited = [...new Set(input.evidenceVersions ?? [])];
   if (input.decision === 'accept' && cited.length === 0) throw new DomainError('EVIDENCE_REQUIRED', 'An acceptance cites the evidence it was made on.', 422, [{ field: 'evidenceVersions', message: 'At least one' }]);

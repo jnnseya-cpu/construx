@@ -20,7 +20,9 @@ import { states } from './shared.ts';
  * notice and payment routes are not gated by this.
  */
 
-export const GRANT_ACTIONS = ['VIEW', 'SUBMIT_EVIDENCE', 'DECIDE_INTERFACE'] as const;
+export const GRANT_ACTIONS = ['VIEW', 'SUBMIT_EVIDENCE', 'DECIDE_INTERFACE', 'COMMERCIAL'] as const;
+/** What a grant holds when nobody says otherwise. Commercial access is granted separately, never by default. */
+export const DEFAULT_ACTIONS: readonly GrantAction[] = ['VIEW', 'SUBMIT_EVIDENCE', 'DECIDE_INTERFACE'];
 export type GrantAction = (typeof GRANT_ACTIONS)[number];
 
 export type PackageGrant = {
@@ -105,6 +107,9 @@ export function requireGrant(ctx: EngineContext, packageId: string, action: Gran
   const grant = onPackage.find((candidate) => candidate.actions.includes(action));
   if (!grant) throw new ForbiddenError(`Your grant on this package does not include ${action.toLowerCase().replace(/_/g, ' ')}.`, 'GRANT_ACTION_REQUIRED');
   if (action !== 'VIEW') {
+    // A closed, cancelled or terminated package is read, not worked on: closeout access is read-only.
+    const lifecycle = (ctx.ledger.get({ refType: 'ScopePackage', refId: packageId })?.state.coordination as { lifecycle?: string } | undefined)?.lifecycle;
+    if (lifecycle === 'CLOSED' || lifecycle === 'CANCELLED' || lifecycle === 'TERMINATED') throw new ForbiddenError(`That package is ${lifecycle.toLowerCase()}; you can read it, not act on it.`, 'PACKAGE_CLOSED');
     const seat = seats(ctx).find((candidate) => candidate.id === grant.seatId);
     if (!seatWritable(seat, at)) {
       throw new ForbiddenError('Your access to this project is read-only until the host renews the sponsored seat it is funded by. Contractual notices and payment applications are not affected.', 'GRANT_UNFUNDED');

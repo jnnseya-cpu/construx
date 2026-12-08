@@ -4,6 +4,7 @@ import { authorise, write, type EngineContext } from '../../engines/context.ts';
 import { currentRevision } from '../cde.ts';
 import type { ReleaseRequirements } from './compliance.ts';
 import { carryOwnership, type CarryResult, type LineageEntry } from './lineage.ts';
+import { closeoutFindings } from './commercial.ts';
 import { payloadHash, replayedTransition, requireKey, requireVersion } from '../purchasing/commands.ts';
 import {
   blocked,
@@ -601,6 +602,8 @@ export function transitionPackage(
       (face) => face.required && (face.producer.packageId === packageId || face.receiver.packageId === packageId) && face.state !== 'RELEASED' && face.state !== 'CANCELLED',
     );
     findings.push(...open.map((face) => ({ code: 'INTERFACE_OPEN', severity: 'HARD' as const, subject: face.reference, message: `Interface ${face.reference} is ${face.state.toLowerCase()}.`, remedy: 'Release it, or cancel it with a reason, before closing the package.', ids: [face.id] })));
+    // Closeout: what is still open is resolved, or formally carried — each with a written disposition.
+    findings.push(...closeoutFindings(ctx, pkg).map((item) => ({ ...item, severity: 'SOFT' as const })));
   }
 
   const hard = findings.filter((finding) => finding.severity === 'HARD');

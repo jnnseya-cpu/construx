@@ -4,7 +4,7 @@ import { config } from '../../config.ts';
 import type { Platform } from '../../platform.ts';
 import { inviteToProject, withdrawInvitation } from '../invitation.ts';
 import { payloadHash, replayedCreation, requireKey, type CommandKey } from '../purchasing/commands.ts';
-import { GRANT_ACTIONS, grants, seats, type GrantAction, type PackageGrant, type SponsoredSeat } from './grants.ts';
+import { DEFAULT_ACTIONS, GRANT_ACTIONS, grants, seats, type GrantAction, type PackageGrant, type SponsoredSeat } from './grants.ts';
 import { ENDED, coordinationOf, packageOf } from './packages.ts';
 import { MODULE, isoInstant, requireCoordination, stateOf, text } from './shared.ts';
 
@@ -86,7 +86,7 @@ export function liveSeats(ctx: EngineContext, at = new Date().toISOString()): Ar
 }
 
 function requiredActions(raw: unknown): GrantAction[] {
-  const actions = raw === undefined ? [...GRANT_ACTIONS] : (raw as string[]);
+  const actions = raw === undefined ? [...DEFAULT_ACTIONS] : (raw as string[]);
   if (!Array.isArray(actions) || actions.length === 0 || actions.some((action) => !(GRANT_ACTIONS as readonly string[]).includes(action))) {
     throw new DomainError('FIELD_INVALID', `actions are some of ${GRANT_ACTIONS.join(', ')}.`, 422, [{ field: 'actions', message: 'Unknown action' }]);
   }

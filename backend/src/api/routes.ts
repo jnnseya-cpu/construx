@@ -434,6 +434,8 @@ import * as subBoard from '../domain/subcoord/board.ts';
 import * as subProgramme from '../domain/subcoord/programme.ts';
 import * as subLineage from '../domain/subcoord/lineage.ts';
 import * as subTransfer from '../domain/subcoord/transfer.ts';
+import * as subCommercial from '../domain/subcoord/commercial.ts';
+import * as subMigration from '../domain/subcoord/migration.ts';
 import { coordinationAlertPosition, coordinationNotices, sweepCoordinationAlerts } from '../ops/coordinationalerts.ts';
 import { PLATFORM_TENANT_ID, type Platform } from '../platform.ts';
 import { parseVerification, VERIFICATION_SCHEME, type ExportAudience, type ExportFormat } from '../export/exporter.ts';
@@ -12267,6 +12269,41 @@ export const ROUTES: Route[] = [
   },
   {
     method: 'POST',
+    pattern: '/v1/projects/:projectId/packages/:packageId/commitments',
+    description: 'Link the executed subcontract or construction-operations order a package is delivered under. Its supplier must be the package’s; a commitment is linked to one package only, so it is counted once',
+    schema: { type: 'object', required: ['contractId'], properties: { contractId: stringField }, additionalProperties: false },
+    handler: (platform, ctx) => subCommercial.linkCommitment(projectContext(platform, ctx), ctx.params.packageId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/packages/:packageId/evm-links',
+    description: 'Link the earned-value work packages that measure this package, from the approved baseline',
+    schema: { type: 'object', required: ['evmCodes'], properties: { evmCodes: { type: 'array', minItems: 1, items: stringField } }, additionalProperties: false },
+    handler: (platform, ctx) => subCommercial.linkEvm(projectContext(platform, ctx), ctx.params.packageId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/packages/:packageId/commercial-review',
+    description: 'Record the commercial review that follows a reversal of accepted measurement',
+    schema: { type: 'object', required: ['note'], properties: { note: { type: 'string', minLength: 10, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => subCommercial.recordCommercialReview(projectContext(platform, ctx), ctx.params.packageId as string, body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/coordination/migration-preview',
+    readOnly: true,
+    description: 'A read-only preview of what turning coordination on would make of this project: each existing package with a proposed code, trade, supplier and commitment where certain, staged as needs-mapping with the reason where not. Nothing is written; approval history and access are never inferred',
+    handler: (platform, ctx) => subMigration.migrationPreview(projectContext(platform, ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/coordination/commercial',
+    readOnly: true,
+    description: 'Each package’s commercial position from the records that hold it: original commitment, approved issued changes, contracted, potential change (beside, not added), claimed, approved for payment, paid, retention, pending and disputed applications, and earned value from accepted measurement',
+    handler: (platform, ctx) => subCommercial.commercialPosition(projectContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
     pattern: '/v1/projects/:projectId/packages/:packageId/transfers',
     description: 'Propose passing a package’s remaining scope to another organisation as at a cutoff — somebody else with award authority approves it',
     schema: {
@@ -12381,6 +12418,9 @@ export const ROUTES: Route[] = [
       properties: {
         note: stringField,
         evidence: { type: 'array', minItems: 1, maxItems: 50, items: { type: 'object', required: ['hash', 'description'], properties: { hash: HASH_FIELD, description: stringField }, additionalProperties: false } },
+        clientKey: { type: 'string', minLength: 8, maxLength: 200 },
+        capturedAt: stringField,
+        revisionsSeen: { type: 'array', items: { type: 'object', required: ['reference', 'revision'], properties: { reference: stringField, revision: stringField }, additionalProperties: false } },
       },
       additionalProperties: false,
     },
@@ -12399,6 +12439,7 @@ export const ROUTES: Route[] = [
         reason: stringField,
         effectiveAt: stringField,
         asHostResolution: { type: 'boolean' },
+        revisionReviewed: { type: 'boolean' },
       },
       additionalProperties: false,
     },
@@ -12615,7 +12656,7 @@ export const ROUTES: Route[] = [
         name: stringField,
         email: stringField,
         packageIds: { type: 'array', minItems: 1, items: stringField },
-        actions: { type: 'array', items: { type: 'string', enum: ['VIEW', 'SUBMIT_EVIDENCE', 'DECIDE_INTERFACE'] } },
+        actions: { type: 'array', items: { type: 'string', enum: ['VIEW', 'SUBMIT_EVIDENCE', 'DECIDE_INTERFACE', 'COMMERCIAL'] } },
         because: { type: 'string', minLength: 10, maxLength: 500 },
         validTo: stringField,
       },
@@ -12641,8 +12682,17 @@ export const ROUTES: Route[] = [
     method: 'GET',
     pattern: '/v1/projects/:projectId/my-work',
     readOnly: true,
+    // Read on site without signal; it carries no money (its commercial half is the route below, never kept).
+    deviceKeep: true,
     description: 'A supplier’s own work on this project: the packages it is granted, their issued scope and its assignments, the interfaces on its side with what is its move, releases and stops, and what is due — nothing of any other trade’s prices, budget or contract',
     handler: (platform, ctx) => subBoard.myWork(projectContext(platform, ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/my-work/commercial',
+    readOnly: true,
+    description: 'A supplier’s own commitments and applications on the packages its grant opens commercially — and nothing of anybody else’s',
+    handler: (platform, ctx) => subBoard.myCommercial(projectContext(platform, ctx)),
   },
   // --------------------------------------------- ETABLIX site services (§2)
   //

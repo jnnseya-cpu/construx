@@ -3080,6 +3080,8 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('SPONSORED_SEAT_RENEWED', 'SponsoredSeat', 'UPDATE', 'AI_BILLING'),
   def('SPONSORED_SEAT_RELEASED', 'SponsoredSeat', 'UPDATE', 'AI_BILLING'),
   def('SPONSORED_SEAT_DEBITED', 'SponsoredSeatCharge', 'CREATE', 'AI_BILLING'),
+  def('PACKAGE_COMMERCIAL_LINKED', 'ScopePackage', 'UPDATE', 'COMMERCIAL'),
+  def('PACKAGE_COMMERCIAL_REVIEWED', 'ScopePackage', 'UPDATE', 'COMMERCIAL'),
   def('PACKAGE_TRANSFER_PROPOSED', 'PackageTransfer', 'CREATE', 'PROCUREMENT'),
   def('PACKAGE_TRANSFER_DECIDED', 'PackageTransfer', 'APPROVE', 'PROCUREMENT'),
   def('PACKAGE_GRANT_NARROWED', 'PackageGrant', 'UPDATE', 'GOVERNANCE'),
