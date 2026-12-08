@@ -64,7 +64,7 @@ let lookaheadWeeks = 2;
 
 export async function coordination(root) {
   const projectId = state.session.projectId;
-  const [register, board, seats, notices, ahead, inbox, money, migration] = await Promise.all([
+  const [register, board, seats, notices, ahead, inbox, money, migration, helper, helped] = await Promise.all([
     api.get(`/v1/projects/${projectId}/coordination/packages`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/exceptions`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/seats`).catch((error) => ({ error })),
@@ -74,6 +74,8 @@ export async function coordination(root) {
     // Money is read only by those who may see it; a refusal hides the card, it never shows zero.
     can('PROCUREMENT_AWARD', 'R') ? api.get(`/v1/projects/${projectId}/coordination/commercial`).catch((error) => ({ error })) : Promise.resolve(null),
     api.get(`/v1/projects/${projectId}/coordination/migration-preview`).catch((error) => ({ error })),
+    api.get(`/v1/projects/${projectId}/coordination/assist`).catch((error) => ({ error })),
+    api.get(`/v1/projects/${projectId}/coordination/assist/coverage`).catch((error) => ({ error })),
   ]);
   if (register.error) {
     const denied = register.error.status === 403;
@@ -99,6 +101,8 @@ export async function coordination(root) {
   const canRelease = can('FIELD_EXECUTION', 'A');
   const canStop = can('FIELD_EXECUTION', 'U') || can('SAFETY_RAMS', 'U') || can('QUALITY_COMMISSIONING', 'U');
   const canLift = can('FIELD_EXECUTION', 'A') || can('SAFETY_RAMS', 'A') || can('QUALITY_COMMISSIONING', 'A');
+  // The server also checks AI use; a role without it is refused there, and the refusal is shown.
+  const canAssist = can('WORKPACKAGES_TASKS', 'U');
   const packages = register.packages;
   const live = packages.filter((pkg) => pkg.profiled);
   const byId = new Map(packages.map((pkg) => [pkg.id, pkg]));
@@ -197,6 +201,7 @@ export async function coordination(root) {
           const actions = face.actions
             .filter((action) => (action === 'release' || action === 'reopen' || action === 'cancel' || action === 'decisions' ? canApprove : canEdit))
             .map((action) => html`<button class="btn quiet sm" data-face-action="${action}" data-face="${face.id}">${{ agree: 'Agree', submit: 'Submit evidence', decisions: 'Decide as host', release: 'Release', reopen: 'Reopen', cancel: 'Cancel' }[action]}</button>`);
+          if (face.state === 'READY_FOR_CHECK' && canAssist) actions.push(html`<button class="btn quiet sm" data-triage="${face.id}">Triage the evidence</button>`);
           const moved = superseded.get(face.id);
           if (moved && moved.successors.length && canEdit) actions.push(html`<button class="btn quiet sm" data-repoint="${face.id}">Repoint ${moved.end} end</button>`);
           return [
@@ -326,6 +331,39 @@ export async function coordination(root) {
       </div>`;
 
   const pct = (value) => (value === null || value === undefined ? '—' : `${value}%`);
+  const TASK_LABEL = { INTERFACE_SUGGESTIONS: 'Interfaces', OWNER_SUGGESTIONS: 'Owners', EVIDENCE_TRIAGE: 'Evidence triage', EXCEPTION_SUMMARY: 'Summary' };
+  const openProposals = helper.error ? [] : helper.proposals.filter((entry) => entry.status === 'PROPOSED');
+  const assistCard = helper.error
+    ? ''
+    : html`<div class="card pad0" style="margin-bottom:14px">
+        <div style="padding:15px 17px 0;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">
+          <div><h2>Assistant</h2><div class="sub">It prepares; you decide. Each proposal names the records it relied on and how sure it is, and nothing exists until a person accepts it — accepting runs the ordinary command, with every check it makes. Without a model the work is done by hand and that is recorded.</div></div>
+          <div class="actions">
+            ${canAssist && live.length > 1 ? html`<button class="btn quiet" data-assist="INTERFACE_SUGGESTIONS">Suggest interfaces</button>` : ''}
+            ${canAssist && live.length ? html`<button class="btn quiet" data-assist="OWNER_SUGGESTIONS">Suggest owners for unowned scope</button>` : ''}
+            ${canAssist && !board.error && board.exceptions.length ? html`<button class="btn quiet" data-assist="EXCEPTION_SUMMARY">Summarise the board</button>` : ''}
+          </div>
+        </div>
+        ${helped.error
+          ? ''
+          : html`<div class="grid g4" style="padding:12px 17px 0">
+              ${metric({ label: 'Coverage', value: pct(helped.coveragePercent), sub: `${helped.assisted} of ${helped.eligible} eligible tasks · target 90%` })}
+              ${metric({ label: 'Corrected', value: pct(helped.quality.correctionRate), sub: `of ${helped.quality.decided} decided` })}
+              ${metric({ label: 'Missed / false conflicts', value: `${helped.quality.missedConflicts ?? '—'} / ${helped.quality.falseConflicts}` })}
+              ${metric({ label: 'Done by hand', value: String(helped.runs.manual), sub: `${helped.runs.acuConsumed} ACU used` })}
+            </div>`}
+        ${table({
+          headers: ['Proposal', 'Relied on', 'Confidence', ''],
+          rows: openProposals.map((entry) => [
+            html`${badge(TASK_LABEL[entry.taskKey], 'neutral')} ${entry.summary}${entry.payload.reason ? html`<div class="sub">${entry.payload.reason}</div>` : ''}${entry.taskKey === 'EVIDENCE_TRIAGE' ? html`${entry.payload.lines.map((line) => html`<div class="sub">${badge(humanise(line.status), line.status === 'SHOWN' ? 'ok' : 'warn')} ${line.criterion}${line.request ? ` — ask for: ${line.request}` : ''}</div>`)}` : ''}${entry.taskKey === 'EXCEPTION_SUMMARY' ? html`${entry.payload.lines.map((line) => html`<div class="sub">${line.text}</div>`)}` : ''}${entry.assumptions.length ? html`<div class="sub">Assumes: ${entry.assumptions.join('; ')}</div>` : ''}`,
+            html`<span class="sub">${entry.sources.join(', ')}</span>`,
+            html`${entry.confidence === null ? '—' : `${Math.round(entry.confidence * 100)}%`}${entry.weakEvidence ? html`<div class="sub">${badge('Weak evidence', 'warn')}</div>` : ''}`,
+            canEdit ? html`<button class="btn sm" data-accept-proposal="${entry.id}">${entry.taskKey === 'EVIDENCE_TRIAGE' || entry.taskKey === 'EXCEPTION_SUMMARY' ? 'Use it' : 'Accept…'}</button> <button class="btn quiet sm" data-reject-proposal="${entry.id}">Reject</button>` : '',
+          ]),
+          empty: 'Nothing waiting for a decision',
+          emptyDetail: helper.runs.length ? `Last run: ${TASK_LABEL[helper.runs[0].taskKey]}, ${humanise(helper.runs[0].outcome)} — ${helper.runs[0].reason}` : 'Ask it to suggest interfaces or owners, triage a submission, or summarise the board.',
+        })}
+      </div>`;
   const commercialCard = !money
     ? ''
     : money.error
@@ -393,6 +431,7 @@ export async function coordination(root) {
       ${exceptionsCard}
       ${lookup}
       ${migrationCard}
+      ${assistCard}
       ${packagesCard}
       ${commercialCard}
       ${interfacesCard}
@@ -1019,6 +1058,73 @@ export async function coordination(root) {
         'Transfer proposed',
       );
     }),
+  );
+
+  // --- The assistant ---------------------------------------------------------------------
+  const ranAssist = (result) => [`${TASK_LABEL[result.taskKey]}: ${humanise(result.outcome)}`, result.reason];
+  root.querySelectorAll('[data-assist]').forEach((button) =>
+    button.addEventListener('click', () =>
+      run({ title: `Ask the assistant: ${TASK_LABEL[button.dataset.assist]}`, intent: 'It reads only this project’s records and files proposals for you to decide. Charged to the ACU wallet like any AI work.', path: `/v1/projects/${projectId}/coordination/assist/${button.dataset.assist}`, submitLabel: 'Ask', fields: [] }, ranAssist),
+    ),
+  );
+  root.querySelectorAll('[data-triage]').forEach((button) =>
+    button.addEventListener('click', () =>
+      run({ title: `Triage ${faces.get(button.dataset.triage).reference}`, intent: 'Read the submission against each criterion. It never accepts or rejects; the receiving trade decides.', path: `/v1/projects/${projectId}/coordination/assist/EVIDENCE_TRIAGE`, submitLabel: 'Ask', fields: [], transform: () => ({ interfaceId: button.dataset.triage }) }, ranAssist),
+    ),
+  );
+  const proposalOf = (id) => helper.proposals.find((entry) => entry.id === id);
+  root.querySelectorAll('[data-accept-proposal]').forEach((button) =>
+    button.addEventListener('click', () => {
+      const entry = proposalOf(button.dataset.acceptProposal);
+      const path = `/v1/projects/${projectId}/coordination/assist/proposals/${entry.id}/decision`;
+      if (entry.taskKey === 'INTERFACE_SUGGESTIONS') {
+        run(
+          {
+            title: 'Record the suggested interface',
+            intent: `${codeOf(entry.payload.producer.packageId)} ${entry.payload.producer.scopeKey} → ${codeOf(entry.payload.receiver.packageId)} ${entry.payload.receiver.scopeKey}. Recorded as you, with every check recording makes.`,
+            path,
+            submitLabel: 'Record',
+            fields: [
+              { name: 'reference', label: 'Reference', type: 'text', required: true },
+              { name: 'title', label: 'What is handed over', type: 'text', required: true, value: entry.payload.title },
+              { name: 'criteria', label: 'Criteria the receiver checks, one per line', type: 'textarea', required: true, value: entry.payload.criteria.join('\n') },
+              { name: 'producerLead', label: 'Producing lead', type: 'text', required: true },
+              { name: 'receiverLead', label: 'Receiving lead', type: 'text', required: false },
+              { name: 'hostOwner', label: 'Host owner', type: 'text', required: true },
+              { name: 'dueAt', label: 'Due', type: 'date', required: true },
+            ],
+            transform: (values) => ({ decision: 'ACCEPT', edits: { reference: values.reference, title: values.title, criteria: String(values.criteria).split('\n').map((line) => line.trim()).filter(Boolean), producerLead: values.producerLead, ...(values.receiverLead ? { receiverLead: values.receiverLead } : {}), hostOwner: values.hostOwner, dueAt: values.dueAt } }),
+          },
+          'Interface recorded',
+        );
+        return;
+      }
+      if (entry.taskKey === 'OWNER_SUGGESTIONS') {
+        run(
+          {
+            title: `Assign ${codeOf(entry.payload.packageId)} ${entry.payload.scopeKey}`,
+            intent: `${entry.weakEvidence ? 'Weak evidence: check it before you confirm. ' : ''}Relied on ${entry.sources.join(', ')}. Assigned as you; refused if somebody else executes it now.`,
+            path,
+            submitLabel: 'Assign',
+            fields: [
+              { name: 'supplierId', label: 'Executing organisation', type: 'select', required: false, options: [supplierOptions.find((option) => option.value === (entry.payload.supplierId ?? '')), ...supplierOptions.filter((option) => option.value !== (entry.payload.supplierId ?? ''))].filter(Boolean) },
+              { name: 'primaryName', label: 'Named lead', type: 'text', required: true },
+              { name: 'backupName', label: 'Backup', type: 'text', required: false },
+              { name: 'from', label: 'From', type: 'date', required: true },
+            ],
+            transform: (values) => ({ decision: 'ACCEPT', edits: { supplierId: values.supplierId || null, primaryName: values.primaryName, ...(values.backupName ? { backupName: values.backupName } : {}), from: values.from } }),
+          },
+          'Scope assigned',
+        );
+        return;
+      }
+      run({ title: 'Use this', intent: 'Recorded as used, which is what coverage counts. Nothing else changes.', path, submitLabel: 'Use it', fields: [{ name: 'note', label: 'Note (optional)', type: 'text', required: false }], transform: (values) => ({ decision: 'ACCEPT', ...(values.note ? { note: values.note } : {}) }) }, 'Recorded as used');
+    }),
+  );
+  root.querySelectorAll('[data-reject-proposal]').forEach((button) =>
+    button.addEventListener('click', () =>
+      run({ title: 'Reject the proposal', intent: 'Say what was wrong with it: rejections are how its quality is measured.', path: `/v1/projects/${projectId}/coordination/assist/proposals/${button.dataset.rejectProposal}/decision`, submitLabel: 'Reject', fields: [{ name: 'note', label: 'What was wrong', type: 'textarea', required: true }], transform: (values) => ({ decision: 'REJECT', note: values.note }) }, 'Rejected'),
+    ),
   );
 
   // --- The commercial position --------------------------------------------------------

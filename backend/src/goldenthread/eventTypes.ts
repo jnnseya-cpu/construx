@@ -3091,6 +3091,9 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('IMPACT_REVIEW_CLOSED', 'ImpactReview', 'UPDATE', 'DELIVERY'),
   def('COORDINATION_INBOX_RECEIVED', 'CoordinationInboxMessage', 'IMPORT', 'DELIVERY'),
   def('EXTERNAL_FORECAST_APPLIED', 'ExternalForecast', 'UPDATE', 'DELIVERY', { creates: true }),
+  def('COORDINATION_AGENT_RUN_RECORDED', 'CoordinationAgentRun', 'CREATE', 'DELIVERY', { aiAllowed: true }),
+  def('COORDINATION_AGENT_PROPOSED', 'CoordinationAgentProposal', 'CREATE', 'DELIVERY', { aiAllowed: true }),
+  def('COORDINATION_AGENT_PROPOSAL_DECIDED', 'CoordinationAgentProposal', 'UPDATE', 'DELIVERY'),
 ];
 
 /**

@@ -479,6 +479,8 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   ImpactReview: { area: 'WORKPACKAGES_TASKS' },
   CoordinationInboxMessage: { area: 'WORKPACKAGES_TASKS' },
   ExternalForecast: { area: 'WORKPACKAGES_TASKS' },
+  CoordinationAgentRun: { area: 'WORKPACKAGES_TASKS' },
+  CoordinationAgentProposal: { area: 'WORKPACKAGES_TASKS' },
   ImsAcknowledgement: { area: 'MANAGEMENT_SYSTEM' },
   ImsAudit: { area: 'MANAGEMENT_SYSTEM' },
   ImsAuditFinding: { area: 'MANAGEMENT_SYSTEM' },

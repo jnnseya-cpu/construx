@@ -38809,7 +38809,7 @@ reserve-and-settle, like a render. The package-level responsibility matrix
   harmless, but a console error on every supplier page.
 
 **Not built — phase 1 of the specification, stated.** Records the specification
-names that phase 1 does not yet have: AI assistance (§10); ~~the event envelope,
+names that phase 1 does not yet have: ~~AI assistance (§10)~~ (built below, four of the catalogue's tasks); ~~the event envelope,
 transactional outbox~~ (built below) and consumer inbox of §11; ~~notifications
 and their routing policy~~ (built below); ~~scope split, merge and rename with
 lineage and quantity reconciliation~~ (built below); spatial or semantic overlap findings (only
@@ -38824,7 +38824,8 @@ evidence queue, closeout, read-only migration preview~~ (built below; the
 programme adapter is the consumer inbox of the section on the programme);
 federated identity, delegated administration, portfolio rollups, bulk import,
 downstream private workspaces, multi-entity reporting and resource reporting are
-not started (webhook replay is built, with telling people and integrations).
+not started (webhook replay is built, with telling people and integrations;
+~~validated AI coverage dashboards~~ are built below).
 
 ## 2026-12 Subcontractor coordination — telling people and integrations
 
@@ -39050,3 +39051,65 @@ The first of the phase-1 gaps listed above, closed.
   offline, the drawing is revised, the device reconnects and files it once; the
   electrical receiver is warned, refused until it confirms the revision, then
   accepts.
+
+## 2026-12 Subcontractor coordination — the assistant, and how much it did
+
+- **It prepares; a person decides** (`domain/subcoord/assist.ts`). Four tasks
+  from §10's eligible catalogue are offered, each reading only this project's
+  records and filing proposals, never the record: **interface suggestions** from
+  the issued scope of each trade; **owner suggestions** for scope nobody
+  executes, from awards, the responsibility matrix and the register; **evidence
+  triage** of an interface submission against its own criteria (shown, not
+  shown, or what more to ask for — it never accepts or rejects); and an
+  **exception summary** whose every line cites exceptions on the board.
+- **Checked in code before anybody sees it.** Dropped and counted, with the
+  reason kept on the run: scope that is not issued, a handover inside one
+  package or already recorded, an organisation not on the register or not
+  eligible, a unit somebody already owns, a criterion the interface does not
+  have, evidence it was not given, a line citing an exception not on the board,
+  anything without a source it was given. Each proposal carries its sources,
+  confidence and assumptions; an owner suggestion resting on nothing but the
+  unit itself, or under 0.6 confidence, is marked **weak evidence** (§12's "AI
+  suggests owner with weak evidence").
+- **Accepting runs the ordinary command as the person** — `recordInterface` or
+  `assignScope`, with their edits and every check those make; triage and
+  summaries are recorded as used. A rejection needs a reason. Proposals are
+  written with the AI as actor (`COORDINATION_AGENT_PROPOSED`, `aiAllowed`); the
+  decision is a person's (`COORDINATION_AGENT_PROPOSAL_DECIDED`, not).
+- **Each run is kept** (`COORDINATION_AGENT_RUN_RECORDED`): task, catalogue and
+  prompt version, provider and model, the records it read, ACU consumed,
+  proposed and dropped counts, duration and requester. Text in scope, notes and
+  evidence descriptions is data (`SOURCE_MATERIAL_RULE`), and nothing a model
+  returns can reach a command other than the one its proposal names. Host only:
+  a supplier's people never reach it.
+- **No model, no pretence.** With only the local stand-in, an outage or an
+  empty wallet, the run is recorded as handled by hand with the reason, and the
+  screen says so. This deployment has no AI key, so that is what it does today.
+- **Coverage, with hand-done work in the denominator**
+  (`GET …/coordination/assist/coverage`): every interface recorded, every
+  execution assigned (not carried or transferred), every interface decision and
+  every summary asked for is eligible; assisted only where a validated proposal
+  was accepted and used. Also: correction rate (rejected or edited), false
+  conflicts (rejected interface suggestions), missed conflicts (interfaces
+  recorded by hand after a suggestion run), weak-evidence count, median review
+  minutes and latency, acceptance yield by trade, runs by outcome and ACU. The
+  catalogue lists the seven §10 tasks not offered and why (most are done
+  deterministically already).
+- **Screens:** the *Assistant* card on Subcontractor coordination — ask for
+  interfaces, owners or a summary; *Triage the evidence* on an interface waiting
+  for a check; each proposal with what it relied on and how sure it is, *Accept…*
+  (the command's own form, prefilled) or *Reject*; and the coverage figures.
+- **Found by driving it, fixed:** the triage named its evidence with a record type
+  the platform does not have, which classified it as unknown data and routed it
+  to the local stand-in; it now uses `EvidenceItem`.
+- **Tests** (`tests/subcoordassist.test.ts`, 7, with a stub model that slips in
+  one bad answer of each kind): the manual fallback and its reason, a reader
+  refused; interface suggestions with three dropped, nothing recorded until
+  accepted, the prompt carrying the source-material rule, the proposal's actor
+  the AI; acceptance through `recordInterface` and a second decision refused;
+  an owner suggestion marked weak and the scope unchanged until confirmed;
+  triage against the interface's own criteria, never deciding; a summary
+  dropping an invented exception, rejection needing a reason; coverage with
+  hand-done work counted. Walked in Chromium both ways: with no model (recorded
+  as done by hand) and with a stub model (a proposal accepted through its form,
+  the interface recorded, coverage moving).

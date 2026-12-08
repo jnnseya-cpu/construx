@@ -436,6 +436,7 @@ import * as subLineage from '../domain/subcoord/lineage.ts';
 import * as subTransfer from '../domain/subcoord/transfer.ts';
 import * as subCommercial from '../domain/subcoord/commercial.ts';
 import * as subMigration from '../domain/subcoord/migration.ts';
+import * as subAssist from '../domain/subcoord/assist.ts';
 import { coordinationAlertPosition, coordinationNotices, sweepCoordinationAlerts } from '../ops/coordinationalerts.ts';
 import { PLATFORM_TENANT_ID, type Platform } from '../platform.ts';
 import { parseVerification, VERIFICATION_SCHEME, type ExportAudience, type ExportFormat } from '../export/exporter.ts';
@@ -12294,6 +12295,39 @@ export const ROUTES: Route[] = [
     readOnly: true,
     description: 'A read-only preview of what turning coordination on would make of this project: each existing package with a proposed code, trade, supplier and commitment where certain, staged as needs-mapping with the reason where not. Nothing is written; approval history and access are never inferred',
     handler: (platform, ctx) => subMigration.migrationPreview(projectContext(platform, ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/coordination/assist',
+    readOnly: true,
+    description: 'The coordination assistant: its task catalogue (offered and not, with why), the proposals it has prepared with their sources, confidence and assumptions, and its recent runs with model, prompt version and cost',
+    handler: (platform, ctx) => subAssist.assistRegister(projectContext(platform, ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/coordination/assist/coverage',
+    readOnly: true,
+    description: 'How much eligible preparation work the assistant did, counting work done by hand in the denominator: coverage by task, correction rate, false and missed conflicts, review effort, latency, acceptance yield by trade and cost',
+    handler: (platform, ctx) => subAssist.coverage(projectContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/assist/:task',
+    description: 'Ask the assistant to prepare one task: INTERFACE_SUGGESTIONS, OWNER_SUGGESTIONS, EVIDENCE_TRIAGE (with interfaceId) or EXCEPTION_SUMMARY. It files proposals only; with no model available the run is recorded as handled by hand',
+    schema: { type: 'object', properties: { interfaceId: stringField }, additionalProperties: false },
+    handler: (platform, ctx) => subAssist.runAssist(projectContext(platform, ctx), ctx.params.task as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/assist/proposals/:proposalId/decision',
+    description: 'Accept or reject an assistant proposal. Accepting runs the ordinary command as the person accepting — recording the interface or assigning the scope, under every check those make — with their edits',
+    schema: {
+      type: 'object',
+      required: ['decision'],
+      properties: { decision: { type: 'string', enum: ['ACCEPT', 'REJECT'] }, note: { type: 'string', maxLength: 1000 }, edits: { type: 'object' } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => subAssist.decideProposal(projectContext(platform, ctx), ctx.params.proposalId as string, body(ctx), ctx.idempotencyKey),
   },
   {
     method: 'GET',
