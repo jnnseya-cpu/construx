@@ -88,14 +88,16 @@ export function treasuryMarkup(payables, treasury, remittances) {
   const canOperate = can('PAYMENT_APPLICATIONS', 'U') || canReview;
   const batchRows = treasury.batches.flatMap((batch) => {
     const actions = [];
-    if (batch.status === 'PREPARED' && canReview && batch.preparedBy !== me()) actions.push(html`<button class="btn sm" data-authorise="${batch.id}">Authorise</button>`);
-    if ((batch.status === 'AUTHORISED' || batch.status === 'RELEASED') && canMake) actions.push(html`<button class="btn quiet sm" data-bank-file="${batch.id}">Bank file</button>`);
-    if ((batch.status === 'AUTHORISED' || batch.instructions.some((entry) => entry.state === 'UNKNOWN')) && canOperate) actions.push(html`<button class="btn quiet sm" data-release="${batch.id}">Record upload</button>`);
+    // A batch in a company payment run is authorised, downloaded, uploaded and cancelled with the run.
+    const alone = !batch.inRun;
+    if (alone && batch.status === 'PREPARED' && canReview && batch.preparedBy !== me()) actions.push(html`<button class="btn sm" data-authorise="${batch.id}">Authorise</button>`);
+    if (alone && (batch.status === 'AUTHORISED' || batch.status === 'RELEASED') && canMake) actions.push(html`<button class="btn quiet sm" data-bank-file="${batch.id}">Bank file</button>`);
+    if (alone && (batch.status === 'AUTHORISED' || batch.instructions.some((entry) => entry.state === 'UNKNOWN')) && canOperate) actions.push(html`<button class="btn quiet sm" data-release="${batch.id}">Record upload</button>`);
     if (batch.status === 'RELEASED' && canOperate && !batch.complete) actions.push(html`<button class="btn quiet sm" data-bank-event="${batch.id}">Bank status</button>`);
-    if ((batch.status === 'PREPARED' || batch.status === 'AUTHORISED') && canOperate) actions.push(html`<button class="btn quiet sm" data-cancel-batch="${batch.id}">Cancel</button>`);
+    if (alone && (batch.status === 'PREPARED' || batch.status === 'AUTHORISED') && canOperate) actions.push(html`<button class="btn quiet sm" data-cancel-batch="${batch.id}">Cancel</button>`);
     return [
       [
-        html`<strong>${batch.reference}</strong><div class="sub">${batch.payingAccountMasked} · pay on ${date(batch.executionDate)}</div>`,
+        html`<strong>${batch.reference}</strong><div class="sub">${batch.payingAccountMasked} · pay on ${date(batch.executionDate)}${batch.inRun ? ` · in company payment run ${batch.inRun.reference}` : ''}</div>`,
         `${batch.count} payment${batch.count === 1 ? '' : 's'}`,
         exact(batch.controlSumMinor, batch.currency),
         badge(batch.status === 'PREPARED' ? 'Waiting for authorisation' : batch.status === 'AUTHORISED' ? 'Authorised — not yet uploaded' : batch.status === 'RELEASED' ? (batch.complete ? 'Complete' : 'At the bank') : 'Cancelled', batch.status === 'CANCELLED' ? 'neutral' : batch.complete ? 'good' : 'warn'),

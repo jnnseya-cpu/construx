@@ -613,3 +613,203 @@ describe('one company statement across projects', () => {
     refused(() => companyImport(rows, key(), seed.users.siteManager!.auth), 'ACCESS_DENIED');
   });
 });
+
+describe('a company payment run: one bank file for several projects', () => {
+  let first: string;
+  let other: string;
+  const contextFor = (who: AuthContext) => (id: string) => ctxOf(who, undefined, id);
+  const run = (id: string) => treasury.paymentRuns(company(seed.users.qs!.auth)).find((entry) => entry.id === id)!;
+  const batchOn = (projectId: string, id: string) => treasury.batches(ctxOf(seed.users.qs!.auth, undefined, projectId)).find((entry) => entry.id === id)!;
+  /** A batch waiting for authorisation on a project, paying `pounds` to Northstone or Calder. */
+  const preparedOn = (projectId: string, pounds: number, supplier = 'SUP-NORTHSTONE', executionDate = today(), payingAccountId = account) => {
+    const was = project;
+    project = projectId;
+    try {
+      const payable = payableFor(supplier, String(pounds / 100));
+      clear(payable);
+      return treasury.prepareBatch(as('qs'), { payingAccountId, executionDate, allocations: [{ payableId: payable, amountMinor: pounds * 100 }] }, key());
+    } finally {
+      project = was;
+    }
+  };
+  const assemble = (entries: Array<{ projectId: string; batchId: string }>, who = commercial, executionDate = today()) =>
+    treasury.assemblePaymentRun(company(who), contextFor(who), { payingAccountId: account, executionDate, batches: entries, note: 'Thursday supplier run' }, key());
+  const authoriseRun = (id: string, who = authoriser, snapshotHash = run(id).snapshotHash) =>
+    treasury.authorisePaymentRun(company(who, v('PaymentRun', id)), contextFor(who), id, { snapshotHash, fundsConfirmed: true, fundsNote: 'Portal balance checked', note: 'Every payee and amount in the file checked' }, key());
+  const releaseRun = (id: string, outcome: 'SUBMITTED' | 'UNKNOWN') =>
+    treasury.releasePaymentRun(company(seed.users.qs!.auth, v('PaymentRun', id)), contextFor(seed.users.qs!.auth), id, { outcome, evidenceHash: evidence(`run portal ${id} ${outcome}`), note: outcome === 'SUBMITTED' ? 'Uploaded and approved on the bank portal' : 'Portal timed out on upload' }, key());
+  /** What every project has committed from the account to payments not yet settled or failed. */
+  const committedEverywhere = () =>
+    platform.ledger
+      .listByTenant(seed.tenantId, 'PaymentBatch')
+      .map((record) => record.state as unknown as treasury.PaymentBatch)
+      .filter((entry) => entry.payingAccountId === account && (entry.status === 'AUTHORISED' || entry.status === 'RELEASED'))
+      .flatMap((entry) => entry.instructions)
+      .filter((entry) => ['AUTHORISED', 'SUBMITTED', 'BANK_ACCEPTED', 'UNKNOWN'].includes(entry.state))
+      .reduce((sum, entry) => sum + entry.amountMinor, 0);
+  /** A statement whose closing balance is `amountMinor`; its one line, an incoming credit, is nobody's payment and keeps each file distinct. */
+  let balances = 0;
+  const balance = (amountMinor: number) => statement([`BTX-BAL-${++balances},,CREDIT,0.01,GBP,${today()},`], 'qs', { amountMinor, date: today() });
+
+  before(() => {
+    first = project;
+    const gov = platform.context(seed.users.admin!.auth, `${seed.tenantId}-governance`, { source: 'WEB' });
+    const portfolioId = String(platform.ledger.listByTenant(seed.tenantId, 'Portfolio')[0]!.state.id);
+    other = structure.createProject(gov, {
+      portfolioId, name: 'Stage four depot, phase three', sectorType: 'TRANSPORT', assetType: 'Depot yard', location: { continentCode: 'EU', countryCode: 'GB', city: 'Derby' },
+      contractValueMinor: 1_000_000_00, currency: 'GBP', plannedStart: '2026-06-01', plannedCompletion: '2027-12-17', startingPhase: 'CONSTRUCTION', startingPhaseReason: 'Contract awarded elsewhere; joins the lifecycle on site',
+    }).projectId;
+    project = other;
+    cost.approveBudget(as('owner'), { version: 'B1', byCostCode: [{ costCode: '2.1', description: 'External works', budgetMinor: 500_000_00 }], contingencyMinor: 0, managementReserveMinor: 0, tenderMarginPercent: 8 });
+    project = first;
+  });
+
+  it('combines batches from one account on one date, and refuses anything that would not be one file', () => {
+    const a = preparedOn(first, 600);
+    const b = preparedOn(other, 700, 'SUP-CALDER');
+    refused(() => assemble([{ projectId: first, batchId: a.id }]), 'RUN_SIZE');
+    refused(() => assemble([{ projectId: first, batchId: a.id }, { projectId: first, batchId: a.id }]), 'RUN_BATCH_TWICE');
+    const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+    const later = preparedOn(other, 100, 'SUP-NORTHSTONE', tomorrow);
+    refused(() => assemble([{ projectId: first, batchId: a.id }, { projectId: other, batchId: later.id }]), 'RUN_MISMATCH');
+    const reserve = treasury.payingAccounts(company(seed.users.qs!.auth)).find((entry) => entry.name === 'Reserve')!.id;
+    const elsewhere = preparedOn(other, 100, 'SUP-NORTHSTONE', today(), reserve);
+    refused(() => assemble([{ projectId: first, batchId: a.id }, { projectId: other, batchId: elsewhere.id }]), 'RUN_MISMATCH');
+    const gone = preparedOn(other, 100);
+    project = other;
+    authorised(gone.id);
+    project = first;
+    refused(() => assemble([{ projectId: first, batchId: a.id }, { projectId: other, batchId: gone.id }]), 'BATCH_STATE');
+    refused(() => assemble([{ projectId: first, batchId: a.id }, { projectId: other, batchId: b.id }], seed.users.siteManager!.auth), 'ACCESS_DENIED');
+
+    const assembled = assemble([{ projectId: first, batchId: a.id }, { projectId: other, batchId: b.id }]);
+    assert.match(assembled.reference, /^RUN-\d{6}$/);
+    assert.deepEqual([assembled.status, assembled.count, assembled.controlSumMinor], ['ASSEMBLED', 2, 1_300_00]);
+    assert.deepEqual(assembled.batches.map((entry) => [entry.reference, entry.projectName]), [[a.reference, 'Stage four yard'], [b.reference, 'Stage four depot, phase three']]);
+    assert.equal(batchOn(first, a.id).status, 'PREPARED', 'nothing about a batch changes until the run is authorised');
+    // Held for the run: not authorised, cancelled or put in another run on its own.
+    refused(() => authorised(a.id), 'BATCH_IN_RUN');
+    refused(() => treasury.cancelBatch(as('qs', v('PaymentBatch', a.id)), a.id, { reason: 'Changed my mind' }, key()), 'BATCH_IN_RUN');
+    refused(() => assemble([{ projectId: first, batchId: a.id }, { projectId: other, batchId: later.id }], commercial, tomorrow), 'RUN_MISMATCH');
+    const c = preparedOn(first, 50);
+    refused(() => assemble([{ projectId: first, batchId: c.id }, { projectId: other, batchId: b.id }]), 'BATCH_IN_RUN');
+    assert.deepEqual(treasury.treasuryRegister(as('qs')).batches.find((entry) => entry.id === a.id)!.inRun, { id: assembled.id, reference: assembled.reference });
+    const register = treasury.paymentRunRegister(company(seed.users.qs!.auth), contextFor(seed.users.qs!.auth));
+    assert.ok(register.runs.some((entry) => entry.id === assembled.id));
+    assert.ok(register.candidates.some((entry) => entry.batchId === c.id) && !register.candidates.some((entry) => entry.batchId === a.id), 'a batch in a run is not offered for another');
+  });
+
+  it('is authorised as one decision: by nobody who made it, with a second factor, within a limit covering the whole run', () => {
+    const assembled = treasury.paymentRuns(company(seed.users.qs!.auth)).find((entry) => entry.status === 'ASSEMBLED')!;
+    balance(committedEverywhere() + 10_000_00);
+    refused(() => authoriseRun(assembled.id, commercial), 'TREASURY_SAME_PERSON');
+    refused(() => authoriseRun(assembled.id, withoutMfa(authoriser)), 'STRONG_AUTH_REQUIRED');
+    refused(() => authoriseRun(assembled.id, authoriser, 'sha256:not-what-it-is'), 'RUN_SNAPSHOT_STALE');
+    // £600 and £700 are each within Priya's £1,000 limit; the run's £1,300 is not, and the run is what is signed off.
+    refused(() => authoriseRun(assembled.id, finance), 'AUTHORITY_LIMIT_EXCEEDED');
+    refused(() => treasury.authorisePaymentRun(company(authoriser), contextFor(authoriser), assembled.id, { snapshotHash: assembled.snapshotHash, note: 'Checked' }, key()), 'PRECONDITION_REQUIRED');
+
+    const done = authoriseRun(assembled.id);
+    assert.equal(done.status, 'AUTHORISED');
+    assert.equal(done.authorisation!.funds.basis, 'STATEMENT');
+    assert.equal(done.authorisation!.authority.comparedMinor, 1_300_00, 'the limit is compared with the run’s total');
+    for (const entry of done.batches) {
+      const batch = batchOn(entry.projectId, entry.batchId);
+      assert.equal(batch.status, 'AUTHORISED');
+      assert.deepEqual(batch.authorisation!.run, { id: done.id, reference: done.reference });
+      assert.equal(batch.authorisation!.fileHash, done.authorisation!.fileHash, 'each batch is carried by the run’s file');
+      assert.ok(batch.instructions.every((instruction) => instruction.state === 'AUTHORISED'));
+    }
+    refused(() => authoriseRun(assembled.id), 'RUN_STATE');
+  });
+
+  it('writes one pain.001 with a block per batch under the batch’s reference, identical on every download', () => {
+    const authorisedRun = treasury.paymentRuns(company(seed.users.qs!.auth)).find((entry) => entry.status === 'AUTHORISED')!;
+    const file = treasury.paymentRunFile(company(seed.users.qs!.auth), contextFor(seed.users.qs!.auth), authorisedRun.id);
+    const xml = file.bytes.toString('utf8');
+    assert.equal(file.filename, `${authorisedRun.reference}.pain.001.xml`);
+    assert.match(xml, new RegExp(`<GrpHdr><MsgId>${authorisedRun.reference}</MsgId>.*<NbOfTxs>2</NbOfTxs><CtrlSum>1300.00</CtrlSum>`));
+    const blocks = [...xml.matchAll(/<PmtInf><PmtInfId>([^<]+)<\/PmtInfId>.*?<NbOfTxs>(\d+)<\/NbOfTxs><CtrlSum>([^<]+)<\/CtrlSum>/g)].map((match) => match.slice(1));
+    assert.deepEqual(blocks, authorisedRun.batches.map((entry) => [entry.reference, String(entry.count), (entry.controlSumMinor / 100).toFixed(2)]));
+    assert.equal(treasury.paymentRunFile(company(seed.users.qs!.auth), contextFor(seed.users.qs!.auth), authorisedRun.id).bytes.toString('utf8'), xml);
+    const [one] = authorisedRun.batches;
+    refused(() => treasury.bankFile(ctxOf(seed.users.qs!.auth, undefined, one!.projectId), one!.batchId), 'BATCH_IN_RUN');
+    assert.ok(platform.ledger.listByTenant(seed.tenantId, 'BankFileDownload').some((record) => record.state.runId === authorisedRun.id));
+    refused(() => treasury.paymentRunFile(company(seed.users.siteManager!.auth), contextFor(seed.users.siteManager!.auth), authorisedRun.id), 'ACCESS_DENIED');
+  });
+
+  it('is uploaded once: a timed-out upload holds every payment, a confirmed one moves every batch', () => {
+    const authorisedRun = treasury.paymentRuns(company(seed.users.qs!.auth)).find((entry) => entry.status === 'AUTHORISED')!;
+    const [one] = authorisedRun.batches;
+    refused(() => treasury.releaseBatch(ctxOf(seed.users.qs!.auth, v('PaymentBatch', one!.batchId), one!.projectId), one!.batchId, { outcome: 'SUBMITTED', evidenceHash: evidence('alone'), note: 'On its own' }, key()), 'BATCH_IN_RUN');
+    releaseRun(authorisedRun.id, 'UNKNOWN');
+    assert.ok(authorisedRun.batches.every((entry) => batchOn(entry.projectId, entry.batchId).instructions.every((instruction) => instruction.state === 'UNKNOWN')));
+    const released = releaseRun(authorisedRun.id, 'SUBMITTED');
+    assert.deepEqual(released.releases.map((entry) => [entry.outcome, entry.payments]), [['UNKNOWN', 2], ['SUBMITTED', 2]]);
+    for (const entry of authorisedRun.batches) {
+      const batch = batchOn(entry.projectId, entry.batchId);
+      assert.equal(batch.status, 'RELEASED');
+      assert.ok(batch.instructions.every((instruction) => instruction.state === 'SUBMITTED'));
+      assert.equal(batch.releases.at(-1)!.runId, authorisedRun.id);
+      assert.ok(findByHashInProject(platform.ledger, entry.projectId, batch.releases.at(-1)!.evidenceHash), 'the portal confirmation is evidence on each project');
+    }
+    refused(() => treasury.cancelPaymentRun(company(seed.users.qs!.auth, v('PaymentRun', authorisedRun.id)), contextFor(seed.users.qs!.auth), authorisedRun.id, { reason: 'Too late now' }, key()), 'RUN_STATE');
+  });
+
+  it('takes the bank’s report on the run to each batch: by payment, by block, and a stranger reported and left alone', () => {
+    const sent = treasury.paymentRuns(company(seed.users.qs!.auth)).find((entry) => entry.status === 'RELEASED')!;
+    const [one, two] = sent.batches.map((entry) => batchOn(entry.projectId, entry.batchId));
+    const content =
+      `<?xml version="1.0" encoding="UTF-8"?><Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.002.001.10"><CstmrPmtStsRpt>` +
+      `<GrpHdr><MsgId>PSR-RUN-1</MsgId><CreDtTm>2026-12-08T09:00:00</CreDtTm></GrpHdr>` +
+      `<OrgnlGrpInfAndSts><OrgnlMsgId>${sent.reference}</OrgnlMsgId><OrgnlMsgNmId>pain.001.001.09</OrgnlMsgNmId><GrpSts>PART</GrpSts></OrgnlGrpInfAndSts>` +
+      `<OrgnlPmtInfAndSts><OrgnlPmtInfId>${one!.reference}</OrgnlPmtInfId><TxInfAndSts><StsId>R-1</StsId><OrgnlEndToEndId>${one!.instructions[0]!.endToEndId}</OrgnlEndToEndId><TxSts>ACSC</TxSts></TxInfAndSts>` +
+      `<TxInfAndSts><StsId>R-X</StsId><OrgnlEndToEndId>PAY-999999-001</OrgnlEndToEndId><TxSts>ACCP</TxSts></TxInfAndSts></OrgnlPmtInfAndSts>` +
+      `<OrgnlPmtInfAndSts><OrgnlPmtInfId>${two!.reference}</OrgnlPmtInfId><PmtInfSts>RJCT</PmtInfSts><StsRsnInf><Rsn><Cd>AM04</Cd></Rsn><AddtlInf>Insufficient funds</AddtlInf></StsRsnInf></OrgnlPmtInfAndSts>` +
+      `</CstmrPmtStsRpt></Document>`;
+    refused(() => treasury.importStatusReport(ctxOf(seed.users.qs!.auth, undefined, one!.projectId), { content }, key()), 'STATUS_REPORT_FOR_RUN');
+    const imported = treasury.importRunStatusReport(company(seed.users.qs!.auth), contextFor(seed.users.qs!.auth), { content }, key());
+    assert.deepEqual(imported.batches.map((entry) => [entry.reference, entry.outcomes.map((outcome) => `${outcome.code}:${outcome.outcome}`)]), [[one!.reference, ['ACSC:APPLIED']], [two!.reference, ['RJCT:APPLIED']]]);
+    assert.equal(imported.batches[1]!.outcomes[0]!.reason, 'AM04: Insufficient funds');
+    assert.deepEqual(imported.notInFile.map((entry) => entry.endToEndId), ['PAY-999999-001']);
+    assert.equal(batchOn(one!.projectId, one!.id).instructions[0]!.state, 'BANK_ACCEPTED', 'accepted, not settled: settlement comes only from a statement');
+    assert.equal(batchOn(two!.projectId, two!.id).instructions[0]!.state, 'REJECTED');
+    const again = treasury.importRunStatusReport(company(seed.users.qs!.auth), contextFor(seed.users.qs!.auth), { content }, key());
+    assert.deepEqual(again.batches.flatMap((entry) => entry.outcomes.map((outcome) => outcome.outcome)), ['DUPLICATE', 'DUPLICATE'], 'a re-sent report changes nothing');
+    assert.deepEqual(run(sent.id).statusReports, ['PSR-RUN-1']);
+    refused(() => treasury.importRunStatusReport(company(seed.users.qs!.auth), contextFor(seed.users.qs!.auth), { content: content.replace(sent.reference, 'RUN-999999') }, key()), 'STATUS_REPORT_UNMATCHED');
+  });
+
+  it('cancelled before release, puts each batch back to waiting for authorisation exactly as it was prepared', () => {
+    const c = preparedOn(first, 120);
+    const d = preparedOn(other, 130);
+    const assembled = assemble([{ projectId: first, batchId: c.id }, { projectId: other, batchId: d.id }]);
+    balance(committedEverywhere() + 10_000_00);
+    authoriseRun(assembled.id);
+    const cancelled = treasury.cancelPaymentRun(company(seed.users.qs!.auth, v('PaymentRun', assembled.id)), contextFor(seed.users.qs!.auth), assembled.id, { reason: 'Northstone asked to be paid next week' }, key());
+    assert.deepEqual([cancelled.status, cancelled.cancellation!.withdrawn.sort()], ['CANCELLED', [c.id, d.id].sort()]);
+    const back = batchOn(first, c.id);
+    assert.equal(back.status, 'PREPARED');
+    assert.equal(back.authorisation, undefined);
+    assert.equal(back.snapshotHash, c.snapshotHash, 'the batch as it was prepared');
+    assert.ok(back.instructions.every((instruction) => instruction.state === 'RESERVED'), 'still holding its balances');
+    assert.equal(batchOn(first, c.id).instructions[0]!.history.at(-1)!.source, 'RUN_CANCELLED');
+    // And it is a batch again: authorised on its own.
+    assert.equal(authorised(c.id).status, 'AUTHORISED');
+  });
+
+  it('checks the funds against what every project has committed from the account', () => {
+    // The defect this replaced: a batch's funds check counted only its own project's commitments.
+    const here = preparedOn(first, 400);
+    const there = preparedOn(other, 500);
+    balance(committedEverywhere() + 600_00);
+    project = other;
+    authorised(there.id);
+    project = first;
+    refused(() => authorised(here.id), 'FUNDS_INSUFFICIENT');
+    const runOf = assemble([{ projectId: first, batchId: here.id }, { projectId: first, batchId: preparedOn(first, 50).id }]);
+    refused(() => authoriseRun(runOf.id), 'FUNDS_INSUFFICIENT');
+    balance(committedEverywhere() + 450_00);
+    assert.equal(authoriseRun(runOf.id).status, 'AUTHORISED', 'the run’s total, £450, fits what is left');
+  });
+});

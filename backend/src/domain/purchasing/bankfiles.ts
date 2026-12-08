@@ -128,10 +128,25 @@ export type FileInput = {
  * redownload is proved identical to what was authorised.
  */
 export function pain001(input: FileInput): string {
-  const total = input.instructions.reduce((sum, entry) => sum + entry.amountMinor, 0);
+  const { instructions, ...header } = input;
+  return pain001Blocks({ ...header, blocks: [{ paymentInformationId: input.messageId, instructions }] });
+}
+
+/** One payment information block of a combined file: one batch, under its own reference. */
+export type FileBlock = { paymentInformationId: string; instructions: FileInstruction[] };
+
+/**
+ * A credit transfer initiation carrying several payment information blocks
+ * from one debtor account on one date — a company payment run, each project's
+ * batch in its own block under the batch's reference, so the bank's status
+ * report names the batch (`OrgnlPmtInfId`) as well as the run (`OrgnlMsgId`).
+ * The group header totals every block. Each block is written exactly as a
+ * single batch's file writes its one block.
+ */
+export function pain001Blocks(input: Omit<FileInput, 'instructions'> & { blocks: FileBlock[] }): string {
   const amount = (minor: number) => majorText(minor, input.currency);
   const charges = input.currency === 'EUR' ? 'SLEV' : 'SHAR';
-  const transactions = input.instructions.map((entry) => {
+  const transaction = (entry: FileInstruction) => {
     const agent =
       entry.account.scheme === 'GB'
         ? `<CdtrAgt><FinInstnId><ClrSysMmbId><ClrSysId><Cd>GBDSC</Cd></ClrSysId><MmbId>${entry.account.sortCode}</MmbId></ClrSysMmbId></FinInstnId></CdtrAgt>`
@@ -150,20 +165,25 @@ export function pain001(input: FileInput): string {
       account +
       `<RmtInf><Ustrd>${xml(latin(entry.remittance, 140))}</Ustrd></RmtInf></CdtTrfTxInf>`
     );
-  });
-  return (
-    '<?xml version="1.0" encoding="UTF-8"?>\n' +
-    '<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.001.001.09"><CstmrCdtTrfInitn>' +
-    `<GrpHdr><MsgId>${xml(latin(input.messageId, 35))}</MsgId><CreDtTm>${input.createdAt.slice(0, 19)}</CreDtTm>` +
-    `<NbOfTxs>${input.instructions.length}</NbOfTxs><CtrlSum>${amount(total)}</CtrlSum><InitgPty><Nm>${xml(latin(input.initiatingParty, 140))}</Nm></InitgPty></GrpHdr>` +
-    `<PmtInf><PmtInfId>${xml(latin(input.messageId, 35))}</PmtInfId><PmtMtd>TRF</PmtMtd><BtchBookg>false</BtchBookg>` +
-    `<NbOfTxs>${input.instructions.length}</NbOfTxs><CtrlSum>${amount(total)}</CtrlSum>` +
+  };
+  const sum = (instructions: FileInstruction[]) => instructions.reduce((total, entry) => total + entry.amountMinor, 0);
+  const all = input.blocks.flatMap((block) => block.instructions);
+  const block = (entry: FileBlock) =>
+    `<PmtInf><PmtInfId>${xml(latin(entry.paymentInformationId, 35))}</PmtInfId><PmtMtd>TRF</PmtMtd><BtchBookg>false</BtchBookg>` +
+    `<NbOfTxs>${entry.instructions.length}</NbOfTxs><CtrlSum>${amount(sum(entry.instructions))}</CtrlSum>` +
     `<ReqdExctnDt><Dt>${input.executionDate}</Dt></ReqdExctnDt>` +
     `<Dbtr><Nm>${xml(latin(input.debtorName, 140))}</Nm></Dbtr>` +
     `<DbtrAcct><Id><IBAN>${input.debtorIban}</IBAN></Id><Ccy>${input.currency}</Ccy></DbtrAcct>` +
     `<DbtrAgt><FinInstnId><BICFI>${input.debtorBic}</BICFI></FinInstnId></DbtrAgt><ChrgBr>${charges}</ChrgBr>` +
-    transactions.join('') +
-    '</PmtInf></CstmrCdtTrfInitn></Document>\n'
+    entry.instructions.map(transaction).join('') +
+    '</PmtInf>';
+  return (
+    '<?xml version="1.0" encoding="UTF-8"?>\n' +
+    '<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.001.001.09"><CstmrCdtTrfInitn>' +
+    `<GrpHdr><MsgId>${xml(latin(input.messageId, 35))}</MsgId><CreDtTm>${input.createdAt.slice(0, 19)}</CreDtTm>` +
+    `<NbOfTxs>${all.length}</NbOfTxs><CtrlSum>${amount(sum(all))}</CtrlSum><InitgPty><Nm>${xml(latin(input.initiatingParty, 140))}</Nm></InitgPty></GrpHdr>` +
+    input.blocks.map(block).join('') +
+    '</CstmrCdtTrfInitn></Document>\n'
   );
 }
 
@@ -312,10 +332,18 @@ export type StatusReportEntry = {
 export type ParsedStatusReport = {
   messageId: string;
   originalMessageId: string;
-  /** Status of the whole original message, where the bank reports one. */
+  /** Status of the whole original message, where the bank reports one (or, for a one-block file, its block's status). */
   groupStatus?: { code: string; reasonCode?: string; reasonText?: string };
+  /** The status the bank gave the whole message itself (`GrpSts`), and nothing else. */
+  declaredGroupStatus?: { code: string; reasonCode?: string; reasonText?: string };
   /** Per-payment statuses. Empty where the bank reports only the group. */
   transactions: StatusReportEntry[];
+  /**
+   * The report block by block, as the bank wrote it: each original payment
+   * information block it names, its own status where it gives one, and the
+   * payments listed under it. A combined file has one block per batch.
+   */
+  paymentBlocks: Array<{ paymentInformationId?: string; status?: { code: string; reasonCode?: string; reasonText?: string }; transactions: StatusReportEntry[] }>;
 };
 
 /**
@@ -344,12 +372,17 @@ export function parsePain002(text: string): ParsedStatusReport {
   };
   let group = first(original!, 'GrpSts') ? { code: first(original!, 'GrpSts')!, ...reason(original!) } : undefined;
   const transactions: StatusReportEntry[] = [];
+  const paymentBlocks: ParsedStatusReport['paymentBlocks'] = [];
   for (const information of blocks(report, 'OrgnlPmtInfAndSts')) {
     const details = blocks(information, 'TxInfAndSts');
-    // A status for a whole payment block with no transactions listed is a
-    // status for the file (one block per file is what this platform sends):
-    // read it as the group's where the group gave none.
     const blockCode = first(information, 'PmtInfSts');
+    const paymentInformationId = first(information, 'OrgnlPmtInfId');
+    const listed: StatusReportEntry[] = [];
+    paymentBlocks.push({ ...(paymentInformationId ? { paymentInformationId } : {}), ...(blockCode ? { status: { code: blockCode, ...reason(information) } } : {}), transactions: listed });
+    // A status for a whole payment block with no transactions listed is a
+    // status for the file where the file is one batch (one block per file):
+    // read it as the group's where the group gave none. A combined file reads
+    // its blocks one by one instead (`paymentBlocks`).
     if (details.length === 0 && blockCode && !group) group = { code: blockCode, ...reason(information) };
     for (const detail of details) {
       const code = first(detail, 'TxSts');
@@ -358,11 +391,14 @@ export function parsePain002(text: string): ParsedStatusReport {
       const originalEndToEndId = first(detail, 'OrgnlEndToEndId');
       const originalInstructionId = first(detail, 'OrgnlInstrId');
       if (!originalEndToEndId && !originalInstructionId) throw new DomainError('STATUS_REPORT_MALFORMED', 'A transaction in the report names no original payment (OrgnlEndToEndId or OrgnlInstrId).', 422);
-      transactions.push({ ...(statusId ? { statusId } : {}), ...(originalEndToEndId ? { originalEndToEndId } : {}), ...(originalInstructionId ? { originalInstructionId } : {}), code, ...reason(detail) });
+      const entry: StatusReportEntry = { ...(statusId ? { statusId } : {}), ...(originalEndToEndId ? { originalEndToEndId } : {}), ...(originalInstructionId ? { originalInstructionId } : {}), code, ...reason(detail) };
+      transactions.push(entry);
+      listed.push(entry);
     }
   }
   if (!group && transactions.length === 0) throw new DomainError('STATUS_REPORT_MALFORMED', 'The report gives no status for the file or for any payment in it.', 422);
-  return { messageId, originalMessageId, ...(group ? { groupStatus: group } : {}), transactions };
+  const declared = first(original!, 'GrpSts') ? { code: first(original!, 'GrpSts')!, ...reason(original!) } : undefined;
+  return { messageId, originalMessageId, ...(group ? { groupStatus: group } : {}), ...(declared ? { declaredGroupStatus: declared } : {}), transactions, paymentBlocks };
 }
 
 export const STATEMENT_CSV_COLUMNS = ['bankTransactionId', 'endToEndId', 'direction', 'amount', 'currency', 'valueDate', 'returnReason'] as const;

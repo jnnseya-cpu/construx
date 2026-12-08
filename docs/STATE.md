@@ -37149,7 +37149,8 @@ limits.
 - **Batch scope.** Batches are per project. Statements — ~~per project only~~
   **imported once for the company**; see "One company bank statement across
   projects" below. Company-wide payment runs (one bank file paying several
-  projects' batches) are not built: a run is still one batch per project.
+  projects' batches) — ~~not built~~ **built**; see "A company payment run: one
+  bank file for several projects" below.
 - **CIS returns are fed by settlement** (added after stage 5). When the ERP or a
   statement proves a payment, the CIS payment is recorded for the monthly return
   with exactly what finance review withheld. Part payments record their share,
@@ -38443,3 +38444,69 @@ mutates what it read fails here as it would on a handset.
 - **Still browser-only:** the resumable multi-part upload of a file larger than
   the chunk threshold (`uploadInParts`) remains covered by `tools/outbox.mjs`
   in Chromium against a live gateway; the suite's files are below the threshold.
+
+## 2026-12 A company payment run: one bank file for several projects
+
+The decision that was waiting on the owner, taken: treasury may combine
+projects' batches into one bank file, authorised as **one decision over every
+payment in it**. What the payment authoriser signs off changes from one batch
+to a run, and the controls move with it rather than loosening.
+- **What stays as it was.** Each project prepares its own batch, locked against
+  its own payables, frozen in its own snapshot. Reconciliation is still per
+  project, by end-to-end reference; the company statement import already
+  reaches every project.
+- **Assembling** (`POST /v1/company/payment-runs`, treasury maker): two to 50
+  batches waiting for authorisation, on any projects the maker can act on, that
+  pay from **one account on one date** — anything else refused
+  (`RUN_MISMATCH`, `RUN_SIZE`, `RUN_BATCH_TWICE`, `BATCH_STATE`). Nothing about
+  the batches changes; they are held, and a held batch is not authorised,
+  downloaded, released or cancelled on its own (`BATCH_IN_RUN`), nor put in a
+  second run.
+- **Authorising** (`…/:runId/authorise`, If-Match): by somebody who prepared
+  none of its batches and did not assemble it, signed in with a second factor,
+  able to authorise on every project in it, against the run's snapshot; within
+  a `PAYMENT_RELEASE` limit covering the **run's total** (two batches each
+  within a limit do not pass if their sum is not); funds checked on the total.
+  Every check a batch's own authorisation makes is made on every batch — still
+  waiting, unchanged since assembly (`RUN_BATCH_CHANGED`), beneficiaries and
+  clearances as they were, date and cut-off. Each batch becomes AUTHORISED,
+  marked as the run's, with the run's file hash.
+- **The file** (`…/bank-file`): pain.001.001.09 with the run's reference as
+  `MsgId` and one `PmtInf` block per batch under the batch's reference;
+  regenerated and proved identical on every download, each download recorded.
+  The builder was generalised (`pain001Blocks`); a single batch's file is
+  byte-identical to before (checked against the previous builder's output).
+- **Upload** (`…/release`): recorded once, evidence filed on each project; each
+  batch moves as its own release would, an unconfirmed upload holding every
+  payment reserved.
+- **The bank's report** (`POST /v1/company/payment-runs/status-reports`): names
+  the run; each payment goes to its batch by end-to-end reference, a status on
+  a batch's block (`OrgnlPmtInfId`) covers that batch, a status for the file
+  the rest; recorded on each batch exactly as a batch's own report is. A
+  project-level import of a run's report is pointed to the company screen
+  (`STATUS_REPORT_FOR_RUN`).
+- **Cancelling** before release returns each batch to waiting for
+  authorisation as it was prepared (`PAYMENT_BATCH_AUTHORISATION_WITHDRAWN`),
+  to be authorised alone or put in another run.
+- **Defect found and fixed:** a batch's funds check counted only its own
+  project's commitments from the account, so two projects could each authorise
+  against the whole balance. It now counts every project's (the test fails on
+  the old rule).
+- **Screens:** Company → Treasury, "Payment runs": batches that could be
+  combined offered by account and date, runs with each batch and payment, and
+  authorise / bank file / record upload / cancel / import a status report. On
+  a project, a batch in a run says so and offers none of the steps the run
+  takes.
+- **Tests:** `tests/treasury.test.ts` "a company payment run" (7).
+- **In a real browser** (two projects, three payments, £14,200): the maker
+  combined the two batches and was offered no Authorise; a second person
+  authorised; the file downloaded as `RUN-000001.pain.001.xml` with blocks
+  PAY-000001 and PAY-000002, 3 transactions, 14200.00; the upload was recorded;
+  a status report rejecting one Calder payment and accepting the file read "3
+  recorded" with the rejection on its batch. The project screen showed the
+  batch in the run with no per-batch steps. The only failed request was the
+  portal screenshot's upload, refused because that local server had no file
+  store configured.
+- **Not built:** a run spanning accounts or dates (one file is one account and
+  one date, by the format); removing one batch from an assembled run (cancel
+  and reassemble).

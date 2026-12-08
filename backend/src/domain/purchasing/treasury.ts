@@ -13,11 +13,13 @@ import {
   normaliseIban,
   normaliseSortCode,
   pain001,
+  pain001Blocks,
   parseCamt053,
   parsePain002,
   parseStatementCsv,
   type CreditorAccount,
   type ParsedStatement,
+  type ParsedStatusReport,
   type StatementEntry,
 } from './bankfiles.ts';
 import { fileEvidence, knownCurrency, payloadHash, replayedCreation, replayedTransition, requireKey, requireVersion, type CommandKey } from './commands.ts';
@@ -509,8 +511,8 @@ export type PaymentBatch = {
   preparedBy: string;
   preparedAt: string;
   note: string;
-  authorisation?: { by: string; at: string; authority: AuthorityDecision; funds: { basis: 'STATEMENT' | 'ATTESTED'; closingBalanceMinor?: number; asOf?: string; note?: string }; fileHash: string; fileName: string; createdAt: string };
-  releases: Array<{ by: string; at: string; outcome: 'SUBMITTED' | 'UNKNOWN'; evidenceHash: string; note: string; instructionIds: string[] }>;
+  authorisation?: { by: string; at: string; authority: AuthorityDecision; funds: { basis: 'STATEMENT' | 'ATTESTED'; closingBalanceMinor?: number; asOf?: string; note?: string }; fileHash: string; fileName: string; createdAt: string; /** Authorised in a company payment run: the run's file carries it, not one of its own. */ run?: { id: string; reference: string } };
+  releases: Array<{ by: string; at: string; outcome: 'SUBMITTED' | 'UNKNOWN'; evidenceHash: string; note: string; instructionIds: string[]; runId?: string }>;
   cancellation?: { by: string; at: string; reason: string };
   bankEvents: string[];
   instructions: Instruction[];
@@ -666,6 +668,21 @@ function latestBalance(ctx: EngineContext, payingAccountId: string): { amountMin
   return statements[0] ? { amountMinor: statements[0].closingBalanceMinor!, asOf: statements[0].closingBalanceDate! } : null;
 }
 
+/**
+ * What is already committed from an account to authorised payments not yet
+ * settled or failed — on every project, because the account is the company's:
+ * a batch on one project and a batch on another draw on the same balance.
+ */
+function committedOn(ctx: EngineContext, payingAccountId: string, excluding: Set<string>): number {
+  return ctx.ledger
+    .listByTenant(ctx.tenantId, 'PaymentBatch')
+    .map((record) => record.state as unknown as PaymentBatch)
+    .filter((other) => !excluding.has(other.id) && other.payingAccountId === payingAccountId && (other.status === 'AUTHORISED' || other.status === 'RELEASED'))
+    .flatMap((other) => other.instructions)
+    .filter((entry) => entry.state === 'AUTHORISED' || entry.state === 'SUBMITTED' || entry.state === 'BANK_ACCEPTED' || entry.state === 'UNKNOWN')
+    .reduce((sum, entry) => sum + entry.amountMinor, 0);
+}
+
 /** Everything that must still hold for an instruction to go to the bank: the same clearance, the same verified beneficiary. */
 function stillPayable(ctx: EngineContext, batch: PaymentBatch, instructionIds: Set<string>): void {
   const problems: string[] = [];
@@ -702,6 +719,7 @@ export function authoriseBatch(
   if (replayedTransition(batch.commands, key, hash)) return batch;
   requireVersion(ctx, batchRef(id));
   if (batch.status !== 'PREPARED') throw new DomainError('BATCH_STATE', `${batch.reference} is ${batch.status.toLowerCase()}, not waiting for authorisation.`, 409);
+  refuseIfInRun(ctx, batch, 'authorised');
   if (batch.preparedBy === ctx.auth.actorId) throw new ForbiddenError('The person who prepared a batch does not authorise it.', 'TREASURY_SAME_PERSON');
   requireStrongAuth(ctx, 'Authorising a payment batch');
   if (input.snapshotHash !== batch.snapshotHash) throw new DomainError('BATCH_SNAPSHOT_STALE', `What you were shown is not ${batch.reference} as it stands. Reload it.`, 412);
@@ -712,11 +730,7 @@ export function authoriseBatch(
   const balance = latestBalance(ctx, batch.payingAccountId);
   let funds: NonNullable<PaymentBatch['authorisation']>['funds'];
   if (balance) {
-    const committed = batches(ctx)
-      .filter((other) => other.id !== batch.id && other.payingAccountId === batch.payingAccountId && (other.status === 'AUTHORISED' || other.status === 'RELEASED'))
-      .flatMap((other) => other.instructions)
-      .filter((entry) => entry.state === 'AUTHORISED' || entry.state === 'SUBMITTED' || entry.state === 'BANK_ACCEPTED' || entry.state === 'UNKNOWN')
-      .reduce((sum, entry) => sum + entry.amountMinor, 0);
+    const committed = committedOn(ctx, batch.payingAccountId, new Set([batch.id]));
     if (balance.amountMinor - committed < batch.controlSumMinor) {
       throw new DomainError('FUNDS_INSUFFICIENT', `The last statement (${balance.asOf}) shows ${balance.amountMinor}, ${committed} of which is already committed to authorised payments; ${batch.controlSumMinor} is more than what is left.`, 409);
     }
@@ -769,6 +783,7 @@ export function bankFile(ctx: EngineContext, id: string): { bytes: Buffer; conte
   authoriseAny(ctx, [['PAYMENT_APPLICATIONS', 'C'], ['PAYMENT_APPLICATIONS', 'A']], { dataSensitivity: 'COMMERCIAL_L3' });
   const batch = batchOf(ctx, id);
   if (!batch.authorisation || (batch.status !== 'AUTHORISED' && batch.status !== 'RELEASED')) throw new DomainError('BATCH_STATE', `${batch.reference} has no authorised file.`, 409);
+  refuseIfInRun(ctx, batch, 'downloaded');
   const content = bankFileContent(ctx, batch, batch.authorisation.createdAt);
   if (hashState(content) !== batch.authorisation.fileHash) {
     throw new DomainError('BANK_FILE_INTEGRITY', `${batch.reference}’s file no longer matches what was authorised. It is not released; cancel the batch and prepare it again.`, 409);
@@ -801,24 +816,36 @@ export function releaseBatch(
   if (replayedTransition(batch.commands, key, hash)) return batch;
   requireVersion(ctx, batchRef(id));
   if (batch.status !== 'AUTHORISED' && batch.status !== 'RELEASED') throw new DomainError('BATCH_STATE', `${batch.reference} is ${batch.status.toLowerCase()}; only an authorised batch is released.`, 409);
+  refuseIfInRun(ctx, batch, 'released');
   if (input.outcome !== 'SUBMITTED' && input.outcome !== 'UNKNOWN') throw new DomainError('TREASURY_FIELD_REQUIRED', 'Submitted, or not known.', 422, [{ field: 'outcome', message: 'choose one' }]);
-  const moving = batch.instructions.filter((entry) => entry.state === 'AUTHORISED' || (entry.state === 'UNKNOWN' && input.outcome === 'SUBMITTED'));
+  const moving = movingOn(batch, input.outcome);
   if (moving.length === 0) throw new DomainError('BATCH_STATE', `Nothing in ${batch.reference} is waiting to go to the bank.`, 409);
   if (batch.executionDate < today()) throw new DomainError('BATCH_EXECUTION_DATE_PASSED', `${batch.reference} asks the bank to pay on ${batch.executionDate}, which has gone. Cancel what has not gone and prepare it again.`, 409);
   assertBeforeCutOff(ctx, batch);
   stillPayable(ctx, batch, new Set(moving.map((entry) => entry.id)));
   const evidenceHash = evidence(input.evidenceHash, 'evidenceHash');
   const note = text(input.note, 'note', 3, 'Say what happened at the bank portal.', 1000);
-  fileEvidence(ctx, { type: 'PAYMENT_RELEASE', hash: evidenceHash, description: `${batch.reference} sent to the bank: ${note}`, linkedEntities: [batchRef(id)] });
+  return writeRelease(ctx, batch, moving, { outcome: input.outcome, evidenceHash, note }, { [key]: hash });
+}
+
+/** Which payments in a batch a recorded upload moves: those authorised, and — once the bank confirms — those whose upload was not known. */
+function movingOn(batch: PaymentBatch, outcome: 'SUBMITTED' | 'UNKNOWN'): Instruction[] {
+  return batch.instructions.filter((entry) => entry.state === 'AUTHORISED' || (entry.state === 'UNKNOWN' && outcome === 'SUBMITTED'));
+}
+
+/** Record an upload on one batch: its evidence filed on the batch's project, the payments moved, the release kept with them. */
+function writeRelease(ctx: EngineContext, batch: PaymentBatch, moving: Instruction[], release: { outcome: 'SUBMITTED' | 'UNKNOWN'; evidenceHash: string; note: string; run?: { id: string; reference: string } }, commands: Record<string, string>): PaymentBatch {
+  const { outcome, evidenceHash, note } = release;
+  fileEvidence(ctx, { type: 'PAYMENT_RELEASE', hash: evidenceHash, description: `${batch.reference} sent to the bank${release.run ? ` in ${release.run.reference}` : ''}: ${note}`, linkedEntities: [batchRef(batch.id)] });
   const ids = new Set(moving.map((entry) => entry.id));
   const next: PaymentBatch = {
     ...batch,
     status: 'RELEASED',
-    releases: [...batch.releases, { by: ctx.auth.actorId, at: now(), outcome: input.outcome, evidenceHash, note, instructionIds: [...ids] }],
-    instructions: batch.instructions.map((entry) => (ids.has(entry.id) ? step(entry, input.outcome, ctx.auth.actorId, 'RELEASE', { evidenceHash, note }) : entry)),
-    commands: { ...batch.commands, [key]: hash },
+    releases: [...batch.releases, { by: ctx.auth.actorId, at: now(), outcome, evidenceHash, note, instructionIds: [...ids], ...(release.run ? { runId: release.run.id } : {}) }],
+    instructions: batch.instructions.map((entry) => (ids.has(entry.id) ? step(entry, outcome, ctx.auth.actorId, 'RELEASE', { evidenceHash, note }) : entry)),
+    commands: { ...batch.commands, ...commands },
   };
-  write(ctx, { eventType: 'PAYMENT_BATCH_RELEASED', entity: batchRef(id), nextState: next as unknown as Record<string, unknown>, reason: `${batch.reference}: ${ids.size} payment(s) ${input.outcome === 'SUBMITTED' ? 'submitted to the bank' : 'sent with no confirmation; held reserved'}: ${note}` });
+  write(ctx, { eventType: 'PAYMENT_BATCH_RELEASED', entity: batchRef(batch.id), nextState: next as unknown as Record<string, unknown>, reason: `${batch.reference}: ${ids.size} payment(s) ${outcome === 'SUBMITTED' ? 'submitted to the bank' : 'sent with no confirmation; held reserved'}${release.run ? ` in ${release.run.reference}` : ''}: ${note}` });
   return next;
 }
 
@@ -834,6 +861,7 @@ export function cancelBatch(ctx: EngineContext, id: string, input: { reason: str
   if (batch.status !== 'PREPARED' && batch.status !== 'AUTHORISED') {
     throw new DomainError('BATCH_STATE', `${batch.reference} has gone to the bank. A payment there is cancelled by the bank, and recorded when it confirms.`, 409);
   }
+  refuseIfInRun(ctx, batch, 'cancelled');
   const reason = text(input.reason, 'reason', 5, 'Say why it is cancelled.', 500);
   const next: PaymentBatch = {
     ...batch,
@@ -940,9 +968,29 @@ export function importStatusReport(
   const content = String(input.content ?? '');
   const report = parsePain002(content);
   const batch = batches(ctx).find((candidate) => candidate.reference === report.originalMessageId);
-  if (!batch) throw new DomainError('STATUS_REPORT_UNMATCHED', `The report is about payment file ${report.originalMessageId}, which is not a batch on this project.`, 404);
+  if (!batch) {
+    const run = paymentRuns(ctx).find((candidate) => candidate.reference === report.originalMessageId);
+    if (run) throw new DomainError('STATUS_REPORT_FOR_RUN', `The report is about ${run.reference}, the company payment run that carried this project's batch. Import it under Company → Payment runs, where it reaches every batch in the run.`, 409);
+    throw new DomainError('STATUS_REPORT_UNMATCHED', `The report is about payment file ${report.originalMessageId}, which is not a batch on this project.`, 404);
+  }
   if (batch.releases.length === 0) throw new DomainError('BATCH_STATE', `${batch.reference} has not been sent to the bank, so the bank cannot have reported on it.`, 409);
-  const evidenceHash = hashState(content);
+  const outcomes = applyStatusReport(ctx, batch, { messageId: report.messageId, transactions: report.transactions, ...(report.groupStatus ? { groupStatus: report.groupStatus } : {}) }, hashState(content), key);
+  return { batchId: batch.id, reference: batch.reference, reportId: report.messageId, outcomes };
+}
+
+/**
+ * What a status report says about one batch's payments, recorded through
+ * `recordBankEvent` exactly as one entered by hand. A payment it names that is
+ * not in the batch is reported and changes nothing; a status for the whole
+ * (`groupStatus`) covers the payments not listed one by one.
+ */
+function applyStatusReport(
+  ctx: EngineContext,
+  batch: PaymentBatch,
+  report: { messageId: string; transactions: ParsedStatusReport['transactions']; groupStatus?: ParsedStatusReport['groupStatus'] },
+  evidenceHash: string,
+  key: string,
+): StatusReportOutcome[] {
   const outcomes: StatusReportOutcome[] = [];
   const apply = (endToEndId: string, code: string, eventId: string, reasonCode?: string, reasonText?: string) => {
     const mapped = PAIN002_STATUS[code];
@@ -969,7 +1017,500 @@ export function importStatusReport(
       apply(instruction.endToEndId, report.groupStatus.code, `${report.messageId}/GRP/${instruction.endToEndId}`, report.groupStatus.reasonCode, report.groupStatus.reasonText);
     }
   }
-  return { batchId: batch.id, reference: batch.reference, reportId: report.messageId, outcomes };
+  return outcomes;
+}
+
+// --- Company payment runs -----------------------------------------------------------
+
+/**
+ * One bank file that pays several projects' batches at once.
+ *
+ * Each project still prepares its own batch, locked against its own payables,
+ * exactly as before. A run combines batches waiting for authorisation that pay
+ * from the same account on the same date, and is authorised as one: by
+ * somebody who prepared none of them and did not assemble the run, signed in
+ * with a second factor, against the run's snapshot, within a `PAYMENT_RELEASE`
+ * limit covering the **run's total**, with funds checked against the total. That
+ * is the change in what the authoriser signs off: one decision over every
+ * payment in the file, rather than one per batch.
+ *
+ * Every check a batch's own authorisation makes is made on every batch in the
+ * run — still waiting, unchanged since the run was assembled, beneficiaries
+ * and clearances as they were — and the authoriser must be able to authorise
+ * on every project in it. Authorising the run authorises each batch, marked as
+ * the run's: the file is the run's (one `PmtInf` block per batch under the
+ * batch's reference, the run's reference as the message id), and a batch in a
+ * run is not authorised, downloaded, released or cancelled on its own. The
+ * upload is recorded once for the run and moves each batch. The bank's status
+ * report names the run (`OrgnlMsgId`) and each batch's block (`OrgnlPmtInfId`);
+ * it is imported once and reaches each batch's payments as a report on that
+ * batch would. Cancelling the run before it goes to the bank returns its
+ * batches to waiting for authorisation, nothing else changed.
+ */
+export type PaymentRunBatch = { projectId: string; projectName: string; batchId: string; reference: string; snapshotHash: string; controlSumMinor: number; count: number; preparedBy: string };
+
+export type PaymentRun = {
+  id: string;
+  reference: string;
+  payingAccountId: string;
+  payingAccountMasked: string;
+  currency: string;
+  executionDate: string;
+  batches: PaymentRunBatch[];
+  controlSumMinor: number;
+  count: number;
+  snapshotHash: string;
+  status: 'ASSEMBLED' | 'AUTHORISED' | 'RELEASED' | 'CANCELLED';
+  assembledBy: string;
+  assembledAt: string;
+  note: string;
+  authorisation?: { by: string; at: string; note: string; authority: AuthorityDecision; funds: NonNullable<PaymentBatch['authorisation']>['funds']; fileHash: string; fileName: string; createdAt: string };
+  releases: Array<{ by: string; at: string; outcome: 'SUBMITTED' | 'UNKNOWN'; evidenceHash: string; note: string; payments: number }>;
+  cancellation?: { by: string; at: string; reason: string; withdrawn: string[] };
+  statusReports: string[];
+  createdBy: CommandKey;
+  commands: Record<string, string>;
+};
+
+/** Combined files the platform writes: at most this many batches in one. */
+export const RUN_MAXIMUM_BATCHES = 50;
+
+const runRef = (id: string) => ({ refType: 'PaymentRun', refId: id });
+
+/** Every run on the company: read through `paymentRunRegister`, which shows only runs the reader may see whole. */
+export function paymentRuns(ctx: EngineContext): PaymentRun[] {
+  return ctx.ledger.listByTenant(ctx.tenantId, 'PaymentRun').map((record) => record.state as unknown as PaymentRun);
+}
+
+function runOf(ctx: EngineContext, id: string): PaymentRun {
+  const record = ctx.ledger.get(runRef(id));
+  if (!record || record.tenantId !== ctx.tenantId) throw new DomainError('PAYMENT_RUN_NOT_FOUND', 'No such payment run.', 404);
+  return record.state as unknown as PaymentRun;
+}
+
+/** The run that holds a batch and has not been cancelled, if any. */
+function runHolding(ctx: EngineContext, batchId: string): PaymentRun | undefined {
+  return paymentRuns(ctx).find((run) => run.status !== 'CANCELLED' && run.batches.some((entry) => entry.batchId === batchId));
+}
+
+/** A batch in a run moves with its run: its file is the run's, and so is the decision over it. */
+function refuseIfInRun(ctx: EngineContext, batch: PaymentBatch, act: string): void {
+  const run = batch.authorisation?.run ?? runHolding(ctx, batch.id);
+  if (run) throw new DomainError('BATCH_IN_RUN', `${batch.reference} is in the company payment run ${run.reference}, so it is ${act} with the run, not on its own. Company → Payment runs.`, 409);
+}
+
+/**
+ * A project's context for a step of a run. The If-Match the caller sent is for
+ * the run, not for each batch in it, so it is not carried into the project.
+ */
+function projectStep(contextFor: (projectId: string) => EngineContext, projectId: string): EngineContext {
+  const pctx = contextFor(projectId);
+  delete pctx.expectedVersion;
+  return pctx;
+}
+
+function runSnapshot(run: Pick<PaymentRun, 'id' | 'reference' | 'payingAccountId' | 'currency' | 'executionDate' | 'controlSumMinor' | 'count' | 'batches'>): string {
+  return hashState({
+    id: run.id,
+    reference: run.reference,
+    payingAccountId: run.payingAccountId,
+    currency: run.currency,
+    executionDate: run.executionDate,
+    controlSumMinor: run.controlSumMinor,
+    count: run.count,
+    batches: run.batches.map((entry) => ({ projectId: entry.projectId, batchId: entry.batchId, reference: entry.reference, snapshotHash: entry.snapshotHash, controlSumMinor: entry.controlSumMinor, count: entry.count })),
+  });
+}
+
+const projectName = (ctx: EngineContext, projectId: string): string => String(ctx.ledger.get({ refType: 'Project', refId: projectId })?.state.name ?? projectId);
+
+/**
+ * Assemble a run from batches waiting for authorisation, on one or more
+ * projects, that pay from one account on one date. Nothing about the batches
+ * changes; they are held for the run until it is authorised or cancelled.
+ */
+export function assemblePaymentRun(
+  ctx: EngineContext,
+  contextFor: (projectId: string) => EngineContext,
+  input: { payingAccountId: string; executionDate: string; batches: Array<{ projectId: string; batchId: string }>; note?: string },
+  idempotencyKey: string | undefined,
+): PaymentRun {
+  requireModule(ctx.grantedModules, TREASURY_MODULE);
+  authoriseAny(ctx, [['PAYMENT_APPLICATIONS', 'C'], ['PAYMENT_APPLICATIONS', 'A']], { dataSensitivity: 'COMMERCIAL_L3' });
+  const key = requireKey(idempotencyKey);
+  const hash = payloadHash('run.assemble', input);
+  const replay = replayedCreation(paymentRuns(ctx), key, hash);
+  if (replay) return replay;
+  const account = payingAccountOf(ctx, String(input.payingAccountId ?? ''));
+  const executionDate = String(input.executionDate ?? '');
+  if (!isCalendarDate(executionDate)) throw new DomainError('TREASURY_FIELD_REQUIRED', 'The date the bank is asked to pay, YYYY-MM-DD.', 422, [{ field: 'executionDate', message: 'YYYY-MM-DD' }]);
+  if (executionDate < today()) throw new DomainError('BATCH_EXECUTION_DATE_PASSED', 'A payment cannot be asked for on a date already gone.', 422, [{ field: 'executionDate', message: 'today or later' }]);
+  const requested = Array.isArray(input.batches) ? input.batches : [];
+  if (requested.length < 2 || requested.length > RUN_MAXIMUM_BATCHES) {
+    throw new DomainError('RUN_SIZE', `A payment run combines between 2 and ${RUN_MAXIMUM_BATCHES} batches. A single batch is authorised on its own project.`, 422, [{ field: 'batches', message: 'two or more' }]);
+  }
+  const entries: PaymentRunBatch[] = [];
+  for (const entry of requested) {
+    const batchId = String(entry.batchId ?? '');
+    if (entries.some((held) => held.batchId === batchId)) throw new DomainError('RUN_BATCH_TWICE', 'A batch is named twice.', 422, [{ field: 'batches', message: 'each batch once' }]);
+    const pctx = projectStep(contextFor, String(entry.projectId ?? ''));
+    authoriseAny(pctx, [['PAYMENT_APPLICATIONS', 'C'], ['PAYMENT_APPLICATIONS', 'A']], { dataSensitivity: 'COMMERCIAL_L3' });
+    const batch = batchOf(pctx, batchId);
+    if (batch.status !== 'PREPARED') throw new DomainError('BATCH_STATE', `${batch.reference} is ${batch.status.toLowerCase()}; a run combines batches waiting for authorisation.`, 409);
+    if (batch.payingAccountId !== account.id) throw new DomainError('RUN_MISMATCH', `${batch.reference} pays from ${batch.payingAccountMasked}; this run pays from ${account.masked}. One file is one account.`, 422, [{ field: 'batches', message: 'the same account' }]);
+    if (batch.executionDate !== executionDate) throw new DomainError('RUN_MISMATCH', `${batch.reference} asks to be paid on ${batch.executionDate}; this run on ${executionDate}. One file is one date.`, 422, [{ field: 'batches', message: 'the same date' }]);
+    const holding = runHolding(ctx, batch.id);
+    if (holding) throw new DomainError('BATCH_IN_RUN', `${batch.reference} is already in ${holding.reference}.`, 409);
+    entries.push({ projectId: pctx.projectId, projectName: projectName(ctx, pctx.projectId), batchId: batch.id, reference: batch.reference, snapshotHash: batch.snapshotHash, controlSumMinor: batch.controlSumMinor, count: batch.count, preparedBy: batch.preparedBy });
+  }
+  const id = ulid();
+  const reference = `RUN-${String(ctx.ledger.listByTenant(ctx.tenantId, 'PaymentRun').length + 1).padStart(6, '0')}`;
+  const body = {
+    id,
+    reference,
+    payingAccountId: account.id,
+    payingAccountMasked: account.masked,
+    currency: account.currency,
+    executionDate,
+    batches: entries,
+    controlSumMinor: entries.reduce((sum, entry) => sum + entry.controlSumMinor, 0),
+    count: entries.reduce((sum, entry) => sum + entry.count, 0),
+  };
+  const run: PaymentRun = {
+    ...body,
+    snapshotHash: runSnapshot(body),
+    status: 'ASSEMBLED',
+    assembledBy: ctx.auth.actorId,
+    assembledAt: now(),
+    note: input.note ? text(input.note, 'note', 0, 'A note on the run.', 500) : '',
+    releases: [],
+    statusReports: [],
+    createdBy: { key, hash },
+    commands: {},
+  };
+  write(ctx, {
+    projectId: governance(ctx),
+    eventType: 'PAYMENT_RUN_ASSEMBLED',
+    entity: runRef(id),
+    nextState: run as unknown as Record<string, unknown>,
+    reason: `${reference}: ${entries.map((entry) => entry.reference).join(', ')} — ${run.count} payment(s), ${run.controlSumMinor} ${run.currency}, from ${account.name} on ${executionDate}`,
+  });
+  return run;
+}
+
+function runFileContent(ctx: EngineContext, run: PaymentRun, held: PaymentBatch[], createdAt: string): string {
+  const account = payingAccountOf(ctx, run.payingAccountId);
+  return pain001Blocks({
+    messageId: run.reference,
+    createdAt,
+    initiatingParty: account.debtorName,
+    debtorName: account.debtorName,
+    debtorIban: unseal(ctx.tenantId, account.ibanSealed),
+    debtorBic: account.bic,
+    currency: run.currency,
+    executionDate: run.executionDate,
+    blocks: held.map((batch) => ({
+      paymentInformationId: batch.reference,
+      instructions: batch.instructions.map((entry) => {
+        const creditor = creditorAccount(ctx, entry.supplierPartyId, entry.beneficiary.version);
+        return { instructionId: entry.endToEndId, endToEndId: entry.endToEndId, amountMinor: entry.amountMinor, creditorName: creditor.name, account: creditor.account, remittance: entry.remittance };
+      }),
+    })),
+  });
+}
+
+/** The run's batches as they stand, each in its own project. */
+function runBatches(ctx: EngineContext, contextFor: (projectId: string) => EngineContext, run: PaymentRun): Array<{ pctx: EngineContext; batch: PaymentBatch }> {
+  return run.batches.map((entry) => {
+    const pctx = projectStep(contextFor, entry.projectId);
+    return { pctx, batch: batchOf(pctx, entry.batchId) };
+  });
+}
+
+/**
+ * Authorise a run: one decision over every payment in its file. Somebody who
+ * prepared none of its batches and did not assemble it, with a second factor,
+ * against the run's snapshot, able to authorise on every project in it, within
+ * a `PAYMENT_RELEASE` limit covering the run's total; funds checked on the total.
+ */
+export function authorisePaymentRun(
+  ctx: EngineContext,
+  contextFor: (projectId: string) => EngineContext,
+  id: string,
+  input: { snapshotHash: string; fundsConfirmed?: boolean; fundsNote?: string; note: string },
+  idempotencyKey: string | undefined,
+): PaymentRun {
+  requireModule(ctx.grantedModules, TREASURY_MODULE);
+  authorise(ctx, 'PAYMENT_APPLICATIONS', 'A', { dataSensitivity: 'COMMERCIAL_L3' });
+  const key = requireKey(idempotencyKey);
+  const hash = payloadHash('run.authorise', { id, ...input });
+  const run = runOf(ctx, id);
+  if (replayedTransition(run.commands, key, hash)) return run;
+  requireVersion(ctx, runRef(id));
+  if (run.status !== 'ASSEMBLED') throw new DomainError('RUN_STATE', `${run.reference} is ${run.status.toLowerCase()}, not waiting for authorisation.`, 409);
+  if (run.assembledBy === ctx.auth.actorId || run.batches.some((entry) => entry.preparedBy === ctx.auth.actorId)) {
+    throw new ForbiddenError('Somebody who prepared a batch in a run, or assembled the run, does not authorise it.', 'TREASURY_SAME_PERSON');
+  }
+  requireStrongAuth(ctx, 'Authorising a payment run');
+  if (input.snapshotHash !== run.snapshotHash) throw new DomainError('RUN_SNAPSHOT_STALE', `What you were shown is not ${run.reference} as it stands. Reload it.`, 412);
+  if (run.executionDate < today()) throw new DomainError('BATCH_EXECUTION_DATE_PASSED', `${run.reference} asks the bank to pay on ${run.executionDate}, which has gone. Cancel it and prepare it again.`, 409);
+  assertBeforeCutOff(ctx, run);
+  const note = text(input.note, 'note', 3, 'Say what you checked.', 1000);
+  const held = runBatches(ctx, contextFor, run);
+  for (const { pctx, batch } of held) {
+    authorise(pctx, 'PAYMENT_APPLICATIONS', 'A', { dataSensitivity: 'COMMERCIAL_L3' });
+    const frozen = run.batches.find((entry) => entry.batchId === batch.id)!;
+    if (batch.status !== 'PREPARED' || batch.snapshotHash !== frozen.snapshotHash) {
+      throw new DomainError('RUN_BATCH_CHANGED', `${batch.reference} is no longer the batch ${run.reference} was assembled from (it is ${batch.status.toLowerCase()}). Cancel the run and assemble it again.`, 409);
+    }
+    stillPayable(pctx, batch, new Set(batch.instructions.map((entry) => entry.id)));
+  }
+  const balance = latestBalance(ctx, run.payingAccountId);
+  let funds: NonNullable<PaymentRun['authorisation']>['funds'];
+  if (balance) {
+    const committed = committedOn(ctx, run.payingAccountId, new Set(run.batches.map((entry) => entry.batchId)));
+    if (balance.amountMinor - committed < run.controlSumMinor) {
+      throw new DomainError('FUNDS_INSUFFICIENT', `The last statement (${balance.asOf}) shows ${balance.amountMinor}, ${committed} of which is already committed to authorised payments; ${run.reference}'s ${run.controlSumMinor} is more than what is left.`, 409);
+    }
+    funds = { basis: 'STATEMENT', closingBalanceMinor: balance.amountMinor, asOf: balance.asOf };
+  } else {
+    if (input.fundsConfirmed !== true) throw new DomainError('FUNDS_UNCONFIRMED', 'No statement for this account has been imported, so confirm you have checked the funds are there for the whole run.', 422, [{ field: 'fundsConfirmed', message: 'confirm the funds' }]);
+    funds = { basis: 'ATTESTED', note: text(input.fundsNote, 'fundsNote', 3, 'Say how you checked the funds.', 500) };
+  }
+  // Last: an authority refusal is recorded, so nothing else may fail after it.
+  const authority = assertAuthority(ctx, { action: 'PAYMENT_RELEASE', amountMinor: run.controlSumMinor, currency: run.currency, on: today(), subject: run.reference });
+  const createdAt = now();
+  const content = runFileContent(ctx, run, held.map((entry) => entry.batch), createdAt);
+  const fileHash = hashState(content);
+  const fileName = `${run.reference}.pain.001.xml`;
+  for (const { pctx, batch } of held) {
+    const next: PaymentBatch = {
+      ...batch,
+      status: 'AUTHORISED',
+      authorisation: { by: ctx.auth.actorId, at: createdAt, authority, funds, fileHash, fileName, createdAt, run: { id: run.id, reference: run.reference } },
+      instructions: batch.instructions.map((entry) => step(entry, 'AUTHORISED', ctx.auth.actorId, 'AUTHORISE', { note: `${note} (in ${run.reference})` })),
+    };
+    write(pctx, { eventType: 'PAYMENT_BATCH_AUTHORISED', entity: batchRef(batch.id), nextState: next as unknown as Record<string, unknown>, reason: `${batch.reference} authorised for release in ${run.reference}: ${batch.controlSumMinor} ${batch.currency}: ${note}` });
+  }
+  const next: PaymentRun = { ...run, status: 'AUTHORISED', authorisation: { by: ctx.auth.actorId, at: createdAt, note, authority, funds, fileHash, fileName, createdAt }, commands: { ...run.commands, [key]: hash } };
+  write(ctx, { projectId: governance(ctx), eventType: 'PAYMENT_RUN_AUTHORISED', entity: runRef(id), nextState: next as unknown as Record<string, unknown>, reason: `${run.reference} authorised for release: ${run.batches.length} batches, ${run.count} payment(s), ${run.controlSumMinor} ${run.currency}: ${note}` });
+  return next;
+}
+
+/**
+ * The run's authorised file, regenerated from what each batch froze and proved
+ * identical to what was authorised before it is handed over. Each download is
+ * recorded. Only for somebody who may act on every project in the run.
+ */
+export function paymentRunFile(ctx: EngineContext, contextFor: (projectId: string) => EngineContext, id: string): { bytes: Buffer; contentType: string; filename: string } {
+  requireModule(ctx.grantedModules, TREASURY_MODULE);
+  authoriseAny(ctx, [['PAYMENT_APPLICATIONS', 'C'], ['PAYMENT_APPLICATIONS', 'A']], { dataSensitivity: 'COMMERCIAL_L3' });
+  const run = runOf(ctx, id);
+  if (!run.authorisation || (run.status !== 'AUTHORISED' && run.status !== 'RELEASED')) throw new DomainError('RUN_STATE', `${run.reference} has no authorised file.`, 409);
+  const held = runBatches(ctx, contextFor, run);
+  for (const { pctx } of held) authoriseAny(pctx, [['PAYMENT_APPLICATIONS', 'C'], ['PAYMENT_APPLICATIONS', 'A']], { dataSensitivity: 'COMMERCIAL_L3' });
+  const content = runFileContent(ctx, run, held.map((entry) => entry.batch), run.authorisation.createdAt);
+  if (hashState(content) !== run.authorisation.fileHash) {
+    throw new DomainError('BANK_FILE_INTEGRITY', `${run.reference}’s file no longer matches what was authorised. It is not released; cancel the run and assemble it again.`, 409);
+  }
+  write(ctx, {
+    projectId: governance(ctx),
+    eventType: 'BANK_FILE_DOWNLOADED',
+    entity: { refType: 'BankFileDownload', refId: ulid() },
+    nextState: { runId: run.id, reference: run.reference, fileHash: run.authorisation.fileHash, by: ctx.auth.actorId, at: now() },
+    reason: `${run.reference} bank file downloaded`,
+  });
+  return { bytes: Buffer.from(content, 'utf8'), contentType: 'application/xml; charset=utf-8', filename: run.authorisation.fileName };
+}
+
+/**
+ * Record the run's file uploaded at the bank — or that the upload's outcome is
+ * not known, which keeps every payment in it reserved for a retry with the same
+ * references. Recorded once; each batch moves as its own release would move it.
+ */
+export function releasePaymentRun(
+  ctx: EngineContext,
+  contextFor: (projectId: string) => EngineContext,
+  id: string,
+  input: { outcome: 'SUBMITTED' | 'UNKNOWN'; evidenceHash: string; note: string },
+  idempotencyKey: string | undefined,
+): PaymentRun {
+  requireModule(ctx.grantedModules, TREASURY_MODULE);
+  authoriseAny(ctx, [['PAYMENT_APPLICATIONS', 'U'], ['PAYMENT_APPLICATIONS', 'A']], { dataSensitivity: 'COMMERCIAL_L3' });
+  const key = requireKey(idempotencyKey);
+  const hash = payloadHash('run.release', { id, ...input });
+  const run = runOf(ctx, id);
+  if (replayedTransition(run.commands, key, hash)) return run;
+  requireVersion(ctx, runRef(id));
+  if (run.status !== 'AUTHORISED' && run.status !== 'RELEASED') throw new DomainError('RUN_STATE', `${run.reference} is ${run.status.toLowerCase()}; only an authorised run is released.`, 409);
+  if (input.outcome !== 'SUBMITTED' && input.outcome !== 'UNKNOWN') throw new DomainError('TREASURY_FIELD_REQUIRED', 'Submitted, or not known.', 422, [{ field: 'outcome', message: 'choose one' }]);
+  if (run.executionDate < today()) throw new DomainError('BATCH_EXECUTION_DATE_PASSED', `${run.reference} asks the bank to pay on ${run.executionDate}, which has gone. Cancel what has not gone and prepare it again.`, 409);
+  assertBeforeCutOff(ctx, run);
+  const held = runBatches(ctx, contextFor, run).map(({ pctx, batch }) => {
+    authoriseAny(pctx, [['PAYMENT_APPLICATIONS', 'U'], ['PAYMENT_APPLICATIONS', 'A']], { dataSensitivity: 'COMMERCIAL_L3' });
+    const moving = movingOn(batch, input.outcome);
+    stillPayable(pctx, batch, new Set(moving.map((entry) => entry.id)));
+    return { pctx, batch, moving };
+  });
+  const payments = held.reduce((sum, entry) => sum + entry.moving.length, 0);
+  if (payments === 0) throw new DomainError('RUN_STATE', `Nothing in ${run.reference} is waiting to go to the bank.`, 409);
+  const evidenceHash = evidence(input.evidenceHash, 'evidenceHash');
+  const note = text(input.note, 'note', 3, 'Say what happened at the bank portal.', 1000);
+  for (const { pctx, batch, moving } of held) {
+    if (moving.length > 0) writeRelease(pctx, batch, moving, { outcome: input.outcome, evidenceHash, note, run: { id: run.id, reference: run.reference } }, {});
+  }
+  const next: PaymentRun = { ...run, status: 'RELEASED', releases: [...run.releases, { by: ctx.auth.actorId, at: now(), outcome: input.outcome, evidenceHash, note, payments }], commands: { ...run.commands, [key]: hash } };
+  write(ctx, { projectId: governance(ctx), eventType: 'PAYMENT_RUN_RELEASED', entity: runRef(id), nextState: next as unknown as Record<string, unknown>, reason: `${run.reference}: ${payments} payment(s) ${input.outcome === 'SUBMITTED' ? 'submitted to the bank' : 'sent with no confirmation; held reserved'}: ${note}` });
+  return next;
+}
+
+/**
+ * Cancel a run before its file goes to the bank. Its batches go back to
+ * waiting for authorisation, each as it was prepared, to be authorised on its
+ * own or put in another run; the authorisation they had from this run is
+ * withdrawn, and recorded on each.
+ */
+export function cancelPaymentRun(
+  ctx: EngineContext,
+  contextFor: (projectId: string) => EngineContext,
+  id: string,
+  input: { reason: string },
+  idempotencyKey: string | undefined,
+): PaymentRun {
+  requireModule(ctx.grantedModules, TREASURY_MODULE);
+  authoriseAny(ctx, [['PAYMENT_APPLICATIONS', 'U'], ['PAYMENT_APPLICATIONS', 'A']], { dataSensitivity: 'COMMERCIAL_L3' });
+  const key = requireKey(idempotencyKey);
+  const hash = payloadHash('run.cancel', { id, ...input });
+  const run = runOf(ctx, id);
+  if (replayedTransition(run.commands, key, hash)) return run;
+  requireVersion(ctx, runRef(id));
+  if (run.status !== 'ASSEMBLED' && run.status !== 'AUTHORISED') {
+    throw new DomainError('RUN_STATE', `${run.reference} has ${run.status === 'RELEASED' ? 'gone to the bank. A payment there is cancelled by the bank, and recorded when it confirms' : 'been cancelled'}.`, 409);
+  }
+  const reason = text(input.reason, 'reason', 5, 'Say why it is cancelled.', 500);
+  const withdrawn: string[] = [];
+  if (run.status === 'AUTHORISED') {
+    const held = runBatches(ctx, contextFor, run);
+    for (const { pctx, batch } of held) {
+      authoriseAny(pctx, [['PAYMENT_APPLICATIONS', 'U'], ['PAYMENT_APPLICATIONS', 'A']], { dataSensitivity: 'COMMERCIAL_L3' });
+      if (batch.status !== 'AUTHORISED' || batch.authorisation?.run?.id !== run.id || batch.instructions.some((entry) => entry.state !== 'AUTHORISED')) {
+        throw new DomainError('RUN_BATCH_CHANGED', `${batch.reference} has moved on from ${run.reference}'s authorisation (it is ${batch.status.toLowerCase()}), so the run is not cancelled.`, 409);
+      }
+    }
+    for (const { pctx, batch } of held) {
+      const { authorisation: _withdrawn, ...rest } = batch;
+      const next: PaymentBatch = { ...rest, status: 'PREPARED', instructions: batch.instructions.map((entry) => step(entry, 'RESERVED', ctx.auth.actorId, 'RUN_CANCELLED', { note: `${run.reference} cancelled: ${reason}` })) };
+      write(pctx, { eventType: 'PAYMENT_BATCH_AUTHORISATION_WITHDRAWN', entity: batchRef(batch.id), nextState: next as unknown as Record<string, unknown>, reason: `${batch.reference} back to waiting for authorisation: ${run.reference} cancelled before release: ${reason}` });
+      withdrawn.push(batch.id);
+    }
+  }
+  const next: PaymentRun = { ...run, status: 'CANCELLED', cancellation: { by: ctx.auth.actorId, at: now(), reason, withdrawn }, commands: { ...run.commands, [key]: hash } };
+  write(ctx, { projectId: governance(ctx), eventType: 'PAYMENT_RUN_CANCELLED', entity: runRef(id), nextState: next as unknown as Record<string, unknown>, reason: `${run.reference} cancelled before release: ${reason}` });
+  return next;
+}
+
+export type RunStatusReportOutcome = {
+  runId: string;
+  reference: string;
+  reportId: string;
+  batches: Array<{ projectId: string; projectName: string; batchId: string; reference: string; outcomes: StatusReportOutcome[] }>;
+  /** Payments the report names that are in no batch of the run: reported, nothing changed. */
+  notInFile: StatusReportOutcome[];
+};
+
+/**
+ * Import the bank's pain.002 report on a run's file. It names the run
+ * (`OrgnlMsgId`); each payment it lists is taken to its batch by its
+ * end-to-end reference, a status for one block (`OrgnlPmtInfId`, the batch's
+ * reference) covers that batch's payments not listed one by one, and a status
+ * for the whole file covers the rest. Each batch's payments are recorded as a
+ * report on that batch would record them.
+ */
+export function importRunStatusReport(
+  ctx: EngineContext,
+  contextFor: (projectId: string) => EngineContext,
+  input: { content: string },
+  idempotencyKey: string | undefined,
+): RunStatusReportOutcome {
+  requireModule(ctx.grantedModules, TREASURY_MODULE);
+  authoriseAny(ctx, [['PAYMENT_APPLICATIONS', 'U'], ['PAYMENT_APPLICATIONS', 'A']], { dataSensitivity: 'COMMERCIAL_L3' });
+  const key = requireKey(idempotencyKey);
+  const content = String(input.content ?? '');
+  const report = parsePain002(content);
+  const run = paymentRuns(ctx).find((candidate) => candidate.reference === report.originalMessageId);
+  if (!run) throw new DomainError('STATUS_REPORT_UNMATCHED', `The report is about payment file ${report.originalMessageId}, which is not a company payment run. A batch's own file is imported on its project.`, 404);
+  if (run.releases.length === 0) throw new DomainError('RUN_STATE', `${run.reference} has not been sent to the bank, so the bank cannot have reported on it.`, 409);
+  const held = runBatches(ctx, contextFor, run);
+  const owner = new Map<string, string>();
+  for (const { batch } of held) for (const entry of batch.instructions) {
+    owner.set(entry.endToEndId, batch.id);
+    owner.set(entry.id, batch.id);
+  }
+  const listed = new Map<string, ParsedStatusReport['transactions']>(held.map(({ batch }) => [batch.id, []]));
+  const notInFile: StatusReportOutcome[] = [];
+  for (const entry of report.transactions) {
+    const batchId = owner.get(entry.originalEndToEndId ?? '') ?? owner.get(entry.originalInstructionId ?? '');
+    if (batchId) listed.get(batchId)!.push(entry);
+    else notInFile.push({ endToEndId: entry.originalEndToEndId ?? entry.originalInstructionId ?? '', code: entry.code, outcome: 'NOT_IN_FILE' });
+  }
+  const evidenceHash = hashState(content);
+  const result: RunStatusReportOutcome = { runId: run.id, reference: run.reference, reportId: report.messageId, batches: [], notInFile };
+  for (const { pctx, batch } of held) {
+    const block = report.paymentBlocks.find((entry) => entry.paymentInformationId === batch.reference && entry.status)?.status;
+    const groupStatus = block ?? report.declaredGroupStatus;
+    const outcomes = applyStatusReport(pctx, batch, { messageId: report.messageId, transactions: listed.get(batch.id)!, ...(groupStatus ? { groupStatus } : {}) }, evidenceHash, `${key}:${batch.reference}`);
+    const frozen = run.batches.find((entry) => entry.batchId === batch.id)!;
+    result.batches.push({ projectId: frozen.projectId, projectName: frozen.projectName, batchId: batch.id, reference: batch.reference, outcomes });
+  }
+  if (!run.statusReports.includes(report.messageId)) {
+    const next: PaymentRun = { ...run, statusReports: [...run.statusReports, report.messageId] };
+    write(ctx, { projectId: governance(ctx), eventType: 'PAYMENT_RUN_STATUS_REPORTED', entity: runRef(run.id), nextState: next as unknown as Record<string, unknown>, reason: `${run.reference}: bank status report ${report.messageId} imported` });
+  }
+  return result;
+}
+
+/**
+ * The company's payment runs, and the batches that could go in one: waiting
+ * for authorisation, in no run, grouped by account and date. A run is shown
+ * only to somebody who may read every project in it, and a batch only from a
+ * project the reader may read.
+ */
+export function paymentRunRegister(ctx: EngineContext, contextFor: (projectId: string) => EngineContext) {
+  requireModule(ctx.grantedModules, TREASURY_MODULE);
+  authorise(ctx, 'PAYMENT_APPLICATIONS', 'R', { dataSensitivity: 'COMMERCIAL_L3' });
+  const readable = new Map<string, boolean>();
+  const mayRead = (projectId: string): boolean => {
+    if (!readable.has(projectId)) {
+      try {
+        authorise(projectStep(contextFor, projectId), 'PAYMENT_APPLICATIONS', 'R', { dataSensitivity: 'COMMERCIAL_L3' });
+        readable.set(projectId, true);
+      } catch (error) {
+        if (!(error instanceof DomainError)) throw error;
+        readable.set(projectId, false);
+      }
+    }
+    return readable.get(projectId)!;
+  };
+  const runs = ctx.ledger
+    .listByTenant(ctx.tenantId, 'PaymentRun')
+    .filter((record) => (record.state as unknown as PaymentRun).batches.every((entry) => mayRead(entry.projectId)))
+    .map((record) => {
+      const { commands: _commands, createdBy: _createdBy, ...rest } = record.state as unknown as PaymentRun;
+      const batchesNow = rest.batches.map((entry) => {
+        const batch = ctx.ledger.get(batchRef(entry.batchId))?.state as unknown as PaymentBatch | undefined;
+        return { ...entry, status: batch?.status ?? 'PREPARED', instructions: (batch?.instructions ?? []).map((instruction) => ({ endToEndId: instruction.endToEndId, supplierName: instruction.supplierName, beneficiary: instruction.beneficiary, amountMinor: instruction.amountMinor, state: instruction.state })) };
+      });
+      return { ...rest, batches: batchesNow, version: record.version };
+    })
+    .reverse();
+  const held = new Set(paymentRuns(ctx).filter((run) => run.status !== 'CANCELLED').flatMap((run) => run.batches.map((entry) => entry.batchId)));
+  const candidates = ctx.ledger
+    .listByTenant(ctx.tenantId, 'PaymentBatch')
+    .filter((record) => mayRead(record.projectId))
+    .map((record) => record.state as unknown as PaymentBatch)
+    .filter((batch) => batch.status === 'PREPARED' && !held.has(batch.id) && batch.executionDate >= today())
+    .map((batch) => ({ projectId: batch.projectId, projectName: projectName(ctx, batch.projectId), batchId: batch.id, reference: batch.reference, payingAccountId: batch.payingAccountId, payingAccountMasked: batch.payingAccountMasked, currency: batch.currency, executionDate: batch.executionDate, controlSumMinor: batch.controlSumMinor, count: batch.count, preparedBy: batch.preparedBy }));
+  return { runs, candidates, maximumBatches: RUN_MAXIMUM_BATCHES };
 }
 
 // --- Statements and reconciliation ----------------------------------------------------
@@ -1397,7 +1938,9 @@ export function treasuryRegister(ctx: EngineContext) {
     batches: ctx.ledger.list(ctx.projectId, 'PaymentBatch').map((record) => {
       const batch = record.state as unknown as PaymentBatch;
       const { commands: _commands, createdBy: _createdBy, ...rest } = batch;
-      return { ...rest, version: record.version, complete: batch.instructions.every((entry) => TERMINAL.has(entry.state)) };
+      const holding = batch.authorisation?.run ? undefined : runHolding(ctx, batch.id);
+      const run = batch.authorisation?.run ?? (holding ? { id: holding.id, reference: holding.reference } : undefined);
+      return { ...rest, version: record.version, complete: batch.instructions.every((entry) => TERMINAL.has(entry.state)), ...(run ? { inRun: run } : {}) };
     }),
     statements: ctx.ledger.list(ctx.projectId, 'BankStatement').map((record) => {
       const { commands: _commands, createdBy: _createdBy, ...rest } = record.state as unknown as BankStatement;
