@@ -40372,3 +40372,33 @@ for op-sqlite. A CI job (`mobile`) runs its typecheck and tests on every push.
 **Not done, and not doable here:** a binary (the Android SDK and Expo's build
 service are not reachable from this environment), any screen beyond the four
 modules the scaffold had, and a run on a device.
+
+### The same sweep: every project route that skipped the project gate
+
+Prompted by sync, every route whose path names a project was checked for one
+that reads or writes without `projectContext` — the function that refuses a
+project id not in the caller's tenancy (404) and applies the external-member,
+deactivation and package-scope gates. Six did not, beyond sync:
+
+- **`POST …/exports/report` and `…/exports/report.pdf` were a cross-tenant
+  disclosure.** A project manager of one tenancy named another tenancy's
+  project id and was handed its status report — name, programme, commercial
+  position — with a 201. `ExportService.projectReport` read the project with
+  no tenancy check. Verified, then fixed: the three export routes go through
+  the project gate (`exportingContext`), and `projectReport` itself refuses a
+  project not in the caller's tenancy, so the engine holds even without the
+  route. Who may export on their own project is unchanged — any member, with
+  the amounts their role is not shown withheld, as `journeys.test.ts` requires.
+- **`POST …/exports/audit`** replayed tenant-filtered events, so disclosed
+  nothing across tenancies, but recorded an export against another tenant's
+  project id and skipped memberships; now gated the same way.
+- **The three `platform-settlements` routes** authorised the enterprise role
+  and committed against whatever project id the path held; now the project
+  must be the caller's.
+
+Found alongside: a project recorded with no location made the report a 500
+(`location.city` read off `undefined`); it now reads *Not stated*. The grid
+connection routes were already gated (`gridWriteContext` calls the gate).
+Covered in `api.test.ts` (*tenant isolation*): another tenancy's project is a
+404 on all three exports with none of its content in the answer, a settlement
+against it is refused and nothing is filed, and the owning tenancy still exports.

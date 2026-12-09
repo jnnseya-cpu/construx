@@ -924,6 +924,18 @@ function tenantContext(platform: Platform, ctx: RequestContext) {
  * user. When it is on, a write by a user with no grant/active-billing/seat is refused
  * with the spec's typed error (spec §2, A01) before any state changes.
  */
+/**
+ * The person taking a document of a project out of the platform, through the
+ * project gate every project route passes — tenancy, an external member's
+ * memberships, deactivation. The export routes skipped it, and another tenancy
+ * was handed a project's status report by naming its id. Who on the project may
+ * export is unchanged: any member, with the amounts their role is not shown
+ * withheld from the document.
+ */
+function exportingContext(platform: Platform, ctx: RequestContext) {
+  return projectContext(platform, ctx).auth;
+}
+
 function gridWriteContext(platform: Platform, ctx: RequestContext) {
   const pctx = projectContext(platform, ctx);
   if (config.ops.gridConnectionEnforceSeats) addonstore.requireModuleSeat(pctx, pctx.auth.actorId);
@@ -8323,6 +8335,8 @@ export const ROUTES: Route[] = [
       additionalProperties: false,
     },
     handler: (platform, ctx) => {
+      // The project in the path is this tenancy's, as every project route requires.
+      projectContext(platform, ctx);
       const actor = authoriseTenant(ctx, 'ENTERPRISE_STRUCTURE', 'C');
       const input = body<{
         againstRefType: string;
@@ -8363,6 +8377,8 @@ export const ROUTES: Route[] = [
     description: 'Record that a settlement’s money arrived',
     schema: { type: 'object', properties: {}, additionalProperties: false },
     handler: (platform, ctx) => {
+      // The project in the path is this tenancy's, as every project route requires.
+      projectContext(platform, ctx);
       const actor = authoriseTenant(ctx, 'ENTERPRISE_STRUCTURE', 'A');
       const held = platform.ledger.require({ refType: 'PlatformSettlement', refId: ctx.params.settlementId! });
       // The refusal of a second settlement lives in the domain, not here, so a
@@ -8392,6 +8408,8 @@ export const ROUTES: Route[] = [
       additionalProperties: false,
     },
     handler: (platform, ctx) => {
+      // The project in the path is this tenancy's, as every project route requires.
+      projectContext(platform, ctx);
       const actor = authoriseTenant(ctx, 'ENTERPRISE_STRUCTURE', 'A');
       const { reason, evidenceHash } = body<{ reason: string; evidenceHash: string }>(ctx);
       const held = platform.ledger.require({ refType: 'PlatformSettlement', refId: ctx.params.settlementId! });
@@ -28193,7 +28211,7 @@ export const ROUTES: Route[] = [
     },
     handler: (platform, ctx) => {
       const { audience, format } = body<{ audience?: ExportAudience; format?: ExportFormat }>(ctx);
-      const actor = auth(ctx);
+      const actor = exportingContext(platform, ctx);
       const document = platform.exports.projectReport(actor, ctx.params.projectId as string, {
         // A regulator always receives the regulator copy, whatever is requested.
         audience: actor.roles.includes('REGULATOR') ? 'REGULATOR' : (audience ?? 'CLIENT'),
@@ -28243,7 +28261,7 @@ export const ROUTES: Route[] = [
     },
     handler: (platform, ctx) => {
       const { audience, format } = body<{ audience?: ExportAudience; format?: RenderableFormat }>(ctx);
-      const actor = auth(ctx);
+      const actor = exportingContext(platform, ctx);
       const chosen: RenderableFormat = format ?? 'PDF';
       const document = platform.exports.projectReport(actor, ctx.params.projectId as string, {
         audience: actor.roles.includes('REGULATOR') ? 'REGULATOR' : (audience ?? 'CLIENT'),
@@ -30034,7 +30052,7 @@ export const ROUTES: Route[] = [
     },
     handler: (platform, ctx) => {
       const { audience, from, to, format } = body<{ audience?: ExportAudience; from?: string; to?: string; format?: ExportFormat }>(ctx);
-      const actor = auth(ctx);
+      const actor = exportingContext(platform, ctx);
       return platform.exports.auditExport(actor, ctx.params.projectId as string, {
         audience: actor.roles.includes('REGULATOR') ? 'REGULATOR' : (audience ?? 'INTERNAL'),
         from: from ?? '1970-01-01T00:00:00.000Z',

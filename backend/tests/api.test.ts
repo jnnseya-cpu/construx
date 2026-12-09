@@ -544,6 +544,24 @@ describe('tenant isolation on the generic entity read', () => {
     assert.deepEqual(across.body.entities, [], 'a project manager read across the tenant boundary');
     assert.ok(!across.text.includes('RIVAL CONFIDENTIAL'), 'another tenant\'s data appeared in the response');
   });
+
+  it('exports nothing of another tenant\'s project, and records nothing against it', async () => {
+    // The export routes skipped the project gate: naming a project's id was enough for its status report.
+    for (const path of ['exports/report', 'exports/audit', 'exports/report.pdf']) {
+      const across = await call('POST', `/v1/projects/${rivalProject}/${path}`, { token: tokenFor('pm'), body: { audience: 'INTERNAL' } });
+      assert.equal(across.status, 404, `${path}: ${across.text.slice(0, 200)}`);
+      assert.ok(!across.text.includes('RIVAL CONFIDENTIAL'), `${path} handed over another tenant's project`);
+    }
+    const own = await call('POST', `/v1/projects/${rivalProject}/exports/report`, { token: rivalToken, body: { audience: 'INTERNAL', format: 'JSON_BUNDLE' } });
+    assert.equal(own.status, 201, own.text.slice(0, 200));
+    // A settlement is filed under this tenancy's project only.
+    const settlement = await call('POST', `/v1/projects/${rivalProject}/platform-settlements`, {
+      token: tokenFor('admin'),
+      body: { againstRefType: 'PaymentCertificate', againstRefId: 'cert-x', amountMinor: 100_00, rail: 'RECORDED' },
+    });
+    assert.equal(settlement.status, 404, settlement.text.slice(0, 200));
+    assert.equal(platform.ledger.list(rivalProject, 'PlatformSettlement').length, 0);
+  });
 });
 
 describe('the newsletter surface', () => {

@@ -1,5 +1,5 @@
 import { hashEvidence } from '../core/canonical.ts';
-import { DomainError } from '../core/errors.ts';
+import { DomainError, NotFoundError } from '../core/errors.ts';
 import { ulid } from '../core/ids.ts';
 import { config } from '../config.ts';
 import { issueTag } from '../evidence/envelope.ts';
@@ -737,6 +737,8 @@ export class ExportService {
   ): ExportDocument {
     this.#assertEntitled(auth);
     const project = this.#ledger.require({ refType: 'Project', refId: projectId });
+    // Another tenancy's project is not there, whoever is asking.
+    if (project.tenantId !== auth.tenantId) throw new NotFoundError(`Project ${projectId} not found`);
 
     const evms = this.#ledger.list(projectId, 'EarnedValueSnapshot');
     const evm = evms[evms.length - 1]?.state;
@@ -800,7 +802,8 @@ export class ExportService {
           { label: 'Project', value: String(project.state.name) },
           { label: 'Lifecycle phase', value: String(project.state.phase) },
           { label: 'Sector', value: String(project.state.sectorType) },
-          { label: 'Location', value: `${String((project.state.location as { city?: string }).city ?? '')}` },
+          // A project recorded without a location reads as unstated, not as a fault.
+          { label: 'Location', value: String((project.state.location as { city?: string } | undefined)?.city ?? 'Not stated') },
         ],
       },
       { kind: 'HEADING', level: 2, text: 'Programme' },
