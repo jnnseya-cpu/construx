@@ -68,6 +68,12 @@ export type ProjectMembership = {
   withheldRoles: Role[];
   /** An external appointment opens one project; a home member holds the tenancy's ordinary scope. */
   scope: 'PROJECT' | 'TENANT';
+  /**
+   * Below the project: the scope packages an external member is limited to.
+   * Absent or empty, the whole project as the roles allow. Applied to every
+   * read through `identity/packagescope.ts`.
+   */
+  packageScope?: string[];
   licence: {
     source: LicenceSource;
     ownerTenantId: string | null;
@@ -322,7 +328,7 @@ export function previewLicence(platform: Platform, input: Parameters<typeof chec
 function commitMembership(
   ctx: EngineContext,
   membership: ProjectMembership,
-  eventType: 'PROJECT_MEMBERSHIP_ACTIVATED' | 'CONTROLLER_PERMISSION_REQUESTED' | 'HOME_CONTROLLER_LICENCE_VERIFIED' | 'GROUP_CONTROLLER_LICENCE_VERIFIED' | 'CONTROLLER_LICENCE_LAPSED' | 'PERMISSION_DOWNGRADED' | 'PERMISSION_UPGRADED' | 'MEMBERSHIP_SUSPENDED' | 'MEMBERSHIP_RESTORED' | 'MEMBERSHIP_EXPIRED' | 'MEMBERSHIP_REVOKED',
+  eventType: 'PROJECT_MEMBERSHIP_ACTIVATED' | 'CONTROLLER_PERMISSION_REQUESTED' | 'HOME_CONTROLLER_LICENCE_VERIFIED' | 'GROUP_CONTROLLER_LICENCE_VERIFIED' | 'CONTROLLER_LICENCE_LAPSED' | 'PERMISSION_DOWNGRADED' | 'PERMISSION_UPGRADED' | 'MEMBERSHIP_SUSPENDED' | 'MEMBERSHIP_RESTORED' | 'MEMBERSHIP_EXPIRED' | 'MEMBERSHIP_REVOKED' | 'MEMBERSHIP_SCOPE_CHANGED',
   change: Change,
 ): ProjectMembership {
   const next = { ...membership, updatedAt: change.at };
@@ -799,6 +805,53 @@ export function changePermissions(
   return updated;
 }
 
+/**
+ * Limit an external member to some of the project's packages, or lift the
+ * limit. What they can read and act on narrows to records tied to those
+ * packages and records tied to none; the roles stay what they were.
+ */
+export function scopeMembership(
+  platform: Platform,
+  ctx: EngineContext,
+  input: { membershipId: string; packageIds: string[]; reason: string },
+  now = new Date(),
+): ProjectMembership {
+  authorise(ctx, 'ENTERPRISE_STRUCTURE', 'G');
+  const membership = requireHostMembership(platform, ctx, input.membershipId);
+  if (membership.relationship === 'HOME_MEMBER') {
+    throw new DomainError('SCOPE_FOR_EXTERNALS', `${membership.person.name} is one of this organisation's own people; package scope limits a guest's access`, 422);
+  }
+  if (membership.status === 'REVOKED' || membership.status === 'EXPIRED') {
+    throw new DomainError('MEMBERSHIP_ENDED', `That membership is ${membership.status.toLowerCase()}; it cannot be changed`, 409);
+  }
+  if (input.reason.trim().length < 10) throw new DomainError('REASON_REQUIRED', 'Say why the access is being limited or widened');
+  const packageIds = [...new Set(input.packageIds)];
+  for (const id of packageIds) {
+    const record = platform.ledger.get({ refType: 'ScopePackage', refId: id });
+    if (!record || record.projectId !== membership.projectId) {
+      throw new DomainError('PACKAGE_NOT_ON_PROJECT', `No package ${id} on this project`, 422, [{ field: 'packageIds', message: 'Packages of this project only' }]);
+    }
+  }
+  const previous = membership.packageScope ?? [];
+  if (previous.length === packageIds.length && previous.every((id) => packageIds.includes(id))) {
+    throw new DomainError('NO_CHANGE', 'The scope would not change', 409);
+  }
+  const at = now.toISOString();
+  const { packageScope: _dropped, ...rest } = membership;
+  const next: ProjectMembership = packageIds.length ? { ...rest, packageScope: packageIds } : rest;
+  return commitMembership(ctx, next, 'MEMBERSHIP_SCOPE_CHANGED', {
+    event: 'MEMBERSHIP_SCOPE_CHANGED',
+    at,
+    by: ctx.auth.actorId,
+    reason: input.reason,
+    previous: { packageScope: previous },
+    next: { packageScope: packageIds },
+    consequence: packageIds.length
+      ? `${membership.person.name} now sees ${packageIds.length} package${packageIds.length === 1 ? '' : 's'} of this project and what belongs to no package.`
+      : `${membership.person.name} sees the whole project again, as their roles allow.`,
+  });
+}
+
 export function suspendMembership(platform: Platform, ctx: EngineContext, input: { membershipId: string; reason: string }, now = new Date()): ProjectMembership {
   authorise(ctx, 'ENTERPRISE_STRUCTURE', 'G');
   const membership = requireHostMembership(platform, ctx, input.membershipId);
@@ -1000,6 +1053,8 @@ export function memberRows(platform: Platform, tenantId: string, projectId?: str
       expiresAt: membership.expiresAt,
       status: membership.status,
       statusReason: membership.statusReason ?? null,
+      // The packages a guest is limited to; empty is the whole project.
+      packageScope: membership.packageScope ?? [],
       badge: badgeOf(membership),
     }))
     .sort((a, b) => b.startsAt.localeCompare(a.startsAt));

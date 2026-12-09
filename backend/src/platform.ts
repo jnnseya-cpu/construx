@@ -51,6 +51,7 @@ import { hashEvidence } from './core/canonical.ts';
 import { ulid } from './core/ids.ts';
 import type { AcuContext, EngineContext } from './engines/context.ts';
 import { activePasses, membershipInForce, membershipsOfUser, type ProjectMembership } from './domain/membership.ts';
+import { scopedLedger } from './identity/packagescope.ts';
 import { resolveAcu, type AcuResolution } from './billing/sponsorship.ts';
 import { GoldenThreadLedger } from './goldenthread/ledger.ts';
 import type { PostgresLedgerStore } from './goldenthread/pgstore.ts';
@@ -1805,6 +1806,15 @@ export class Platform {
    * The membership already carried `scope: 'PROJECT'` for exactly this. It was
    * written on every record and read by nothing.
    */
+  /** The packages an external identity is limited to on one project, or null for the whole project. */
+  packageScopeFor(auth: AuthContext, projectId: string): string[] | null {
+    const live = membershipsOfUser(this, auth.tenantId, auth.actorId).filter((membership) => membership.projectId === projectId && membershipInForce(membership));
+    // Two live memberships on one project would be a defect elsewhere; the
+    // narrower reading is the safe one, so any scoped one scopes.
+    const scope = live.flatMap((membership) => membership.packageScope ?? []);
+    return scope.length ? [...new Set(scope)] : null;
+  }
+
   externalScope(auth: AuthContext): { projectIds: string[] } | null {
     const user = this.#users.get(auth.actorId);
     if (!user?.external) return null;
@@ -4794,9 +4804,12 @@ export class Platform {
     // every project-scoped command passes, rather than route by route.
     const acu = user?.external ? this.#externalMemberGate(auth, projectId) : undefined;
     const funded = acu?.resolve(null);
+    // Below the project: a guest limited to some of its packages reads the
+    // ledger through a view that withholds the others.
+    const packageScope = user?.external ? this.packageScopeFor(auth, projectId) : null;
 
     return {
-      ledger: this.ledger,
+      ledger: packageScope ? scopedLedger(this.ledger, projectId, packageScope) : this.ledger,
       orchestrator: this.orchestrator,
       // The wallet the spend comes from: the group's, for a covered company;
       // the approved sponsor's, for an external member. Where no sponsor has

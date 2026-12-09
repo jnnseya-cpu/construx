@@ -219,6 +219,9 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('MEMBERSHIP_RESTORED', 'ProjectMembership', 'UPDATE', 'GOVERNANCE'),
   def('MEMBERSHIP_EXPIRED', 'ProjectMembership', 'UPDATE', 'GOVERNANCE'),
   def('MEMBERSHIP_REVOKED', 'ProjectMembership', 'UPDATE', 'GOVERNANCE'),
+  // An external member limited to some of the project's packages, or the
+  // limit lifted: what they can see of the project changed.
+  def('MEMBERSHIP_SCOPE_CHANGED', 'ProjectMembership', 'UPDATE', 'GOVERNANCE'),
   // The Project Controller Pass: a one-project, time-limited Controller
   // licence the host buys for a person who has none. Bought, and then ended by
   // running out, by revocation, or by the membership it was bought for ending.

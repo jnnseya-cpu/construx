@@ -119,7 +119,7 @@ import { CDM_DOCUMENTS } from '../domain/cdm.ts';
 import * as portfolio from '../domain/portfolio.ts';
 import * as commitments from '../domain/commitments.ts';
 import * as invitation from '../domain/invitation.ts';
-import { changePermissions, memberRows, previewLicence, purchasePass, restoreMembership, revokeMembership, revokePass, seatDashboard, suspendMembership } from '../domain/membership.ts';
+import { changePermissions, memberRows, previewLicence, purchasePass, restoreMembership, revokeMembership, revokePass, scopeMembership, seatDashboard, suspendMembership } from '../domain/membership.ts';
 import { createProjectAllowance, decideSponsorship, externalMembershipsOf, projectAllowances, requestSponsorship, revokeSponsorship, sponsorshipOf, sponsorshipPosition, usageOf, SPONSORSHIP_TYPES } from '../billing/sponsorship.ts';
 import { ACU_SPONSOR_TYPES, CONTROLLER_PERMISSIONS, LICENCE_BADGE_LABELS, accessClassOf } from '../identity/licence.ts';
 import * as cde from '../domain/cde.ts';
@@ -250,6 +250,8 @@ import * as imsAgents from '../domain/ims/agents.ts';
 import * as imsEngagement from '../domain/ims/engagement.ts';
 import * as contractStudio from '../domain/contracts/drafts.ts';
 import { crossOrganisationChecks } from '../domain/crossorgchecks.ts';
+import { scopedLedger } from '../identity/packagescope.ts';
+import type { GoldenThreadLedger } from '../goldenthread/ledger.ts';
 import * as contractOverview from '../domain/contracts/overview.ts';
 import * as contractPrefill from '../domain/contracts/prefill.ts';
 import * as contractApprovals from '../domain/contracts/approvals.ts';
@@ -794,6 +796,20 @@ function operatorOnly(ctx: RequestContext, action: string): void {
  * portfolios the guest actually works on — the handler filters instead, and
  * `Platform.externalScope` is what it filters by.
  */
+/**
+ * The ledger a project read goes through: for a guest limited to some of the
+ * project's packages, the view that withholds the others
+ * (`identity/packagescope.ts`) — the same one their engine context carries, so
+ * a route that reads the ledger directly cannot read round the scope.
+ */
+function projectLedger(platform: Platform, ctx: RequestContext): GoldenThreadLedger {
+  const projectId = ctx.params.projectId as string | undefined;
+  if (!projectId) return platform.ledger;
+  const actor = auth(ctx);
+  const scope = platform.externalScope(actor) ? platform.packageScopeFor(actor, projectId) : null;
+  return scope ? scopedLedger(platform.ledger, projectId, scope) : platform.ledger;
+}
+
 function externalsRefused(platform: Platform, actor: AuthContext, what: string): void {
   if (platform.externalScope(actor)) {
     throw new ForbiddenError(
@@ -7621,6 +7637,18 @@ export const ROUTES: Route[] = [
   },
   {
     method: 'POST',
+    pattern: '/v1/project-memberships/:membershipId/scope',
+    description: 'Limit an external member to some of the project’s packages — they then read and act on those packages and what belongs to none — or lift the limit with an empty list',
+    schema: {
+      type: 'object',
+      required: ['packageIds', 'reason'],
+      properties: { packageIds: { type: 'array', items: stringField, maxItems: 200 }, reason: { type: 'string', minLength: 10 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => scopeMembership(platform, tenantContext(platform, ctx), { membershipId: ctx.params.membershipId as string, ...body<{ packageIds: string[]; reason: string }>(ctx) }),
+  },
+  {
+    method: 'POST',
     pattern: '/v1/project-memberships/:membershipId/restore',
     description: 'Restore a suspended member on the same licence and sponsor',
     schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 5 } }, additionalProperties: false },
@@ -8480,7 +8508,7 @@ export const ROUTES: Route[] = [
     readOnly: true,
     handler: (platform, ctx) => {
       const actor = auth(ctx);
-      return projectGraph(platform.ledger, actor, ctx.params.projectId!, {
+      return projectGraph(projectLedger(platform, ctx), actor, ctx.params.projectId!, {
         authzOptions: AUTHZ_OPTIONS,
         ...(ctx.query.get('hubs') ? { hubs: Number(ctx.query.get('hubs')) } : {}),
       });
@@ -8513,7 +8541,7 @@ export const ROUTES: Route[] = [
       // customer's prose to a provider before deciding the caller could not
       // see it.
       const passages = [];
-      for (const event of platform.ledger.events({ projectId, tenantId: actor.tenantId })) {
+      for (const event of projectLedger(platform, ctx).events({ projectId, tenantId: actor.tenantId })) {
         const classification = ENTITY_ACCESS[event.entity.refType];
         if (classification) {
           const decision = evaluateAccess(
@@ -8525,7 +8553,7 @@ export const ROUTES: Route[] = [
           );
           if (decision.decision !== 'ALLOW') continue;
         }
-        const record = platform.ledger.get(event.entity);
+        const record = projectLedger(platform, ctx).get(event.entity);
         if (!record) continue;
         passages.push(...passagesFrom(event.entity, projectId, record.state as Record<string, unknown>));
       }
@@ -15731,7 +15759,7 @@ export const ROUTES: Route[] = [
       const { actor, projectId, refType } = entityReadGate(platform, ctx);
 
       return {
-        entities: platform.ledger
+        entities: projectLedger(platform, ctx)
           .list(projectId, refType)
           .filter((r) => r.tenantId === actor.tenantId)
           .map((r) => ({ refId: r.refId, version: r.version, stateHash: r.stateHash, state: r.state })),
@@ -15760,13 +15788,13 @@ export const ROUTES: Route[] = [
       // history is described. Asking about a record that is not yours must read
       // as "no such record", never as an empty history — an empty answer is
       // still an answer about whether it exists.
-      const record = platform.ledger.get({ refType, refId });
+      const record = projectLedger(platform, ctx).get({ refType, refId });
       if (!record || record.tenantId !== actor.tenantId || record.projectId !== projectId) {
         throw new NotFoundError(`No ${refType} ${refId} in project ${projectId}`);
       }
 
       return stateAsOf(
-        platform.ledger,
+        projectLedger(platform, ctx),
         { refType, refId },
         {
           ...(ctx.query.get('recordedBy') ? { recordedBy: ctx.query.get('recordedBy') as string } : {}),
@@ -15784,12 +15812,12 @@ export const ROUTES: Route[] = [
       const { actor, projectId, refType } = entityReadGate(platform, ctx);
       const refId = ctx.params.refId as string;
 
-      const record = platform.ledger.get({ refType, refId });
+      const record = projectLedger(platform, ctx).get({ refType, refId });
       if (!record || record.tenantId !== actor.tenantId || record.projectId !== projectId) {
         throw new NotFoundError(`No ${refType} ${refId} in project ${projectId}`);
       }
 
-      return temporalHistory(platform.ledger, { refType, refId });
+      return temporalHistory(projectLedger(platform, ctx), { refType, refId });
     },
   },
 
@@ -16214,7 +16242,7 @@ export const ROUTES: Route[] = [
        */
       const context = projectContext(platform, ctx);
       authorise(context, 'BOQ_TAKEOFF', 'R');
-      const all = platform.ledger.list(ctx.params.projectId as string, 'BoQItem').map((record) => record.state);
+      const all = projectLedger(platform, ctx).list(ctx.params.projectId as string, 'BoQItem').map((record) => record.state);
       // A superseded item is on the record and is not the measure. It is
       // reported separately rather than mixed in: an estimate built off a
       // retired quantity is the defect that retiring it exists to prevent.
@@ -20021,7 +20049,7 @@ export const ROUTES: Route[] = [
       const engineCtx = projectContext(platform, ctx);
       authorise(engineCtx, 'DESIGN_INFORMATION', 'R');
       return {
-        cycle: platform.ledger.require({ refType: 'DesignReviewCycle', refId: ctx.params.cycleId as string }).state,
+        cycle: projectLedger(platform, ctx).require({ refType: 'DesignReviewCycle', refId: ctx.params.cycleId as string }).state,
         comments: designreview.commentsFor(engineCtx, ctx.params.cycleId as string),
         // Published so the console reads what blocks rather than holding a
         // second copy of the rule.
@@ -27793,7 +27821,7 @@ export const ROUTES: Route[] = [
     description: 'Who could decide this proposal, most specialised first, for the assign action',
     handler: (platform, ctx) => {
       const actor = auth(ctx);
-      const record = platform.ledger.get({ refType: 'AgentProposal', refId: ctx.params.proposalId as string });
+      const record = projectLedger(platform, ctx).get({ refType: 'AgentProposal', refId: ctx.params.proposalId as string });
       if (!record || record.tenantId !== actor.tenantId) throw new NotFoundError('No such proposal');
 
       const approvers = new Set((record.state.approvers ?? []) as string[]);
@@ -30223,7 +30251,7 @@ export const ROUTES: Route[] = [
       const actor = auth(ctx);
       const { timestamp, audience, scope } = body<{ timestamp?: string; audience?: 'INTERNAL' | 'REGULATOR' | 'INSURER' | 'COURT'; scope?: string[] }>(ctx);
       return replayProject(
-        platform.ledger,
+        projectLedger(platform, ctx),
         actor.tenantId,
         ctx.params.projectId as string,
         timestamp ?? new Date().toISOString(),
@@ -30243,14 +30271,14 @@ export const ROUTES: Route[] = [
       }
 
       const projectId = ctx.params.projectId as string;
-      const project = platform.ledger.get({ refType: 'Project', refId: projectId });
+      const project = projectLedger(platform, ctx).get({ refType: 'Project', refId: projectId });
       if (!project || project.tenantId !== actor.tenantId) throw new NotFoundError(`No project ${projectId}`);
 
       // The starting record is authorised the same way every node in the walk
       // is, by the walk itself. What is checked here is only that the caller is
       // asking about a project that is theirs.
       return lineage(
-        platform.ledger,
+        projectLedger(platform, ctx),
         actor,
         projectId,
         { refType: ctx.params.refType as string, refId: ctx.params.refId as string },
@@ -30265,7 +30293,7 @@ export const ROUTES: Route[] = [
     handler: (platform, ctx) =>
       ({
         timeline: replayTimeline(
-          platform.ledger,
+          projectLedger(platform, ctx),
           auth(ctx).tenantId,
           ctx.params.projectId as string,
           ctx.query.get('from') ?? '1970-01-01T00:00:00.000Z',
@@ -30314,7 +30342,7 @@ export const ROUTES: Route[] = [
       const { events, withheldCount } = visiblePage(
         actor,
         projectId,
-        platform.ledger
+        projectLedger(platform, ctx)
           .events({ tenantId: actor.tenantId, projectId })
           .filter((event) => !filter || filter.has(`${event.entity.refType}:${event.entity.refId}`)),
       );
@@ -31405,7 +31433,7 @@ export const ROUTES: Route[] = [
       authorise(engineCtx, 'EVIDENCE_AUDIT', 'R');
 
       const entries = await evidence.projectRegister(
-        platform.ledger,
+        projectLedger(platform, ctx),
         platform.evidence,
         engineCtx.tenantId,
         engineCtx.projectId,

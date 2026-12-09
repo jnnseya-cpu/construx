@@ -1,4 +1,4 @@
-import { api, session } from '../lib/api.js';
+import { api, entities, session } from '../lib/api.js';
 import { badge, date, html, humanise, money, pct, raw, render, statusTone, table, toast } from '../lib/ui.js';
 import { barChart, lineChart, pieChart, gauge } from '../lib/charts.js';
 /*
@@ -73,6 +73,10 @@ function memberActions(member) {
   }
   if (member.status === 'ACTIVE' || member.status === 'PENDING') parts.push(act('roles', 'Roles'));
   if (external && (member.status === 'ACTIVE' || member.status === 'PENDING')) parts.push(act('sponsor', 'AI sponsor'));
+  // Below the project: which packages a guest may see. The count says a limit is set.
+  if (external && member.status !== 'REVOKED' && member.status !== 'EXPIRED') {
+    parts.push(act('scope', (member.packageScope ?? []).length ? `Packages (${member.packageScope.length})` : 'Packages'));
+  }
   if (member.passId && member.licenceSource === 'HOST_SPONSORED_PASS') parts.push(act('revoke-pass', 'End the pass'));
   if (member.status === 'ACTIVE') parts.push(act('suspend', 'Suspend'));
   if (member.status === 'SUSPENDED') parts.push(act('restore', 'Restore'));
@@ -1515,6 +1519,30 @@ export async function enterprise(root) {
             reason('At least ten characters.'),
           ],
           transform: (f) => ({ roles: Array.isArray(f.roles) ? f.roles : [f.roles].filter(Boolean), reason: f.reason }),
+        });
+      } else if (action === 'scope') {
+        const packages = await entities(state.session.projectId, 'ScopePackage').catch(() => []);
+        const current = (members?.members ?? []).find((entry) => entry.membershipId === membershipId)?.packageScope ?? [];
+        done = await command({
+          title: `Which packages ${name} may see`,
+          intent:
+            'Tick the packages this guest works on: they then read and act on those, and on what belongs to no package ' +
+            '(the project, its programme, its drawings), and nothing of the others. Tick none to give the whole project back.',
+          path: `/v1/project-memberships/${membershipId}/scope`,
+          submitLabel: 'Set the scope',
+          fields: [
+            {
+              name: 'packageIds',
+              label: 'Packages',
+              type: 'multiselect',
+              required: false,
+              value: current,
+              options: packages.map((pkg) => ({ value: pkg._refId, label: pkg.name ?? pkg._refId })),
+              emptyHint: 'This project has no packages yet, so there is nothing to limit a guest to.',
+            },
+            reason('Why the access is being limited or widened — at least ten characters.'),
+          ],
+          transform: (f) => ({ packageIds: Array.isArray(f.packageIds) ? f.packageIds : [], reason: f.reason }),
         });
       } else if (action === 'sponsor') {
         done = await command({

@@ -12725,7 +12725,7 @@ named so it is not mistaken for finished.
 | Commitment extraction | Reads a held letter for what it promises and what it demands, drops anything not quoted verbatim from the letter, and registers a confirmed one in the obligation calendar that already exists | Needs a provider that reads prose; a local deployment is refused rather than given an invented undertaking. The wire contract is proven against real vendor response shapes; the reading is not |
 | Clause extraction | From supplied text, or in one step from an ingested file: "Read as specification" on the Documents screen runs the same reading over the text ingestion read out of the file, with the file's own hash as the document and `INGESTED_FILE` as the source on the record. A table recovered from an ingested bill goes onto an open measurement schedule as measured items in one step too ("Into a measurement schedule"), each sourced to the document, page and table | A scan still has to be transcribed by a model and confirmed before either step; the clause reading needs a provider that reads prose, as before |
 | 4D scheduling | Twin states link to task ids, and **are now drawn** (2026-12): *Design & BIM* → *4D: the programme as the site shows it* (`GET /v1/projects/:id/bim/4d`, `bim.fourD`) puts each activity's scheduled bar with every site capture linked to it at its date — a circle where the site matched the model, an outlined triangle where it did not — and, as at a chosen date, what the programme expected (not due, under way, complete) against what the latest capture by then saw (not observed, as the model, deviating), counting work due and never looked at; captures linked to no activity on the programme are listed. Needs both twin and programme read; a role with one is not asked. Tested (`tests/fourd.test.ts`) and walked in Chromium | A 3D view of the model in time — elements coloured by state — is not built: the platform reads IFC structure and fingerprints geometry but evaluates none (see *Model ingestion*) |
-| Cross-organisation access | Memberships, portable home and group Controller seats, the Project Controller Pass, ACU sponsorship with home consent and limits, the billing dashboard, and the console for both sides (see *One person, one home organisation, one Controller seat*) | Permission scope below the project — package, workstream, data room, record — is not modelled, so an external member's roles apply across the one project they hold; the project wallet is **now built** as a project allowance (2026-12, `createProjectAllowance`, `GET|POST /v1/projects/:id/acu-allowances`, *Enterprise* → *AI allowances for this project's guests*): `PROJECT_WALLET` sets the host's credit aside for every external member of a project, or named ones, up to a limit, and `CLIENT_FUNDED_ALLOWANCE` pins it to a payment the client made, never past what is left of it after refunds, disputes and other allowances; the anti-abuse detections are **now built** (2026-12, `domain/crossorgchecks.ts`, `GET /v1/cross-organisation/checks`, *Team & Access* → *Cross-organisation checks*): a possibly shared sign-in (an external identity used from more machines in a window than one person uses, from the device register), one address brought on as belonging to two organisations, external access in force that has recorded nothing for the configured days, and two organisations funding each other's people. Read only, raised for a person; tested (`tests/crossorgchecks.test.ts`) and seen in Chromium. Scope below the project remains — see *2026-12 Cross-organisation checks* |
+| Cross-organisation access | Memberships, portable home and group Controller seats, the Project Controller Pass, ACU sponsorship with home consent and limits, the billing dashboard, and the console for both sides (see *One person, one home organisation, one Controller seat*) | permission scope below the project is **now built** for packages (2026-12, `identity/packagescope.ts`, `POST /v1/project-memberships/:id/scope`, *Enterprise* → a guest's *Packages*): a guest limited to some of a project's scope packages reads and acts on those and on what belongs to no package, through the engine context every domain read uses and the routes that read the ledger directly; the project wallet is **now built** as a project allowance (2026-12, `createProjectAllowance`, `GET|POST /v1/projects/:id/acu-allowances`, *Enterprise* → *AI allowances for this project's guests*): `PROJECT_WALLET` sets the host's credit aside for every external member of a project, or named ones, up to a limit, and `CLIENT_FUNDED_ALLOWANCE` pins it to a payment the client made, never past what is left of it after refunds, disputes and other allowances; the anti-abuse detections are **now built** (2026-12, `domain/crossorgchecks.ts`, `GET /v1/cross-organisation/checks`, *Team & Access* → *Cross-organisation checks*): a possibly shared sign-in (an external identity used from more machines in a window than one person uses, from the device register), one address brought on as belonging to two organisations, external access in force that has recorded nothing for the configured days, and two organisations funding each other's people. Read only, raised for a person; tested (`tests/crossorgchecks.test.ts`) and seen in Chromium. Scope by workstream, data room or single record is not modelled: those are not recorded on records today, so there is nothing to scope by — see *2026-12 Permission scope below the project* |
 | Newsletter delivery | SMTP submission verified against a socket, per-recipient outcomes recorded, a permanent refusal (5xx) suppressing the address until an operator lifts it from the Newsletter screen, a transient one retried on the next issue. A bounce that arrives after the relay accepted the message is recorded against the delivery it concerns (`POST /v1/newsletter/bounces`, the "Record a bounce" door and a per-recipient button on the Newsletter screen): the delivery becomes `FAILED` with the diagnostic verbatim, a permanent bounce suppresses the address exactly as a synchronous refusal does, a transient one is retried by a forced re-issue . **A relay can now post the bounce itself** (2026-12): `POST /v1/newsletter/bounces/inbound` takes the raw RFC 3464 delivery status report, signed `t=…,v1=HMAC-SHA256(NEWSLETTER_BOUNCE_SECRET, "<t>.<body>")` within five minutes; `messaging/dsn.ts` reads each recipient's action, status and diagnostic and the returned Message-ID (the delivery's own id), and each failure is recorded through the same `recordBounce` under the relay as a system actor — 5.x.x suppresses, 4.x.x does not, a delay is ignored, a repeat is answered as already recorded, a non-report is refused (422), and with no secret everything is refused (503). Tested over HTTP (`tests/bouncerelay.test.ts`) | Free-text bounces a server sends without a delivery status report are not read, deliberately — guessing from prose suppresses live addresses. No specific relay vendor's JSON webhook format is parsed; any relay that can forward the bounce message (or a mailbox pipe) can use the endpoint. Exercised here against generated reports, not a live relay. DKIM belongs at the relay, where the key should live |
 
 ---
@@ -40004,16 +40004,9 @@ Nothing is suspended or charged by a finding. The route is the administrator's
 invitation, acceptance, device-binding and sponsorship commands, from both sides
 of the reciprocal case, and the card seen in Chromium.
 
-**Still not built, and why it needs a decision rather than code.**
-- *Permission scope below the project* (package, workstream, data room,
-  record). Every route authorises against the project and the role matrix; a
-  scope below that means classifying every record type by package or room and
-  enforcing it on every read, the generic entity route and the audit feed
-  included — a change to `identity/` and to the read path of the whole
-  platform, which this file's rules reserve for an agreed design. Supplier
-  people already have package-scoped grants inside subcontractor coordination.
-- *A project wallet* — since built as a project allowance; see *2026-12
-  Project allowances*.
+**Since built.** *Permission scope below the project* for packages — see
+*2026-12 Permission scope below the project*; *a project wallet* as a project
+allowance — see *2026-12 Project allowances*.
 
 ## 2026-12 Bounces from the relay
 
@@ -40155,3 +40148,44 @@ run down): two guests drawing on one allowance at the platform rate, exhaustion,
 one per project, authority, every client-funded refusal, the order of draw, a
 refund shrinking the limit, overage refused, withdrawal, and the HTTP surface
 including the guest refused. Walked in Chromium: set aside, listed, withdrawn.
+
+## 2026-12 Permission scope below the project
+
+An external member's roles applied across the whole of the one project they
+held. A guest can now be limited to some of a project's scope packages
+(`scopeMembership`, `POST /v1/project-memberships/:membershipId/scope`, by
+whoever governs the organisation's structure, with a reason; an empty list
+lifts it; `MEMBERSHIP_SCOPE_CHANGED` on the project's chain). Only for guests —
+the organisation's own people hold its ordinary scope.
+
+**Where it is enforced.** At the one point every project read already passes:
+`Platform.context` hands a scoped guest a view of the ledger
+(`identity/packagescope.ts`) that withholds every record belonging to a
+package outside their scope — the `ScopePackage` itself, any record whose
+`packageId` or `packageIds` names one of the project's scope packages, and the
+events of anything withheld. Every domain read and command through the engine
+context is therefore held to it without route-by-route code. The routes that
+read the ledger directly for a project — the graph, semantic search, the
+generic entity list, record, as-of and temporal reads, the audit replay,
+timeline and event feed, lineage, the BoQ, review comments, proposal owners
+and the evidence register — now read through the same view
+(`projectLedger`). A withheld record answers exactly as a missing one, so a
+refusal discloses nothing; a command against one finds nothing to act on.
+
+**What scopes and what does not.** Only scope packages: a design or
+work-breakdown "package" is a different thing and is not caught by name. A
+record tied to no package — the project, its programme, its drawings — stays
+visible: the scope narrows a membership, it does not invent a classification
+nobody recorded. For the same reason there is no scope by workstream, data room
+or single record: those are not recorded on the records, so there is nothing to
+scope by. Writes are not filtered, only what a command can find.
+
+`tests/packagescope.test.ts`: the guest sees everything before, is limited by
+an administrator only to that project's packages with a reason, then through
+the engine context sees its package and the unpackaged obligation and nothing
+of the other package or its events, gets the same not-found as for a missing
+record, cannot act on it, is held to it over HTTP on the domain route, the
+generic entity route and the audit feed (a mutation that bypasses the route view
+fails the test), and gets the whole project back with an empty list. Walked in
+Chromium: the packages offered, one chosen, the member's action reading
+"Packages (1)".
