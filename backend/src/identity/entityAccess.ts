@@ -495,6 +495,7 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   ClientLink: { area: 'WORKPACKAGES_TASKS' },
   HostScopeCopy: { area: 'WORKPACKAGES_TASKS' },
   ScopeAssetLink: { area: 'WORKPACKAGES_TASKS' },
+  ClaimLineMatch: { area: 'PAYMENT_APPLICATIONS', sensitivity: 'COMMERCIAL_L3' },
   SupplierAdministrator: { area: 'WORKPACKAGES_TASKS' },
   SupplierAccessRequest: { area: 'WORKPACKAGES_TASKS' },
   ImsAcknowledgement: { area: 'MANAGEMENT_SYSTEM' },

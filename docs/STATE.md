@@ -39450,8 +39450,11 @@ as the person accepting, with their edits.
 - **Closeout checks.** The chase list for a let package from its closeout
   findings, every line citing them, the uncovered ones listed. Used, not
   recorded.
-- **Not offered: claim line matching.** A payment application carries a gross
-  valuation, not lines, so there is nothing to match a line to.
+- ~~**Not offered: claim line matching.** A payment application carries a gross
+  valuation, not lines, so there is nothing to match a line to.~~ Built: a
+  subcontract valuation does carry lines (`contractLines`), and they are matched
+  to scope — see "valuations read against scope" below. All eleven tasks are
+  now offered.
 - **Coverage** counts each against work done by hand: units in force (those an
   accepted extraction added and still there), programme links, impact reviews,
   meeting actions raised at their meeting; the two written notes count their
@@ -39681,3 +39684,60 @@ package's own text (`assist.ts`, `tenderRequirements`).
   commercial one, drops a unit citing a tender line it was not given, carries
   the citation on the proposal and into the revision's assumptions. Walked in
   Chromium: drafted from the tender with its citation shown, added to the draft.
+
+## 2026-12 Subcontractor coordination — valuations read against scope
+
+A subcontractor's valuation (a payment request on the contract basis, with its
+`contractLines`) is read line by line against the scope of the packages its
+subcontract is linked to (`domain/subcoord/claims.ts`).
+
+- **The match.** `matchClaimLine` matches one line to one or more issued units
+  of one package the subcontract is linked to (`linkCommitment`). A package not
+  linked, a unit not issued, a line the valuation does not carry and an empty
+  set are refused. Changing a match needs the reason and keeps the earlier one
+  on record (`previous`). It changes no amount: assessment, notices and payment
+  are untouched. Event `CLAIM_LINE_MATCHED`; entity `ClaimLineMatch`
+  (`PAYMENT_APPLICATIONS`, COMMERCIAL_L3).
+- **What the match is for.** `claimPosition` shows, for each matched work line,
+  whether each unit's front was released and whether work started on it, and
+  warns where it was not: `CIV-PIT was never released for work`, or released
+  but not started. `claimRegister` lists every valuation with lines to match and
+  how far matching has got.
+- **Who.** Reading needs payment applications read at COMMERCIAL_L3; matching
+  needs update (the QS). A construction manager is refused both, and the
+  assistant's claim proposals and runs are not shown to them on the assistant's
+  register (they quote a valuation's words) — found while building this and
+  closed in the same change.
+- **The assistant (`CLAIM_LINE_MATCHING`, catalogue `sc-tasks-4`, prompt
+  `sc-assist-4`).** It is sent the words of the lines not yet matched — never
+  an amount — and the issued units of the linked packages, through the
+  contracts engine. A unit not issued, a line it was not given, or a line
+  matched twice is dropped. Accepted, it is `matchClaimLine` as the person.
+  Coverage counts matched lines, the ones matched by an accepted proposal as
+  assisted.
+- **Commercial material, so clearance applies.** A valuation is COMMERCIAL_L3,
+  so the run is sent only to a provider the company owner has cleared for it
+  (ACU & Billing, "What each AI provider may receive", or
+  `AI_PROVIDER_CLEARANCE` on the server). Uncleared, it is refused with that
+  remedy named, nothing sent and nothing charged; matching by hand is always
+  available. **On the live deployment this task does nothing until the owner
+  clears a provider to COMMERCIAL_L3** — that is policy, not a defect.
+- **Screens:** on *Subcontractor coordination*, the *Valuations read against
+  scope* card (shown only to somebody who may read payment applications):
+  each valuation with lines matched; *Read against scope* opens its lines with
+  the amount claimed, the scope matched, each front and the warnings; *Match…* /
+  *Change…* (the change asking for the reason) and *Match lines with the
+  assistant*. A claim proposal's *Accept…* opens the same form, prefilled,
+  limited to one package's units.
+- **Tests** (`tests/subcoordclaims.test.ts`, 3): refusals (unknown unit, unknown
+  line, a construction manager, two packages' worth on one line); a manual match
+  on a front that started shows no warning; the assistant refused with
+  `AI_CLEARANCE_REQUIRED` and nothing sent until the owner clears the provider,
+  and the construction manager refused; then two lines sent without amounts,
+  one proposal kept and two dropped, accepted, and the never-released front
+  flagged; the construction manager shown no claim proposal or run, and refused
+  the register. Walked in Chromium as the QS, against a provider that is not
+  cleared (refused, the remedy shown), then cleared by the owner (proposed,
+  accepted, warned), one line matched by hand after an empty submission was
+  refused in the form; as the project manager (read, no match buttons) and the
+  construction manager (no card, no claim proposals).

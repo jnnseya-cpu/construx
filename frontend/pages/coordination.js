@@ -61,10 +61,12 @@ function findingList(findings) {
 
 /** Two or six weeks, remembered for the session only. */
 let lookaheadWeeks = 2;
+/** The valuation whose lines are open against scope, for this visit only. */
+let openClaim = null;
 
 export async function coordination(root) {
   const projectId = state.session.projectId;
-  const [register, board, seats, notices, ahead, inbox, money, migration, helper, helped, staffing, estate, crossLinks, records, supplierLinks, clientWork, delegation, assetLinks] = await Promise.all([
+  const [register, board, seats, notices, ahead, inbox, money, migration, helper, helped, staffing, estate, crossLinks, records, supplierLinks, clientWork, delegation, assetLinks, valuations] = await Promise.all([
     api.get(`/v1/projects/${projectId}/coordination/packages`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/exceptions`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/seats`).catch((error) => ({ error })),
@@ -84,7 +86,11 @@ export async function coordination(root) {
     api.get(`/v1/projects/${projectId}/coordination/client-work`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/delegation`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/asset-links`).catch((error) => ({ error })),
+    // Valuations are read only by those who may read payment applications; nobody else is shown the card.
+    can('PAYMENT_APPLICATIONS', 'R') ? api.get(`/v1/projects/${projectId}/coordination/claims`).catch((error) => ({ error })) : Promise.resolve(null),
   ]);
+  if (openClaim && (!valuations || valuations.error || !valuations.claims.some((entry) => entry.requestId === openClaim))) openClaim = null;
+  const claim = openClaim ? await api.get(`/v1/projects/${projectId}/coordination/claims/${encodeURIComponent(openClaim)}`).catch((error) => ({ error })) : null;
   if (register.error) {
     const denied = register.error.status === 403;
     render(root, html`<div class="view-head"><div><h1>Subcontractor coordination</h1></div></div>${notice(denied ? register.error.message || 'Your role does not read package coordination on this project.' : `Coordination could not be read: ${register.error.message}`, denied ? 'warn' : 'bad')}`);
@@ -335,6 +341,51 @@ export async function coordination(root) {
           ${assetLinks.unlinked.length ? html`<div class="sub" style="padding:0 17px 14px">Not linked yet: ${assetLinks.unlinked.map((asset) => asset.assetTag).join(', ')}</div>` : ''}
         </div>`;
 
+  const canMatchClaims = can('PAYMENT_APPLICATIONS', 'U');
+  const FRONT = { STARTED: ['Work started', 'ok'], RELEASED: ['Released, not started', 'warn'], NEVER_RELEASED: ['Never released', 'bad'] };
+  const claimLines = claim && !claim.error ? claim.lines : [];
+  const claimsCard = !valuations
+    ? ''
+    : valuations.error
+      ? notice(`Valuations could not be read against scope: ${valuations.error.message}`, valuations.error.status === 403 ? 'warn' : 'bad')
+      : valuations.claims.length === 0
+        ? ''
+        : html`<div class="card pad0" style="margin-bottom:14px">
+            <div style="padding:15px 17px 0;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">
+              <div><h2>Valuations read against scope</h2><div class="sub">Each line of a subcontractor’s valuation matched to the scope it is for, from the packages its subcontract is linked to — so a line claiming for work whose front was never released is seen before it is assessed. Matching changes no amount.</div></div>
+              <div class="actions">${canMatchClaims && claimLines.some((line) => !line.match) ? html`<button class="btn quiet" data-assist-claim="${claim.requestId}">Match lines with the assistant</button>` : ''}</div>
+            </div>
+            ${table({
+              headers: ['Valuation', 'Subcontract', 'Status', 'Lines matched', ''],
+              rows: valuations.claims.map((entry) => [
+                html`${entry.reference}<div class="sub">${entry.supplier ?? ''}</div>`,
+                entry.contract,
+                badge(humanise(entry.status), statusTone(entry.status)),
+                html`${entry.matched} of ${entry.lines}${entry.matched < entry.lines ? html`<div class="sub">${badge(`${entry.lines - entry.matched} to match`, 'warn')}</div>` : ''}`,
+                html`<button class="btn quiet sm" data-open-claim="${entry.requestId}">${openClaim === entry.requestId ? 'Close' : 'Read against scope'}</button>`,
+              ]),
+            })}
+            ${!claim
+              ? ''
+              : claim.error
+                ? html`<div style="padding:0 17px 14px">${notice(`${claim.error.message}`, claim.error.status === 403 ? 'warn' : 'bad')}</div>`
+                : html`<div style="padding:4px 17px 0"><h3>${claim.reference} — ${claim.contract}</h3></div>
+                    ${table({
+                      headers: ['Line', 'Claimed to date', 'Scope it is for', 'Front', ''],
+                      rows: claim.lines.map((line) => [
+                        html`${line.lineId} ${line.description}<div class="sub">${humanise(line.category)}</div>`,
+                        exact(line.cumulativeMinor),
+                        line.match
+                          ? html`${line.match.packageCode} ${line.match.scopeKeys.join(', ')}${line.match.corrections ? html`<div class="sub">${line.match.corrections} correction${line.match.corrections === 1 ? '' : 's'} on record</div>` : ''}`
+                          : html`<span class="sub">Not matched</span>`,
+                        html`${line.fronts.map((entry) => html`<div>${badge(FRONT[entry.front][0], FRONT[entry.front][1])} <span class="sub">${entry.scopeKey}</span></div>`)}${line.warnings.map((warning) => html`<div class="sub">${badge('Check', 'bad')} ${warning}</div>`)}`,
+                        canMatchClaims && claim.units.length ? html`<button class="btn quiet sm" data-match-line="${line.lineId}">${line.match ? 'Change…' : 'Match…'}</button>` : '',
+                      ]),
+                      empty: 'This valuation has no lines',
+                    })}
+                    ${claim.units.length ? '' : html`<div style="padding:0 17px 14px">${notice('No package linked to this subcontract has issued scope yet, so its lines cannot be matched.', 'warn')}</div>`}`}
+          </div>`;
+
   const activityOptions = (ahead.activities ?? []).map((activity) => ({ value: activity.id, label: `${activity.activityCode} — ${activity.name}` }));
   const programmeCard = ahead.error
     ? notice(`The lookahead could not be read: ${ahead.error.message}`, ahead.error.status === 403 ? 'warn' : 'bad')
@@ -383,7 +434,7 @@ export async function coordination(root) {
       </div>`;
 
   const pct = (value) => (value === null || value === undefined ? '—' : `${value}%`);
-  const TASK_LABEL = { INTERFACE_SUGGESTIONS: 'Interfaces', OWNER_SUGGESTIONS: 'Owners', EVIDENCE_TRIAGE: 'Evidence triage', EXCEPTION_SUMMARY: 'Summary', TENDER_SCOPE_EXTRACTION: 'Scope from text or tender', WBS_ASSET_MATCHING: 'Programme or asset match', SCHEDULE_IMPACT_DRAFT: 'Impact draft', MINUTES_TO_ACTIONS: 'Minutes to actions', VERSION_COMPARISON: 'Change note', CLOSEOUT_CHECKS: 'Closeout chase' };
+  const TASK_LABEL = { INTERFACE_SUGGESTIONS: 'Interfaces', OWNER_SUGGESTIONS: 'Owners', EVIDENCE_TRIAGE: 'Evidence triage', EXCEPTION_SUMMARY: 'Summary', TENDER_SCOPE_EXTRACTION: 'Scope from text or tender', WBS_ASSET_MATCHING: 'Programme or asset match', SCHEDULE_IMPACT_DRAFT: 'Impact draft', MINUTES_TO_ACTIONS: 'Minutes to actions', VERSION_COMPARISON: 'Change note', CLOSEOUT_CHECKS: 'Closeout chase', CLAIM_LINE_MATCHING: 'Claim line match' };
   // A written note is used, not recorded: these accept as "Use it".
   const USED_ONLY = ['EVIDENCE_TRIAGE', 'EXCEPTION_SUMMARY', 'VERSION_COMPARISON', 'CLOSEOUT_CHECKS'];
   const meetingsToMinute = helper.error ? [] : helper.meetings ?? [];
@@ -418,7 +469,7 @@ export async function coordination(root) {
             html`${badge(entry.taskKey === 'WBS_ASSET_MATCHING' ? (entry.payload.kind === 'ASSETS' ? 'Asset match' : 'Programme match') : TASK_LABEL[entry.taskKey], 'neutral')} ${entry.summary}${entry.payload.reason ? html`<div class="sub">${entry.payload.reason}</div>` : ''}${entry.taskKey === 'EVIDENCE_TRIAGE' ? html`${entry.payload.lines.map((line) => html`<div class="sub">${badge(humanise(line.status), line.status === 'SHOWN' ? 'ok' : 'warn')} ${line.criterion}${line.request ? ` — ask for: ${line.request}` : ''}</div>`)}` : ''}${entry.taskKey === 'EXCEPTION_SUMMARY' || entry.taskKey === 'VERSION_COMPARISON' || entry.taskKey === 'CLOSEOUT_CHECKS' ? html`${entry.payload.lines.map((line) => html`<div class="sub">${line.text}</div>`)}${entry.payload.notCovered?.length ? html`<div class="sub">${badge('Not covered', 'warn')} ${entry.payload.notCovered.join(', ')}</div>` : ''}` : ''}${entry.taskKey === 'TENDER_SCOPE_EXTRACTION' ? html`<div class="sub">${entry.payload.unit.location} · ${humanise(entry.payload.unit.workType)}${entry.payload.unit.quantity ? ` · ${entry.payload.unit.quantity} ${entry.payload.unit.unit}` : ''} · done when ${entry.payload.unit.acceptanceCriteria.join('; ')}</div>${(entry.payload.tender ?? []).map((line) => html`<div class="sub">From the tender: ${line.requirement}${line.citation?.document ? ` — ${line.citation.document}${line.citation.page ? ` p.${line.citation.page}` : ''}${line.citation.clause ? ` ${line.citation.clause}` : ''}` : ' (not located in the documents)'}</div>`)}` : ''}${entry.taskKey === 'WBS_ASSET_MATCHING' && entry.payload.kind !== 'ASSETS' ? html`<div class="sub">${entry.payload.activities.join('; ')}</div>` : ''}${entry.assumptions.length ? html`<div class="sub">Assumes: ${entry.assumptions.join('; ')}</div>` : ''}`,
             html`<span class="sub">${entry.sources.join(', ')}</span>`,
             html`${entry.confidence === null ? '—' : `${Math.round(entry.confidence * 100)}%`}${entry.weakEvidence ? html`<div class="sub">${badge('Weak evidence', 'warn')}</div>` : ''}`,
-            canEdit ? html`<button class="btn sm" data-accept-proposal="${entry.id}">${USED_ONLY.includes(entry.taskKey) ? 'Use it' : 'Accept…'}</button> <button class="btn quiet sm" data-reject-proposal="${entry.id}">Reject</button>` : '',
+            (entry.taskKey === 'CLAIM_LINE_MATCHING' ? canMatchClaims : canEdit) ? html`<button class="btn sm" data-accept-proposal="${entry.id}">${USED_ONLY.includes(entry.taskKey) ? 'Use it' : 'Accept…'}</button> <button class="btn quiet sm" data-reject-proposal="${entry.id}">Reject</button>` : '',
           ]),
           empty: 'Nothing waiting for a decision',
           emptyDetail: helper.runs.length ? `Last run: ${TASK_LABEL[helper.runs[0].taskKey]}, ${humanise(helper.runs[0].outcome)} — ${helper.runs[0].reason}` : 'Ask it to suggest interfaces or owners, draft scope from a package’s text, match scope to the programme, triage a submission, or summarise the board.',
@@ -648,6 +699,7 @@ export async function coordination(root) {
       ${seatsCard}
       ${requestsCard}
       ${assetsCard}
+      ${claimsCard}
       ${notices.error
         ? notice(`The notices sent could not be read: ${notices.error.message}`, notices.error.status === 403 ? 'warn' : 'bad')
         : html`<div class="card pad0" style="margin-bottom:14px">
@@ -1528,6 +1580,51 @@ export async function coordination(root) {
     }),
   );
 
+  // --- Valuations against scope --------------------------------------------------------
+  root.querySelectorAll('[data-open-claim]').forEach((button) =>
+    button.addEventListener('click', () => {
+      openClaim = openClaim === button.dataset.openClaim ? null : button.dataset.openClaim;
+      refresh();
+    }),
+  );
+  /** The scope a valuation's line may be matched to: one package's issued units. */
+  const claimUnitField = (units, chosen) => ({
+    name: 'units',
+    label: 'Scope units it is for, from one package',
+    type: 'multiselect',
+    required: true,
+    options: units.map((unit) => ({ value: `${unit.packageId}::${unit.scopeKey}`, label: `${unit.packageCode} ${unit.scopeKey} — ${unit.deliverable} (${unit.location})` })),
+    value: chosen,
+  });
+  const onePackage = (values) => {
+    const picked = (values.units ?? []).map((value) => String(value).split('::'));
+    return new Set(picked.map(([packageId]) => packageId)).size > 1 ? { field: 'units', message: 'Choose units of one package; a line is for one package’s scope.' } : null;
+  };
+  const unitsBody = (values) => {
+    const picked = (values.units ?? []).map((value) => String(value).split('::'));
+    return { packageId: picked[0]?.[0], scopeKeys: picked.map(([, key]) => key) };
+  };
+  root.querySelectorAll('[data-match-line]').forEach((button) =>
+    button.addEventListener('click', () => {
+      const line = claim.lines.find((entry) => entry.lineId === button.dataset.matchLine);
+      run(
+        {
+          title: `Match ${claim.reference} ${line.lineId} to scope`,
+          intent: `“${line.description}”. The match changes no amount; the warnings show whether each unit’s front was released and started.${line.match ? ' Changing it keeps the earlier match on record with your reason.' : ''}`,
+          path: `/v1/projects/${projectId}/coordination/claims/${encodeURIComponent(claim.requestId)}/lines/${encodeURIComponent(line.lineId)}/match`,
+          submitLabel: 'Match',
+          fields: [
+            claimUnitField(claim.units, line.match ? line.match.scopeKeys.map((key) => `${line.match.packageId}::${key}`) : []),
+            ...(line.match ? [{ name: 'reason', label: 'Why the match changes', type: 'text', required: true }] : []),
+          ],
+          validate: onePackage,
+          transform: (values) => ({ ...unitsBody(values), ...(values.reason ? { reason: values.reason } : {}) }),
+        },
+        'Line matched',
+      );
+    }),
+  );
+
   // --- The assistant ---------------------------------------------------------------------
   const ranAssist = (result) => [`${TASK_LABEL[result.taskKey]}: ${humanise(result.outcome)}`, result.reason];
   root.querySelectorAll('[data-assist]').forEach((button) =>
@@ -1544,6 +1641,9 @@ export async function coordination(root) {
   );
   root.querySelector('[data-assist-minutes]')?.addEventListener('click', () =>
     run({ title: 'Ask the assistant: actions from minutes', intent: 'It reads a draft meeting’s minuted discussion and drafts the actions agreed there that are not recorded yet. Each is recorded only when you accept it.', path: `/v1/projects/${projectId}/coordination/assist/MINUTES_TO_ACTIONS`, submitLabel: 'Ask', fields: [{ name: 'meetingId', label: 'Meeting', type: 'select', required: true, options: meetingsToMinute.map((meeting) => ({ value: meeting.id, label: `${meeting.reference} — ${meeting.title} (${date(meeting.heldAt)})` })) }] }, ranAssist),
+  );
+  root.querySelector('[data-assist-claim]')?.addEventListener('click', () =>
+    run({ title: `Ask the assistant: match ${claim.reference}’s lines`, intent: 'It reads the words of the lines not yet matched — never the amounts — and the issued scope of the packages the subcontract is linked to, and proposes the scope each line is for. Each is matched only when you accept it. A valuation is commercial material: it is sent only to an AI provider your company has cleared for it.', path: `/v1/projects/${projectId}/coordination/assist/CLAIM_LINE_MATCHING`, submitLabel: 'Ask', fields: [], transform: () => ({ requestId: claim.requestId }) }, ranAssist),
   );
   root.querySelector('[data-assist-assets]')?.addEventListener('click', () =>
     run({ title: 'Ask the assistant: match assets to scope', intent: 'It reads the registered assets no scope claims and the issued scope, and proposes which unit installed each. Each is linked only when you accept it.', path: `/v1/projects/${projectId}/coordination/assist/WBS_ASSET_MATCHING`, submitLabel: 'Ask', fields: [], transform: () => ({ target: 'ASSETS' }) }, ranAssist),
@@ -1641,6 +1741,26 @@ export async function coordination(root) {
           },
           'Added to the draft',
         );
+        return;
+      }
+      if (entry.taskKey === 'CLAIM_LINE_MATCHING') {
+        api
+          .get(`/v1/projects/${projectId}/coordination/claims/${encodeURIComponent(entry.payload.requestId)}`)
+          .then((position) =>
+            run(
+              {
+                title: `Match ${position.reference} ${entry.payload.lineId} to scope`,
+                intent: `“${entry.payload.description}”. ${entry.payload.reason ? `${entry.payload.reason} ` : ''}Matched as you; it changes no amount.`,
+                path,
+                submitLabel: 'Match',
+                fields: [claimUnitField(position.units, entry.payload.scopeKeys.map((key) => `${entry.payload.packageId}::${key}`))],
+                validate: onePackage,
+                transform: (values) => ({ decision: 'ACCEPT', edits: unitsBody(values) }),
+              },
+              'Line matched',
+            ),
+          )
+          .catch((error) => toast('The valuation could not be read', error.message, 'err'));
         return;
       }
       if (entry.taskKey === 'WBS_ASSET_MATCHING' && entry.payload.kind === 'ASSETS') {

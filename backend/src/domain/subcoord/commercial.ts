@@ -40,6 +40,11 @@ export type CommercialLinks = { commitments: CommitmentLink[]; evmCodes: string[
 
 const linksOf = (pkg: ScopePackage): CommercialLinks => ((pkg.coordination as unknown as { commercial?: CommercialLinks })?.commercial ?? { commitments: [], evmCodes: [] });
 
+/** The coordinated packages a commitment (a subcontract or order) is linked to. */
+export function packagesForContract(ctx: EngineContext, contractId: string): Array<ScopePackage & { version: number }> {
+  return states<ScopePackage>(ctx, 'ScopePackage').filter((pkg) => pkg.coordination && linksOf(pkg).commitments.some((link) => link.contractId === contractId));
+}
+
 function saveLinks(ctx: EngineContext, pkg: ScopePackage & { version: number }, next: CommercialLinks, eventType: 'PACKAGE_COMMERCIAL_LINKED' | 'PACKAGE_COMMERCIAL_REVIEWED'): void {
   const { version: _version, ...state } = pkg;
   write(ctx, { eventType, entity: { refType: 'ScopePackage', refId: pkg.id }, nextState: { ...state, coordination: { ...pkg.coordination!, commercial: next } } });

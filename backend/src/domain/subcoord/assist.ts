@@ -9,16 +9,16 @@ import { closeoutFindings } from './commercial.ts';
 import { interfaces, recordInterface } from './interfaces.ts';
 import { assertHostReader, assignScope, draftScope, issuedScope, normaliseUnit, packageOf, revisionsOf, scopeFindings, WORK_TYPES, type ScopePackage, type ScopeUnit } from './packages.ts';
 import { assetLinks, linkAssets, registeredAssets } from './assets.ts';
+import { claimMatches, claimPosition, matchClaimLine } from './claims.ts';
 import { downstreamOf, linkActivities, programmeDates, raiseImpactReview, type ExternalForecast, type ImpactReview, type ProgrammeLink } from './programme.ts';
 import { may, requireCoordination, states, text } from './shared.ts';
 
 /**
  * The coordination assistant: the AI prepares, a person decides.
  *
- * Ten of the specification's eleven catalogue tasks are offered, each reading
+ * All eleven of the specification's catalogue tasks are offered, each reading
  * only records the platform already holds and each filing proposals — never
- * the record itself (claim line matching is not: an application carries a
- * gross valuation, not lines):
+ * the record itself:
  *
  * - **Interface suggestions**: where one trade's issued scope appears to hand
  *   over to another's (the same location, an install before a pull), the
@@ -48,7 +48,11 @@ import { may, requireCoordination, states, text } from './shared.ts';
  * - **Version comparison**: what a scope revision changes, in words, each line
  *   citing keys the deterministic comparison found changed;
  * - **Closeout checks**: the chase list for closing a package, each line citing
- *   the closeout findings it is about.
+ *   the closeout findings it is about;
+ * - **Claim line matching**: the scope units each line of a subcontractor's
+ *   valuation is for, from the line's own words — never its amount, which is not
+ *   sent — accepted, it is the ordinary match, read by the assessor against the
+ *   fronts released and started.
  *
  * Everything returned is checked in code before a person sees it, and anything
  * that fails is dropped and counted: a scope key that is not issued, a package
@@ -68,10 +72,10 @@ import { may, requireCoordination, states, text } from './shared.ts';
  * reason, and the work carries on by hand.
  */
 
-export const PROMPT_VERSION = 'sc-assist-3';
+export const PROMPT_VERSION = 'sc-assist-4';
 
 export const TASK_CATALOGUE = {
-  version: 'sc-tasks-3',
+  version: 'sc-tasks-4',
   tasks: [
     { key: 'INTERFACE_SUGGESTIONS', label: 'Trade interface suggestions', offered: true },
     { key: 'OWNER_SUGGESTIONS', label: 'Duplicate and omission triage: an owner for unowned scope', offered: true },
@@ -82,13 +86,13 @@ export const TASK_CATALOGUE = {
     { key: 'VERSION_COMPARISON', label: 'Version comparison: what a scope revision changes', offered: true },
     { key: 'TENDER_SCOPE_EXTRACTION', label: 'Tender scope extraction: scope units from the tender’s requirements and the package’s written scope, with citations', offered: true },
     { key: 'WBS_ASSET_MATCHING', label: 'WBS and asset matching: programme activities for unlinked scope, and the scope that delivered each unclaimed asset', offered: true },
-    { key: 'CLAIM_LINE_MATCHING', label: 'Claim line matching', offered: false, reason: 'A payment application carries a gross valuation, not lines, so there is nothing to match a line to.' },
+    { key: 'CLAIM_LINE_MATCHING', label: 'Claim line matching: the scope each line of a subcontract valuation is for', offered: true },
     { key: 'MINUTES_TO_ACTIONS', label: 'Minutes to actions', offered: true },
   ],
 } as const;
 
-export type AssistTask = 'INTERFACE_SUGGESTIONS' | 'OWNER_SUGGESTIONS' | 'EVIDENCE_TRIAGE' | 'EXCEPTION_SUMMARY' | 'SCHEDULE_IMPACT_DRAFT' | 'CLOSEOUT_CHECKS' | 'VERSION_COMPARISON' | 'TENDER_SCOPE_EXTRACTION' | 'WBS_ASSET_MATCHING' | 'MINUTES_TO_ACTIONS';
-export const OFFERED: readonly AssistTask[] = ['INTERFACE_SUGGESTIONS', 'OWNER_SUGGESTIONS', 'EVIDENCE_TRIAGE', 'EXCEPTION_SUMMARY', 'SCHEDULE_IMPACT_DRAFT', 'CLOSEOUT_CHECKS', 'VERSION_COMPARISON', 'TENDER_SCOPE_EXTRACTION', 'WBS_ASSET_MATCHING', 'MINUTES_TO_ACTIONS'];
+export type AssistTask = 'INTERFACE_SUGGESTIONS' | 'OWNER_SUGGESTIONS' | 'EVIDENCE_TRIAGE' | 'EXCEPTION_SUMMARY' | 'SCHEDULE_IMPACT_DRAFT' | 'CLOSEOUT_CHECKS' | 'VERSION_COMPARISON' | 'TENDER_SCOPE_EXTRACTION' | 'WBS_ASSET_MATCHING' | 'MINUTES_TO_ACTIONS' | 'CLAIM_LINE_MATCHING';
+export const OFFERED: readonly AssistTask[] = ['INTERFACE_SUGGESTIONS', 'OWNER_SUGGESTIONS', 'EVIDENCE_TRIAGE', 'EXCEPTION_SUMMARY', 'SCHEDULE_IMPACT_DRAFT', 'CLOSEOUT_CHECKS', 'VERSION_COMPARISON', 'TENDER_SCOPE_EXTRACTION', 'WBS_ASSET_MATCHING', 'MINUTES_TO_ACTIONS', 'CLAIM_LINE_MATCHING'];
 
 export type AgentRun = {
   id: string;
@@ -539,6 +543,47 @@ function prepareAssetMatches(ctx: EngineContext): Prepared {
   };
 }
 
+/** The scope units each unmatched line of a subcontract valuation is for. The amounts are not sent. */
+function prepareClaimMatches(ctx: EngineContext, requestId: string): Prepared {
+  const position = claimPosition(ctx, requestId);
+  const open = position.lines.filter((line) => !line.match);
+  if (open.length === 0) throw new DomainError('NOTHING_TO_PREPARE', `Every line of ${position.reference} is matched to scope.`, 409);
+  if (position.units.length === 0) throw new DomainError('NOTHING_TO_PREPARE', `${position.contract} is not linked to a package with issued scope.`, 409);
+  const byLine = new Map(open.map((line) => [`LINE/${line.lineId}`, line]));
+  const byUnit = new Map(position.units.map((unit) => [`${unit.packageCode}/${unit.scopeKey}`, unit]));
+  return {
+    // A valuation is the claims engine's to read, in the phases claims are made.
+    engine: 'CONTRACTS_CLAIMS',
+    subject: requestId,
+    inputRefs: [{ refType: 'PaymentRequest', refId: requestId }],
+    task:
+      'You are helping a commercial assessor read a subcontractor’s valuation against the work it is for. For each valuation line, name the scope ' +
+      'units of one package — by source id — that the line’s own words describe. Leave a line out rather than guess (a preliminaries or ' +
+      `general line may match nothing). Cite the line and the units. ${SOURCE_MATERIAL_RULE}`,
+    payload: { valuation: position.reference, supplier: position.supplier, lines: open.map((line) => ({ sourceId: `LINE/${line.lineId}`, category: line.category, description: line.description })), units: position.units.map((unit) => ({ sourceId: `${unit.packageCode}/${unit.scopeKey}`, deliverable: unit.deliverable, location: unit.location })) },
+    schema: { type: 'object', properties: { lineMatches: { type: 'array', items: { type: 'object', properties: { line: { type: 'string' }, units: { type: 'array', items: { type: 'string' } }, reason: { type: 'string' }, ...COMMON_FIELDS }, required: ['line', 'units', 'sources'] } } }, required: ['lineMatches'] },
+    validate: (output) => {
+      const list = Array.isArray(output.lineMatches) ? (output.lineMatches as Array<Record<string, unknown>>) : [];
+      const reasons: string[] = [];
+      const kept: Kept = [];
+      const seen = new Set<string>();
+      for (const entry of list) {
+        const line = byLine.get(str(entry.line, 120));
+        if (!line || seen.has(line.lineId)) { reasons.push(`not an unmatched line: ${str(entry.line, 60)}`); continue; }
+        const units = listOf(entry.units, 20, 160).map((id) => byUnit.get(id));
+        if (units.length === 0 || units.some((unit) => !unit)) { reasons.push(`LINE/${line.lineId}: names scope that is not issued on a linked package`); continue; }
+        if (new Set(units.map((unit) => unit!.packageId)).size !== 1) { reasons.push(`LINE/${line.lineId}: spans two packages`); continue; }
+        const sources = listOf(entry.sources, 20, 160);
+        if (!sources.includes(`LINE/${line.lineId}`) || sources.some((id) => !byLine.has(id) && !byUnit.has(id))) { reasons.push(`LINE/${line.lineId}: cites a record it was not given`); continue; }
+        seen.add(line.lineId);
+        const confidence = confidenceOf(entry.confidence);
+        kept.push({ taskKey: 'CLAIM_LINE_MATCHING', trade: '—', summary: `${position.reference} ${line.lineId}: “${line.description}” → ${units.map((unit) => `${unit!.packageCode} ${unit!.scopeKey}`).join(', ')}`, payload: { requestId, lineId: line.lineId, description: line.description, packageId: units[0]!.packageId, scopeKeys: units.map((unit) => unit!.scopeKey), reason: str(entry.reason, 600) }, sources, confidence, assumptions: listOf(entry.assumptions, 5), weakEvidence: confidence !== null && confidence < 0.6 });
+      }
+      return { kept, reasons, total: list.length };
+    },
+  };
+}
+
 /** Outside forecasts that finish later than the programme, with coordinated scope downstream and no open review. */
 function slippedForecasts(ctx: EngineContext, at: string) {
   const dates = programmeDates(ctx, at).byTask;
@@ -733,15 +778,25 @@ function prepareCloseout(ctx: EngineContext, packageId: string): Prepared {
 }
 
 /**
+ * Who may ask for, and decide, a task: the package's managers for coordination
+ * work; the commercial assessor for a valuation's lines, which is assessment
+ * work on commercial record.
+ */
+function authoriseFor(ctx: EngineContext, task: AssistTask): void {
+  if (task === 'CLAIM_LINE_MATCHING') authorise(ctx, 'PAYMENT_APPLICATIONS', 'U', { dataSensitivity: 'COMMERCIAL_L3' });
+  else authorise(ctx, 'WORKPACKAGES_TASKS', 'U');
+}
+
+/**
  * Ask the assistant to prepare one task. Returns the run as recorded, whatever
  * happened: assisted, output rejected, or handled manually with the reason.
  */
-export async function runAssist(ctx: EngineContext, task: string, input: { interfaceId?: string; packageId?: string; meetingId?: string; target?: 'PROGRAMME' | 'ASSETS' } = {}): Promise<AgentRun & { proposals: Proposal[] }> {
+export async function runAssist(ctx: EngineContext, task: string, input: { interfaceId?: string; packageId?: string; meetingId?: string; requestId?: string; target?: 'PROGRAMME' | 'ASSETS' } = {}): Promise<AgentRun & { proposals: Proposal[] }> {
   requireCoordination(ctx);
   assertHostReader(ctx);
-  authorise(ctx, 'WORKPACKAGES_TASKS', 'U');
   if (!(OFFERED as readonly string[]).includes(task)) throw new DomainError('TASK_NOT_OFFERED', `The assistant offers ${OFFERED.join(', ')}.`, 404);
   const taskKey = task as AssistTask;
+  authoriseFor(ctx, taskKey);
   const prepared =
     taskKey === 'INTERFACE_SUGGESTIONS' ? prepareInterfaces(ctx)
     : taskKey === 'OWNER_SUGGESTIONS' ? prepareOwners(ctx)
@@ -752,6 +807,7 @@ export async function runAssist(ctx: EngineContext, task: string, input: { inter
     : taskKey === 'MINUTES_TO_ACTIONS' ? prepareMinutes(ctx, text(input.meetingId, 'meetingId', 1, 120))
     : taskKey === 'VERSION_COMPARISON' ? prepareComparison(ctx, text(input.packageId, 'packageId', 1, 120))
     : taskKey === 'CLOSEOUT_CHECKS' ? prepareCloseout(ctx, text(input.packageId, 'packageId', 1, 120))
+    : taskKey === 'CLAIM_LINE_MATCHING' ? prepareClaimMatches(ctx, text(input.requestId, 'requestId', 1, 120))
     : prepareSummary(ctx);
   const started = Date.now();
   const runId = ulid();
@@ -807,9 +863,9 @@ export function decideProposal(
 ): Proposal {
   requireCoordination(ctx);
   assertHostReader(ctx);
-  authorise(ctx, 'WORKPACKAGES_TASKS', 'U');
   const proposal = proposals(ctx).find((entry) => entry.id === id);
   if (!proposal) throw new DomainError('PROPOSAL_NOT_FOUND', 'No such proposal on this project.', 404);
+  authoriseFor(ctx, proposal.taskKey);
   if (proposal.status !== 'PROPOSED') throw new DomainError('PROPOSAL_DECIDED', `This proposal was ${proposal.status.toLowerCase()} already.`, 409);
   if (input.decision !== 'ACCEPT' && input.decision !== 'REJECT') throw new DomainError('FIELD_INVALID', 'The decision is ACCEPT or REJECT.', 422, [{ field: 'decision', message: 'ACCEPT or REJECT' }]);
   const note = input.decision === 'REJECT' ? text(input.note, 'note', 5, 1000) : input.note ? text(input.note, 'note', 1, 1000) : undefined;
@@ -883,6 +939,12 @@ export function decideProposal(
       edited = reason !== payload.reason;
       const raised = raiseImpactReview(ctx, { kind: 'FORECAST_SLIP', reason, taskIds: payload.taskIds as string[] });
       result = { refType: 'ImpactReview', refId: raised.reviewId };
+    } else if (proposal.taskKey === 'CLAIM_LINE_MATCHING') {
+      const scopeKeys = Array.isArray(edits.scopeKeys) ? edits.scopeKeys.map(String) : (payload.scopeKeys as string[]);
+      const packageId = String(edits.packageId ?? payload.packageId);
+      edited = packageId !== payload.packageId || JSON.stringify(scopeKeys) !== JSON.stringify(payload.scopeKeys);
+      const matched = matchClaimLine(ctx, String(payload.requestId), { lineId: String(payload.lineId), packageId, scopeKeys });
+      result = { refType: 'ClaimLineMatch', refId: matched.id };
     } else if (proposal.taskKey === 'MINUTES_TO_ACTIONS') {
       const fields = { what: String(edits.what ?? payload.what), owner: String(edits.owner ?? payload.owner), ownerOrganisation: String(edits.ownerOrganisation ?? payload.ownerOrganisation), by: String(edits.by ?? payload.by) };
       edited = fields.what !== payload.what || fields.owner !== payload.owner || fields.ownerOrganisation !== payload.ownerOrganisation || fields.by !== payload.by;
@@ -898,14 +960,31 @@ export function decideProposal(
 }
 
 /** What the assistant has prepared, newest first, and its runs. */
+/**
+ * Whether the caller may see the assistant's work on valuations. A claim
+ * proposal quotes a valuation's line and names it, so it is shown only to
+ * somebody who may read payment applications at their sensitivity — a host
+ * reader without that sees the rest of the assistant's work, never these.
+ */
+function readsClaims(ctx: EngineContext): boolean {
+  try {
+    authorise(ctx, 'PAYMENT_APPLICATIONS', 'R', { dataSensitivity: 'COMMERCIAL_L3' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function assistRegister(ctx: EngineContext) {
   requireCoordination(ctx);
   assertHostReader(ctx);
+  const claims = readsClaims(ctx);
+  const shown = <T extends { taskKey: AssistTask }>(entry: T) => claims || entry.taskKey !== 'CLAIM_LINE_MATCHING';
   return {
     catalogue: TASK_CATALOGUE,
     promptVersion: PROMPT_VERSION,
-    proposals: proposals(ctx).slice().reverse(),
-    runs: runs(ctx).slice().reverse().slice(0, 50),
+    proposals: proposals(ctx).filter(shown).reverse(),
+    runs: runs(ctx).filter(shown).reverse().slice(0, 50),
     // Meetings whose minutes can still take actions — only for somebody who may read meetings.
     meetings: may(ctx, 'LOOKAHEAD_CONSTRAINTS', 'R')
       ? ctx.ledger
@@ -954,6 +1033,7 @@ export function coverage(ctx: EngineContext) {
   const latestUnits = states<ScopePackage>(ctx, 'ScopePackage').filter((pkg) => pkg.coordination).flatMap((pkg) => (revisionsOf(ctx, pkg.id).at(-1)?.units ?? []).map((unit) => `${pkg.id}/${unit.key}`));
   const extracted = new Set(acceptedOf('TENDER_SCOPE_EXTRACTION').map((entry) => `${entry.payload.packageId}/${(entry.payload.unit as { key: string }).key}`));
   const links = states<ProgrammeLink>(ctx, 'ScopeProgrammeLink');
+  const claimed = claimMatches(ctx);
   // Assets: each linked asset is a match somebody made; those an accepted proposal made, and still so, were assisted.
   const linkedAssets = assetLinks(ctx).flatMap((link) => link.assetIds.map((assetId) => ({ assetId, linkId: link.id })));
   const assetAssisted = linkedAssets.filter((entry) => acceptedOf('WBS_ASSET_MATCHING').some((proposal) => proposal.payload.kind === 'ASSETS' && proposal.payload.assetId === entry.assetId && proposal.result?.refId === entry.linkId)).length;
@@ -970,6 +1050,8 @@ export function coverage(ctx: EngineContext) {
     { key: 'MINUTES_TO_ACTIONS', eligible: meetingActions.length, assisted: Math.min(meetingActions.length, acceptedOf('MINUTES_TO_ACTIONS').length) },
     { key: 'VERSION_COMPARISON', ...used('VERSION_COMPARISON') },
     { key: 'CLOSEOUT_CHECKS', ...used('CLOSEOUT_CHECKS') },
+    // Every matched claim line is a match somebody made; those an accepted proposal made, unchanged since, were assisted.
+    { key: 'CLAIM_LINE_MATCHING', eligible: claimed.length, assisted: claimed.filter((match) => acceptedOf('CLAIM_LINE_MATCHING').some((proposal) => proposal.result?.refId === match.id && match.matchedAt <= (proposal.decidedAt ?? '') )).length },
   ].map((row) => ({ ...row, coveragePercent: percent(row.assisted, row.eligible) }));
   const eligible = tasks.reduce((sum, row) => sum + row.eligible, 0);
   const assisted = tasks.reduce((sum, row) => sum + row.assisted, 0);
@@ -1002,6 +1084,6 @@ export function coverage(ctx: EngineContext) {
     },
     acceptanceByTrade: [...byTrade.entries()].map(([trade, row]) => ({ trade, ...row, yieldPercent: percent(row.accepted, row.decided) })),
     runs: { total: allRuns.length, assisted: allRuns.filter((run) => run.outcome === 'ASSISTED').length, rejectedOutput: allRuns.filter((run) => run.outcome === 'OUTPUT_REJECTED').length, manual: allRuns.filter((run) => run.outcome === 'MANUAL_FALLBACK').length, acuConsumed: allRuns.reduce((sum, run) => sum + run.acuConsumed, 0) },
-    manualFallbacks: allRuns.filter((run) => run.outcome === 'MANUAL_FALLBACK').slice(-20).map((run) => ({ task: run.taskKey, reason: run.reason, at: run.startedAt })),
+    manualFallbacks: allRuns.filter((run) => run.outcome === 'MANUAL_FALLBACK' && (run.taskKey !== 'CLAIM_LINE_MATCHING' || readsClaims(ctx))).slice(-20).map((run) => ({ task: run.taskKey, reason: run.reason, at: run.startedAt })),
   };
 }

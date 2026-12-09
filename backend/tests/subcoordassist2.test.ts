@@ -284,7 +284,7 @@ describe('closeout checks, and coverage', () => {
 
   it('counts every new task against work done by hand', () => {
     const tasks = new Map(assist.coverage(as('pm')).tasks.map((row) => [row.key, row]));
-    assert.equal(assist.TASK_CATALOGUE.tasks.filter((task) => task.offered).length, 10);
+    assert.equal(assist.TASK_CATALOGUE.tasks.filter((task) => task.offered).length, 11);
     assert.equal(tasks.get('TENDER_SCOPE_EXTRACTION')!.assisted, 2, 'CIV-DUCT and ELE-EARTH are in force; CIV-PIT was removed');
     assert.equal(tasks.get('TENDER_SCOPE_EXTRACTION')!.eligible, 3, 'CIV-DUCT, ELE-PULL and ELE-EARTH');
     assert.deepEqual([tasks.get('WBS_ASSET_MATCHING')!.assisted, tasks.get('WBS_ASSET_MATCHING')!.eligible], [1, 2]);

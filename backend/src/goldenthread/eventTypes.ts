@@ -3115,6 +3115,7 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('CLIENT_LINK_ENDED', 'ClientLink', 'UPDATE', 'PROCUREMENT'),
   def('HOST_SCOPE_COPIED', 'HostScopeCopy', 'CREATE', 'DELIVERY'),
   def('SCOPE_ASSETS_LINKED', 'ScopeAssetLink', 'UPDATE', 'DELIVERY', { creates: true }),
+  def('CLAIM_LINE_MATCHED', 'ClaimLineMatch', 'UPDATE', 'COMMERCIAL', { creates: true }),
   def('SCIM_CONNECTION_CREATED', 'ScimConnection', 'CREATE', 'GOVERNANCE'),
   def('SCIM_CONNECTION_REVOKED', 'ScimConnection', 'UPDATE', 'GOVERNANCE'),
   def('SCIM_IDENTITY_LINKED', 'ScimIdentity', 'UPDATE', 'GOVERNANCE', { creates: true }),

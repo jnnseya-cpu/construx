@@ -466,6 +466,7 @@ import * as subRetention from '../domain/subcoord/retention.ts';
 import * as subLink from '../domain/subcoord/supplierlink.ts';
 import * as subDelegation from '../domain/subcoord/delegation.ts';
 import * as subAssets from '../domain/subcoord/assets.ts';
+import * as subClaims from '../domain/subcoord/claims.ts';
 import { coordinationAlertPosition, coordinationNotices, sweepCoordinationAlerts } from '../ops/coordinationalerts.ts';
 import { PLATFORM_TENANT_ID, type Platform } from '../platform.ts';
 import { parseVerification, VERIFICATION_SCHEME, type ExportAudience, type ExportFormat } from '../export/exporter.ts';
@@ -12842,8 +12843,8 @@ export const ROUTES: Route[] = [
   {
     method: 'POST',
     pattern: '/v1/projects/:projectId/coordination/assist/:task',
-    description: 'Ask the assistant to prepare one task: INTERFACE_SUGGESTIONS, OWNER_SUGGESTIONS, EVIDENCE_TRIAGE (with interfaceId), EXCEPTION_SUMMARY, TENDER_SCOPE_EXTRACTION, VERSION_COMPARISON or CLOSEOUT_CHECKS (with packageId), WBS_ASSET_MATCHING (target PROGRAMME or ASSETS), SCHEDULE_IMPACT_DRAFT, or MINUTES_TO_ACTIONS (with meetingId). It files proposals only; with no model available the run is recorded as handled by hand',
-    schema: { type: 'object', properties: { interfaceId: stringField, packageId: stringField, meetingId: stringField, target: { type: 'string', enum: ['PROGRAMME', 'ASSETS'] } }, additionalProperties: false },
+    description: 'Ask the assistant to prepare one task: INTERFACE_SUGGESTIONS, OWNER_SUGGESTIONS, EVIDENCE_TRIAGE (with interfaceId), EXCEPTION_SUMMARY, TENDER_SCOPE_EXTRACTION, VERSION_COMPARISON or CLOSEOUT_CHECKS (with packageId), WBS_ASSET_MATCHING (target PROGRAMME or ASSETS), SCHEDULE_IMPACT_DRAFT, MINUTES_TO_ACTIONS (with meetingId), or CLAIM_LINE_MATCHING (with requestId). It files proposals only; with no model available the run is recorded as handled by hand',
+    schema: { type: 'object', properties: { interfaceId: stringField, packageId: stringField, meetingId: stringField, requestId: stringField, target: { type: 'string', enum: ['PROGRAMME', 'ASSETS'] } }, additionalProperties: false },
     handler: (platform, ctx) => subAssist.runAssist(projectContext(platform, ctx), ctx.params.task as string, body(ctx)),
   },
   {
@@ -13291,6 +13292,27 @@ export const ROUTES: Route[] = [
     description: 'As the supplier’s administrator, withdraw a request the host has not decided',
     schema: { type: 'object', properties: {}, additionalProperties: false },
     handler: (platform, ctx) => subDelegation.withdrawRequest(projectContext(platform, ctx), ctx.params.requestId as string),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/coordination/claims',
+    readOnly: true,
+    description: 'Subcontract valuations on this project whose subcontract is linked to a coordinated package, and how many of their lines are matched to scope',
+    handler: (platform, ctx) => ({ claims: subClaims.claimRegister(projectContext(platform, ctx)) }),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/coordination/claims/:requestId',
+    readOnly: true,
+    description: 'A valuation’s lines read against scope: the units each is matched to, whether their fronts were released and started, and the warnings for the assessor',
+    handler: (platform, ctx) => subClaims.claimPosition(projectContext(platform, ctx), ctx.params.requestId as string),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/claims/:requestId/lines/:lineId/match',
+    description: 'Match a valuation line to the scope units of a package its subcontract is linked to. It changes no amount; changing an earlier match needs the reason',
+    schema: { type: 'object', required: ['packageId', 'scopeKeys'], properties: { packageId: stringField, scopeKeys: { type: 'array', minItems: 1, maxItems: 50, items: stringField }, reason: { type: 'string', maxLength: 500 } }, additionalProperties: false },
+    handler: (platform, ctx) => subClaims.matchClaimLine(projectContext(platform, ctx), ctx.params.requestId as string, { ...body<{ packageId: string; scopeKeys: string[]; reason?: string }>(ctx), lineId: ctx.params.lineId as string }),
   },
   {
     method: 'GET',
