@@ -40334,10 +40334,11 @@ Three defects, each verified before it was fixed:
   the FM — none of whom may create site records — each wrote a site observation
   through `POST …/sync/push` and were answered 201. Nothing checked the
   operation's capability.
-- **A pull ignored memberships and package scope.** An external guest refused
-  a project (`PROJECT_PERMISSION_DENIED` on every other route) was handed its
-  events with their full content through `GET …/sync/pull`; a guest limited to
-  one package would have been handed the others'.
+- **A pull ignored package scope.** A guest limited to one package of a
+  project was handed the other packages' events through `GET …/sync/pull`,
+  verified over HTTP. (The gateway's membership gate already kept a guest to
+  the project in the path, so a pull of another project was refused there; the
+  engine itself ignored memberships too, and now applies them as well.)
 - **A malformed operation was a server fault.** An operation with no `entity`
   answered 500, where the batch contract promises a whole-batch refusal.
 
