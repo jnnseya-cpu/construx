@@ -3,17 +3,21 @@ import { ulid } from '../../core/ids.ts';
 import { SOURCE_MATERIAL_RULE } from '../../ai/sourcematerial.ts';
 import { authorise, runAI, write, type EngineContext } from '../../engines/context.ts';
 import type { EntityRef } from '../../goldenthread/types.ts';
+import { recordAction } from '../meetings.ts';
 import { exceptionBoard } from './board.ts';
+import { closeoutFindings } from './commercial.ts';
 import { interfaces, recordInterface } from './interfaces.ts';
-import { assertHostReader, assignScope, issuedScope, scopeFindings, type ScopePackage } from './packages.ts';
-import { requireCoordination, states, text } from './shared.ts';
+import { assertHostReader, assignScope, draftScope, issuedScope, normaliseUnit, packageOf, revisionsOf, scopeFindings, WORK_TYPES, type ScopePackage, type ScopeUnit } from './packages.ts';
+import { downstreamOf, linkActivities, programmeDates, raiseImpactReview, type ExternalForecast, type ImpactReview, type ProgrammeLink } from './programme.ts';
+import { may, requireCoordination, states, text } from './shared.ts';
 
 /**
  * The coordination assistant: the AI prepares, a person decides.
  *
- * Four tasks from the specification's eligible catalogue are offered, each
- * reading only records the platform already holds and each filing proposals —
- * never the record itself:
+ * Ten of the specification's eleven catalogue tasks are offered, each reading
+ * only records the platform already holds and each filing proposals — never
+ * the record itself (claim line matching is not: an application carries a
+ * gross valuation, not lines):
  *
  * - **Interface suggestions**: where one trade's issued scope appears to hand
  *   over to another's (the same location, an install before a pull), the
@@ -25,7 +29,22 @@ import { requireCoordination, states, text } from './shared.ts';
  *   which are shown, which are not, and what more to ask for. It never accepts
  *   or rejects; the receiver does;
  * - **Exception summary**: the board, for the coordination meeting, each line
- *   citing the exceptions it is about.
+ *   citing the exceptions it is about;
+ * - **Scope extraction**: scope units drafted from a package's written scope
+ *   of works, inclusions and criteria — each checked by the same rule a hand-
+ *   drafted unit is, and added to the draft revision only when accepted;
+ * - **Programme matching** (the WBS half of WBS and asset matching; units carry
+ *   no asset references): the programme activities a unit with no link is
+ *   delivered by — accepted, it is the ordinary link;
+ * - **Schedule impact drafts**: where an outside forecast puts an activity's
+ *   finish after the programme's and coordinated scope lies downstream, the
+ *   impact review to raise, its reason written from the forecasts;
+ * - **Minutes to actions**: actions in a draft meeting's discussion that were
+ *   not recorded as actions — accepted, each is an ordinary meeting action;
+ * - **Version comparison**: what a scope revision changes, in words, each line
+ *   citing keys the deterministic comparison found changed;
+ * - **Closeout checks**: the chase list for closing a package, each line citing
+ *   the closeout findings it is about.
  *
  * Everything returned is checked in code before a person sees it, and anything
  * that fails is dropped and counted: a scope key that is not issued, a package
@@ -45,27 +64,27 @@ import { requireCoordination, states, text } from './shared.ts';
  * reason, and the work carries on by hand.
  */
 
-export const PROMPT_VERSION = 'sc-assist-1';
+export const PROMPT_VERSION = 'sc-assist-2';
 
 export const TASK_CATALOGUE = {
-  version: 'sc-tasks-1',
+  version: 'sc-tasks-2',
   tasks: [
     { key: 'INTERFACE_SUGGESTIONS', label: 'Trade interface suggestions', offered: true },
     { key: 'OWNER_SUGGESTIONS', label: 'Duplicate and omission triage: an owner for unowned scope', offered: true },
     { key: 'EVIDENCE_TRIAGE', label: 'Evidence triage against an interface’s criteria', offered: true },
     { key: 'EXCEPTION_SUMMARY', label: 'Exception summaries for the coordination meeting', offered: true },
-    { key: 'SCHEDULE_IMPACT_DRAFT', label: 'Schedule impact draft', offered: false, reason: 'Done deterministically: an impact review lists what is downstream through the programme links, with nothing for a model to add.' },
-    { key: 'CLOSEOUT_CHECKS', label: 'Closeout checks', offered: false, reason: 'Done deterministically: closing a package lists each open final account, retention, application and snag.' },
-    { key: 'VERSION_COMPARISON', label: 'Version comparison', offered: false, reason: 'Scope revisions are compared by their lineage, deterministically; drawing comparison is the document register’s.' },
-    { key: 'TENDER_SCOPE_EXTRACTION', label: 'Tender scope extraction', offered: false, reason: 'Tender reading lives in the bid workspace and is not carried into package scope yet.' },
-    { key: 'WBS_ASSET_MATCHING', label: 'WBS and asset matching', offered: false, reason: 'Not offered: scope units carry no asset references to match yet.' },
-    { key: 'CLAIM_LINE_MATCHING', label: 'Claim line matching', offered: false, reason: 'Payment applications are matched in Purchasing, under its own rules.' },
-    { key: 'MINUTES_TO_ACTIONS', label: 'Minutes to actions', offered: false, reason: 'Not offered: meeting minutes are not held by coordination.' },
+    { key: 'SCHEDULE_IMPACT_DRAFT', label: 'Schedule impact draft from outside forecasts', offered: true },
+    { key: 'CLOSEOUT_CHECKS', label: 'Closeout checks: the chase list for a package', offered: true },
+    { key: 'VERSION_COMPARISON', label: 'Version comparison: what a scope revision changes', offered: true },
+    { key: 'TENDER_SCOPE_EXTRACTION', label: 'Scope extraction from a package’s written scope of works', offered: true },
+    { key: 'WBS_ASSET_MATCHING', label: 'WBS matching: programme activities for unlinked scope', offered: true, note: 'Asset matching is not offered: scope units carry no asset references.' },
+    { key: 'CLAIM_LINE_MATCHING', label: 'Claim line matching', offered: false, reason: 'A payment application carries a gross valuation, not lines, so there is nothing to match a line to.' },
+    { key: 'MINUTES_TO_ACTIONS', label: 'Minutes to actions', offered: true },
   ],
 } as const;
 
-export type AssistTask = 'INTERFACE_SUGGESTIONS' | 'OWNER_SUGGESTIONS' | 'EVIDENCE_TRIAGE' | 'EXCEPTION_SUMMARY';
-export const OFFERED: readonly AssistTask[] = ['INTERFACE_SUGGESTIONS', 'OWNER_SUGGESTIONS', 'EVIDENCE_TRIAGE', 'EXCEPTION_SUMMARY'];
+export type AssistTask = 'INTERFACE_SUGGESTIONS' | 'OWNER_SUGGESTIONS' | 'EVIDENCE_TRIAGE' | 'EXCEPTION_SUMMARY' | 'SCHEDULE_IMPACT_DRAFT' | 'CLOSEOUT_CHECKS' | 'VERSION_COMPARISON' | 'TENDER_SCOPE_EXTRACTION' | 'WBS_ASSET_MATCHING' | 'MINUTES_TO_ACTIONS';
+export const OFFERED: readonly AssistTask[] = ['INTERFACE_SUGGESTIONS', 'OWNER_SUGGESTIONS', 'EVIDENCE_TRIAGE', 'EXCEPTION_SUMMARY', 'SCHEDULE_IMPACT_DRAFT', 'CLOSEOUT_CHECKS', 'VERSION_COMPARISON', 'TENDER_SCOPE_EXTRACTION', 'WBS_ASSET_MATCHING', 'MINUTES_TO_ACTIONS'];
 
 export type AgentRun = {
   id: string;
@@ -106,6 +125,8 @@ export type Proposal = {
   decisionNote?: string;
   edited?: boolean;
   result?: EntityRef;
+  /** Where the result is a line inside a record (a meeting action), its reference there. */
+  recordedAs?: string;
 };
 
 const MODEL_REQUIRED = { code: 'COORDINATION_ASSIST_NEEDS_A_MODEL', message: 'The coordination assistant needs a reasoning model; the local stand-in cannot suggest anything. The work is done by hand.' };
@@ -342,11 +363,301 @@ function prepareSummary(ctx: EngineContext): Prepared {
   };
 }
 
+type Kept = ReturnType<Prepared['validate']>['kept'];
+const live = (pkg: ScopePackage) => Boolean(pkg.coordination) && !['CLOSED', 'CANCELLED', 'TERMINATED'].includes(pkg.coordination!.lifecycle);
+const withoutPin = ({ pinned: _pinned, ...unit }: ScopeUnit): Omit<ScopeUnit, 'pinned'> => unit;
+const plainDate = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value));
+
+/** Scope units from the package's written scope, each checked as a hand-drafted unit is. */
+function prepareExtraction(ctx: EngineContext, packageId: string): Prepared {
+  const pkg = packageOf(ctx, packageId) as ScopePackage & { scopeOfWorks?: string; inclusions?: string[]; exclusions?: string[]; acceptanceCriteria?: string[] };
+  if (!live(pkg)) throw new DomainError('PACKAGE_NOT_COORDINATED', 'That package is not in coordination, or has ended.', 409);
+  const written: Array<{ sourceId: string; text: string }> = [
+    ...(pkg.scopeOfWorks && pkg.scopeOfWorks.trim().length >= 20 ? [{ sourceId: 'SOW', text: pkg.scopeOfWorks }] : []),
+    ...(pkg.inclusions ?? []).map((item, n) => ({ sourceId: `INC-${n + 1}`, text: item })),
+    ...(pkg.exclusions ?? []).map((item, n) => ({ sourceId: `EXC-${n + 1}`, text: item })),
+    ...(pkg.acceptanceCriteria ?? []).map((item, n) => ({ sourceId: `AC-${n + 1}`, text: item })),
+  ].filter((entry) => entry.text.trim());
+  if (!written.some((entry) => entry.sourceId === 'SOW' || entry.sourceId.startsWith('INC-'))) throw new DomainError('NOTHING_TO_PREPARE', `${pkg.coordination!.code} has no written scope of works to read.`, 409);
+  const latest = revisionsOf(ctx, packageId).at(-1);
+  const held = new Set((latest?.units ?? []).map((unit) => unit.key));
+  const given = new Set(written.map((entry) => entry.sourceId));
+  return {
+    subject: packageId,
+    inputRefs: [{ refType: 'ScopePackage', refId: packageId }],
+    task:
+      'You are drafting scope units for a main contractor’s package manager, who decides. From the package’s written scope of works, inclusions ' +
+      'and acceptance criteria, list the distinct deliverables as scope units: a short key (letters, digits, dashes), the deliverable, where it is, ' +
+      `its work type (one of ${WORK_TYPES.join(', ')}), a quantity and unit only where the text states one, and the acceptance criteria the text ` +
+      'gives or plainly implies. Cite the source ids each unit comes from. Leave out anything the exclusions exclude, and any key already held. ' +
+      SOURCE_MATERIAL_RULE,
+    payload: { package: pkg.coordination!.code, trade: pkg.coordination!.trade, written, held: [...held] },
+    schema: { type: 'object', properties: { units: { type: 'array', items: { type: 'object', properties: { key: { type: 'string' }, deliverable: { type: 'string' }, location: { type: 'string' }, workType: { type: 'string' }, quantity: { type: 'string' }, unit: { type: 'string' }, acceptanceCriteria: { type: 'array', items: { type: 'string' } }, ...COMMON_FIELDS }, required: ['key', 'deliverable', 'location', 'workType', 'acceptanceCriteria', 'sources'] } } }, required: ['units'] },
+    validate: (output) => {
+      const list = Array.isArray(output.units) ? (output.units as Array<Record<string, unknown>>) : [];
+      const reasons: string[] = [];
+      const kept: Kept = [];
+      const seen = new Set<string>();
+      for (const entry of list) {
+        let unit: ScopeUnit;
+        try {
+          unit = normaliseUnit({ key: str(entry.key, 60), deliverable: str(entry.deliverable, 300), location: str(entry.location, 200), workType: str(entry.workType, 40) as ScopeUnit['workType'], ...(entry.quantity ? { quantity: str(entry.quantity, 30) } : {}), ...(entry.unit ? { unit: str(entry.unit, 20) } : {}), acceptanceCriteria: listOf(entry.acceptanceCriteria, 10, 500) }, 'unit');
+        } catch (error) {
+          reasons.push(`${str(entry.key, 40) || 'a unit'}: ${(error as Error).message.slice(0, 120)}`);
+          continue;
+        }
+        if (unit.deliverable.length < 3 || unit.location.length < 2) { reasons.push(`${unit.key}: no deliverable or location`); continue; }
+        if (held.has(unit.key) || seen.has(unit.key)) { reasons.push(`${unit.key} is already in the scope`); continue; }
+        const sources = listOf(entry.sources, 10, 20);
+        if (sources.length === 0 || sources.some((id) => !given.has(id))) { reasons.push(`${unit.key}: cites text it was not given`); continue; }
+        if (sources.every((id) => id.startsWith('EXC-'))) { reasons.push(`${unit.key}: drawn only from an exclusion`); continue; }
+        seen.add(unit.key);
+        const confidence = confidenceOf(entry.confidence);
+        kept.push({ taskKey: 'TENDER_SCOPE_EXTRACTION', trade: pkg.coordination!.trade, summary: `${pkg.coordination!.code}/${unit.key}: ${unit.deliverable}`, payload: { packageId, unit }, sources, confidence, assumptions: listOf(entry.assumptions, 5), weakEvidence: confidence !== null && confidence < 0.6 });
+      }
+      return { kept, reasons, total: list.length };
+    },
+  };
+}
+
+/** Programme activities for issued scope units that have none. */
+function prepareProgrammeMatches(ctx: EngineContext): Prepared {
+  const linked = new Set(states<ProgrammeLink>(ctx, 'ScopeProgrammeLink').map((link) => `${link.packageId}/${link.scopeKey}`));
+  const unlinked = issuedUnits(ctx).filter((entry) => !linked.has(`${entry.pkg.id}/${entry.unit.key}`)).slice(0, 200);
+  if (unlinked.length === 0) throw new DomainError('NOTHING_TO_PREPARE', 'Every issued scope unit is linked to the programme.', 409);
+  const tasks = ctx.ledger.list(ctx.projectId, 'Task').map((record) => ({ taskId: record.refId, activityCode: String(record.state.activityCode ?? ''), name: String(record.state.name ?? ''), workPackageId: String(record.state.workPackageId ?? '') })).filter((task) => task.activityCode);
+  if (tasks.length === 0) throw new DomainError('NOTHING_TO_PREPARE', 'The project has no programme activities to match against.', 409);
+  const byUnit = new Map(unlinked.map((entry) => [entry.sourceId, entry]));
+  const byCode = new Map(tasks.map((task) => [`ACT/${task.activityCode}`, task]));
+  return {
+    subject: null,
+    inputRefs: [...new Set(unlinked.map((entry) => entry.pkg.id))].map((refId) => ({ refType: 'ScopePackage', refId })),
+    task:
+      'You are matching scope to the programme for a main contractor’s planner, who decides. For each scope unit, name the programme activities ' +
+      'that deliver it, by their ACT/ source id, only where the activity’s name and the unit’s deliverable, location and work type plainly agree. ' +
+      `Leave a unit out rather than guess. Cite the unit and the activities. ${SOURCE_MATERIAL_RULE}`,
+    payload: { units: unlinked.map((entry) => ({ sourceId: entry.sourceId, deliverable: entry.unit.deliverable, location: entry.unit.location, workType: entry.unit.workType })), activities: tasks.slice(0, 400).map((task) => ({ sourceId: `ACT/${task.activityCode}`, name: task.name })) },
+    schema: { type: 'object', properties: { matches: { type: 'array', items: { type: 'object', properties: { unit: { type: 'string' }, activities: { type: 'array', items: { type: 'string' } }, reason: { type: 'string' }, ...COMMON_FIELDS }, required: ['unit', 'activities', 'sources'] } } }, required: ['matches'] },
+    validate: (output) => {
+      const list = Array.isArray(output.matches) ? (output.matches as Array<Record<string, unknown>>) : [];
+      const reasons: string[] = [];
+      const kept: Kept = [];
+      const seen = new Set<string>();
+      for (const entry of list) {
+        const target = byUnit.get(str(entry.unit, 120));
+        if (!target || seen.has(target.sourceId)) { reasons.push(`not an unlinked unit: ${str(entry.unit, 60)}`); continue; }
+        const activities = listOf(entry.activities, 10, 80);
+        if (activities.length === 0 || activities.some((id) => !byCode.has(id))) { reasons.push(`${target.sourceId}: names an activity the programme does not hold`); continue; }
+        const sources = listOf(entry.sources, 20, 120);
+        if (!sources.includes(target.sourceId) || sources.some((id) => !byUnit.has(id) && !byCode.has(id))) { reasons.push(`${target.sourceId}: cites a record it was not given`); continue; }
+        seen.add(target.sourceId);
+        const confidence = confidenceOf(entry.confidence);
+        const chosen = activities.map((id) => byCode.get(id)!);
+        kept.push({ taskKey: 'WBS_ASSET_MATCHING', trade: target.pkg.coordination!.trade, summary: `${target.sourceId} → ${chosen.map((task) => task.activityCode).join(', ')}`, payload: { packageId: target.pkg.id, scopeKey: target.unit.key, taskIds: chosen.map((task) => task.taskId), activities: chosen.map((task) => `${task.activityCode} ${task.name}`), reason: str(entry.reason, 600) }, sources, confidence, assumptions: listOf(entry.assumptions, 5), weakEvidence: confidence !== null && confidence < 0.6 });
+      }
+      return { kept, reasons, total: list.length };
+    },
+  };
+}
+
+/** Outside forecasts that finish later than the programme, with coordinated scope downstream and no open review. */
+function slippedForecasts(ctx: EngineContext, at: string) {
+  const dates = programmeDates(ctx, at).byTask;
+  const reviewed = new Set(states<ImpactReview>(ctx, 'ImpactReview').filter((review) => review.status === 'OPEN').flatMap((review) => review.sourceTaskIds));
+  return states<ExternalForecast>(ctx, 'ExternalForecast')
+    .map((forecast) => ({ forecast, planned: dates.get(forecast.taskId) }))
+    .filter(({ forecast, planned }) => planned?.finish && Date.parse(forecast.finish) - Date.parse(planned.finish) >= 86_400_000 && !reviewed.has(forecast.taskId))
+    .map(({ forecast, planned }) => ({ sourceId: `FC/${forecast.id}`, forecast, planned: planned!, slipDays: Math.round((Date.parse(forecast.finish) - Date.parse(planned!.finish!)) / 86_400_000), downstream: downstreamOf(ctx, [forecast.taskId], at) }))
+    .filter((entry) => entry.downstream.length > 0);
+}
+
+function prepareImpactDrafts(ctx: EngineContext): Prepared {
+  const at = new Date().toISOString();
+  const slipped = slippedForecasts(ctx, at);
+  if (slipped.length === 0) throw new DomainError('NOTHING_TO_PREPARE', 'No outside forecast finishes later than the programme where coordinated scope lies downstream, or every such slip already has an open review.', 409);
+  const bySource = new Map(slipped.map((entry) => [entry.sourceId, entry]));
+  return {
+    subject: null,
+    inputRefs: slipped.map((entry) => ({ refType: 'ExternalForecast', refId: entry.forecast.id })),
+    task:
+      'You are drafting impact reviews for a main contractor’s planner, who decides whether to raise them. Each slip below is an outside ' +
+      'forecast finishing later than the programme. Group slips that share a cause or a chain into one review, and write its reason: what moved, ' +
+      'by how much, and which trades downstream are reached — from the figures given, adding nothing. Cite the forecasts. ' +
+      SOURCE_MATERIAL_RULE,
+    payload: { slips: slipped.map((entry) => ({ sourceId: entry.sourceId, activity: `${entry.planned.activityCode} ${entry.planned.name}`, programmeFinish: entry.planned.finish, forecastFinish: entry.forecast.finish, slipDays: entry.slipDays, source: entry.forecast.source, downstream: entry.downstream.map((row) => `${row.packageCode}/${row.scopeKey}${row.started ? ' (started)' : row.released ? ' (released)' : ''}`) })) },
+    schema: { type: 'object', properties: { reviews: { type: 'array', items: { type: 'object', properties: { slips: { type: 'array', items: { type: 'string' } }, reason: { type: 'string' }, ...COMMON_FIELDS }, required: ['slips', 'reason', 'sources'] } } }, required: ['reviews'] },
+    validate: (output) => {
+      const list = Array.isArray(output.reviews) ? (output.reviews as Array<Record<string, unknown>>) : [];
+      const reasons: string[] = [];
+      const kept: Kept = [];
+      const used = new Set<string>();
+      for (const entry of list) {
+        const ids = [...new Set(listOf(entry.slips, 20, 160))];
+        if (ids.length === 0 || ids.some((id) => !bySource.has(id))) { reasons.push('a review naming a slip it was not given'); continue; }
+        if (ids.some((id) => used.has(id))) { reasons.push(`${ids.join(', ').slice(0, 60)}: a slip already in another review`); continue; }
+        const reason = str(entry.reason, 1000);
+        if (reason.length < 20) { reasons.push(`${ids[0]}: no reason worth raising`); continue; }
+        const sources = listOf(entry.sources, 20, 160);
+        if (sources.length === 0 || sources.some((id) => !bySource.has(id)) || ids.some((id) => !sources.includes(id))) { reasons.push(`${ids[0]}: cites a forecast it was not given, or not the ones it names`); continue; }
+        ids.forEach((id) => used.add(id));
+        const chosen = ids.map((id) => bySource.get(id)!);
+        const confidence = confidenceOf(entry.confidence);
+        const reached = [...new Set(chosen.flatMap((slip) => slip.downstream.map((row) => `${row.packageCode}/${row.scopeKey}`)))];
+        kept.push({ taskKey: 'SCHEDULE_IMPACT_DRAFT', trade: '—', summary: `${chosen.map((slip) => `${slip.planned.activityCode} +${slip.slipDays}d`).join(', ')} — reaches ${reached.length} scope unit${reached.length === 1 ? '' : 's'}`, payload: { kind: 'FORECAST_SLIP', taskIds: chosen.map((slip) => slip.forecast.taskId), reason, reached }, sources, confidence, assumptions: listOf(entry.assumptions, 5), weakEvidence: confidence !== null && confidence < 0.6 });
+      }
+      return { kept, reasons, total: list.length };
+    },
+  };
+}
+
+type MeetingRecord = { id: string; reference: string; title: string; heldAt: string; status: string; attendees: Array<{ name: string; organisation: string; attended: boolean }>; agenda: Array<{ reference: string; subject: string; discussion: string }>; actions: Array<{ what: string }> };
+
+function prepareMinutes(ctx: EngineContext, meetingId: string): Prepared {
+  authorise(ctx, 'LOOKAHEAD_CONSTRAINTS', 'R');
+  const record = ctx.ledger.get({ refType: 'SiteMeeting', refId: meetingId });
+  if (!record || record.projectId !== ctx.projectId) throw new DomainError('MEETING_NOT_FOUND', 'No such meeting on this project.', 404);
+  const meeting = record.state as unknown as MeetingRecord;
+  if (meeting.status !== 'DRAFT') throw new DomainError('MINUTES_ISSUED', `${meeting.reference}’s minutes are issued; actions are not added after issue.`, 409);
+  if (meeting.agenda.length === 0) throw new DomainError('NOTHING_TO_PREPARE', `${meeting.reference} has no discussion minuted yet.`, 409);
+  const agenda = new Map(meeting.agenda.map((item) => [item.reference, item]));
+  const norm = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const recorded = new Set(meeting.actions.map((action) => norm(action.what)));
+  const people = new Set(meeting.attendees.map((person) => norm(person.name)));
+  const organisations = [...new Set(meeting.attendees.map((person) => person.organisation))];
+  const heldOn = meeting.heldAt.slice(0, 10);
+  return {
+    subject: meetingId,
+    inputRefs: [{ refType: 'SiteMeeting', refId: meetingId }],
+    task:
+      'You are drafting actions for the chair of a site meeting, who decides. From the minuted discussion, list each thing somebody agreed to ' +
+      'do that is not already recorded as an action: what, the person, the organisation they answer to, and the date — as the discussion states ' +
+      `it, in YYYY-MM-DD. Cite the agenda item it comes from. Do not invent an owner or a date the discussion does not give. ${SOURCE_MATERIAL_RULE}`,
+    payload: { meeting: meeting.reference, title: meeting.title, heldOn, attendees: meeting.attendees.map((person) => ({ name: person.name, organisation: person.organisation, attended: person.attended })), agenda: meeting.agenda, recorded: meeting.actions.map((action) => action.what) },
+    schema: { type: 'object', properties: { actions: { type: 'array', items: { type: 'object', properties: { what: { type: 'string' }, owner: { type: 'string' }, ownerOrganisation: { type: 'string' }, by: { type: 'string' }, agendaItem: { type: 'string' }, ...COMMON_FIELDS }, required: ['what', 'owner', 'ownerOrganisation', 'by', 'agendaItem'] } } }, required: ['actions'] },
+    validate: (output) => {
+      const list = Array.isArray(output.actions) ? (output.actions as Array<Record<string, unknown>>) : [];
+      const reasons: string[] = [];
+      const kept: Kept = [];
+      const seen = new Set<string>();
+      for (const entry of list) {
+        const what = str(entry.what, 500);
+        const item = agenda.get(str(entry.agendaItem, 60));
+        if (!item) { reasons.push(`${what.slice(0, 40)}: cites no agenda item of ${meeting.reference}`); continue; }
+        if (what.length < 5) { reasons.push(`${item.reference}: no action stated`); continue; }
+        if (recorded.has(norm(what)) || seen.has(norm(what))) { reasons.push(`${what.slice(0, 40)}: already recorded`); continue; }
+        const owner = str(entry.owner, 120);
+        const ownerOrganisation = str(entry.ownerOrganisation, 160);
+        if (!owner || !ownerOrganisation) { reasons.push(`${what.slice(0, 40)}: no owner`); continue; }
+        const by = str(entry.by, 10);
+        if (!plainDate(by) || by < heldOn) { reasons.push(`${what.slice(0, 40)}: no date on or after the meeting`); continue; }
+        seen.add(norm(what));
+        const confidence = confidenceOf(entry.confidence);
+        // Weak: an owner nobody at the meeting was, or the model's own doubt.
+        const weak = !people.has(norm(owner)) || (confidence !== null && confidence < 0.6);
+        kept.push({ taskKey: 'MINUTES_TO_ACTIONS', trade: ownerOrganisation, summary: `${item.reference}: ${what} — ${owner}, by ${by}`, payload: { meetingId, meeting: meeting.reference, agendaItem: item.reference, what, owner, ownerOrganisation, by, knownOrganisation: organisations.includes(ownerOrganisation) }, sources: [item.reference], confidence, assumptions: listOf(entry.assumptions, 5), weakEvidence: weak });
+      }
+      return { kept, reasons, total: list.length };
+    },
+  };
+}
+
+/** What changed between two revisions of a package, by key, deterministically. */
+export function revisionChanges(ctx: EngineContext, packageId: string) {
+  const all = revisionsOf(ctx, packageId);
+  const to = all.at(-1);
+  const from = to ? all.filter((revision) => revision.status === 'ISSUED' && revision.revision < to.revision).at(-1) : undefined;
+  if (!to || !from) return null;
+  const before = new Map(from.units.map((unit) => [unit.key, unit]));
+  const after = new Map(to.units.map((unit) => [unit.key, unit]));
+  const FIELDS = ['deliverable', 'location', 'workType', 'quantity', 'unit', 'acceptanceCriteria', 'cdeReference'] as const;
+  const changes: Array<{ key: string; change: 'ADDED' | 'REMOVED' | 'CHANGED'; fields: Array<{ field: string; before: unknown; after: unknown }> }> = [];
+  for (const [key, unit] of after) {
+    const old = before.get(key);
+    if (!old) { changes.push({ key, change: 'ADDED', fields: FIELDS.filter((field) => unit[field] !== undefined).map((field) => ({ field, before: null, after: unit[field] })) }); continue; }
+    const fields = FIELDS.filter((field) => JSON.stringify(old[field] ?? null) !== JSON.stringify(unit[field] ?? null)).map((field) => ({ field, before: old[field] ?? null, after: unit[field] ?? null }));
+    if (fields.length) changes.push({ key, change: 'CHANGED', fields });
+  }
+  for (const [key, unit] of before) if (!after.has(key)) changes.push({ key, change: 'REMOVED', fields: FIELDS.filter((field) => unit[field] !== undefined).map((field) => ({ field, before: unit[field], after: null })) });
+  return { from: from.revision, to: to.revision, toStatus: to.status, changes };
+}
+
+function prepareComparison(ctx: EngineContext, packageId: string): Prepared {
+  const pkg = packageOf(ctx, packageId);
+  if (!pkg.coordination) throw new DomainError('PACKAGE_NOT_COORDINATED', 'That package is not in coordination.', 409);
+  const diff = revisionChanges(ctx, packageId);
+  if (!diff || diff.changes.length === 0) throw new DomainError('NOTHING_TO_PREPARE', `${pkg.coordination.code} has no later revision that changes its issued scope.`, 409);
+  const keys = new Set(diff.changes.map((change) => change.key));
+  return {
+    subject: packageId,
+    inputRefs: [{ refType: 'ScopePackage', refId: packageId }],
+    task:
+      'Write the change note a package manager sends the trade with a new scope revision: what is added, removed and changed, and what it means ' +
+      `for their work, in plain words. Each line cites the scope keys it is about. Say nothing the comparison does not show. ${SOURCE_MATERIAL_RULE}`,
+    payload: { package: pkg.coordination.code, trade: pkg.coordination.trade, from: diff.from, to: diff.to, changes: diff.changes },
+    schema: { type: 'object', properties: { headline: { type: 'string' }, lines: { type: 'array', items: { type: 'object', properties: { text: { type: 'string' }, keys: { type: 'array', items: { type: 'string' } } }, required: ['text', 'keys'] } }, ...COMMON_FIELDS }, required: ['headline', 'lines'] },
+    validate: (output) => {
+      const list = Array.isArray(output.lines) ? (output.lines as Array<Record<string, unknown>>) : [];
+      const reasons: string[] = [];
+      const lines: Array<{ text: string; keys: string[] }> = [];
+      for (const entry of list) {
+        const line = str(entry.text, 500);
+        const cited = listOf(entry.keys, 20, 60);
+        if (line.length < 5 || cited.length === 0 || cited.some((key) => !keys.has(key))) { reasons.push(`a line citing a key the revision does not change: ${line.slice(0, 40)}`); continue; }
+        lines.push({ text: line, keys: cited });
+      }
+      const headline = str(output.headline, 300);
+      if (lines.length === 0 || headline.length < 5) return { kept: [], reasons, total: list.length };
+      const covered = new Set(lines.flatMap((line) => line.keys));
+      return {
+        kept: [{ taskKey: 'VERSION_COMPARISON', trade: pkg.coordination!.trade, summary: `${pkg.coordination!.code} revision ${diff.from} → ${diff.to}: ${headline}`, payload: { packageId, from: diff.from, to: diff.to, headline, lines, notCovered: [...keys].filter((key) => !covered.has(key)) }, sources: [...covered], confidence: confidenceOf(output.confidence), assumptions: listOf(output.assumptions, 5), weakEvidence: false }],
+        reasons,
+        total: list.length,
+      };
+    },
+  };
+}
+
+function prepareCloseout(ctx: EngineContext, packageId: string): Prepared {
+  const pkg = packageOf(ctx, packageId);
+  if (!pkg.coordination || ['DRAFT', 'REVIEW'].includes(pkg.coordination.lifecycle)) throw new DomainError('PACKAGE_NOT_LET', 'Closeout is for a package that has been let.', 409);
+  const findings = closeoutFindings(ctx, pkg).map((finding, n) => ({ id: `F${n + 1}`, ...finding }));
+  if (findings.length === 0) throw new DomainError('NOTHING_TO_PREPARE', `${pkg.coordination.code} has nothing standing in the way of closing it.`, 409);
+  const ids = new Set(findings.map((finding) => finding.id));
+  return {
+    subject: packageId,
+    inputRefs: [{ refType: 'ScopePackage', refId: packageId }],
+    task:
+      'Write the closeout chase list for a package manager closing this package: who to chase for what, in the order that unblocks the most, ' +
+      `from the findings given. Each line cites the finding ids it is about. Add nothing the findings do not say. ${SOURCE_MATERIAL_RULE}`,
+    payload: { package: pkg.coordination.code, trade: pkg.coordination.trade, lifecycle: pkg.coordination.lifecycle, findings: findings.map(({ ids: _ids, ...finding }) => finding) },
+    schema: { type: 'object', properties: { headline: { type: 'string' }, lines: { type: 'array', items: { type: 'object', properties: { text: { type: 'string' }, findings: { type: 'array', items: { type: 'string' } } }, required: ['text', 'findings'] } }, ...COMMON_FIELDS }, required: ['headline', 'lines'] },
+    validate: (output) => {
+      const list = Array.isArray(output.lines) ? (output.lines as Array<Record<string, unknown>>) : [];
+      const reasons: string[] = [];
+      const lines: Array<{ text: string; findings: string[] }> = [];
+      for (const entry of list) {
+        const line = str(entry.text, 500);
+        const cited = listOf(entry.findings, 20, 10);
+        if (line.length < 5 || cited.length === 0 || cited.some((id) => !ids.has(id))) { reasons.push(`a line citing no finding: ${line.slice(0, 40)}`); continue; }
+        lines.push({ text: line, findings: cited });
+      }
+      const headline = str(output.headline, 300);
+      if (lines.length === 0 || headline.length < 5) return { kept: [], reasons, total: list.length };
+      const covered = new Set(lines.flatMap((line) => line.findings));
+      return {
+        kept: [{ taskKey: 'CLOSEOUT_CHECKS', trade: pkg.coordination!.trade, summary: `${pkg.coordination!.code}: ${headline}`, payload: { packageId, headline, lines, findings: findings.map(({ ids: _ids, ...finding }) => finding), notCovered: findings.filter((finding) => !covered.has(finding.id)).map((finding) => finding.id) }, sources: [...covered], confidence: confidenceOf(output.confidence), assumptions: listOf(output.assumptions, 5), weakEvidence: false }],
+        reasons,
+        total: list.length,
+      };
+    },
+  };
+}
+
 /**
  * Ask the assistant to prepare one task. Returns the run as recorded, whatever
  * happened: assisted, output rejected, or handled manually with the reason.
  */
-export async function runAssist(ctx: EngineContext, task: string, input: { interfaceId?: string } = {}): Promise<AgentRun & { proposals: Proposal[] }> {
+export async function runAssist(ctx: EngineContext, task: string, input: { interfaceId?: string; packageId?: string; meetingId?: string } = {}): Promise<AgentRun & { proposals: Proposal[] }> {
   requireCoordination(ctx);
   assertHostReader(ctx);
   authorise(ctx, 'WORKPACKAGES_TASKS', 'U');
@@ -356,6 +667,12 @@ export async function runAssist(ctx: EngineContext, task: string, input: { inter
     taskKey === 'INTERFACE_SUGGESTIONS' ? prepareInterfaces(ctx)
     : taskKey === 'OWNER_SUGGESTIONS' ? prepareOwners(ctx)
     : taskKey === 'EVIDENCE_TRIAGE' ? prepareTriage(ctx, text(input.interfaceId, 'interfaceId', 1, 120))
+    : taskKey === 'TENDER_SCOPE_EXTRACTION' ? prepareExtraction(ctx, text(input.packageId, 'packageId', 1, 120))
+    : taskKey === 'WBS_ASSET_MATCHING' ? prepareProgrammeMatches(ctx)
+    : taskKey === 'SCHEDULE_IMPACT_DRAFT' ? prepareImpactDrafts(ctx)
+    : taskKey === 'MINUTES_TO_ACTIONS' ? prepareMinutes(ctx, text(input.meetingId, 'meetingId', 1, 120))
+    : taskKey === 'VERSION_COMPARISON' ? prepareComparison(ctx, text(input.packageId, 'packageId', 1, 120))
+    : taskKey === 'CLOSEOUT_CHECKS' ? prepareCloseout(ctx, text(input.packageId, 'packageId', 1, 120))
     : prepareSummary(ctx);
   const started = Date.now();
   const runId = ulid();
@@ -419,6 +736,7 @@ export function decideProposal(
   const note = input.decision === 'REJECT' ? text(input.note, 'note', 5, 1000) : input.note ? text(input.note, 'note', 1, 1000) : undefined;
   const edits = input.edits ?? {};
   let result: EntityRef | undefined;
+  let recordedAs: string | undefined;
   let edited = false;
   if (input.decision === 'ACCEPT') {
     const payload = proposal.payload;
@@ -456,10 +774,36 @@ export function decideProposal(
         from: String(edits.from ?? ''),
       });
       result = { refType: 'ScopeAssignment', refId: placed.assignmentId };
+    } else if (proposal.taskKey === 'TENDER_SCOPE_EXTRACTION') {
+      const packageId = String(payload.packageId);
+      const proposed = payload.unit as Omit<ScopeUnit, 'pinned'>;
+      const unit = { ...proposed, ...(edits.unit && typeof edits.unit === 'object' ? (edits.unit as Partial<ScopeUnit>) : {}), key: proposed.key };
+      edited = JSON.stringify(unit) !== JSON.stringify(proposed);
+      // Added to the scope as drafted now: the draft, or the issued scope opening the next revision.
+      const latest = revisionsOf(ctx, packageId).at(-1);
+      const issued = issuedScope(ctx, packageId);
+      const drafted = draftScope(ctx, packageId, { basedOn: issued?.revision ?? 0, units: [...(latest?.units ?? []).map(withoutPin), unit], inclusions: latest?.inclusions ?? [], exclusions: latest?.exclusions ?? [], assumptions: latest?.assumptions ?? [] });
+      result = { refType: 'ScopeRevision', refId: drafted.revisionId };
+    } else if (proposal.taskKey === 'WBS_ASSET_MATCHING') {
+      const taskIds = Array.isArray(edits.taskIds) ? edits.taskIds.map(String) : (payload.taskIds as string[]);
+      edited = JSON.stringify(taskIds) !== JSON.stringify(payload.taskIds);
+      const linked = linkActivities(ctx, { packageId: String(payload.packageId), scopeKey: String(payload.scopeKey), taskIds });
+      result = { refType: 'ScopeProgrammeLink', refId: linked.linkId };
+    } else if (proposal.taskKey === 'SCHEDULE_IMPACT_DRAFT') {
+      const reason = edits.reason === undefined ? String(payload.reason) : String(edits.reason);
+      edited = reason !== payload.reason;
+      const raised = raiseImpactReview(ctx, { kind: 'FORECAST_SLIP', reason, taskIds: payload.taskIds as string[] });
+      result = { refType: 'ImpactReview', refId: raised.reviewId };
+    } else if (proposal.taskKey === 'MINUTES_TO_ACTIONS') {
+      const fields = { what: String(edits.what ?? payload.what), owner: String(edits.owner ?? payload.owner), ownerOrganisation: String(edits.ownerOrganisation ?? payload.ownerOrganisation), by: String(edits.by ?? payload.by) };
+      edited = fields.what !== payload.what || fields.owner !== payload.owner || fields.ownerOrganisation !== payload.ownerOrganisation || fields.by !== payload.by;
+      const recorded = recordAction(ctx, String(payload.meetingId), fields);
+      result = { refType: 'SiteMeeting', refId: String(payload.meetingId) };
+      recordedAs = recorded.reference;
     }
-    // Triage and summaries record nothing else: accepted means the person used it.
+    // Triage, summaries, change notes and chase lists record nothing else: accepted means the person used it.
   }
-  const next: Proposal = { ...proposal, status: input.decision === 'ACCEPT' ? 'ACCEPTED' : 'REJECTED', decidedBy: ctx.auth.actorId, decidedAt: new Date().toISOString(), ...(note ? { decisionNote: note } : {}), edited, ...(result ? { result } : {}) };
+  const next: Proposal = { ...proposal, status: input.decision === 'ACCEPT' ? 'ACCEPTED' : 'REJECTED', decidedBy: ctx.auth.actorId, decidedAt: new Date().toISOString(), ...(note ? { decisionNote: note } : {}), edited, ...(result ? { result } : {}), ...(recordedAs ? { recordedAs } : {}) };
   write(ctx, { eventType: 'COORDINATION_AGENT_PROPOSAL_DECIDED', entity: { refType: 'CoordinationAgentProposal', refId: id }, nextState: next as unknown as Record<string, unknown> });
   return next;
 }
@@ -473,6 +817,14 @@ export function assistRegister(ctx: EngineContext) {
     promptVersion: PROMPT_VERSION,
     proposals: proposals(ctx).slice().reverse(),
     runs: runs(ctx).slice().reverse().slice(0, 50),
+    // Meetings whose minutes can still take actions — only for somebody who may read meetings.
+    meetings: may(ctx, 'LOOKAHEAD_CONSTRAINTS', 'R')
+      ? ctx.ledger
+          .list(ctx.projectId, 'SiteMeeting')
+          .map((record) => record.state as unknown as MeetingRecord)
+          .filter((meeting) => meeting.status === 'DRAFT' && meeting.agenda.length > 0)
+          .map((meeting) => ({ id: meeting.id, reference: meeting.reference, title: meeting.title, heldAt: meeting.heldAt }))
+      : [],
   };
 }
 
@@ -503,12 +855,29 @@ export function coverage(ctx: EngineContext) {
       return { face, triaged };
     }),
   );
-  const summaries = allRuns.filter((run) => run.taskKey === 'EXCEPTION_SUMMARY');
+  // A written note is asked for, not owed: its runs are its denominator.
+  const used = (task: AssistTask) => {
+    const asked = allRuns.filter((run) => run.taskKey === task);
+    return { eligible: asked.length, assisted: asked.filter((run) => accepted.some((entry) => entry.runId === run.id)).length };
+  };
+  const acceptedOf = (task: AssistTask) => accepted.filter((entry) => entry.taskKey === task);
+  // Every scope unit in force was drafted by somebody; those an accepted extraction added, and still there, were assisted.
+  const latestUnits = states<ScopePackage>(ctx, 'ScopePackage').filter((pkg) => pkg.coordination).flatMap((pkg) => (revisionsOf(ctx, pkg.id).at(-1)?.units ?? []).map((unit) => `${pkg.id}/${unit.key}`));
+  const extracted = new Set(acceptedOf('TENDER_SCOPE_EXTRACTION').map((entry) => `${entry.payload.packageId}/${(entry.payload.unit as { key: string }).key}`));
+  const links = states<ProgrammeLink>(ctx, 'ScopeProgrammeLink');
+  const reviewsRaised = states<ImpactReview>(ctx, 'ImpactReview');
+  const meetingActions = ctx.ledger.list(ctx.projectId, 'SiteMeeting').flatMap((record) => ((record.state.actions as Array<{ raisedAtMeeting?: string }> | undefined) ?? []).filter((action) => !action.raisedAtMeeting));
   const tasks = [
     { key: 'INTERFACE_SUGGESTIONS', eligible: faces.length, assisted: faces.filter((face) => resultIds.has(face.id)).length },
     { key: 'OWNER_SUGGESTIONS', eligible: executions.length, assisted: executions.filter((row) => resultIds.has(row.id)).length },
     { key: 'EVIDENCE_TRIAGE', eligible: decisions.length, assisted: decisions.filter((entry) => entry.triaged).length },
-    { key: 'EXCEPTION_SUMMARY', eligible: summaries.length, assisted: summaries.filter((run) => accepted.some((entry) => entry.runId === run.id)).length },
+    { key: 'EXCEPTION_SUMMARY', ...used('EXCEPTION_SUMMARY') },
+    { key: 'TENDER_SCOPE_EXTRACTION', eligible: latestUnits.length, assisted: latestUnits.filter((id) => extracted.has(id)).length },
+    { key: 'WBS_ASSET_MATCHING', eligible: links.length, assisted: links.filter((link) => resultIds.has(link.id)).length },
+    { key: 'SCHEDULE_IMPACT_DRAFT', eligible: reviewsRaised.length, assisted: reviewsRaised.filter((review) => resultIds.has(review.id)).length },
+    { key: 'MINUTES_TO_ACTIONS', eligible: meetingActions.length, assisted: Math.min(meetingActions.length, acceptedOf('MINUTES_TO_ACTIONS').length) },
+    { key: 'VERSION_COMPARISON', ...used('VERSION_COMPARISON') },
+    { key: 'CLOSEOUT_CHECKS', ...used('CLOSEOUT_CHECKS') },
   ].map((row) => ({ ...row, coveragePercent: percent(row.assisted, row.eligible) }));
   const eligible = tasks.reduce((sum, row) => sum + row.eligible, 0);
   const assisted = tasks.reduce((sum, row) => sum + row.assisted, 0);

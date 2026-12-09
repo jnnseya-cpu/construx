@@ -135,7 +135,7 @@ export function linkActivities(ctx: EngineContext, input: { packageId: string; s
 type Dates = { start?: string; finish?: string; baselineStart?: string; baselineFinish?: string; status?: string; activityCode: string; name: string };
 
 /** The programme's own dates, where the caller may read the programme; the forecast finish otherwise. */
-function programmeDates(ctx: EngineContext, at: string): { byTask: Map<string, Dates>; full: boolean } {
+export function programmeDates(ctx: EngineContext, at: string): { byTask: Map<string, Dates>; full: boolean } {
   const tasks = new Map(ctx.ledger.list(ctx.projectId, 'Task').map((record) => [record.refId, record.state]));
   try {
     const view = programmeView(ctx);

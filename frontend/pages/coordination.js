@@ -366,7 +366,10 @@ export async function coordination(root) {
       </div>`;
 
   const pct = (value) => (value === null || value === undefined ? '—' : `${value}%`);
-  const TASK_LABEL = { INTERFACE_SUGGESTIONS: 'Interfaces', OWNER_SUGGESTIONS: 'Owners', EVIDENCE_TRIAGE: 'Evidence triage', EXCEPTION_SUMMARY: 'Summary' };
+  const TASK_LABEL = { INTERFACE_SUGGESTIONS: 'Interfaces', OWNER_SUGGESTIONS: 'Owners', EVIDENCE_TRIAGE: 'Evidence triage', EXCEPTION_SUMMARY: 'Summary', TENDER_SCOPE_EXTRACTION: 'Scope from text', WBS_ASSET_MATCHING: 'Programme match', SCHEDULE_IMPACT_DRAFT: 'Impact draft', MINUTES_TO_ACTIONS: 'Minutes to actions', VERSION_COMPARISON: 'Change note', CLOSEOUT_CHECKS: 'Closeout chase' };
+  // A written note is used, not recorded: these accept as "Use it".
+  const USED_ONLY = ['EVIDENCE_TRIAGE', 'EXCEPTION_SUMMARY', 'VERSION_COMPARISON', 'CLOSEOUT_CHECKS'];
+  const meetingsToMinute = helper.error ? [] : helper.meetings ?? [];
   const openProposals = helper.error ? [] : helper.proposals.filter((entry) => entry.status === 'PROPOSED');
   const assistCard = helper.error
     ? ''
@@ -377,6 +380,10 @@ export async function coordination(root) {
             ${canAssist && live.length > 1 ? html`<button class="btn quiet" data-assist="INTERFACE_SUGGESTIONS">Suggest interfaces</button>` : ''}
             ${canAssist && live.length ? html`<button class="btn quiet" data-assist="OWNER_SUGGESTIONS">Suggest owners for unowned scope</button>` : ''}
             ${canAssist && !board.error && board.exceptions.length ? html`<button class="btn quiet" data-assist="EXCEPTION_SUMMARY">Summarise the board</button>` : ''}
+            ${canAssist && activityOptions.length && (ahead.unlinked ?? []).length ? html`<button class="btn quiet" data-assist="WBS_ASSET_MATCHING">Match scope to the programme</button>` : ''}
+            ${canAssist && activityOptions.length ? html`<button class="btn quiet" data-assist="SCHEDULE_IMPACT_DRAFT">Draft impact reviews from forecasts</button>` : ''}
+            ${canAssist && live.length ? html`<button class="btn quiet" data-assist-package="TENDER_SCOPE_EXTRACTION">Draft scope from its text</button><button class="btn quiet" data-assist-package="VERSION_COMPARISON">Explain a revision</button><button class="btn quiet" data-assist-package="CLOSEOUT_CHECKS">Closeout chase list</button>` : ''}
+            ${canAssist && meetingsToMinute.length ? html`<button class="btn quiet" data-assist-minutes>Actions from minutes</button>` : ''}
           </div>
         </div>
         ${helped.error
@@ -390,13 +397,13 @@ export async function coordination(root) {
         ${table({
           headers: ['Proposal', 'Relied on', 'Confidence', ''],
           rows: openProposals.map((entry) => [
-            html`${badge(TASK_LABEL[entry.taskKey], 'neutral')} ${entry.summary}${entry.payload.reason ? html`<div class="sub">${entry.payload.reason}</div>` : ''}${entry.taskKey === 'EVIDENCE_TRIAGE' ? html`${entry.payload.lines.map((line) => html`<div class="sub">${badge(humanise(line.status), line.status === 'SHOWN' ? 'ok' : 'warn')} ${line.criterion}${line.request ? ` — ask for: ${line.request}` : ''}</div>`)}` : ''}${entry.taskKey === 'EXCEPTION_SUMMARY' ? html`${entry.payload.lines.map((line) => html`<div class="sub">${line.text}</div>`)}` : ''}${entry.assumptions.length ? html`<div class="sub">Assumes: ${entry.assumptions.join('; ')}</div>` : ''}`,
+            html`${badge(TASK_LABEL[entry.taskKey], 'neutral')} ${entry.summary}${entry.payload.reason ? html`<div class="sub">${entry.payload.reason}</div>` : ''}${entry.taskKey === 'EVIDENCE_TRIAGE' ? html`${entry.payload.lines.map((line) => html`<div class="sub">${badge(humanise(line.status), line.status === 'SHOWN' ? 'ok' : 'warn')} ${line.criterion}${line.request ? ` — ask for: ${line.request}` : ''}</div>`)}` : ''}${entry.taskKey === 'EXCEPTION_SUMMARY' || entry.taskKey === 'VERSION_COMPARISON' || entry.taskKey === 'CLOSEOUT_CHECKS' ? html`${entry.payload.lines.map((line) => html`<div class="sub">${line.text}</div>`)}${entry.payload.notCovered?.length ? html`<div class="sub">${badge('Not covered', 'warn')} ${entry.payload.notCovered.join(', ')}</div>` : ''}` : ''}${entry.taskKey === 'TENDER_SCOPE_EXTRACTION' ? html`<div class="sub">${entry.payload.unit.location} · ${humanise(entry.payload.unit.workType)}${entry.payload.unit.quantity ? ` · ${entry.payload.unit.quantity} ${entry.payload.unit.unit}` : ''} · done when ${entry.payload.unit.acceptanceCriteria.join('; ')}</div>` : ''}${entry.taskKey === 'WBS_ASSET_MATCHING' ? html`<div class="sub">${entry.payload.activities.join('; ')}</div>` : ''}${entry.assumptions.length ? html`<div class="sub">Assumes: ${entry.assumptions.join('; ')}</div>` : ''}`,
             html`<span class="sub">${entry.sources.join(', ')}</span>`,
             html`${entry.confidence === null ? '—' : `${Math.round(entry.confidence * 100)}%`}${entry.weakEvidence ? html`<div class="sub">${badge('Weak evidence', 'warn')}</div>` : ''}`,
-            canEdit ? html`<button class="btn sm" data-accept-proposal="${entry.id}">${entry.taskKey === 'EVIDENCE_TRIAGE' || entry.taskKey === 'EXCEPTION_SUMMARY' ? 'Use it' : 'Accept…'}</button> <button class="btn quiet sm" data-reject-proposal="${entry.id}">Reject</button>` : '',
+            canEdit ? html`<button class="btn sm" data-accept-proposal="${entry.id}">${USED_ONLY.includes(entry.taskKey) ? 'Use it' : 'Accept…'}</button> <button class="btn quiet sm" data-reject-proposal="${entry.id}">Reject</button>` : '',
           ]),
           empty: 'Nothing waiting for a decision',
-          emptyDetail: helper.runs.length ? `Last run: ${TASK_LABEL[helper.runs[0].taskKey]}, ${humanise(helper.runs[0].outcome)} — ${helper.runs[0].reason}` : 'Ask it to suggest interfaces or owners, triage a submission, or summarise the board.',
+          emptyDetail: helper.runs.length ? `Last run: ${TASK_LABEL[helper.runs[0].taskKey]}, ${humanise(helper.runs[0].outcome)} — ${helper.runs[0].reason}` : 'Ask it to suggest interfaces or owners, draft scope from a package’s text, match scope to the programme, triage a submission, or summarise the board.',
         })}
       </div>`;
   const commercialCard = !money
@@ -1509,6 +1516,16 @@ export async function coordination(root) {
       run({ title: `Ask the assistant: ${TASK_LABEL[button.dataset.assist]}`, intent: 'It reads only this project’s records and files proposals for you to decide. Charged to the ACU wallet like any AI work.', path: `/v1/projects/${projectId}/coordination/assist/${button.dataset.assist}`, submitLabel: 'Ask', fields: [] }, ranAssist),
     ),
   );
+  root.querySelectorAll('[data-assist-package]').forEach((button) =>
+    button.addEventListener('click', () => {
+      const task = button.dataset.assistPackage;
+      const intent = { TENDER_SCOPE_EXTRACTION: 'It reads the package’s written scope of works, inclusions and criteria and drafts scope units, each checked as one you drafted would be. Each is added to the draft only when you accept it.', VERSION_COMPARISON: 'It writes the change note for the trade from the comparison of the newest revision with the issued one; every line cites a key that changed.', CLOSEOUT_CHECKS: 'It writes who to chase for what, from what stands in the way of closing the package.' }[task];
+      run({ title: `Ask the assistant: ${TASK_LABEL[task]}`, intent, path: `/v1/projects/${projectId}/coordination/assist/${task}`, submitLabel: 'Ask', fields: [{ name: 'packageId', label: 'Package', type: 'select', required: true, options: live.map((pkg) => ({ value: pkg.id, label: `${pkg.code} — ${pkg.name}` })) }] }, ranAssist);
+    }),
+  );
+  root.querySelector('[data-assist-minutes]')?.addEventListener('click', () =>
+    run({ title: 'Ask the assistant: actions from minutes', intent: 'It reads a draft meeting’s minuted discussion and drafts the actions agreed there that are not recorded yet. Each is recorded only when you accept it.', path: `/v1/projects/${projectId}/coordination/assist/MINUTES_TO_ACTIONS`, submitLabel: 'Ask', fields: [{ name: 'meetingId', label: 'Meeting', type: 'select', required: true, options: meetingsToMinute.map((meeting) => ({ value: meeting.id, label: `${meeting.reference} — ${meeting.title} (${date(meeting.heldAt)})` })) }] }, ranAssist),
+  );
   root.querySelectorAll('[data-triage]').forEach((button) =>
     button.addEventListener('click', () =>
       run({ title: `Triage ${faces.get(button.dataset.triage).reference}`, intent: 'Read the submission against each criterion. It never accepts or rejects; the receiving trade decides.', path: `/v1/projects/${projectId}/coordination/assist/EVIDENCE_TRIAGE`, submitLabel: 'Ask', fields: [], transform: () => ({ interfaceId: button.dataset.triage }) }, ranAssist),
@@ -1557,6 +1574,75 @@ export async function coordination(root) {
             transform: (values) => ({ decision: 'ACCEPT', edits: { supplierId: values.supplierId || null, primaryName: values.primaryName, ...(values.backupName ? { backupName: values.backupName } : {}), from: values.from } }),
           },
           'Scope assigned',
+        );
+        return;
+      }
+      if (entry.taskKey === 'TENDER_SCOPE_EXTRACTION') {
+        const unit = entry.payload.unit;
+        run(
+          {
+            title: `Add ${codeOf(entry.payload.packageId)} ${unit.key} to the draft scope`,
+            intent: `${entry.weakEvidence ? 'Weak evidence: check it before you add it. ' : ''}Drawn from ${entry.sources.join(', ')}. Added to the draft revision as you, under every rule a drafted unit is held to; issuing stays a separate step.`,
+            path,
+            submitLabel: 'Add to the draft',
+            fields: [
+              { name: 'deliverable', label: 'Deliverable', type: 'text', required: true, value: unit.deliverable },
+              { name: 'location', label: 'Where', type: 'text', required: true, value: unit.location },
+              { name: 'workType', label: 'Work type', type: 'text', required: true, value: unit.workType },
+              { name: 'quantity', label: 'Quantity', type: 'text', required: false, value: unit.quantity ?? '' },
+              { name: 'unit', label: 'Unit of measure', type: 'text', required: false, value: unit.unit ?? '' },
+              { name: 'acceptanceCriteria', label: 'Done when, one per line', type: 'textarea', required: true, value: unit.acceptanceCriteria.join('\n') },
+            ],
+            transform: (values) => ({ decision: 'ACCEPT', edits: { unit: { deliverable: values.deliverable, location: values.location, workType: String(values.workType).trim().toUpperCase(), ...(values.quantity ? { quantity: values.quantity, unit: values.unit } : {}), acceptanceCriteria: String(values.acceptanceCriteria).split('\n').map((line) => line.trim()).filter(Boolean) } } }),
+          },
+          'Added to the draft',
+        );
+        return;
+      }
+      if (entry.taskKey === 'WBS_ASSET_MATCHING') {
+        run(
+          {
+            title: `Link ${codeOf(entry.payload.packageId)} ${entry.payload.scopeKey} to the programme`,
+            intent: `${entry.payload.reason ? `${entry.payload.reason} ` : ''}Linked as you; the lookahead and impact reviews then follow it.`,
+            path,
+            submitLabel: 'Link',
+            fields: [{ name: 'taskIds', label: 'Activities', type: 'multiselect', required: true, options: activityOptions, value: entry.payload.taskIds }],
+            transform: (values) => ({ decision: 'ACCEPT', edits: { taskIds: values.taskIds } }),
+          },
+          'Linked to the programme',
+        );
+        return;
+      }
+      if (entry.taskKey === 'SCHEDULE_IMPACT_DRAFT') {
+        run(
+          {
+            title: 'Raise the impact review',
+            intent: `Reaches ${entry.payload.reached.join(', ')}. Raised as you; every supplier affected is asked to acknowledge it. It is not a contractual notice.`,
+            path,
+            submitLabel: 'Raise it',
+            fields: [{ name: 'reason', label: 'Reason', type: 'textarea', required: true, value: entry.payload.reason }],
+            transform: (values) => ({ decision: 'ACCEPT', edits: { reason: values.reason } }),
+          },
+          'Impact review raised',
+        );
+        return;
+      }
+      if (entry.taskKey === 'MINUTES_TO_ACTIONS') {
+        run(
+          {
+            title: `Record an action in ${entry.payload.meeting}`,
+            intent: `${entry.weakEvidence ? 'The owner was not at the meeting: check it before you record it. ' : ''}From item ${entry.payload.agendaItem}. Recorded as you, in the meeting’s action register.`,
+            path,
+            submitLabel: 'Record',
+            fields: [
+              { name: 'what', label: 'What', type: 'text', required: true, value: entry.payload.what },
+              { name: 'owner', label: 'Who', type: 'text', required: true, value: entry.payload.owner },
+              { name: 'ownerOrganisation', label: 'Their organisation', type: 'text', required: true, value: entry.payload.ownerOrganisation },
+              { name: 'by', label: 'By', type: 'date', required: true, value: entry.payload.by },
+            ],
+            transform: (values) => ({ decision: 'ACCEPT', edits: { what: values.what, owner: values.owner, ownerOrganisation: values.ownerOrganisation, by: values.by } }),
+          },
+          'Action recorded',
         );
         return;
       }

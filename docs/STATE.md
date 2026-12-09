@@ -39096,8 +39096,8 @@ The first of the phase-1 gaps listed above, closed.
   conflicts (rejected interface suggestions), missed conflicts (interfaces
   recorded by hand after a suggestion run), weak-evidence count, median review
   minutes and latency, acceptance yield by trade, runs by outcome and ACU. The
-  catalogue lists the seven §10 tasks not offered and why (most are done
-  deterministically already).
+  catalogue lists every §10 task, offered or not and why — ten are offered now
+  (below).
 - **Screens:** the *Assistant* card on Subcontractor coordination — ask for
   interfaces, owners or a summary; *Triage the evidence* on an interface waiting
   for a check; each proposal with what it relied on and how sure it is, *Accept…*
@@ -39411,3 +39411,67 @@ people, read on every request.
   appointment lapsing with its holder's grant. Walked in Chromium: the host
   appoints, the supplier's administrator asks for a person (an empty package
   choice refused by name), the host sees it on the board and approves it.
+
+## 2026-12 Subcontractor coordination — the rest of the assistant's catalogue
+
+Six more of §10's tasks offered (`domain/subcoord/assist.ts`, catalogue
+`sc-tasks-2`, prompt `sc-assist-2`), each under the same rule as the first
+four: it reads records the platform holds, everything it returns is checked in
+code and the rest dropped and counted, and accepting runs the ordinary command
+as the person accepting, with their edits.
+
+- **Scope extraction** (the catalogue's tender scope extraction, from the
+  package's own written scope of works, inclusions, exclusions and criteria —
+  tender documents are not carried into a package). Each unit goes through
+  `normaliseUnit`, the rule a hand-drafted unit meets; a repeated or held key, a
+  unit drawn only from an exclusion, or one citing text it was not given is
+  dropped. Accepted, the unit is added to the draft revision by `draftScope`
+  (amending the draft, or opening the next revision on the issued one, keeping
+  its inclusions, exclusions and assumptions); issuing stays separate.
+- **Programme matching** (the WBS half of WBS and asset matching; units carry no
+  asset references, and the catalogue says so). Activities for issued units with
+  no programme link; an activity the programme does not hold is dropped.
+  Accepted, it is `linkActivities`.
+- **Schedule impact drafts.** The slips are found in code: an outside forecast
+  finishing a day or more after the programme, with coordinated scope
+  downstream, and no open review on that activity. The model groups them and
+  writes the reason; a slip used twice or not given is dropped. Accepted, it is
+  `raiseImpactReview` (a forecast slip, never a contractual notice).
+- **Minutes to actions.** From a draft meeting's minuted discussion (read only by
+  somebody who may read meetings), actions not yet recorded, each citing its
+  agenda item; one already recorded, citing no item, or dated before the meeting
+  is dropped, and an owner nobody at the meeting was is marked weak. Accepted, it
+  is the meeting's own `recordAction`; issued minutes take none.
+- **Version comparison.** The comparison is deterministic (`revisionChanges`:
+  added, removed and changed keys with each field before and after); the model
+  writes the change note for the trade, every line citing changed keys, and the
+  keys it leaves out are listed with it. Used, not recorded.
+- **Closeout checks.** The chase list for a let package from its closeout
+  findings, every line citing them, the uncovered ones listed. Used, not
+  recorded.
+- **Not offered: claim line matching.** A payment application carries a gross
+  valuation, not lines, so there is nothing to match a line to.
+- **Coverage** counts each against work done by hand: units in force (those an
+  accepted extraction added and still there), programme links, impact reviews,
+  meeting actions raised at their meeting; the two written notes count their
+  runs, as the summary does.
+- **Screens:** on the *Assistant* card, *Match scope to the programme* (while
+  scope is unlinked), *Draft impact reviews from forecasts*, *Draft scope from
+  its text*, *Explain a revision*, *Closeout chase list* (each asking for the
+  package), and *Actions from minutes* (asking for the meeting); each proposal's
+  *Accept…* opens the command's own form, prefilled.
+- **Live models.** Keys for real models are now set on the deployment, so these
+  runs call a real reasoning model and record its provider, model class and ACU
+  cost; with none healthy, or an empty wallet, a run is recorded as done by hand.
+  This environment cannot reach the providers, so the tests and the walk use a
+  stand-in model.
+- **Tests** (`tests/subcoordassist2.test.ts`, 7, a stub model slipping in one
+  answer of each kind the code must drop): extraction dropping five bad units
+  and adding two to the draft on acceptance, one edited; the comparison's
+  deterministic changes and a note whose uncovered key is listed; matching
+  linking on acceptance; impact drafts refused with no forecast, raised once, then
+  refused while the review is open; minutes drafted, an absent owner marked weak,
+  recorded on acceptance, refused after issue; a chase list from a raised snag;
+  coverage for all six. Walked in Chromium: scope drafted from the electrical
+  package's text and added with an edit, then its unlinked terminations matched
+  to the cable pull and linked.

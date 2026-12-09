@@ -120,7 +120,7 @@ describe('the coordination assistant prepares, a person decides', () => {
     assert.equal(run.outcome, 'MANUAL_FALLBACK');
     assert.match(run.reason, /needs a reasoning model/);
     assert.equal(run.proposals.length, 0);
-    await assert.rejects(() => assist.runAssist(as('pm'), 'TENDER_SCOPE_EXTRACTION'), (error: { code?: string }) => error.code === 'TASK_NOT_OFFERED');
+    await assert.rejects(() => assist.runAssist(as('pm'), 'CLAIM_LINE_MATCHING'), (error: { code?: string }) => error.code === 'TASK_NOT_OFFERED');
     await assert.rejects(() => assist.runAssist(as('qs'), 'EXCEPTION_SUMMARY'), (error: { status?: number }) => error.status === 403, 'reading is not preparing');
   });
 

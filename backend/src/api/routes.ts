@@ -12596,14 +12596,14 @@ export const ROUTES: Route[] = [
   {
     method: 'POST',
     pattern: '/v1/projects/:projectId/coordination/assist/:task',
-    description: 'Ask the assistant to prepare one task: INTERFACE_SUGGESTIONS, OWNER_SUGGESTIONS, EVIDENCE_TRIAGE (with interfaceId) or EXCEPTION_SUMMARY. It files proposals only; with no model available the run is recorded as handled by hand',
-    schema: { type: 'object', properties: { interfaceId: stringField }, additionalProperties: false },
+    description: 'Ask the assistant to prepare one task: INTERFACE_SUGGESTIONS, OWNER_SUGGESTIONS, EVIDENCE_TRIAGE (with interfaceId), EXCEPTION_SUMMARY, TENDER_SCOPE_EXTRACTION, VERSION_COMPARISON or CLOSEOUT_CHECKS (with packageId), WBS_ASSET_MATCHING, SCHEDULE_IMPACT_DRAFT, or MINUTES_TO_ACTIONS (with meetingId). It files proposals only; with no model available the run is recorded as handled by hand',
+    schema: { type: 'object', properties: { interfaceId: stringField, packageId: stringField, meetingId: stringField }, additionalProperties: false },
     handler: (platform, ctx) => subAssist.runAssist(projectContext(platform, ctx), ctx.params.task as string, body(ctx)),
   },
   {
     method: 'POST',
     pattern: '/v1/projects/:projectId/coordination/assist/proposals/:proposalId/decision',
-    description: 'Accept or reject an assistant proposal. Accepting runs the ordinary command as the person accepting — recording the interface or assigning the scope, under every check those make — with their edits',
+    description: 'Accept or reject an assistant proposal. Accepting runs the ordinary command as the person accepting — recording the interface, assigning or drafting the scope, linking the programme, raising the impact review or recording the meeting action, under every check those make — with their edits',
     schema: {
       type: 'object',
       required: ['decision'],
