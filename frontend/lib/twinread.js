@@ -4,10 +4,12 @@
  * One flow, two screens: the field screen, where the photographs are taken,
  * and the design screen, where the twin is kept — the BIM role updates the
  * twin and does not hold the field screen. A photograph cannot name a model
- * element, so the person says which elements the frame should show and what
+ * element, so the person says — ticked from a read model, or typed — which
+ * elements the frame should show and what
  * state the programme expects of each; the model says only what it sees of
  * each; nothing reaches the twin until a person has checked the reading.
  */
+import { api } from './api.js';
 import { command } from './command.js';
 import { date, html, humanise, pct, table } from './ui.js';
 
@@ -52,6 +54,57 @@ export function parseTwinElements(text) {
     });
 }
 
+/** The most elements one reading may ask about — the server's own limit. */
+const ELEMENTS_PER_READING = 100;
+
+/**
+ * Where the elements can be picked from: every read IFC model, a storey at a
+ * time (a photograph shows part of a floor, and a storey of a large model is a
+ * list a person can read), or the whole model where it has no storeys.
+ */
+export function twinScopes(models) {
+  return (models ?? [])
+    .filter((model) => model.format === 'IFC' && model.read)
+    .flatMap((model) => {
+      const label = `${humanise(model.discipline ?? 'Model')} · LOD ${model.lod ?? '—'}`;
+      const storeys = model.read.storeys ?? [];
+      return storeys.length > 0
+        ? storeys.map((storey) => ({ value: `${model._refId}::${storey.name}`, label: `${label} · ${storey.name} (${elementsCount(storey.elements)})` }))
+        : [{ value: `${model._refId}::`, label: `${label} · whole model (${elementsCount(model.elementCount)})` }];
+    });
+}
+
+/** The select a panel shows above its photographs, where there is a read model to pick from. */
+export function twinScopeSelect(models) {
+  const scopes = twinScopes(models);
+  if (scopes.length === 0) return '';
+  return html`<label class="metric-sub" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px">
+    Pick the elements from
+    <select data-twin-scope class="sm">
+      ${scopes.map((scope) => html`<option value="${scope.value}">${scope.label}</option>`)}
+      <option value="">No model — type the element ids</option>
+    </select>
+  </label>`;
+}
+
+/** The elements in a chosen scope, from the model's own file; [] where none was chosen. */
+export async function elementsInScope(projectId, scope) {
+  if (!scope) return [];
+  const [modelId, storey] = scope.split('::');
+  const listed = storey
+    ? await api.get(`/v1/projects/${projectId}/bim/models/${modelId}/elements?storey=${encodeURIComponent(storey)}`)
+    : await api.get(`/v1/projects/${projectId}/bim/models/${modelId}/elements`);
+  return listed.elements ?? [];
+}
+
+/** An IFC class as a word: IFCWALLSTANDARDCASE is a wall. */
+const className = (type) => humanise(String(type).replace(/^IFC/, '').replace(/(STANDARDCASE|ELEMENTEDCASE)$/, '')).toLowerCase();
+
+/** How an element is offered: its name, its class, and the GlobalId the twin keys on. */
+const elementLabel = (element) => `${element.name || className(element.type)} · ${className(element.type)} · ${element.globalId}`;
+
+const elementsCount = (count) => `${Number(count ?? 0).toLocaleString()} element${Number(count) === 1 ? '' : 's'}`;
+
 /** One line saying what a twin reading found. */
 export function twinSummary(draft) {
   const elements = draft.extraction?.elements ?? [];
@@ -67,8 +120,34 @@ export function twinSummary(draft) {
  * Ask what to look for, then read. Resolves to the draft — with the context it
  * was read against, which the review needs — or null if nothing was read.
  */
-export async function askTwinRead({ projectId, hash, tasks }) {
+export async function askTwinRead({ projectId, hash, tasks, modelElements = [] }) {
   let context;
+  const byId = new Map(modelElements.map((element) => [element.globalId, element]));
+  const fromModel = modelElements.length > 0
+    ? [
+        {
+          name: 'fromModel',
+          label: 'Elements from the model',
+          type: 'multiselect',
+          required: false,
+          options: modelElements.map((element) => ({ value: element.globalId, label: elementLabel(element) })),
+          hint: `Tick what the photograph should show — at most ${ELEMENTS_PER_READING} in one reading.`,
+        },
+        { name: 'fromModelStatus', label: 'What the programme expects of those', type: 'select', value: 'INSTALLED', options: TWIN_STATUS },
+      ]
+    : [];
+  const asked = (values) => {
+    const picked = (values.fromModel ?? []).map((globalId) => {
+      const element = byId.get(globalId);
+      return {
+        elementId: globalId,
+        description: element ? [element.name, className(element.type), element.storey].filter(Boolean).join(', ') : '',
+        expectedStatus: values.fromModelStatus ?? 'INSTALLED',
+      };
+    });
+    const typed = parseTwinElements(values.elements).filter((element) => !byId.has(element.elementId) || !(values.fromModel ?? []).includes(element.elementId));
+    return [...picked, ...typed];
+  };
   const response = await command({
     title: 'Read a photograph into the twin',
     intent:
@@ -102,21 +181,29 @@ export async function askTwinRead({ projectId, hash, tasks }) {
         options: tasks.map((task) => ({ value: task._refId, label: `${task.activityCode} · ${task.name}` })),
         hint: 'The 4D timeline shows the capture against these activities.',
       },
+      ...fromModel,
       {
         name: 'elements',
-        label: 'Elements it should show',
+        label: modelElements.length > 0 ? 'Other elements it should show' : 'Elements it should show',
         type: 'textarea',
-        rows: 5,
+        rows: modelElements.length > 0 ? 3 : 5,
+        required: modelElements.length === 0,
         placeholder: 'DUCT-1 | HV duct, grid A–B | installed\nPIT-1 | Draw pit at grid C | not started',
         hint: 'One per line: element id | description | expected status (installed, partial or not started; installed if left off).',
       },
     ],
+    validate: (values) => {
+      const count = asked(values).length;
+      if (count === 0) return { field: modelElements.length > 0 ? 'fromModel' : 'elements', message: 'Name at least one element the photograph should show.' };
+      if (count > ELEMENTS_PER_READING) return { field: modelElements.length > 0 ? 'fromModel' : 'elements', message: `${count} elements — one reading asks about at most ${ELEMENTS_PER_READING}.` };
+      return undefined;
+    },
     transform: (values) => {
       context = {
         zone: values.zone,
         source: values.source,
         linkedTaskIds: values.linkedTaskIds ?? [],
-        elements: parseTwinElements(values.elements),
+        elements: asked(values),
       };
       return { hash, context };
     },
@@ -194,11 +281,11 @@ export async function rejectReading({ projectId, draftId }) {
 
 /**
  * The design screen's panel: the project's photographs with a control to read
- * each into the twin, and the twin readings waiting for a person. Absent when
+ * each into the twin, the read model and storey to pick its elements from, and the twin readings waiting for a person. Absent when
  * this deployment cannot read the task or the role cannot update the twin —
  * `usable` is decided by the caller from the published capability.
  */
-export function twinReadPanel({ perception, photographs, usable }) {
+export function twinReadPanel({ perception, photographs, usable, models = [] }) {
   const drafts = (perception?.drafts ?? []).filter((draft) => draft.status === 'DRAFT' && draft.task === 'TWIN_FROM_IMAGE');
   if (!usable && drafts.length === 0) return '';
   const available = perception?.capability?.available === true;
@@ -210,6 +297,7 @@ export function twinReadPanel({ perception, photographs, usable }) {
         it sees of each, and a person checks it before anything is recorded against the twin.
       </p>
     </div>
+    ${usable && available ? html`<div style="padding:0 17px">${twinScopeSelect(models)}</div>` : ''}
     ${usable && available
       ? table({
           headers: ['Photograph', 'Taken', ''],

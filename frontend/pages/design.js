@@ -6,7 +6,7 @@ import { lookupPanel, wireLookups } from '../lib/lookup.js';
 import { barChart, ganttChart, gauge, pieChart } from '../lib/charts.js';
 import { insightPanel } from '../lib/insight.js';
 import { mountSiteTwin } from '../lib/sitetwin.js';
-import { askTwinRead, photographsHeld, rejectReading, reviewTwinRead, twinReadPanel } from '../lib/twinread.js';
+import { askTwinRead, elementsInScope, photographsHeld, rejectReading, reviewTwinRead, twinReadPanel } from '../lib/twinread.js';
 import { blockedReason, can, draw, state } from '../app.js';
 
 /**
@@ -594,7 +594,7 @@ export async function design(root) {
 
       ${sceneCard(scene, readModels, sceneModel)}
 
-      ${twinReadPanel({ perception, photographs: sitePhotographs, usable: twinReadable })}
+      ${twinReadPanel({ perception, photographs: sitePhotographs, usable: twinReadable, models: b.Model })}
 
       ${
         reviews && reviews.cycles.length > 0
@@ -2237,7 +2237,14 @@ export async function design(root) {
   root.addEventListener('click', async (event) => {
     const twinRead = event.target.closest('[data-twin-read]');
     if (twinRead) {
-      const draft = await askTwinRead({ projectId, hash: twinRead.dataset.twinRead, tasks });
+      let modelElements;
+      try {
+        modelElements = await elementsInScope(projectId, root.querySelector('[data-twin-scope]')?.value);
+      } catch (error) {
+        toast('The model could not be listed', error.detail ?? error.message, 'err');
+        return;
+      }
+      const draft = await askTwinRead({ projectId, hash: twinRead.dataset.twinRead, tasks, modelElements });
       if (!draft) return;
       // Redrawn whether or not it is confirmed now: an unconfirmed reading
       // waits in the list below rather than vanishing.

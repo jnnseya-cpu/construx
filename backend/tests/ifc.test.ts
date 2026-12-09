@@ -7,7 +7,7 @@ import { rejectsCode, throwsCode } from './helpers.ts';
 import { createFederationSet } from '../src/domain/coordination.ts';
 import * as structure from '../src/domain/structure.ts';
 import { EvidenceStore, hashBytes } from '../src/evidence/store.ts';
-import { compareModels, ingestModel, readModel } from '../src/engines/bim.ts';
+import { compareModels, ingestModel, modelElements, readModel } from '../src/engines/bim.ts';
 import type { EngineContext } from '../src/engines/context.ts';
 import { diffIfc, IfcParseError, parseIfc } from '../src/engines/ifc.ts';
 import { Platform } from '../src/platform.ts';
@@ -274,6 +274,18 @@ describe('reading a held model onto its record', () => {
     store.put(seed.tenantId, hashBytes(xml), xml, 'application/x-step');
     // ifcXML is refused by its own name, so the person knows which export to ask for.
     await rejectsCode(() => readModel(ctxFor('bim'), store, { modelId: bad.modelId }), 'IFC_XML_NOT_READ');
+  });
+
+  it('lists a read model\'s elements, a storey at a time, to pick a photograph\'s elements from', async () => {
+    const whole = await modelElements(ctxFor('pm'), store, { modelId: originalId });
+    assert.deepEqual(whole.storeys, ['Ground floor', 'First floor']);
+    assert.equal(whole.total, 5);
+    const first = await modelElements(ctxFor('pm'), store, { modelId: originalId, storey: 'First floor' });
+    assert.deepEqual(first.elements, [{ globalId: '1a2b3c4d5e6f7g8h9i0j3k', type: 'IFCWALLSTANDARDCASE', name: 'W-03', storey: 'First floor' }]);
+    assert.equal(first.total, 1);
+    await rejectsCode(() => modelElements(ctxFor('pm'), store, { modelId: originalId, storey: 'Roof' }), 'STOREY_NOT_IN_MODEL');
+    // Listing elements reads models: a role that does not is refused.
+    await rejectsCode(() => modelElements(ctxFor('qs'), store, { modelId: originalId }), 'ACCESS_DENIED');
   });
 
   it('compares two held revisions from their files, base first', async () => {

@@ -1,4 +1,4 @@
-import { api, entityBundle, hashFile } from '../lib/api.js';
+import { api, entities, entityBundle, hashFile } from '../lib/api.js';
 import { command, commandBar } from '../lib/command.js';
 import { OBSERVATION_TYPE, SITE_OBSERVATION_CATEGORY, WEATHER_CONDITION, today } from '../lib/enums.js';
 import { badge, date, days, drillable, html, humanise, isMoneyWithheld, pct, raw, reference, render, statusTone, table, time, toast, track } from '../lib/ui.js';
@@ -8,7 +8,7 @@ import * as outbox from '../lib/outbox.js';
 import { recordVoice, recordingDescription, voiceSupport } from '../lib/voice.js';
 import { mountSiteTwin } from '../lib/sitetwin.js';
 import { siteVisitGuide } from '../lib/sitevisitguide.js';
-import { askTwinRead, photographsHeld, reviewTwinRead, twinSummary } from '../lib/twinread.js';
+import { askTwinRead, elementsInScope, photographsHeld, reviewTwinRead, twinScopeSelect, twinSummary } from '../lib/twinread.js';
 import { blockedReason, can, draw, state } from '../app.js';
 
 /**
@@ -462,7 +462,7 @@ function briefDetail(brief) {
  * words. Second, that where no provider on this deployment can see a file,
  * nothing is read at all rather than read badly.
  */
-function visionPanel(perception, photographs, storeConfigured) {
+function visionPanel(perception, photographs, storeConfigured, models = []) {
   if (!perception) return '';
 
   const available = perception.capability?.available === true;
@@ -494,6 +494,7 @@ function visionPanel(perception, photographs, storeConfigured) {
             </div>
           </div>`}
     </div>
+    ${available && usable.some((entry) => entry.task === 'TWIN_FROM_IMAGE') ? html`<div style="padding:0 17px">${twinScopeSelect(models)}</div>` : ''}
     ${available && usable.length > 0
       ? table({
           headers: ['Photograph', 'Taken', 'Read for'],
@@ -688,6 +689,8 @@ export async function field(root) {
   // path into the evidence store.
   const evidence = await api.get(`/v1/projects/${projectId}/evidence`).catch(() => null);
   const photographs = photographsHeld(evidence);
+  // The read models a twin reading's elements can be ticked from, where the role reads models at all.
+  const readModels = can('BIM_TWIN', 'R') ? await entities(projectId, 'Model').catch(() => []) : [];
 
   // Days earned against days spent. The arithmetic already existed inside the
   // delay forecast, where nothing could read it on its own.
@@ -916,7 +919,7 @@ export async function field(root) {
 
       ${conflictPanel(conflicts)}
 
-      ${visionPanel(perception, photographs, evidence?.storeConfigured === true)}
+      ${visionPanel(perception, photographs, evidence?.storeConfigured === true, readModels)}
 
       <div class="card" style="margin-bottom:14px">
         <h2>Daily site record</h2>
@@ -2495,7 +2498,8 @@ export async function field(root) {
         DEFECT_DETECTION: () => api.post(`/v1/projects/${projectId}/perception/defects`, { hash }),
         GROUND_MATERIAL: () => api.post(`/v1/projects/${projectId}/perception/ground-material`, { hash }),
         // The one read that needs to be told what to look for before it looks.
-        TWIN_FROM_IMAGE: () => askTwinRead({ projectId, hash, tasks: b.Task }),
+        TWIN_FROM_IMAGE: async () =>
+          askTwinRead({ projectId, hash, tasks: b.Task, modelElements: await elementsInScope(projectId, root.querySelector('[data-twin-scope]')?.value) }),
       };
       let draft;
       try {

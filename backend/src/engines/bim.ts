@@ -581,6 +581,46 @@ async function readNativeModel(
   return { modelId, native };
 }
 
+/** At most this many elements are listed at once; a storey of a large model is the unit a person picks from. */
+export const MODEL_ELEMENTS_LISTED = 1000;
+
+/**
+ * The elements of a read IFC model, optionally on one storey: what a person
+ * picks from when saying which elements a site photograph should show, rather
+ * than typing GlobalIds. Parsed from the held file when asked, as the diff is.
+ */
+export async function modelElements(
+  ctx: EngineContext,
+  store: EvidenceStore,
+  input: { modelId: string; storey?: string },
+): Promise<{
+  modelId: string;
+  storey?: string;
+  storeys: string[];
+  total: number;
+  elements: Array<{ globalId: string; type: string; name?: string; storey?: string }>;
+}> {
+  authorise(ctx, 'BIM_TWIN', 'R');
+  const { parsed } = await heldIfc(ctx, store, input.modelId);
+  const storeys = parsed.storeys.map((storey) => storey.name);
+  if (input.storey !== undefined && !storeys.includes(input.storey)) {
+    throw new DomainError('STOREY_NOT_IN_MODEL', `The model has no storey named "${input.storey}". It has: ${storeys.join(', ') || 'none'}.`, 404);
+  }
+  const chosen = parsed.elements.filter((element) => input.storey === undefined || element.storey === input.storey);
+  return {
+    modelId: input.modelId,
+    ...(input.storey !== undefined ? { storey: input.storey } : {}),
+    storeys,
+    total: chosen.length,
+    elements: chosen.slice(0, MODEL_ELEMENTS_LISTED).map(({ globalId, type, name, storey }) => ({
+      globalId,
+      type,
+      ...(name ? { name } : {}),
+      ...(storey ? { storey } : {}),
+    })),
+  };
+}
+
 /** The thumbnail a Revit or DWG file carried, as read by `readModel`. */
 export async function modelPreview(
   ctx: EngineContext,

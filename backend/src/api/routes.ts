@@ -25831,6 +25831,17 @@ export const ROUTES: Route[] = [
   },
   {
     method: 'GET',
+    pattern: '/v1/projects/:projectId/bim/models/:modelId/elements',
+    readOnly: true,
+    description: 'The elements of a read IFC model, optionally on one storey (?storey=), to pick from',
+    handler: (platform, ctx) =>
+      bim.modelElements(projectContext(platform, ctx), platform.evidence, {
+        modelId: ctx.params.modelId as string,
+        ...(ctx.query.get('storey') !== null ? { storey: ctx.query.get('storey')! } : {}),
+      }),
+  },
+  {
+    method: 'GET',
     pattern: '/v1/projects/:projectId/bim/models/:modelId/preview',
     readOnly: true,
     binary: true,
