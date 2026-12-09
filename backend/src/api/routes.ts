@@ -26513,6 +26513,14 @@ export const ROUTES: Route[] = [
     handler: (platform, ctx) => bim.clashPosition(projectContext(platform, ctx)),
   },
   {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/bim/4d',
+    readOnly: true,
+    description: 'The twin over the programme: each activity as scheduled, every site capture linked to it at the date it was taken, and as at a date what the programme expected against what the latest capture saw',
+    // Empty is today, as no date at all is.
+    handler: (platform, ctx) => bim.fourD(projectContext(platform, ctx), ctx.query.get('asAt') || undefined),
+  },
+  {
     method: 'POST',
     pattern: '/v1/projects/:projectId/bim/twin',
     ai: { engine: 'BIM_TWIN', taskType: 'site_reality_comparison', capability: 'PERCEPTION' },

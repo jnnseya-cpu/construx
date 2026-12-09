@@ -2429,7 +2429,7 @@ export function ganttChart({
   // baseline earlier than every current date, and leaving it out of the scale
   // draws the comparison off the left edge — losing exactly the bar the reader
   // opened the chart for.
-  const dates = bars.flatMap((bar) => [bar.from, bar.to, bar.baseFrom, bar.baseTo, showFloat ? bar.lateTo : NaN].filter(Number.isFinite));
+  const dates = bars.flatMap((bar) => [bar.from, bar.to, bar.baseFrom, bar.baseTo, showFloat ? bar.lateTo : NaN, ...(bar.marks ?? []).map((mark) => Date.parse(mark.at))].filter(Number.isFinite));
   const min = Math.min(...dates);
   const max = Math.max(...dates);
   const rowHeight = 30;
@@ -2650,6 +2650,25 @@ export function ganttChart({
                   >
                     <title>${bar.label}: ${raw(done)}% complete</title>
                   </rect>`}`}
+        ${
+          // Events on the row at the date they happened — a site capture on its
+          // activity, for one. Told apart by shape as well as tone (a triangle
+          // for a problem, a circle otherwise), so colour is never the only
+          // carrier, and each says what it is. Outlined in the text colour: a
+          // red mark on a red critical-path bar was invisible without it.
+          (bar.marks ?? [])
+            .filter((mark) => Number.isFinite(Date.parse(mark.at)))
+            .map((mark, at, all) => {
+              // Inside the plot, never under the labels; and marks on the same
+              // day stepped apart, so the second is not hidden behind the first.
+              const sameDay = all.slice(0, at).filter((other) => String(other.at).slice(0, 10) === String(mark.at).slice(0, 10)).length;
+              const mx = Math.max(left + 7, x(Date.parse(mark.at))) + sameDay * 13;
+              const fill = paint(mark.tone, index);
+              return mark.tone === 'bad' || mark.tone === 'warn'
+                ? html`<path class="chart-mark" d="${raw(`M ${r2(mx)} ${r2(y + 6)} L ${r2(mx + 6)} ${r2(y + 19)} L ${r2(mx - 6)} ${r2(y + 19)} Z`)}" fill="${raw(fill)}" stroke="var(--text)" stroke-width="1.5"><title>${mark.label}</title></path>`
+                : html`<circle class="chart-mark" cx="${raw(r2(mx))}" cy="${raw(y + 13)}" r="5" fill="${raw(fill)}" stroke="var(--text)" stroke-width="1.5"><title>${mark.label}</title></circle>`;
+            })
+        }
       </g>`;
     })}
     ${

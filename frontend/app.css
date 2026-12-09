@@ -1564,6 +1564,9 @@ input:focus, select:focus, textarea:focus {
   transition: opacity 0.12s ease, filter 0.12s ease;
   cursor: default;
 }
+/* An event on a Gantt row — a site capture on its activity. Its title says what it is. */
+.chart-mark { cursor: help; }
+.chart-mark:hover { filter: brightness(1.18); }
 .chart-bar:hover,
 .chart-slice:hover,
 .chart-cell:hover,

@@ -8,6 +8,7 @@ import { findByHash } from '../evidence/registry.ts';
 import type { EvidenceStore } from '../evidence/store.ts';
 import { diffIfc, IfcParseError, parseIfc, type IfcDiff, type IfcSummary } from './ifc.ts';
 import { networkFloat } from './planning.ts';
+import { programmeView } from '../domain/programme.ts';
 import {
   assessCoverage,
   extractClauses,
@@ -830,6 +831,85 @@ export async function updateTwinFromSite(
   });
 
   return { twinStateId, deviations: deviations.length, acuConsumed: result.acuConsumed };
+}
+
+/**
+ * The twin over the programme — 4D.
+ *
+ * Each activity as the programme schedules it, with every site capture linked
+ * to it placed at the date it was taken, and, as at a chosen date, what the
+ * programme said should be true of it against what the latest capture by then
+ * saw. Captures whose tasks are not on the programme are listed rather than
+ * dropped. Read only: nothing here is a new fact, only the two records the
+ * platform already holds, put on one timeline.
+ */
+export type FourDActivity = {
+  id: string;
+  activityCode: string;
+  name: string;
+  start: string;
+  finish: string;
+  percentComplete: number;
+  critical: boolean;
+  planned: 'NOT_STARTED' | 'IN_PROGRESS' | 'COMPLETE';
+  observed: 'NOT_OBSERVED' | 'ON_PLAN' | 'DEVIATING';
+  captures: Array<{ id: string; capturedAt: string; zone: string; source: string; deviationCount: number; deviatingElements: string[]; narrative: string }>;
+};
+
+export function fourD(ctx: EngineContext, asAt?: string) {
+  authorise(ctx, 'BIM_TWIN', 'R');
+  const at = asAt ? Date.parse(asAt) : Date.now();
+  if (!Number.isFinite(at)) throw new DomainError('FIELD_INVALID', 'asAt is a date.', 422, [{ field: 'asAt', message: 'A date, as YYYY-MM-DD' }]);
+  const programme = programmeView(ctx);
+  const states = ctx.ledger
+    .list(ctx.projectId, 'DigitalTwinState')
+    .map((record) => ({ ...(record.state as Record<string, unknown>), id: record.refId }) as Record<string, unknown> & { id: string })
+    .map((state) => ({
+      id: state.id,
+      capturedAt: String(state.capturedAt ?? ''),
+      zone: String(state.zone ?? ''),
+      source: String(state.source ?? ''),
+      deviationCount: Number(state.deviationCount ?? 0),
+      deviatingElements: ((state.deviations as Array<{ elementId: string }> | undefined) ?? []).map((entry) => entry.elementId),
+      narrative: String(state.narrative ?? ''),
+      linkedTaskIds: (state.linkedTaskIds as string[] | undefined) ?? [],
+    }))
+    .sort((a, b) => (a.capturedAt < b.capturedAt ? -1 : 1));
+  const onProgramme = new Set(programme.activities.map((activity) => activity.id));
+  const activities: FourDActivity[] = programme.activities.map((activity) => {
+    const captures = states.filter((state) => state.linkedTaskIds.includes(activity.id)).map(({ linkedTaskIds: _linked, ...capture }) => capture);
+    const latest = captures.filter((capture) => Date.parse(capture.capturedAt) <= at).at(-1);
+    const start = Date.parse(activity.earlyStart);
+    const finish = Date.parse(activity.earlyFinish);
+    return {
+      id: activity.id,
+      activityCode: activity.activityCode,
+      name: activity.name,
+      start: activity.earlyStart,
+      finish: activity.earlyFinish,
+      percentComplete: activity.percentComplete,
+      critical: activity.critical,
+      planned: at < start ? 'NOT_STARTED' : at >= finish ? 'COMPLETE' : 'IN_PROGRESS',
+      observed: !latest ? 'NOT_OBSERVED' : latest.deviationCount > 0 ? 'DEVIATING' : 'ON_PLAN',
+      captures,
+    };
+  });
+  const count = (key: 'planned' | 'observed', value: string) => activities.filter((activity) => activity[key] === value).length;
+  return {
+    asAt: new Date(at).toISOString().slice(0, 10),
+    activities,
+    unlinked: states.filter((state) => state.linkedTaskIds.length === 0 || state.linkedTaskIds.every((id) => !onProgramme.has(id))).map(({ linkedTaskIds, ...capture }) => ({ ...capture, linkedTaskIds })),
+    totals: {
+      activities: activities.length,
+      captures: states.length,
+      plannedComplete: count('planned', 'COMPLETE'),
+      plannedInProgress: count('planned', 'IN_PROGRESS'),
+      observed: activities.length - count('observed', 'NOT_OBSERVED'),
+      deviating: count('observed', 'DEVIATING'),
+      // Due by now and never looked at: the gap a 4D view exists to show.
+      dueUnobserved: activities.filter((activity) => activity.planned !== 'NOT_STARTED' && activity.observed === 'NOT_OBSERVED').length,
+    },
+  };
 }
 
 /** Ingest a sensor reading into the twin. High volume, so no AI call per reading. */

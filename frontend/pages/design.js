@@ -1,9 +1,9 @@
 import { api, entities, entityBundle } from '../lib/api.js';
 import { command, commandBar } from '../lib/command.js';
 import { DISCIPLINE, today } from '../lib/enums.js';
-import { badge, date, drillable, html, humanise, money, pct, positionReport, raw, reference, render, resolveHtml, statusTone, table, time, toast } from '../lib/ui.js';
+import { badge, date, drillable, html, humanise, money, notice, pct, positionReport, raw, reference, render, resolveHtml, statusTone, table, time, toast } from '../lib/ui.js';
 import { lookupPanel, wireLookups } from '../lib/lookup.js';
-import { barChart, gauge, pieChart } from '../lib/charts.js';
+import { barChart, ganttChart, gauge, pieChart } from '../lib/charts.js';
 import { insightPanel } from '../lib/insight.js';
 import { blockedReason, can, draw, state } from '../app.js';
 
@@ -15,6 +15,9 @@ import { blockedReason, can, draw, state } from '../app.js';
  * superseded revision is a defect waiting to happen. Supersession is enforced
  * by the platform, not left to a filing convention.
  */
+
+/** The date the 4D view is read as at, for this visit. Empty is today. */
+let fourDAsAt = '';
 
 export async function design(root) {
   const projectId = state.session.projectId;
@@ -115,6 +118,10 @@ export async function design(root) {
   // What the next few weeks of work is waiting on. Answerable only because an
   // RFI now names the activity it holds up.
   const readiness = await api.read(`/v1/projects/${projectId}/design/readiness`, 'DESIGN_INFORMATION').catch(() => null);
+  // 4D reads the twin and the programme; a role without both is not sent.
+  const fourD = can('BIM_TWIN', 'R') && can('PROGRAMME_BASELINES', 'R')
+    ? await api.get(`/v1/projects/${projectId}/bim/4d?asAt=${encodeURIComponent(fourDAsAt)}`).catch((error) => ({ error }))
+    : null;
 
   const [perception, evidence, packages, constructability, coordination, changes, baselines, gate, infoControl, currentInfo, cde] =
     await Promise.all([
@@ -532,6 +539,8 @@ export async function design(root) {
           <div class="metric-sub">observed against ${b.DigitalTwinState.length} capture(s)</div>
         </div>
       </div>
+
+      ${fourDCard(fourD)}
 
       ${
         reviews && reviews.cycles.length > 0
@@ -2065,6 +2074,14 @@ export async function design(root) {
   };
 
   root.addEventListener('change', async (event) => {
+    // The 4D view re-read as at another date.
+    const asAt = event.target.closest('[data-fourd-asat]');
+    if (asAt) {
+      fourDAsAt = asAt.value;
+      // draw(), not design(root): it builds a fresh element, so listeners cannot stack.
+      await draw();
+      return;
+    }
     const compare = event.target.closest('[data-compare]');
     if (!compare || !compare.value) return;
     const panel = root.querySelector('[data-model-diff]');
@@ -2621,3 +2638,63 @@ function designCharts(clashes, rfi, readiness, spec) {
     }
   `;
 }
+
+const PLANNED_WORDS = { NOT_STARTED: 'Not due to start', IN_PROGRESS: 'Due under way', COMPLETE: 'Due complete' };
+const OBSERVED = { NOT_OBSERVED: ['Not observed', 'neutral'], ON_PLAN: ['As the model', 'ok'], DEVIATING: ['Deviating', 'bad'] };
+
+/**
+ * 4D: the twin's site captures on the programme's timeline, and as at a date
+ * what the programme expected of each activity against what the latest capture
+ * by then saw. Absent for a role that reads neither; a refusal shown as one.
+ */
+function fourDCard(view) {
+  if (!view) return '';
+  if (view.error) return html`<div style="margin-bottom:14px">${notice(view.error.status === 403 ? '4D: your role does not read both the twin and the programme.' : `4D could not be read: ${view.error.message}`, view.error.status === 403 ? 'warn' : 'bad')}</div>`;
+  if (view.totals.activities === 0) {
+    return html`<div class="card" style="margin-bottom:14px"><h2>4D: the programme as the site shows it</h2><div class="metric-sub">No activity is scheduled yet, so there is no timeline to place site captures on.</div></div>`;
+  }
+  const t = view.totals;
+  return html`<div class="card pad0" style="margin-bottom:14px" data-fourd>
+    <div style="padding:15px 17px 0;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">
+      <div><h2>4D: the programme as the site shows it</h2><div class="metric-sub">Each activity as scheduled, with every site capture linked to it at the date it was taken — a circle where the site matched the model, a triangle where it did not. As at ${date(view.asAt)}: ${t.plannedComplete} due complete and ${t.plannedInProgress} due under way; ${t.observed} observed, ${t.deviating} deviating${t.dueUnobserved ? html`, and <b>${t.dueUnobserved}</b> due and never looked at` : ''}.</div></div>
+      <label class="field" style="min-width:170px"><span>As at</span><input type="date" data-fourd-asat value="${view.asAt}"></label>
+    </div>
+    <div class="gantt-scroll" style="padding:6px 0 0">
+      ${ganttChart({
+        title: '4D programme',
+        desc: 'Activities as scheduled with site captures marked on them',
+        today: view.asAt,
+        showFloat: false,
+        showLinks: false,
+        tasks: view.activities.slice(0, 80).map((activity) => ({
+          id: activity.id,
+          name: `${activity.activityCode} ${activity.name}`,
+          start: activity.start,
+          finish: activity.finish,
+          critical: activity.critical,
+          percentComplete: activity.percentComplete,
+          marks: activity.captures.map((capture) => ({
+            at: capture.capturedAt,
+            tone: capture.deviationCount > 0 ? 'bad' : 'ok',
+            label: `${capture.source} capture of ${capture.zone}, ${capture.capturedAt.slice(0, 10)}: ${capture.deviationCount > 0 ? `${capture.deviationCount} deviating (${capture.deviatingElements.join(', ')})` : 'as the model'}`,
+          })),
+        })),
+      })}
+    </div>
+    ${table({
+      headers: ['Activity', 'Programme says', 'Site shows', 'Captures'],
+      rows: view.activities
+        .filter((activity) => activity.planned !== 'NOT_STARTED' || activity.captures.length)
+        .slice(0, 40)
+        .map((activity) => [
+          html`${activity.activityCode} ${activity.name}<div class="sub">${date(activity.start)} – ${date(activity.finish)}</div>`,
+          PLANNED_WORDS[activity.planned],
+          badge(OBSERVED[activity.observed][0], activity.planned !== 'NOT_STARTED' && activity.observed === 'NOT_OBSERVED' ? 'warn' : OBSERVED[activity.observed][1]),
+          String(activity.captures.length),
+        ]),
+      empty: 'Nothing is due by this date and nothing has been captured',
+    })}
+    ${view.unlinked.length ? html`<div class="sub" style="padding:0 17px 14px">${view.unlinked.length} capture${view.unlinked.length === 1 ? '' : 's'} linked to no activity on the programme: ${view.unlinked.map((capture) => `${capture.zone} (${capture.capturedAt.slice(0, 10)})`).join(', ')}</div>` : ''}
+  </div>`;
+}
+
