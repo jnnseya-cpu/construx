@@ -39429,10 +39429,10 @@ as the person accepting, with their edits.
   dropped. Accepted, the unit is added to the draft revision by `draftScope`
   (amending the draft, or opening the next revision on the issued one, keeping
   its inclusions, exclusions and assumptions); issuing stays separate.
-- **Programme matching** (the WBS half of WBS and asset matching; units carry no
-  asset references, and the catalogue says so). Activities for issued units with
-  no programme link; an activity the programme does not hold is dropped.
-  Accepted, it is `linkActivities`.
+- **Programme matching** (the WBS half of WBS and asset matching; the asset half
+  is built below, "Assets and the scope that delivered them"). Activities for
+  issued units with no programme link; an activity the programme does not hold
+  is dropped. Accepted, it is `linkActivities`.
 - **Schedule impact drafts.** The slips are found in code: an outside forecast
   finishing a day or more after the programme, with coordinated scope
   downstream, and no open review on that activity. The model groups them and
@@ -39623,3 +39623,36 @@ wired into `identity/federation.ts`), with no dependency.
   unknown address; after the link ends, refused through the provider and back on
   a code. Walked in Chromium: a supplier's administrator links to a client from
   the Security screen.
+
+## 2026-12 Subcontractor coordination — assets and the scope that delivered them
+
+`domain/subcoord/assets.ts`. A scope unit is drafted long before the plant it
+installs is on the asset register (an asset is registered once it is in the
+ground, from commissioning on), so the link is its own record — as the link to
+the programme is — rather than a field of a scope revision.
+
+- **Linking** (`SCOPE_ASSETS_LINKED`, `WORKPACKAGES_TASKS` U): registered assets to
+  the scope unit that installed them. Each asset is delivered by one unit; a
+  second is refused naming the first (`ASSET_ALREADY_LINKED`); changing what a
+  unit delivers needs a reason, kept with the link's history.
+- **Read back** (`GET …/coordination/asset-links`): each asset with its scope unit
+  and who executes that unit — who installed what, under which package — and
+  the assets no scope claims.
+- **The assistant's asset matching** (the other half of the catalogue's WBS and
+  asset matching, `target: ASSETS`): for each unclaimed asset, the issued unit
+  that installed it, citing both; an asset proposed twice, invented, already
+  claimed, or citing something it was not given is dropped. It runs on the
+  handover engine (commissioning, handover, operations), where assets exist;
+  each task now names its engine. Accepted, it is `linkAssets`, added to what the
+  unit already delivers, or to another unit the person chooses. Coverage counts
+  every linked asset, assisted where an accepted match made the link that holds.
+- **Screens:** *Assets and the scope that delivered them* on Subcontractor
+  coordination (with *Link assets*) once assets are registered, and *Match assets
+  to scope* on the Assistant card.
+- **Tests** (`tests/subcoordassets.test.ts`, 3): linked and read back with the
+  executing supplier, the unclaimed listed; an unknown unit or asset, an asset
+  delivered elsewhere and an unexplained change refused, the correction kept, a
+  reader refused; the assistant's matching dropping four bad answers, linking on
+  acceptance, offering nothing already claimed, and counted in coverage. Walked in
+  Chromium on a project at handover: matched by the assistant and linked on
+  acceptance, a second asset linked by hand, the card showing both.

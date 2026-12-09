@@ -64,7 +64,7 @@ let lookaheadWeeks = 2;
 
 export async function coordination(root) {
   const projectId = state.session.projectId;
-  const [register, board, seats, notices, ahead, inbox, money, migration, helper, helped, staffing, estate, crossLinks, records, supplierLinks, clientWork, delegation] = await Promise.all([
+  const [register, board, seats, notices, ahead, inbox, money, migration, helper, helped, staffing, estate, crossLinks, records, supplierLinks, clientWork, delegation, assetLinks] = await Promise.all([
     api.get(`/v1/projects/${projectId}/coordination/packages`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/exceptions`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/seats`).catch((error) => ({ error })),
@@ -83,6 +83,7 @@ export async function coordination(root) {
     can('PROCUREMENT_AWARD', 'R') ? api.get('/v1/company/coordination/supplier-links').catch((error) => ({ error })) : Promise.resolve({ error: 'not asked' }),
     api.get(`/v1/projects/${projectId}/coordination/client-work`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/delegation`).catch((error) => ({ error })),
+    api.get(`/v1/projects/${projectId}/coordination/asset-links`).catch((error) => ({ error })),
   ]);
   if (register.error) {
     const denied = register.error.status === 403;
@@ -318,6 +319,22 @@ export async function coordination(root) {
         })}
       </div>`;
 
+  const assetsCard =
+    assetLinks.error || assetLinks.totals.assets === 0
+      ? ''
+      : html`<div class="card pad0" style="margin-bottom:14px">
+          <div style="padding:15px 17px 0;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">
+            <div><h2>Assets and the scope that delivered them</h2><div class="sub">${assetLinks.totals.linked} of ${assetLinks.totals.assets} registered assets are linked to the scope unit that installed them — so handover, and every later defect, can say who installed what, under which package.</div></div>
+            <div class="actions">${canEdit && assetLinks.units.length ? html`<button class="btn quiet" data-link-assets>Link assets</button>` : ''}</div>
+          </div>
+          ${table({
+            headers: ['Scope', 'Installed by', 'Assets'],
+            rows: assetLinks.linked.map((row) => [html`${row.packageCode} ${row.scopeKey}<div class="sub">${row.deliverable ?? ''}</div>`, row.executedBy ?? html`<span class="sub">Nobody executing now</span>`, html`${row.assets.map((asset) => html`<div>${asset.assetTag} <span class="sub">${asset.description}</span></div>`)}${row.corrections ? html`<div class="sub">${row.corrections} correction${row.corrections === 1 ? '' : 's'} on record</div>` : ''}`]),
+            empty: 'No asset is linked to scope yet',
+          })}
+          ${assetLinks.unlinked.length ? html`<div class="sub" style="padding:0 17px 14px">Not linked yet: ${assetLinks.unlinked.map((asset) => asset.assetTag).join(', ')}</div>` : ''}
+        </div>`;
+
   const activityOptions = (ahead.activities ?? []).map((activity) => ({ value: activity.id, label: `${activity.activityCode} — ${activity.name}` }));
   const programmeCard = ahead.error
     ? notice(`The lookahead could not be read: ${ahead.error.message}`, ahead.error.status === 403 ? 'warn' : 'bad')
@@ -366,7 +383,7 @@ export async function coordination(root) {
       </div>`;
 
   const pct = (value) => (value === null || value === undefined ? '—' : `${value}%`);
-  const TASK_LABEL = { INTERFACE_SUGGESTIONS: 'Interfaces', OWNER_SUGGESTIONS: 'Owners', EVIDENCE_TRIAGE: 'Evidence triage', EXCEPTION_SUMMARY: 'Summary', TENDER_SCOPE_EXTRACTION: 'Scope from text', WBS_ASSET_MATCHING: 'Programme match', SCHEDULE_IMPACT_DRAFT: 'Impact draft', MINUTES_TO_ACTIONS: 'Minutes to actions', VERSION_COMPARISON: 'Change note', CLOSEOUT_CHECKS: 'Closeout chase' };
+  const TASK_LABEL = { INTERFACE_SUGGESTIONS: 'Interfaces', OWNER_SUGGESTIONS: 'Owners', EVIDENCE_TRIAGE: 'Evidence triage', EXCEPTION_SUMMARY: 'Summary', TENDER_SCOPE_EXTRACTION: 'Scope from text', WBS_ASSET_MATCHING: 'Programme or asset match', SCHEDULE_IMPACT_DRAFT: 'Impact draft', MINUTES_TO_ACTIONS: 'Minutes to actions', VERSION_COMPARISON: 'Change note', CLOSEOUT_CHECKS: 'Closeout chase' };
   // A written note is used, not recorded: these accept as "Use it".
   const USED_ONLY = ['EVIDENCE_TRIAGE', 'EXCEPTION_SUMMARY', 'VERSION_COMPARISON', 'CLOSEOUT_CHECKS'];
   const meetingsToMinute = helper.error ? [] : helper.meetings ?? [];
@@ -384,6 +401,7 @@ export async function coordination(root) {
             ${canAssist && activityOptions.length ? html`<button class="btn quiet" data-assist="SCHEDULE_IMPACT_DRAFT">Draft impact reviews from forecasts</button>` : ''}
             ${canAssist && live.length ? html`<button class="btn quiet" data-assist-package="TENDER_SCOPE_EXTRACTION">Draft scope from its text</button><button class="btn quiet" data-assist-package="VERSION_COMPARISON">Explain a revision</button><button class="btn quiet" data-assist-package="CLOSEOUT_CHECKS">Closeout chase list</button>` : ''}
             ${canAssist && meetingsToMinute.length ? html`<button class="btn quiet" data-assist-minutes>Actions from minutes</button>` : ''}
+            ${canAssist && !assetLinks.error && assetLinks.unlinked.length && assetLinks.units.length ? html`<button class="btn quiet" data-assist-assets>Match assets to scope</button>` : ''}
           </div>
         </div>
         ${helped.error
@@ -397,7 +415,7 @@ export async function coordination(root) {
         ${table({
           headers: ['Proposal', 'Relied on', 'Confidence', ''],
           rows: openProposals.map((entry) => [
-            html`${badge(TASK_LABEL[entry.taskKey], 'neutral')} ${entry.summary}${entry.payload.reason ? html`<div class="sub">${entry.payload.reason}</div>` : ''}${entry.taskKey === 'EVIDENCE_TRIAGE' ? html`${entry.payload.lines.map((line) => html`<div class="sub">${badge(humanise(line.status), line.status === 'SHOWN' ? 'ok' : 'warn')} ${line.criterion}${line.request ? ` — ask for: ${line.request}` : ''}</div>`)}` : ''}${entry.taskKey === 'EXCEPTION_SUMMARY' || entry.taskKey === 'VERSION_COMPARISON' || entry.taskKey === 'CLOSEOUT_CHECKS' ? html`${entry.payload.lines.map((line) => html`<div class="sub">${line.text}</div>`)}${entry.payload.notCovered?.length ? html`<div class="sub">${badge('Not covered', 'warn')} ${entry.payload.notCovered.join(', ')}</div>` : ''}` : ''}${entry.taskKey === 'TENDER_SCOPE_EXTRACTION' ? html`<div class="sub">${entry.payload.unit.location} · ${humanise(entry.payload.unit.workType)}${entry.payload.unit.quantity ? ` · ${entry.payload.unit.quantity} ${entry.payload.unit.unit}` : ''} · done when ${entry.payload.unit.acceptanceCriteria.join('; ')}</div>` : ''}${entry.taskKey === 'WBS_ASSET_MATCHING' ? html`<div class="sub">${entry.payload.activities.join('; ')}</div>` : ''}${entry.assumptions.length ? html`<div class="sub">Assumes: ${entry.assumptions.join('; ')}</div>` : ''}`,
+            html`${badge(entry.taskKey === 'WBS_ASSET_MATCHING' ? (entry.payload.kind === 'ASSETS' ? 'Asset match' : 'Programme match') : TASK_LABEL[entry.taskKey], 'neutral')} ${entry.summary}${entry.payload.reason ? html`<div class="sub">${entry.payload.reason}</div>` : ''}${entry.taskKey === 'EVIDENCE_TRIAGE' ? html`${entry.payload.lines.map((line) => html`<div class="sub">${badge(humanise(line.status), line.status === 'SHOWN' ? 'ok' : 'warn')} ${line.criterion}${line.request ? ` — ask for: ${line.request}` : ''}</div>`)}` : ''}${entry.taskKey === 'EXCEPTION_SUMMARY' || entry.taskKey === 'VERSION_COMPARISON' || entry.taskKey === 'CLOSEOUT_CHECKS' ? html`${entry.payload.lines.map((line) => html`<div class="sub">${line.text}</div>`)}${entry.payload.notCovered?.length ? html`<div class="sub">${badge('Not covered', 'warn')} ${entry.payload.notCovered.join(', ')}</div>` : ''}` : ''}${entry.taskKey === 'TENDER_SCOPE_EXTRACTION' ? html`<div class="sub">${entry.payload.unit.location} · ${humanise(entry.payload.unit.workType)}${entry.payload.unit.quantity ? ` · ${entry.payload.unit.quantity} ${entry.payload.unit.unit}` : ''} · done when ${entry.payload.unit.acceptanceCriteria.join('; ')}</div>` : ''}${entry.taskKey === 'WBS_ASSET_MATCHING' && entry.payload.kind !== 'ASSETS' ? html`<div class="sub">${entry.payload.activities.join('; ')}</div>` : ''}${entry.assumptions.length ? html`<div class="sub">Assumes: ${entry.assumptions.join('; ')}</div>` : ''}`,
             html`<span class="sub">${entry.sources.join(', ')}</span>`,
             html`${entry.confidence === null ? '—' : `${Math.round(entry.confidence * 100)}%`}${entry.weakEvidence ? html`<div class="sub">${badge('Weak evidence', 'warn')}</div>` : ''}`,
             canEdit ? html`<button class="btn sm" data-accept-proposal="${entry.id}">${USED_ONLY.includes(entry.taskKey) ? 'Use it' : 'Accept…'}</button> <button class="btn quiet sm" data-reject-proposal="${entry.id}">Reject</button>` : '',
@@ -629,6 +647,7 @@ export async function coordination(root) {
       ${staffingCard}
       ${seatsCard}
       ${requestsCard}
+      ${assetsCard}
       ${notices.error
         ? notice(`The notices sent could not be read: ${notices.error.message}`, notices.error.status === 403 ? 'warn' : 'bad')
         : html`<div class="card pad0" style="margin-bottom:14px">
@@ -1526,6 +1545,31 @@ export async function coordination(root) {
   root.querySelector('[data-assist-minutes]')?.addEventListener('click', () =>
     run({ title: 'Ask the assistant: actions from minutes', intent: 'It reads a draft meeting’s minuted discussion and drafts the actions agreed there that are not recorded yet. Each is recorded only when you accept it.', path: `/v1/projects/${projectId}/coordination/assist/MINUTES_TO_ACTIONS`, submitLabel: 'Ask', fields: [{ name: 'meetingId', label: 'Meeting', type: 'select', required: true, options: meetingsToMinute.map((meeting) => ({ value: meeting.id, label: `${meeting.reference} — ${meeting.title} (${date(meeting.heldAt)})` })) }] }, ranAssist),
   );
+  root.querySelector('[data-assist-assets]')?.addEventListener('click', () =>
+    run({ title: 'Ask the assistant: match assets to scope', intent: 'It reads the registered assets no scope claims and the issued scope, and proposes which unit installed each. Each is linked only when you accept it.', path: `/v1/projects/${projectId}/coordination/assist/WBS_ASSET_MATCHING`, submitLabel: 'Ask', fields: [], transform: () => ({ target: 'ASSETS' }) }, ranAssist),
+  );
+  const unitOptions = assetLinks.error ? [] : assetLinks.units.map((unit) => ({ value: `${unit.packageId}::${unit.scopeKey}`, label: `${unit.packageCode} ${unit.scopeKey} — ${unit.deliverable}` }));
+  root.querySelector('[data-link-assets]')?.addEventListener('click', () =>
+    run(
+      {
+        title: 'Link assets to the scope that delivered them',
+        intent: 'Each asset is delivered by one scope unit. Changing what a unit already delivers needs the reason.',
+        path: `/v1/projects/${projectId}/coordination/asset-links`,
+        submitLabel: 'Link',
+        fields: [
+          { name: 'unit', label: 'Scope unit', type: 'select', required: true, options: unitOptions },
+          { name: 'assetIds', label: 'Assets it delivered', type: 'multiselect', required: true, options: [...assetLinks.unlinked, ...assetLinks.linked.flatMap((row) => row.assets)].map((asset) => ({ value: asset.id, label: `${asset.assetTag} — ${asset.description}` })) },
+          { name: 'reason', label: 'Reason, if this changes an earlier link', type: 'text', required: false },
+        ],
+        transform: (values) => {
+          const [packageId, scopeKey] = String(values.unit).split('::');
+          const current = assetLinks.linked.find((row) => row.packageId === packageId && row.scopeKey === scopeKey)?.assets.map((asset) => asset.id) ?? [];
+          return { packageId, scopeKey, assetIds: [...new Set([...current, ...values.assetIds])], ...(values.reason ? { reason: values.reason } : {}) };
+        },
+      },
+      'Assets linked',
+    ),
+  );
   root.querySelectorAll('[data-triage]').forEach((button) =>
     button.addEventListener('click', () =>
       run({ title: `Triage ${faces.get(button.dataset.triage).reference}`, intent: 'Read the submission against each criterion. It never accepts or rejects; the receiving trade decides.', path: `/v1/projects/${projectId}/coordination/assist/EVIDENCE_TRIAGE`, submitLabel: 'Ask', fields: [], transform: () => ({ interfaceId: button.dataset.triage }) }, ranAssist),
@@ -1596,6 +1640,23 @@ export async function coordination(root) {
             transform: (values) => ({ decision: 'ACCEPT', edits: { unit: { deliverable: values.deliverable, location: values.location, workType: String(values.workType).trim().toUpperCase(), ...(values.quantity ? { quantity: values.quantity, unit: values.unit } : {}), acceptanceCriteria: String(values.acceptanceCriteria).split('\n').map((line) => line.trim()).filter(Boolean) } } }),
           },
           'Added to the draft',
+        );
+        return;
+      }
+      if (entry.taskKey === 'WBS_ASSET_MATCHING' && entry.payload.kind === 'ASSETS') {
+        run(
+          {
+            title: `Link ${entry.payload.assetTag} to the scope that delivered it`,
+            intent: `${entry.payload.reason ? `${entry.payload.reason} ` : ''}Linked as you; it is added to what that unit already delivers.`,
+            path,
+            submitLabel: 'Link',
+            fields: [{ name: 'unit', label: 'Scope unit', type: 'select', required: true, options: unitOptions, value: `${entry.payload.packageId}::${entry.payload.scopeKey}` }],
+            transform: (values) => {
+              const [packageId, scopeKey] = String(values.unit).split('::');
+              return { decision: 'ACCEPT', edits: { packageId, scopeKey } };
+            },
+          },
+          'Asset linked',
         );
         return;
       }

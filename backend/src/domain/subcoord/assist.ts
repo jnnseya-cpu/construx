@@ -8,6 +8,7 @@ import { exceptionBoard } from './board.ts';
 import { closeoutFindings } from './commercial.ts';
 import { interfaces, recordInterface } from './interfaces.ts';
 import { assertHostReader, assignScope, draftScope, issuedScope, normaliseUnit, packageOf, revisionsOf, scopeFindings, WORK_TYPES, type ScopePackage, type ScopeUnit } from './packages.ts';
+import { assetLinks, linkAssets, registeredAssets } from './assets.ts';
 import { downstreamOf, linkActivities, programmeDates, raiseImpactReview, type ExternalForecast, type ImpactReview, type ProgrammeLink } from './programme.ts';
 import { may, requireCoordination, states, text } from './shared.ts';
 
@@ -33,9 +34,10 @@ import { may, requireCoordination, states, text } from './shared.ts';
  * - **Scope extraction**: scope units drafted from a package's written scope
  *   of works, inclusions and criteria — each checked by the same rule a hand-
  *   drafted unit is, and added to the draft revision only when accepted;
- * - **Programme matching** (the WBS half of WBS and asset matching; units carry
- *   no asset references): the programme activities a unit with no link is
- *   delivered by — accepted, it is the ordinary link;
+ * - **WBS and asset matching**: the programme activities a unit with no link
+ *   is delivered by, and the scope unit that delivered each registered asset no
+ *   scope claims yet — accepted, each is the ordinary link (`linkActivities`,
+ *   `linkAssets`);
  * - **Schedule impact drafts**: where an outside forecast puts an activity's
  *   finish after the programme's and coordinated scope lies downstream, the
  *   impact review to raise, its reason written from the forecasts;
@@ -64,10 +66,10 @@ import { may, requireCoordination, states, text } from './shared.ts';
  * reason, and the work carries on by hand.
  */
 
-export const PROMPT_VERSION = 'sc-assist-2';
+export const PROMPT_VERSION = 'sc-assist-3';
 
 export const TASK_CATALOGUE = {
-  version: 'sc-tasks-2',
+  version: 'sc-tasks-3',
   tasks: [
     { key: 'INTERFACE_SUGGESTIONS', label: 'Trade interface suggestions', offered: true },
     { key: 'OWNER_SUGGESTIONS', label: 'Duplicate and omission triage: an owner for unowned scope', offered: true },
@@ -77,7 +79,7 @@ export const TASK_CATALOGUE = {
     { key: 'CLOSEOUT_CHECKS', label: 'Closeout checks: the chase list for a package', offered: true },
     { key: 'VERSION_COMPARISON', label: 'Version comparison: what a scope revision changes', offered: true },
     { key: 'TENDER_SCOPE_EXTRACTION', label: 'Scope extraction from a package’s written scope of works', offered: true },
-    { key: 'WBS_ASSET_MATCHING', label: 'WBS matching: programme activities for unlinked scope', offered: true, note: 'Asset matching is not offered: scope units carry no asset references.' },
+    { key: 'WBS_ASSET_MATCHING', label: 'WBS and asset matching: programme activities for unlinked scope, and the scope that delivered each unclaimed asset', offered: true },
     { key: 'CLAIM_LINE_MATCHING', label: 'Claim line matching', offered: false, reason: 'A payment application carries a gross valuation, not lines, so there is nothing to match a line to.' },
     { key: 'MINUTES_TO_ACTIONS', label: 'Minutes to actions', offered: true },
   ],
@@ -150,7 +152,7 @@ function issuedUnits(ctx: EngineContext) {
     .flatMap((pkg) => (issuedScope(ctx, pkg.id)?.units ?? []).map((unit) => ({ pkg, unit, sourceId: `${pkg.coordination!.code}/${unit.key}` })));
 }
 
-type Prepared = { subject: string | null; inputRefs: EntityRef[]; task: string; payload: Record<string, unknown>; schema: Record<string, unknown>; validate: (output: Record<string, unknown>) => { kept: Array<Omit<Proposal, 'id' | 'status' | 'proposedAt' | 'requestedBy' | 'runId'>>; reasons: string[]; total: number } };
+type Prepared = { /** The AI engine whose phases the task belongs to; planning unless said. */ engine?: 'PLANNING' | 'HANDOVER_OM' | 'CONTRACTS_CLAIMS'; subject: string | null; inputRefs: EntityRef[]; task: string; payload: Record<string, unknown>; schema: Record<string, unknown>; validate: (output: Record<string, unknown>) => { kept: Array<Omit<Proposal, 'id' | 'status' | 'proposedAt' | 'requestedBy' | 'runId'>>; reasons: string[]; total: number } };
 
 function prepareInterfaces(ctx: EngineContext): Prepared {
   const units = issuedUnits(ctx).slice(0, 200);
@@ -460,6 +462,47 @@ function prepareProgrammeMatches(ctx: EngineContext): Prepared {
   };
 }
 
+/** The scope unit that delivered each registered asset no scope claims yet. */
+function prepareAssetMatches(ctx: EngineContext): Prepared {
+  const claimed = new Set(assetLinks(ctx).flatMap((link) => link.assetIds));
+  const unclaimed = registeredAssets(ctx).filter((asset) => !claimed.has(asset.id)).slice(0, 300);
+  if (unclaimed.length === 0) throw new DomainError('NOTHING_TO_PREPARE', 'Every registered asset is linked to the scope that delivered it, or none is registered yet.', 409);
+  const units = issuedUnits(ctx).slice(0, 300);
+  if (units.length === 0) throw new DomainError('NOTHING_TO_PREPARE', 'No package has issued scope to match assets to.', 409);
+  const byAsset = new Map(unclaimed.map((asset) => [`ASSET/${asset.assetTag}`, asset]));
+  const byUnit = new Map(units.map((entry) => [entry.sourceId, entry]));
+  return {
+    // Assets exist from commissioning on: the handover engine's phases, not planning's.
+    engine: 'HANDOVER_OM',
+    subject: null,
+    inputRefs: unclaimed.map((asset) => ({ refType: 'AssetRegisterItem', refId: asset.id })),
+    task:
+      'You are matching a project’s registered assets to the scope that delivered them, for a main contractor’s package manager, who decides. ' +
+      'For each asset, name the one scope unit — by its source id — whose deliverable, location and work type plainly installed it. Leave an asset ' +
+      `out rather than guess. Cite the asset and the unit. ${SOURCE_MATERIAL_RULE}`,
+    payload: { assets: unclaimed.map((asset) => ({ sourceId: `ASSET/${asset.assetTag}`, description: asset.description, assetClass: asset.assetClass, location: asset.location })), units: units.map((entry) => ({ sourceId: entry.sourceId, trade: entry.pkg.coordination!.trade, deliverable: entry.unit.deliverable, location: entry.unit.location, workType: entry.unit.workType })) },
+    schema: { type: 'object', properties: { assetMatches: { type: 'array', items: { type: 'object', properties: { asset: { type: 'string' }, unit: { type: 'string' }, reason: { type: 'string' }, ...COMMON_FIELDS }, required: ['asset', 'unit', 'sources'] } } }, required: ['assetMatches'] },
+    validate: (output) => {
+      const list = Array.isArray(output.assetMatches) ? (output.assetMatches as Array<Record<string, unknown>>) : [];
+      const reasons: string[] = [];
+      const kept: Kept = [];
+      const seen = new Set<string>();
+      for (const entry of list) {
+        const asset = byAsset.get(str(entry.asset, 160));
+        if (!asset || seen.has(asset.id)) { reasons.push(`not an unclaimed asset: ${str(entry.asset, 60)}`); continue; }
+        const unit = byUnit.get(str(entry.unit, 120));
+        if (!unit) { reasons.push(`ASSET/${asset.assetTag}: not issued scope: ${str(entry.unit, 60)}`); continue; }
+        const sources = listOf(entry.sources, 10, 160);
+        if (!sources.includes(`ASSET/${asset.assetTag}`) || sources.some((id) => !byAsset.has(id) && !byUnit.has(id))) { reasons.push(`ASSET/${asset.assetTag}: cites a record it was not given`); continue; }
+        seen.add(asset.id);
+        const confidence = confidenceOf(entry.confidence);
+        kept.push({ taskKey: 'WBS_ASSET_MATCHING', trade: unit.pkg.coordination!.trade, summary: `${asset.assetTag} ${asset.description} ← ${unit.sourceId}`, payload: { kind: 'ASSETS', assetId: asset.id, assetTag: asset.assetTag, packageId: unit.pkg.id, scopeKey: unit.unit.key, reason: str(entry.reason, 600) }, sources, confidence, assumptions: listOf(entry.assumptions, 5), weakEvidence: confidence !== null && confidence < 0.6 });
+      }
+      return { kept, reasons, total: list.length };
+    },
+  };
+}
+
 /** Outside forecasts that finish later than the programme, with coordinated scope downstream and no open review. */
 function slippedForecasts(ctx: EngineContext, at: string) {
   const dates = programmeDates(ctx, at).byTask;
@@ -657,7 +700,7 @@ function prepareCloseout(ctx: EngineContext, packageId: string): Prepared {
  * Ask the assistant to prepare one task. Returns the run as recorded, whatever
  * happened: assisted, output rejected, or handled manually with the reason.
  */
-export async function runAssist(ctx: EngineContext, task: string, input: { interfaceId?: string; packageId?: string; meetingId?: string } = {}): Promise<AgentRun & { proposals: Proposal[] }> {
+export async function runAssist(ctx: EngineContext, task: string, input: { interfaceId?: string; packageId?: string; meetingId?: string; target?: 'PROGRAMME' | 'ASSETS' } = {}): Promise<AgentRun & { proposals: Proposal[] }> {
   requireCoordination(ctx);
   assertHostReader(ctx);
   authorise(ctx, 'WORKPACKAGES_TASKS', 'U');
@@ -668,7 +711,7 @@ export async function runAssist(ctx: EngineContext, task: string, input: { inter
     : taskKey === 'OWNER_SUGGESTIONS' ? prepareOwners(ctx)
     : taskKey === 'EVIDENCE_TRIAGE' ? prepareTriage(ctx, text(input.interfaceId, 'interfaceId', 1, 120))
     : taskKey === 'TENDER_SCOPE_EXTRACTION' ? prepareExtraction(ctx, text(input.packageId, 'packageId', 1, 120))
-    : taskKey === 'WBS_ASSET_MATCHING' ? prepareProgrammeMatches(ctx)
+    : taskKey === 'WBS_ASSET_MATCHING' ? (input.target === 'ASSETS' ? prepareAssetMatches(ctx) : prepareProgrammeMatches(ctx))
     : taskKey === 'SCHEDULE_IMPACT_DRAFT' ? prepareImpactDrafts(ctx)
     : taskKey === 'MINUTES_TO_ACTIONS' ? prepareMinutes(ctx, text(input.meetingId, 'meetingId', 1, 120))
     : taskKey === 'VERSION_COMPARISON' ? prepareComparison(ctx, text(input.packageId, 'packageId', 1, 120))
@@ -684,8 +727,8 @@ export async function runAssist(ctx: EngineContext, task: string, input: { inter
   let validated: ReturnType<Prepared['validate']> | undefined;
   try {
     const result = await runAI(ctx, {
-      engine: 'PLANNING',
-      taskType: `coordination_${taskKey.toLowerCase()}`,
+      engine: prepared.engine ?? 'PLANNING',
+      taskType: `coordination_${taskKey.toLowerCase()}${input.target === 'ASSETS' ? '_assets' : ''}`,
       capability: 'REASONING',
       inputRefs: prepared.inputRefs,
       requireModel: MODEL_REQUIRED,
@@ -784,6 +827,14 @@ export function decideProposal(
       const issued = issuedScope(ctx, packageId);
       const drafted = draftScope(ctx, packageId, { basedOn: issued?.revision ?? 0, units: [...(latest?.units ?? []).map(withoutPin), unit], inclusions: latest?.inclusions ?? [], exclusions: latest?.exclusions ?? [], assumptions: latest?.assumptions ?? [] });
       result = { refType: 'ScopeRevision', refId: drafted.revisionId };
+    } else if (proposal.taskKey === 'WBS_ASSET_MATCHING' && payload.kind === 'ASSETS') {
+      // Added to whatever that unit already delivers; another unit may be chosen instead.
+      const packageId = String(edits.packageId ?? payload.packageId);
+      const key = String(edits.scopeKey ?? payload.scopeKey);
+      edited = packageId !== payload.packageId || key !== payload.scopeKey;
+      const current = assetLinks(ctx).find((link) => link.packageId === packageId && link.scopeKey === key)?.assetIds ?? [];
+      const linked = linkAssets(ctx, { packageId, scopeKey: key, assetIds: [...current, String(payload.assetId)], reason: 'Adding an asset the assistant matched, confirmed by a person' });
+      result = { refType: 'ScopeAssetLink', refId: linked.linkId };
     } else if (proposal.taskKey === 'WBS_ASSET_MATCHING') {
       const taskIds = Array.isArray(edits.taskIds) ? edits.taskIds.map(String) : (payload.taskIds as string[]);
       edited = JSON.stringify(taskIds) !== JSON.stringify(payload.taskIds);
@@ -865,6 +916,9 @@ export function coverage(ctx: EngineContext) {
   const latestUnits = states<ScopePackage>(ctx, 'ScopePackage').filter((pkg) => pkg.coordination).flatMap((pkg) => (revisionsOf(ctx, pkg.id).at(-1)?.units ?? []).map((unit) => `${pkg.id}/${unit.key}`));
   const extracted = new Set(acceptedOf('TENDER_SCOPE_EXTRACTION').map((entry) => `${entry.payload.packageId}/${(entry.payload.unit as { key: string }).key}`));
   const links = states<ProgrammeLink>(ctx, 'ScopeProgrammeLink');
+  // Assets: each linked asset is a match somebody made; those an accepted proposal made, and still so, were assisted.
+  const linkedAssets = assetLinks(ctx).flatMap((link) => link.assetIds.map((assetId) => ({ assetId, linkId: link.id })));
+  const assetAssisted = linkedAssets.filter((entry) => acceptedOf('WBS_ASSET_MATCHING').some((proposal) => proposal.payload.kind === 'ASSETS' && proposal.payload.assetId === entry.assetId && proposal.result?.refId === entry.linkId)).length;
   const reviewsRaised = states<ImpactReview>(ctx, 'ImpactReview');
   const meetingActions = ctx.ledger.list(ctx.projectId, 'SiteMeeting').flatMap((record) => ((record.state.actions as Array<{ raisedAtMeeting?: string }> | undefined) ?? []).filter((action) => !action.raisedAtMeeting));
   const tasks = [
@@ -873,7 +927,7 @@ export function coverage(ctx: EngineContext) {
     { key: 'EVIDENCE_TRIAGE', eligible: decisions.length, assisted: decisions.filter((entry) => entry.triaged).length },
     { key: 'EXCEPTION_SUMMARY', ...used('EXCEPTION_SUMMARY') },
     { key: 'TENDER_SCOPE_EXTRACTION', eligible: latestUnits.length, assisted: latestUnits.filter((id) => extracted.has(id)).length },
-    { key: 'WBS_ASSET_MATCHING', eligible: links.length, assisted: links.filter((link) => resultIds.has(link.id)).length },
+    { key: 'WBS_ASSET_MATCHING', eligible: links.length + linkedAssets.length, assisted: links.filter((link) => resultIds.has(link.id)).length + assetAssisted },
     { key: 'SCHEDULE_IMPACT_DRAFT', eligible: reviewsRaised.length, assisted: reviewsRaised.filter((review) => resultIds.has(review.id)).length },
     { key: 'MINUTES_TO_ACTIONS', eligible: meetingActions.length, assisted: Math.min(meetingActions.length, acceptedOf('MINUTES_TO_ACTIONS').length) },
     { key: 'VERSION_COMPARISON', ...used('VERSION_COMPARISON') },

@@ -465,6 +465,7 @@ import * as subCross from '../domain/subcoord/crossproject.ts';
 import * as subRetention from '../domain/subcoord/retention.ts';
 import * as subLink from '../domain/subcoord/supplierlink.ts';
 import * as subDelegation from '../domain/subcoord/delegation.ts';
+import * as subAssets from '../domain/subcoord/assets.ts';
 import { coordinationAlertPosition, coordinationNotices, sweepCoordinationAlerts } from '../ops/coordinationalerts.ts';
 import { PLATFORM_TENANT_ID, type Platform } from '../platform.ts';
 import { parseVerification, VERIFICATION_SCHEME, type ExportAudience, type ExportFormat } from '../export/exporter.ts';
@@ -12841,8 +12842,8 @@ export const ROUTES: Route[] = [
   {
     method: 'POST',
     pattern: '/v1/projects/:projectId/coordination/assist/:task',
-    description: 'Ask the assistant to prepare one task: INTERFACE_SUGGESTIONS, OWNER_SUGGESTIONS, EVIDENCE_TRIAGE (with interfaceId), EXCEPTION_SUMMARY, TENDER_SCOPE_EXTRACTION, VERSION_COMPARISON or CLOSEOUT_CHECKS (with packageId), WBS_ASSET_MATCHING, SCHEDULE_IMPACT_DRAFT, or MINUTES_TO_ACTIONS (with meetingId). It files proposals only; with no model available the run is recorded as handled by hand',
-    schema: { type: 'object', properties: { interfaceId: stringField, packageId: stringField, meetingId: stringField }, additionalProperties: false },
+    description: 'Ask the assistant to prepare one task: INTERFACE_SUGGESTIONS, OWNER_SUGGESTIONS, EVIDENCE_TRIAGE (with interfaceId), EXCEPTION_SUMMARY, TENDER_SCOPE_EXTRACTION, VERSION_COMPARISON or CLOSEOUT_CHECKS (with packageId), WBS_ASSET_MATCHING (target PROGRAMME or ASSETS), SCHEDULE_IMPACT_DRAFT, or MINUTES_TO_ACTIONS (with meetingId). It files proposals only; with no model available the run is recorded as handled by hand',
+    schema: { type: 'object', properties: { interfaceId: stringField, packageId: stringField, meetingId: stringField, target: { type: 'string', enum: ['PROGRAMME', 'ASSETS'] } }, additionalProperties: false },
     handler: (platform, ctx) => subAssist.runAssist(projectContext(platform, ctx), ctx.params.task as string, body(ctx)),
   },
   {
@@ -13290,6 +13291,20 @@ export const ROUTES: Route[] = [
     description: 'As the supplier’s administrator, withdraw a request the host has not decided',
     schema: { type: 'object', properties: {}, additionalProperties: false },
     handler: (platform, ctx) => subDelegation.withdrawRequest(projectContext(platform, ctx), ctx.params.requestId as string),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/coordination/asset-links',
+    readOnly: true,
+    description: 'The asset register read against scope: each registered asset with the scope unit that delivered it and who executes that unit, and the assets no scope claims yet',
+    handler: (platform, ctx) => subAssets.assetPosition(projectContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/asset-links',
+    description: 'Link registered assets to the scope unit that delivered them. Each asset is delivered by one unit; changing an earlier link needs the reason',
+    schema: { type: 'object', required: ['packageId', 'scopeKey', 'assetIds'], properties: { packageId: stringField, scopeKey: stringField, assetIds: { type: 'array', maxItems: 500, items: stringField }, reason: { type: 'string', maxLength: 500 } }, additionalProperties: false },
+    handler: (platform, ctx) => subAssets.linkAssets(projectContext(platform, ctx), body(ctx)),
   },
   {
     method: 'GET',
