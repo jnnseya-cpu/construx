@@ -208,14 +208,17 @@ Stated so it is not mistaken for compliance. These follow from
   services exists, because none is used.
 - **Caching and performance tuning** — no measured bottleneck exists to tune
   against, and rule 7 says not to build for one.
-- **Accessibility and responsive behaviour** — semantic HTML and keyboard focus
-  are in place, and the **colour-contrast** half of WCAG 2.2 AA has been measured
-  in a real browser, with per-layer compositing, and the failures it found fixed.
-  What has *not* been audited is everything an automated contrast check cannot
-  see: keyboard traps, screen-reader announcement order, reflow at 320 CSS
-  pixels, motion actuation, and 2.2 AA's cognitive criteria. **"WCAG 2.2 AA
-  compliant" is not a claim this platform may make**; "the failures an automated
-  check can find have been found and fixed" is.
+- **Accessibility and responsive behaviour** — the **colour-contrast** half of
+  WCAG 2.2 AA is measured, and the other half an automated check can see is now
+  audited on every screen for every identity by `tools/a11y.mjs` (CI, `browser`):
+  reflow at 320 CSS px, names, focus visible and unobscured, no keyboard trap,
+  focus order, target size, status messages announced, titles, headings,
+  reduced motion, text spacing, every overlay a modal dialog that keeps and
+  returns the focus, and the sign-in fields. What no automated check can judge
+  has *not* been done: a person with a screen reader voicing the pages, and the
+  judgement criteria (is a label clear, does an error suggestion help).
+  **"WCAG 2.2 AA compliant" is still not a claim this platform may make**; "every
+  failure an automated check can find has been found and fixed" is.
 
 Verify these against `docs/STATE.md` before acting on them; that file is
 current, this list is a summary of it.

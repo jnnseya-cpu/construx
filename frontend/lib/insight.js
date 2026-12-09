@@ -137,7 +137,7 @@ export async function insightPanel(host, { projectId, areas, subject, onChange }
 
   host.innerHTML = resolveHtml(html`<div class="card pad0">
     <div style="padding:15px 17px 0">
-      <h3>AI Insight &amp; Recommendation</h3>
+      <h2 style="font-size:1.17em">AI Insight &amp; Recommendation</h2>
       ${aiModeNotice(plane)}
       <div class="metric-sub">
         What the agent fleet found in ${subject}, and what it wants done about it. Nothing here has happened —

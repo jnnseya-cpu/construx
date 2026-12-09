@@ -1758,6 +1758,12 @@ async function draw() {
 
   const view = PAGES[page] ?? PAGES.overview;
 
+  // Each screen its own title (WCAG 2.4.2): the browser tab, the history list
+  // and the first thing a screen reader says on arrival all name the screen,
+  // where every one of them used to read the same product name.
+  const titled = navigation().flatMap((group) => group.items).find((item) => item.id === page);
+  document.title = `${titled?.label ?? humanise(page)} — CONSTRUX`;
+
   render(
     root,
     html`<div class="shell">

@@ -423,8 +423,10 @@ export function drillable(label, sources) {
  */
 export function metric({ label, value, sub, tone = '', sources }) {
   const attrs = drillAttrs(label, sources);
+  // h2, not h3: a row of these often sits straight under the view's h1, and a
+  // jump to h3 implies a section that is not there (1.3.1). Styled the same.
   return html`<div class="card${raw(attrs ? ' drillable' : '')}"${raw(attrs)}>
-    <h3>${label}</h3>
+    <h2>${label}</h2>
     <div class="metric ${raw(tone)}">${value}</div>
     ${sub ? html`<div class="metric-sub">${sub}</div>` : ''}
     ${attrs ? html`<div class="drill-hint">${sources.length} source record${raw(sources.length === 1 ? '' : 's')} →</div>` : ''}
@@ -634,13 +636,11 @@ function cell(value) {
 let toastHost;
 
 export function toast(title, detail, tone = '') {
-  if (!toastHost) {
-    toastHost = document.createElement('div');
-    toastHost.className = 'toast-host';
-    document.body.append(toastHost);
-  }
+  ensureToastHost();
   const el = document.createElement('div');
   el.className = `toast ${tone}`;
+  // A refusal interrupts; anything else waits its turn (WCAG 4.1.3).
+  if (tone === 'err') el.setAttribute('role', 'alert');
   el.innerHTML = resolve(html`<b>${title}</b>${detail ? html`<span>${detail}</span>` : ''}`);
   toastHost.append(el);
   setTimeout(() => el.remove(), 5200);
@@ -798,3 +798,111 @@ export function reading({ title, intent, content, closeLabel = 'Close' }) {
     host.querySelector('[data-close]')?.focus();
   });
 }
+
+/**
+ * Where status messages are shown, and announced.
+ *
+ * A toast is the platform saying a command succeeded or was refused. Shown and
+ * not announced, a person using a screen reader pressed Save and heard nothing
+ * either way (WCAG 4.1.3). The host is a polite live region, created as soon as
+ * the page exists rather than with the first toast: a region that appears
+ * already holding its message is not reliably read out.
+ */
+function ensureToastHost() {
+  if (toastHost || typeof document === 'undefined' || !document.body) return;
+  toastHost = document.createElement('div');
+  toastHost.className = 'toast-host';
+  toastHost.setAttribute('role', 'status');
+  toastHost.setAttribute('aria-live', 'polite');
+  document.body.append(toastHost);
+}
+
+/**
+ * Every overlay is a modal dialog, for the keyboard and for assistive
+ * technology — decided here once rather than at each of the ten places that
+ * open one.
+ *
+ * Every overlay in this interface is a `.modal-host` appended to the body. When
+ * one appears its `.modal` is marked `role="dialog"` and `aria-modal="true"`
+ * and named by its heading (4.1.2), Tab and Shift+Tab are kept inside it so
+ * focus cannot wander onto the page behind the backdrop (2.4.3, and the reason
+ * a focused control was found hidden under the overlay), and when it goes focus
+ * returns to the control that opened it. The opener is the last element focused
+ * outside any overlay, because every opener moves focus into the dialog in the
+ * same tick it appends it — before this sees it.
+ */
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+let lastOutside = null;
+const openDialogs = [];
+
+function holdFocus(host) {
+  const dialog = host.querySelector('.modal') ?? host;
+  dialog.setAttribute('role', 'dialog');
+  dialog.setAttribute('aria-modal', 'true');
+  if (!dialog.hasAttribute('aria-label') && !dialog.hasAttribute('aria-labelledby')) {
+    const heading = dialog.querySelector('h1, h2, h3, h4');
+    if (heading) {
+      heading.id ||= `dialog-title-${Math.random().toString(36).slice(2, 9)}`;
+      dialog.setAttribute('aria-labelledby', heading.id);
+    }
+  }
+  const entry = { host, dialog, opener: lastOutside };
+  openDialogs.push(entry);
+  if (!dialog.contains(document.activeElement)) dialog.querySelector(FOCUSABLE)?.focus();
+  return () => {
+    openDialogs.splice(openDialogs.indexOf(entry), 1);
+    // Removing the dialog drops focus to the body; give it back to the opener.
+    // Not when something has already taken it, and not to an opener a re-render
+    // has since replaced.
+    const active = document.activeElement;
+    const lost = !active || active === document.body || !active.isConnected;
+    if (lost && entry.opener?.isConnected) entry.opener.focus();
+  };
+}
+
+if (typeof document !== 'undefined' && typeof MutationObserver !== 'undefined') {
+  document.addEventListener('focusin', (event) => {
+    if (!event.target.closest?.('.modal-host')) lastOutside = event.target;
+  });
+  document.addEventListener(
+    'keydown',
+    (event) => {
+      if (event.key !== 'Tab' || openDialogs.length === 0) return;
+      const { dialog } = openDialogs[openDialogs.length - 1];
+      const focusable = [...dialog.querySelectorAll(FOCUSABLE)].filter((el) => el.getClientRects().length > 0);
+      if (focusable.length === 0) {
+        event.preventDefault();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (!dialog.contains(document.activeElement)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      } else if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    },
+    true,
+  );
+  const start = () => {
+    ensureToastHost();
+    const held = new Map();
+    new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) if (node.nodeType === 1 && node.classList.contains('modal-host')) held.set(node, holdFocus(node));
+        for (const node of record.removedNodes) if (held.has(node)) {
+          held.get(node)();
+          held.delete(node);
+        }
+      }
+    }).observe(document.body, { childList: true });
+  };
+  if (document.body) start();
+  else document.addEventListener('DOMContentLoaded', start, { once: true });
+}
+

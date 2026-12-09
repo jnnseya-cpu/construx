@@ -1769,8 +1769,9 @@ export function kpiCard({
   const band = status ?? (good === undefined ? undefined : good ? 'On target' : 'Off target');
   const bandTone = good === undefined ? 'neutral' : good ? 'ok' : 'warn';
 
+  // h2 for the reason metric() gives: a row of these sits under the view's h1.
   return html`<div class="card kpi">
-    <h3>${label}</h3>
+    <h2>${label}</h2>
     <div class="metric ${raw(tone)}">${value}</div>
     ${sub ? html`<div class="metric-sub">${sub}</div>` : ''}
     ${band

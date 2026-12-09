@@ -818,7 +818,10 @@ td.mono { font-size: 11px; color: var(--text-3); }
 .gate-row .ct { margin-left: auto; color: var(--text-3); font-family: var(--mono); font-size: 11px; }
 
 /* event feed */
-.ev { display: grid; grid-template-columns: 62px 1fr auto; gap: 10px; padding: 7px 0; border-top: 1px solid var(--line); font-size: 12px; align-items: baseline; }
+/* minmax(0, 1fr), not 1fr: a 1fr track never shrinks below its longest word, and
+   an event type is one long word — at 320px it pushed the page sideways (1.4.10). */
+.ev { display: grid; grid-template-columns: 62px minmax(0, 1fr) auto; gap: 10px; padding: 7px 0; border-top: 1px solid var(--line); font-size: 12px; align-items: baseline; }
+.ev .t { overflow-wrap: anywhere; }
 .ev:first-child { border-top: none; }
 .ev time { color: var(--text-3); font-family: var(--mono); font-size: 10.5px; }
 .ev .t b { font-weight: 650; }
@@ -886,6 +889,10 @@ select option, select optgroup {
 }
 select option:checked { background: var(--elevated, var(--carbon)); }
 input:hover, select:hover, textarea:hover { border-color: rgba(255,255,255,.18); }
+/* The calendar button inside a date field is a Tab stop of its own, and while it
+   holds the focus the field's :focus styling does not apply — so nothing showed
+   where the focus was (WCAG 2.4.7). It gets the uniform ring. */
+input::-webkit-calendar-picker-indicator:focus-visible { outline: 2px solid var(--orange); outline-offset: 1px; border-radius: 3px; }
 input:focus, select:focus, textarea:focus {
   outline: none; border-color: var(--orange);
   box-shadow: inset 0 1px 2px rgba(0,0,0,.36), 0 0 0 3px rgba(255,106,26,.16);
@@ -954,6 +961,8 @@ input:focus, select:focus, textarea:focus {
   margin-left: auto; background: none; border: none; color: var(--text-3);
   font-size: 19px; cursor: pointer; line-height: 1; border-radius: var(--r-sm);
   width: 26px; height: 26px; transition: background .12s ease, color .12s ease;
+  /* Never squeezed by a long title: it measured 16px wide, below WCAG 2.5.8's 24. */
+  flex: none;
 }
 .modal header button:hover { background: rgba(255,255,255,.06); color: var(--text); }
 .modal .body { padding: 19px 21px; }
@@ -1076,6 +1085,8 @@ input:focus, select:focus, textarea:focus {
   border: 1px solid var(--line-strong);
   border-radius: var(--r-sm);
   padding: 5px 8px;
+  /* 24 CSS px, the WCAG 2.5.8 minimum; the type alone made it 23. */
+  min-height: 24px;
   cursor: pointer;
 }
 .chart-tool:hover { color: var(--text); border-color: var(--brand-blue); }

@@ -39891,3 +39891,58 @@ that is `CONSTRUX_POSTGRES=on` and two passwords in its `.env`, which only the
 person holding that host can add. And Terraform for managed cloud services
 remains unbuilt, as above.
 
+## 2026-12 Accessibility beyond contrast
+
+The earlier audit measured contrast and said plainly what it had not looked
+at: keyboard traps, announcement order, reflow at 320 CSS px, motion, the 2.2
+cognitive criteria. `tools/a11y.mjs` now looks, in Chromium, on every screen
+every identity can open, and fails on any finding; it runs in CI's `browser`
+job. Each check names its criterion: reflow 1.4.10, names 4.1.2, focus visible
+2.4.7, not obscured 2.4.11, no trap 2.1.2, focus order 2.4.3, target size 2.5.8,
+status messages 4.1.3, page titles 2.4.2, headings 1.3.1, reduced motion (the
+platform's own claim), text spacing 1.4.12, the command dialog (named, modal,
+focus moved in, kept in, returned), and the sign-in fields (1.3.5 autocomplete,
+3.3.8 paste allowed).
+
+**What it found, and what was done:**
+- **No overlay was a modal dialog for a keyboard or a screen reader.** The
+  command form was a bare `<form class="modal">`; the others said `role="dialog"`
+  and not `aria-modal`; Tab walked out of every one onto the page behind the
+  backdrop (thirty controls were found focused *under* the overlay); and closing
+  one left the focus nowhere. Fixed once, in `lib/ui.js`, for all ten places
+  that open one: every `.modal-host` added to the page is marked a named modal
+  dialog, Tab and Shift+Tab are kept inside it, and on close the focus returns
+  to the control that opened it.
+- **Toasts were never announced.** A command's success or refusal is shown as a
+  toast, and the toast host was not a live region — a screen-reader user pressed
+  Save and heard nothing. It is a polite status region created with the page
+  (a region that appears already holding its message is not reliably read), and
+  a refusal is an alert.
+- **Every screen had the same title.** Each now has its own (`Programme — CONSTRUX`).
+- **Headings jumped h1 to h3** under a row of KPI or metric cards, and on the AI
+  insight panel; those are `h2` now, looking exactly as before.
+- **The page scrolled sideways at 320px** on the overview: an event row's middle
+  column could not shrink below an event type's name. It can now, and wraps.
+- **Targets under 24px**: the chart tools (23px tall) and a dialog's close button
+  (squeezed to 16px wide by a long title).
+- **The calendar button inside a date field** is a Tab stop of its own, and
+  while it held the focus nothing showed where the focus was. It has the ring.
+
+**What it found clean:** accessible names, the focus indicator elsewhere,
+reduced motion, text spacing, the sign-in fields.
+
+**Run:** 14 identities and 331 screens on the demonstration, then 16 identities,
+382 screens and 16 dialogs on the coordination scenario (the operator past
+enrolment, the supplier's guest view, the coordination module) — nothing found.
+Several first findings were the tool's own and were corrected in the tool
+rather than the page: a list of buttons all reading "Open" taken for one held
+focus, a date field's three parts taken for a trap, the pinned sidebar taken for
+a backwards jump, and an identity held at Security counted as every screen.
+`tests/accessibility.test.ts` (11) holds each fix in place between browser runs.
+
+**Still not done, and not claimable from here:** a person using a screen reader
+(NVDA, VoiceOver, TalkBack) on the real pages — how the order and wording are
+actually voiced — and the criteria that are judgements (whether a label is clear,
+whether an error suggestion helps). "WCAG 2.2 AA compliant" remains a claim this
+platform does not make.
+

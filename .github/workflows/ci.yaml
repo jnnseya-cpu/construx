@@ -155,7 +155,7 @@ jobs:
   # `verify` so the suite's time and the browser's do not add up.
   browser:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -176,4 +176,10 @@ jobs:
           cat demo.log; exit 1
       - name: No screen asks for what its role is refused
         run: node tools/refusals.mjs
+      # The half of WCAG 2.2 AA a contrast check cannot see: reflow at 320px,
+      # names, focus visible and unobscured, no trap, target size, status
+      # messages announced, titles, headings, reduced motion, text spacing, and
+      # every overlay a modal dialog that keeps and returns the focus.
+      - name: Accessibility beyond contrast
+        run: node tools/a11y.mjs
 
