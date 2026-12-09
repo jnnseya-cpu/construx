@@ -39,7 +39,8 @@ export async function audit(root) {
     // The feed an integrator's own system reads to stay in step. On this screen
     // it is the honest answer to "what would somebody else see of this", which
     // is a question about the record and belongs beside it.
-    api.get('/v1/changes?limit=10').catch((error) => ({ error })),
+    // The tenancy's change feed is an integrator's read of the host's record, not a guest's.
+    state.me?.guest ? Promise.resolve(null) : api.get('/v1/changes?limit=10').catch((error) => ({ error })),
   ]);
   const events = data.events;
 
@@ -699,6 +700,8 @@ function graphPanel(graph) {
  * customer should be able to read rather than discover.
  */
 function feedPanel(changes) {
+  // Not asked: a guest is not shown the host's integration feed at all.
+  if (changes === null) return '';
   if (!changes || changes.error) {
     return notice('The change feed could not be read with this identity.', 'warn');
   }

@@ -68,7 +68,8 @@ export async function earnedvalue(root) {
   const projectId = state.session.projectId;
   const [register, people, quote] = await Promise.all([
     api.read(`/v1/projects/${projectId}/evm`, 'BUDGET_COST', 'COMMERCIAL_L3').catch((error) => ({ error })),
-    api.get('/v1/company/authority').then((result) => result.people).catch(() => []),
+    // The company's people come with its delegation of authority: budget read, and never a guest's.
+    !state.me?.guest ? api.read('/v1/company/authority', 'BUDGET_COST').then((result) => result.people).catch(() => []) : Promise.resolve([]),
     // The PDF pack is a rendered document and is charged as one, so its price is shown before the button is pressed.
     api.get('/v1/exports/render-quote').catch(() => null),
   ]);

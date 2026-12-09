@@ -1438,7 +1438,8 @@ function topbar() {
  */
 async function refreshEstateNames() {
   const [enterprises, portfolios] = await Promise.all([
-    api.get('/v1/enterprises').catch(() => null),
+    // The host's estate is not a guest's to read; the names stay as they are.
+    state.me?.guest ? Promise.resolve(null) : api.get('/v1/enterprises').catch(() => null),
     api.get('/v1/portfolios').catch(() => null),
   ]);
   if (!enterprises && !portfolios) return;

@@ -72,7 +72,8 @@ export async function design(root) {
   // Who could check a design, read from the ownership map rather than guessed.
   // The author picks a name from people the matrix says can actually do it —
   // and the engine refuses the author themselves, whoever is chosen.
-  const ownership = await api.get('/v1/ownership').catch(() => ({ areas: [] }));
+  // Who holds each decision is the host's staffing, which a guest is not shown.
+  const ownership = state.me?.guest ? { areas: [] } : await api.get('/v1/ownership').catch(() => ({ areas: [] }));
   const designOwners = (ownership.areas ?? []).find((entry) => entry.area === 'DESIGN_INFORMATION');
 
   const current = b.Drawing.filter((d) => d.status === 'CURRENT');

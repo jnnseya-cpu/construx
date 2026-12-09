@@ -39741,3 +39741,34 @@ subcontract is linked to (`domain/subcoord/claims.ts`).
   accepted, warned), one line matched by hand after an empty submission was
   refused in the form; as the project manager (read, no match buttons) and the
   construction manager (no card, no claim proposals).
+
+## 2026-12 Screens that asked for what their role is refused
+
+Found by signing in as every role and opening every screen in a real browser,
+recording every request the server refused (`tools/refusals.mjs`, now a CI job,
+`browser`). Fifteen reads were sent that the browser already knew would be
+refused — the permission matrix, the Commercial-L3 and Legal-L4 clearances and
+whether the person is a guest from another company are all published to it.
+
+- **The RIDDOR clock told five roles it "could not be read"** — QS, planner,
+  designer, QA/QC and commercial manager, on Risk & Safety, in red. Their role
+  does not read safety records. The card is now not shown to a role without
+  `SAFETY_RAMS` read, and a refusal that does reach it is shown as a refusal,
+  not an error.
+- **The coordination page asked a construction manager for the commercial
+  position**: the area was checked, its Commercial-L3 clearance was not. Now
+  both, and the claims register likewise.
+- **The delegation of authority** was asked for on purchasing, treasury,
+  earned value and its own page without checking `BUDGET_COST` read. All four
+  now go through the guarded read, and a guest is never sent.
+- **A supplier's sponsored person** (a guest) was sent four reads of the host's
+  company record — the estate names, the change feed, who owns each decision,
+  and the company's legal instruments. None is sent now; the feed panel is not
+  shown to a guest.
+
+After the fix: 16 roles and about 400 screens on the coordination scenario, and
+14 identities and about 330 screens on the demonstration, with no refused read.
+The tool was checked against the old RIDDOR loader and reported it. One page
+error remains in a sweep that injects storage into every frame — the
+newsletter preview is a `sandbox=""` frame, correctly refusing storage — and is
+the sweep's own, not the product's; `tools/refusals.mjs` does not inject.

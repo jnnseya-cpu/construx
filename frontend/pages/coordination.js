@@ -73,8 +73,9 @@ export async function coordination(root) {
     api.get(`/v1/projects/${projectId}/coordination/notifications`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/lookahead?weeks=${lookaheadWeeks}`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/inbox`).catch((error) => ({ error })),
-    // Money is read only by those who may see it; a refusal hides the card, it never shows zero.
-    can('PROCUREMENT_AWARD', 'R') ? api.get(`/v1/projects/${projectId}/coordination/commercial`).catch((error) => ({ error })) : Promise.resolve(null),
+    // Money is read only by those who may see it — the area and its Commercial-L3 clearance, both
+    // published — so a role without either is never sent; a refusal hides the card, it never shows zero.
+    can('PROCUREMENT_AWARD', 'R') ? api.read(`/v1/projects/${projectId}/coordination/commercial`, 'PROCUREMENT_AWARD', 'COMMERCIAL_L3').catch((error) => (error.status === 403 ? null : { error })) : Promise.resolve(null),
     api.get(`/v1/projects/${projectId}/coordination/migration-preview`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/assist`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/assist/coverage`).catch((error) => ({ error })),
@@ -87,7 +88,7 @@ export async function coordination(root) {
     api.get(`/v1/projects/${projectId}/coordination/delegation`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/asset-links`).catch((error) => ({ error })),
     // Valuations are read only by those who may read payment applications; nobody else is shown the card.
-    can('PAYMENT_APPLICATIONS', 'R') ? api.get(`/v1/projects/${projectId}/coordination/claims`).catch((error) => ({ error })) : Promise.resolve(null),
+    can('PAYMENT_APPLICATIONS', 'R') ? api.read(`/v1/projects/${projectId}/coordination/claims`, 'PAYMENT_APPLICATIONS', 'COMMERCIAL_L3').catch((error) => (error.status === 403 ? null : { error })) : Promise.resolve(null),
   ]);
   if (openClaim && (!valuations || valuations.error || !valuations.claims.some((entry) => entry.requestId === openClaim))) openClaim = null;
   const claim = openClaim ? await api.get(`/v1/projects/${projectId}/coordination/claims/${encodeURIComponent(openClaim)}`).catch((error) => ({ error })) : null;

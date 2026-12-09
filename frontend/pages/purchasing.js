@@ -116,7 +116,7 @@ export async function purchasing(root) {
     supplier ? Promise.resolve(null) : api.read('/v1/supply-chain', 'PROCUREMENT_AWARD').catch(() => ({ suppliers: [] })),
     api.read(`/v1/projects/${projectId}/payment-requests`, paymentsArea).catch((error) => ({ error })),
     // The people a payment profile can name as notice issuer.
-    supplier ? Promise.resolve([]) : api.get('/v1/company/authority').then((register) => register.people).catch(() => []),
+    supplier || state.me?.guest ? Promise.resolve([]) : api.read('/v1/company/authority', 'BUDGET_COST').then((register) => register.people).catch(() => []),
   ]);
   // Payables are core; batches, statements and remittances are the Treasury & Earned Value module.
   const treasuryHeld = hasModule('TREASURY_EVM');

@@ -1,7 +1,7 @@
 import { api } from '../lib/api.js';
 import { command } from '../lib/command.js';
 import { badge, html, humanise, notice, table } from '../lib/ui.js';
-import { draw } from '../app.js';
+import { can, draw } from '../app.js';
 
 /**
  * The RIDDOR clock on the Risk & Safety screen: every reportable incident on the
@@ -13,6 +13,9 @@ const STATUS_TONE = { UNCLASSIFIED: 'bad', DUE: 'warn', OVERDUE: 'bad', REPORTED
 const STATUS_WORDS = { UNCLASSIFIED: 'kind not recorded', DUE: 'report due', OVERDUE: 'report overdue', REPORTED: 'reported', REPORTED_LATE: 'reported late' };
 
 export function loadRiddor(projectId) {
+  // The clock is safety record (SAFETY_RAMS read). A role that does not read it
+  // is not shown the card at all, rather than a failure it can do nothing about.
+  if (!can('SAFETY_RAMS', 'R')) return Promise.resolve(null);
   return api.get(`/v1/projects/${projectId}/safety/riddor`).catch((error) => ({ error }));
 }
 
@@ -21,7 +24,7 @@ const daysWord = (n) => String(Math.abs(n)) + ' day' + (Math.abs(n) === 1 ? '' :
 
 export function riddorCard(clock, canUpdate) {
   if (!clock) return '';
-  if (clock.error) return notice(`The RIDDOR clock could not be read: ${clock.error.message ?? String(clock.error)}`, 'err');
+  if (clock.error) return notice(`The RIDDOR clock could not be read: ${clock.error.message ?? String(clock.error)}`, clock.error.status === 403 ? 'warn' : 'err');
   const open = clock.incidents.filter((entry) => entry.status === 'UNCLASSIFIED' || entry.status === 'DUE' || entry.status === 'OVERDUE');
   return html`<section class="card" style="margin-top:14px" aria-labelledby="riddor-h" data-riddor>
     <h2 id="riddor-h">RIDDOR reporting ${open.length ? badge(open.length + ' open', open.some((entry) => entry.status !== 'DUE') ? 'bad' : 'warn') : ''}</h2>

@@ -29,7 +29,7 @@ export async function treasury(root) {
   const [register, paying, authority, payRuns] = await Promise.all([
     api.get('/v1/company/supplier-bank-accounts').catch((error) => ({ error })),
     api.get('/v1/company/paying-accounts').catch((error) => ({ error })),
-    api.get('/v1/company/authority').catch(() => ({ people: [] })),
+    state.me?.guest ? Promise.resolve({ people: [] }) : api.read('/v1/company/authority', 'BUDGET_COST').catch(() => ({ people: [] })),
     api.get('/v1/company/payment-runs').catch((error) => ({ error })),
   ]);
   if (register.error) {

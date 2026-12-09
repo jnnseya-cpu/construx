@@ -25,7 +25,8 @@ function governs() {
 const STATUS_TONE = { APPROVED: 'good', DRAFT: 'warn', SUPERSEDED: 'neutral', WITHDRAWN: 'neutral' };
 
 export async function authority(root) {
-  const register = await api.get('/v1/company/authority').catch((error) => ({ error }));
+  // Budget read, decided from the published matrix before anything is sent.
+  const register = await api.read('/v1/company/authority', 'BUDGET_COST').catch((error) => ({ error }));
   if (register.error) {
     render(
       root,

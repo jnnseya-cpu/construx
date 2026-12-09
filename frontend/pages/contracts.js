@@ -29,7 +29,8 @@ export async function contracts(root) {
   // The same map the platform already uses to answer "who owns this decision" —
   // a document put to signature under an area goes to whoever approves there,
   // and an area with nobody seated says so before anybody fills the form in.
-  const ownership = await api.get('/v1/ownership').catch(() => ({ areas: [] }));
+  // Who holds each decision is the host's staffing, which a guest is not shown.
+  const ownership = state.me?.guest ? { areas: [] } : await api.get('/v1/ownership').catch(() => ({ areas: [] }));
 
   // Contractual correspondence, and the matrix that governs it. The matrix is
   // fetched rather than restated here: who a letter must be served on is a rule,

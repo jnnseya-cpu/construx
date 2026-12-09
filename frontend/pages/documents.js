@@ -6,7 +6,7 @@ import { badge, date, html, humanise, notice, positionReport, raw, reading, rend
 // only for a role holding EVIDENCE_AUDIT read, which is the same authority
 // generation checks. A second copy of that rule here would be a second place
 // for it to drift.
-import { draw, state } from '../app.js';
+import { can, draw, state } from '../app.js';
 
 /**
  * Site Documents.
@@ -963,7 +963,8 @@ async function issuerPanels(host) {
   const [issuer, shares, lifecycle, readiness] = await Promise.all([
     api.read('/v1/company/issuer', 'ENTERPRISE_STRUCTURE').catch((error) => ({ error })),
     api.read('/v1/shares', 'ENTERPRISE_STRUCTURE').catch((error) => ({ error })),
-    api.get('/v1/documents/lifecycle').catch((error) => ({ error })),
+    // The company's legal instruments: evidence read, and never a guest's.
+    state.me?.guest || !can('EVIDENCE_AUDIT', 'R') ? Promise.resolve({ error: { status: 403, message: 'Not part of your access' } }) : api.get('/v1/documents/lifecycle').catch((error) => ({ error })),
     api.read('/v1/company/readiness', 'ENTERPRISE_STRUCTURE').catch(() => null),
   ]);
   if (issuer.error && shares.error && lifecycle.error) return;

@@ -144,3 +144,33 @@ jobs:
           echo "the container never became ready"
           docker logs construx-ci
           exit 1
+
+  # The console in a real browser, as every demonstration identity. A screen
+  # that asks the server for what its role is refused shows the person a failure
+  # they can do nothing about — the browser holds the matrix, the clearances and
+  # whether the person is a guest, so it should never have asked. Separate from
+  # `verify` so the suite's time and the browser's do not add up.
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install
+        run: npm ci
+      # Not project dependencies, by the settled decision; fetched for this job only.
+      - name: Browser driver
+        run: |
+          npm install --no-save playwright-core
+          npx playwright-core install --with-deps chromium
+      - name: Start the demonstration
+        run: |
+          PORT=8123 DEMO_TENANCY_ENABLED=true AI_MODE=local npm start > demo.log 2>&1 &
+          for i in $(seq 1 60); do curl -fsS http://localhost:8123/readyz > /dev/null && exit 0; sleep 1; done
+          cat demo.log; exit 1
+      - name: No screen asks for what its role is refused
+        run: node tools/refusals.mjs
+
