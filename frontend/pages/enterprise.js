@@ -219,7 +219,7 @@ export async function enterprise(root) {
   const estateVisible = can('ENTERPRISE_STRUCTURE', 'R');
   const refusedLocally = { refused: { message: blockedReason('ENTERPRISE_STRUCTURE', 'R') } };
 
-  const [position, portfolios, enterprises, gates, ownership, changes, forecast, people, invitations, register, members, sponsorships, company, clients, brand] = await Promise.all([
+  const [position, portfolios, enterprises, gates, ownership, changes, forecast, people, invitations, register, members, sponsorships, company, clients, brand, allowances] = await Promise.all([
     // Caught rather than thrown. A project-level role is *correctly* refused
     // the estate-wide commercial position — and for every role below
     // enterprise level the refusal once took the whole screen down and
@@ -273,6 +273,11 @@ export async function enterprise(root) {
     // screen, which is where the only door to it used to be. Null where the
     // reader may not administer the tenancy; the brand card then stays shut.
     api.read('/v1/branding', 'ENTERPRISE_STRUCTURE').catch(() => null),
+    // What this organisation has set aside for the project's guests' AI. Not
+    // asked by a reader who does not hold the money.
+    state.session.projectId
+      ? api.read(`/v1/projects/${state.session.projectId}/acu-allowances`, 'BILLING_ACU').catch((error) => ({ error }))
+      : Promise.resolve(null),
   ]);
 
   // What somebody without enterprise authority can still see: where the
@@ -829,6 +834,8 @@ export async function enterprise(root) {
         }
       </div>
 
+      ${allowanceCard(allowances, currency)}
+
       <div class="card pad0" style="margin-bottom:14px">
         <h2 style="padding:15px 17px 0">Invitations</h2>
         ${table({
@@ -1367,6 +1374,85 @@ export async function enterprise(root) {
   // What may be done about one member: the licence decisions, the roles, the
   // AI sponsor, and the lifecycle. Each is a command the platform decides on;
   // the console only says what it is about to ask.
+  // A project allowance: set aside, or withdrawn.
+  root.querySelector('[data-allowances]')?.addEventListener('click', async (event) => {
+    const projectId = state.session.projectId;
+    if (event.target.closest('[data-allowance-new]')) {
+      const external = (members?.members ?? []).filter((member) => member.relationship !== 'HOME_MEMBER' && (member.status === 'ACTIVE' || member.status === 'PENDING'));
+      const done = await command({
+        title: 'Set aside an AI allowance for this project’s guests',
+        intent:
+          'From this organisation’s wallet, up to a limit, for every external member of the project or the ones you name. ' +
+          'Pinned to a payment your client made, it can never exceed what is left of that payment. Nothing is credited: ' +
+          'the allowance says how much of this organisation’s credit the guests may use.',
+        path: `/v1/projects/${projectId}/acu-allowances`,
+        submitLabel: 'Set it aside',
+        fields: [
+          {
+            name: 'kind',
+            label: 'Funded by',
+            type: 'select',
+            options: [
+              { value: 'PROJECT_WALLET', label: 'This organisation’s wallet' },
+              ...((allowances?.fundable ?? []).length ? [{ value: 'CLIENT_FUNDED_ALLOWANCE', label: 'A payment the client made' }] : []),
+            ],
+          },
+          {
+            name: 'authorisationType',
+            label: 'How it runs',
+            type: 'select',
+            options: [
+              { value: 'PROJECT_ALLOWANCE', label: 'One amount for the project' },
+              { value: 'MONTHLY_ALLOWANCE', label: 'A monthly amount (own wallet only)' },
+            ],
+          },
+          { name: 'maximumMinor', label: 'Maximum ACUs', type: 'number', step: '1', hint: 'One ACU is one minor unit.' },
+          {
+            name: 'receiptId',
+            label: 'The client’s payment',
+            type: 'select',
+            required: false,
+            options: (allowances?.fundable ?? []).map((receipt) => ({ value: receipt.id, label: `${receipt.reference} · ${money(receipt.availableMinor, currency)} left of ${money(receipt.amountMinor, currency)}` })),
+            hint: 'Only for a client-funded allowance.',
+          },
+          { name: 'clientName', label: 'Client', required: false, hint: 'Only for a client-funded allowance: who paid.' },
+          {
+            name: 'membershipIds',
+            label: 'Only these guests',
+            type: 'multiselect',
+            required: false,
+            options: external.map((member) => ({ value: member.membershipId, label: member.name })),
+            hint: 'None ticked: every external member of the project.',
+          },
+          { name: 'expiresAt', label: 'Until', type: 'datetime-local', required: false },
+          { name: 'reason', label: 'Reason', type: 'textarea', hint: 'What the AI is for.' },
+        ],
+        transform: (f) => ({
+          kind: f.kind,
+          authorisationType: f.authorisationType,
+          maximumMinor: Number(f.maximumMinor),
+          reason: f.reason,
+          ...(f.kind === 'CLIENT_FUNDED_ALLOWANCE' ? { receiptId: f.receiptId, clientName: f.clientName } : {}),
+          ...(Array.isArray(f.membershipIds) && f.membershipIds.length ? { membershipIds: f.membershipIds } : {}),
+          ...(f.expiresAt ? { expiresAt: new Date(f.expiresAt).toISOString() } : {}),
+        }),
+      });
+      if (done) await drawShell();
+      return;
+    }
+    const withdraw = event.target.closest('[data-allowance-revoke]');
+    if (withdraw) {
+      const done = await command({
+        title: 'Withdraw this allowance',
+        intent: 'Nothing more runs on it, and anything in flight against it is released. What was spent stays on the record.',
+        path: `/v1/acu-sponsorships/${withdraw.dataset.allowanceRevoke}/revoke`,
+        submitLabel: 'Withdraw',
+        fields: [{ name: 'reason', label: 'Reason', type: 'textarea' }],
+      });
+      if (done) await drawShell();
+    }
+  });
+
   root.querySelector('[data-members]')?.addEventListener('click', async (event) => {
     const button = event.target.closest('[data-member-action]');
     if (!button) return;
@@ -1940,4 +2026,44 @@ export function inviteCommand(register) {
         ...(f.expiresAt ? { expiresAt: new Date(f.expiresAt).toISOString() } : { expiresAt: undefined }),
       }),
   };
+}
+
+/**
+ * The allowances this organisation has set aside for the project's guests:
+ * who they cover, what funds them, and how much is left. Shut for a reader
+ * who does not hold the money; a failure to read is said, not shown as none.
+ */
+function allowanceCard(allowances, currency) {
+  if (!allowances || allowances.error?.status === 403) return '';
+  if (allowances.error) {
+    return html`<div class="notice bad" style="margin-bottom:14px"><div>The project’s AI allowances could not be read: ${allowances.error.message ?? 'unknown error'}</div></div>`;
+  }
+  const canSet = can('BILLING_ACU', 'U');
+  return html`<div class="card pad0" style="margin-bottom:14px" data-allowances>
+    <div style="padding:15px 17px 0;display:flex;justify-content:space-between;gap:12px;align-items:flex-start;flex-wrap:wrap">
+      <div>
+        <h2>AI allowances for this project’s guests</h2>
+        <p class="metric-sub" style="margin-bottom:12px">
+          External members draw on these when nobody has sponsored them personally — a client’s payment before this
+          organisation’s own wallet.
+        </p>
+      </div>
+      ${canSet ? html`<button class="btn sm" data-allowance-new>Set aside an allowance</button>` : ''}
+    </div>
+    ${table({
+      headers: ['Funded by', 'Covers', 'Limit', 'Used', 'Left', 'Status', ''],
+      rows: allowances.allowances.map((entry) => [
+        entry.sponsorType === 'CLIENT_FUNDED_ALLOWANCE'
+          ? html`${entry.pool?.clientName ?? 'Client'}<br /><span class="metric-sub">payment ${entry.receipt?.receipt?.reference ?? ''}</span>`
+          : 'This organisation’s wallet',
+        entry.person?.name ?? '—',
+        `${money(entry.usage?.maximumMinor ?? entry.maximumMinor, currency)}${entry.authorisationType === 'MONTHLY_ALLOWANCE' ? ' a month' : ''}`,
+        entry.usage ? money(entry.usage.consumedMinor, currency) : '—',
+        entry.usage ? money(entry.usage.remainingMinor, currency) : '—',
+        badge(humanise(entry.status).toLowerCase(), entry.status === 'ACTIVE' ? (entry.usage?.exhausted ? 'warn' : 'ok') : 'neutral'),
+        entry.status === 'ACTIVE' && canSet ? html`<button class="btn quiet sm" data-allowance-revoke="${entry.id}">Withdraw</button>` : '',
+      ]),
+      empty: 'Nothing set aside. A guest nobody has sponsored runs no AI here.',
+    })}
+  </div>`;
 }

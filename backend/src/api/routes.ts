@@ -120,7 +120,7 @@ import * as portfolio from '../domain/portfolio.ts';
 import * as commitments from '../domain/commitments.ts';
 import * as invitation from '../domain/invitation.ts';
 import { changePermissions, memberRows, previewLicence, purchasePass, restoreMembership, revokeMembership, revokePass, seatDashboard, suspendMembership } from '../domain/membership.ts';
-import { decideSponsorship, externalMembershipsOf, requestSponsorship, revokeSponsorship, sponsorshipOf, sponsorshipPosition, usageOf, SPONSORSHIP_TYPES } from '../billing/sponsorship.ts';
+import { createProjectAllowance, decideSponsorship, externalMembershipsOf, projectAllowances, requestSponsorship, revokeSponsorship, sponsorshipOf, sponsorshipPosition, usageOf, SPONSORSHIP_TYPES } from '../billing/sponsorship.ts';
 import { ACU_SPONSOR_TYPES, CONTROLLER_PERMISSIONS, LICENCE_BADGE_LABELS, accessClassOf } from '../identity/licence.ts';
 import * as cde from '../domain/cde.ts';
 import * as watch from '../ops/watch.ts';
@@ -7756,6 +7756,42 @@ export const ROUTES: Route[] = [
     description: 'Decline to pay for an external member’s AI (an administrator of the organisation asked)',
     schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 5 } }, additionalProperties: false },
     handler: (platform, ctx) => decideSponsorship(platform, tenantContext(platform, ctx), { sponsorshipId: ctx.params.sponsorshipId as string, approve: false, ...body<{ reason: string }>(ctx) }),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/acu-allowances',
+    readOnly: true,
+    description: 'The AI allowances set aside for this project’s external members — from this organisation’s wallet, or pinned to a client’s payment — with what each has drawn, and the payments one could be pinned to',
+    handler: (platform, ctx) => {
+      const engine = projectContext(platform, ctx);
+      externalsRefused(platform, engine.auth, 'what this organisation has set aside for its guests');
+      return projectAllowances(platform, engine);
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/acu-allowances',
+    description: 'Set an AI allowance aside for this project’s external members: from this organisation’s wallet (PROJECT_WALLET), or pinned to a payment a client made (CLIENT_FUNDED_ALLOWANCE). Setting it is the approval; nothing is credited',
+    schema: {
+      type: 'object',
+      required: ['kind', 'authorisationType', 'maximumMinor', 'reason'],
+      properties: {
+        kind: { type: 'string', enum: ['PROJECT_WALLET', 'CLIENT_FUNDED_ALLOWANCE'] },
+        authorisationType: { type: 'string', enum: ['MONTHLY_ALLOWANCE', 'PROJECT_ALLOWANCE'] },
+        maximumMinor: { type: 'integer', minimum: 1 },
+        membershipIds: { type: 'array', items: stringField, maxItems: 500 },
+        receiptId: stringField,
+        clientName: { type: 'string', minLength: 1, maxLength: 200 },
+        expiresAt: { type: 'string', format: 'date-time' },
+        reason: { type: 'string', minLength: 10 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => {
+      const engine = projectContext(platform, ctx);
+      externalsRefused(platform, engine.auth, 'setting aside this organisation’s money');
+      return createProjectAllowance(platform, engine, body(ctx));
+    },
   },
   {
     method: 'POST',

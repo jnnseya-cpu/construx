@@ -3,6 +3,7 @@ import { ulid } from '../core/ids.ts';
 import { authorise, type EngineContext } from '../engines/context.ts';
 import type { AcuSponsorType } from '../identity/licence.ts';
 import type { ACUWallet } from './acu.ts';
+import type { PaymentReceipt } from './payments.ts';
 import { membershipOf, membershipsAwayFrom, type ProjectMembership } from '../domain/membership.ts';
 import type { Platform } from '../platform.ts';
 
@@ -43,8 +44,16 @@ export type AcuSponsorship = {
   projectId: string;
   membershipId: string;
   person: { name: string; email: string };
-  sponsorType: 'HOME_ORGANISATION' | 'HOST_ORGANISATION';
+  sponsorType: 'HOME_ORGANISATION' | 'HOST_ORGANISATION' | 'PROJECT_WALLET' | 'CLIENT_FUNDED_ALLOWANCE';
   authorisationType: SponsorshipType;
+  /**
+   * A project allowance rather than one person's: every external member of the
+   * project draws on it, or the listed ones. `PROJECT_WALLET` is the host's own
+   * credit set aside for the project; `CLIENT_FUNDED_ALLOWANCE` is pinned to a
+   * payment the host received and attributes to its client, and never exceeds
+   * what is left of that payment.
+   */
+  pool?: { memberships: 'ALL' | string[]; receiptId?: string; clientName?: string };
   /** The engine a one-time authorisation covers, and nothing else. */
   workflow: string | null;
   maximumMinor: number;
@@ -117,11 +126,55 @@ export function sponsorshipsRaisedBy(platform: Platform, hostTenantId: string): 
 
 /** The sponsorships behind one membership, from the home chain and the host chain. */
 export function sponsorshipsFor(platform: Platform, membership: ProjectMembership): AcuSponsorship[] {
-  const own = sponsorshipsOf(platform, membership.tenantId).filter((sponsorship) => sponsorship.membershipId === membership.id);
+  const own = sponsorshipsOf(platform, membership.tenantId).filter(
+    (sponsorship) => sponsorship.membershipId === membership.id || coversMember(sponsorship, membership),
+  );
   const home = membership.homeOrganisation.tenantId
     ? sponsorshipsOf(platform, membership.homeOrganisation.tenantId).filter((sponsorship) => sponsorship.membershipId === membership.id)
     : [];
   return [...own, ...home];
+}
+
+/** Whether a project allowance covers this person: an external member of its project, all of them or a listed one. */
+function coversMember(sponsorship: AcuSponsorship, membership: ProjectMembership): boolean {
+  if (!sponsorship.pool || sponsorship.projectId !== membership.projectId || membership.relationship === 'HOME_MEMBER') return false;
+  return sponsorship.pool.memberships === 'ALL' || sponsorship.pool.memberships.includes(membership.id);
+}
+
+/** What is left of a payment after refunds and disputes against it. */
+function receiptNet(platform: Platform, receiptId: string): { receipt: PaymentReceipt; netMinor: number } | undefined {
+  const record = platform.ledger.get({ refType: 'PaymentReceipt', refId: receiptId });
+  if (!record) return undefined;
+  const receipt = record.state as unknown as PaymentReceipt;
+  const reversed = platform.ledger
+    .entitiesOfType('PaymentReversal')
+    .map((entry) => entry.state as unknown as { receiptId: string; amountMinor: number })
+    .filter((reversal) => reversal.receiptId === receiptId)
+    .reduce((sum, reversal) => sum + reversal.amountMinor, 0);
+  return { receipt, netMinor: Math.max(0, receipt.amountMinor - reversed) };
+}
+
+/**
+ * How much of a payment client-funded allowances may still draw: the payment
+ * less what was reversed, less every other allowance on it — the limit of one
+ * still standing, what one that has ended actually spent.
+ */
+function receiptHeadroom(platform: Platform, receiptId: string, except: string | undefined, now: Date): number {
+  const net = receiptNet(platform, receiptId);
+  if (!net) return 0;
+  const others = sponsorshipsOf(platform, net.receipt.tenantId).filter((sponsorship) => sponsorship.pool?.receiptId === receiptId && sponsorship.id !== except);
+  const committed = others.reduce(
+    (sum, sponsorship) => sum + (sponsorshipInForce(sponsorship, now) ? sponsorship.maximumMinor : spentUnder(platform, sponsorship)),
+    0,
+  );
+  return Math.max(0, net.netMinor - committed);
+}
+
+function spentUnder(platform: Platform, sponsorship: AcuSponsorship): number {
+  return walletFor(platform, sponsorship)
+    .entries({})
+    .filter((entry) => entry.type === 'DEBIT' && entry.sponsorshipId === sponsorship.id)
+    .reduce((sum, entry) => sum + entry.billedMinor, 0);
 }
 
 /** The wallet a sponsorship draws on: the sponsor's spending wallet, which for a covered company is its group's. */
@@ -140,8 +193,14 @@ export function usageOf(platform: Platform, sponsorship: AcuSponsorship, now = n
     .openHolds()
     .filter((hold) => hold.sponsorshipId === sponsorship.id)
     .reduce((sum, hold) => sum + hold.heldMinor, 0);
-  const remainingMinor = Math.max(0, sponsorship.maximumMinor - consumedMinor - heldMinor);
-  return { maximumMinor: sponsorship.maximumMinor, consumedMinor, heldMinor, remainingMinor, period, exhausted: remainingMinor === 0 };
+  // A client-funded allowance can never outrun the client's money: a refund or
+  // dispute against the payment, or another allowance drawn on it, lowers the
+  // limit it is measured against.
+  const maximumMinor = sponsorship.pool?.receiptId
+    ? Math.min(sponsorship.maximumMinor, receiptHeadroom(platform, sponsorship.pool.receiptId, sponsorship.id, now))
+    : sponsorship.maximumMinor;
+  const remainingMinor = Math.max(0, maximumMinor - consumedMinor - heldMinor);
+  return { maximumMinor, consumedMinor, heldMinor, remainingMinor, period, exhausted: remainingMinor === 0 };
 }
 
 export function sponsorshipInForce(sponsorship: AcuSponsorship, now = new Date()): boolean {
@@ -166,7 +225,9 @@ export function resolveAcu(platform: Platform, membership: ProjectMembership, ta
       return {
         ok: false,
         code: 'ACU_LIMIT_EXCEEDED',
-        message: `The ${sponsorship.maximumMinor} ACU ${sponsorship.authorisationType === 'MONTHLY_ALLOWANCE' ? 'monthly ' : ''}allowance ${sponsorTenantName(platform, sponsorship)} approved for ${membership.person.name} is used up. More needs their approval.`,
+        message: sponsorship.pool
+          ? `The ${usage.maximumMinor} ACU ${sponsorship.authorisationType === 'MONTHLY_ALLOWANCE' ? 'monthly ' : ''}${sponsorship.pool.clientName ? `allowance ${sponsorship.pool.clientName} funded` : 'project allowance'} for ${projectName(platform, sponsorship.projectId)} is used up. More needs ${sponsorTenantName(platform, sponsorship)}'s approval.`
+          : `The ${sponsorship.maximumMinor} ACU ${sponsorship.authorisationType === 'MONTHLY_ALLOWANCE' ? 'monthly ' : ''}allowance ${sponsorTenantName(platform, sponsorship)} approved for ${membership.person.name} is used up. More needs their approval.`,
       };
     }
     return {
@@ -187,8 +248,13 @@ export function resolveAcu(platform: Platform, membership: ProjectMembership, ta
     if (oneTime) return funded(oneTime);
   }
 
-  const allowances = live.filter((sponsorship) => sponsorship.authorisationType !== 'ONE_TIME_EXECUTION');
-  const preferred = allowances.find((sponsorship) => sponsorship.sponsorType === membership.acu.defaultSponsor) ?? allowances[0];
+  // A person's own allowance before the project's: an allowance somebody set
+  // for this person is the more specific decision. Within the project's, the
+  // client's money before the host's own.
+  const allowances = live
+    .filter((sponsorship) => sponsorship.authorisationType !== 'ONE_TIME_EXECUTION' && !(sponsorship.pool && usageOf(platform, sponsorship, now).exhausted && !sponsorship.overageAllowed))
+    .sort((a, b) => rank(a) - rank(b));
+  const preferred = allowances.find((sponsorship) => !sponsorship.pool && sponsorship.sponsorType === membership.acu.defaultSponsor) ?? allowances[0] ?? live.find((sponsorship) => sponsorship.pool);
   if (preferred) return funded(preferred);
 
   const pending = sponsorshipsFor(platform, membership).find((sponsorship) => sponsorship.status === 'PENDING');
@@ -204,6 +270,11 @@ export function resolveAcu(platform: Platform, membership: ProjectMembership, ta
     code: 'ACU_SPONSOR_REQUIRED',
     message: `Nobody has agreed to pay for ${membership.person.name}'s AI on this project. Ask ${membership.homeOrganisation.name || 'their organisation'} to sponsor it, or sponsor it from this organisation's wallet.`,
   };
+}
+
+function rank(sponsorship: AcuSponsorship): number {
+  if (!sponsorship.pool) return 0;
+  return sponsorship.sponsorType === 'CLIENT_FUNDED_ALLOWANCE' ? 1 : 2;
 }
 
 function sponsorTenantName(platform: Platform, sponsorship: AcuSponsorship): string {
@@ -410,6 +481,15 @@ export function decideSponsorship(
     if (next.maximumMinor === sponsorship.maximumMinor && next.overageAllowed === sponsorship.overageAllowed && next.expiresAt === sponsorship.expiresAt) {
       throw new DomainError('NO_CHANGE', 'Nothing about the sponsorship would change', 409);
     }
+    // A client's payment is the whole of a client-funded allowance: no limit
+    // past what is left of it, and no overage that would run on past it.
+    if (sponsorship.pool?.receiptId) {
+      if (next.overageAllowed) throw new DomainError('CLIENT_ALLOWANCE_NO_OVERAGE', 'A client-funded allowance stops at the client’s payment; it cannot run on past it', 422, [{ field: 'overageAllowed', message: 'Not for a client-funded allowance' }]);
+      const headroom = receiptHeadroom(platform, sponsorship.pool.receiptId, sponsorship.id, now);
+      if (next.maximumMinor > headroom) {
+        throw new DomainError('CLIENT_ALLOWANCE_EXCEEDS_PAYMENT', `That payment has ${headroom} ACUs left for this allowance`, 422, [{ field: 'maximumMinor', message: `At most ${headroom}` }]);
+      }
+    }
     return commit(platform, { ...next, previousMaximumMinor: sponsorship.maximumMinor }, 'ACU_LIMIT_CHANGED', { refType: 'User', refId: ctx.auth.actorId }, ctx.correlationId);
   }
   if (sponsorship.status !== 'PENDING') throw new DomainError('SPONSORSHIP_NOT_PENDING', `That sponsorship is ${sponsorship.status.toLowerCase()}`, 409);
@@ -454,6 +534,9 @@ export function revokeSponsorship(platform: Platform, ctx: EngineContext, input:
   for (const hold of wallet.openHolds().filter((held) => held.sponsorshipId === sponsorship.id)) {
     wallet.release(hold.holdId, `Sponsorship revoked: ${input.reason}`);
   }
+  // A project allowance is nobody's default sponsor: each person it covered
+  // falls back to their own allowance, or to none, when it next resolves.
+  if (sponsorship.pool) return revoked;
   const membership = membershipOf(platform, sponsorship.membershipId);
   if (membership.acu.sponsorTenantId === sponsorship.tenantId && sponsorship.authorisationType !== 'ONE_TIME_EXECUTION') {
     const stillFunded = sponsorshipsFor(platform, membership).some((other) => other.id !== sponsorship.id && sponsorshipInForce(other, now) && other.authorisationType !== 'ONE_TIME_EXECUTION');
@@ -610,4 +693,140 @@ export function externalMembershipsOf(platform: Platform, homeTenantId: string, 
       .filter((sponsorship) => sponsorship.membershipId === membership.id)
       .map((sponsorship) => ({ ...sponsorship, usage: sponsorship.status === 'ACTIVE' ? usageOf(platform, sponsorship, now) : null })),
   }));
+}
+
+// --- project allowances ------------------------------------------------------------
+
+/**
+ * Set an allowance aside for a project: AI for its external members, from the
+ * host's wallet, up to a limit.
+ *
+ * `PROJECT_WALLET` is the host's own credit. `CLIENT_FUNDED_ALLOWANCE` is the
+ * same, pinned to a payment the host has received — a top-up already settled
+ * into its wallet — and attributed to the client who paid it: the limit cannot
+ * exceed what is left of that payment, and falls if the payment is refunded or
+ * disputed. Nothing is credited here. A wallet is only ever credited by a
+ * payment the platform verified; an allowance only says how much of the host's
+ * credit the project's guests may use.
+ *
+ * The host's own money, so only somebody with authority over it may set it,
+ * and setting it is the approval — as with sponsoring one person.
+ */
+export function createProjectAllowance(
+  platform: Platform,
+  ctx: EngineContext,
+  input: {
+    kind: 'PROJECT_WALLET' | 'CLIENT_FUNDED_ALLOWANCE';
+    authorisationType: 'MONTHLY_ALLOWANCE' | 'PROJECT_ALLOWANCE';
+    maximumMinor: number;
+    membershipIds?: string[];
+    receiptId?: string;
+    clientName?: string;
+    expiresAt?: string;
+    reason: string;
+  },
+  now = new Date(),
+): AcuSponsorship {
+  authorise(ctx, 'BILLING_ACU', 'U');
+  const project = platform.ledger.get({ refType: 'Project', refId: ctx.projectId });
+  if (!project || project.state.tenantId !== ctx.tenantId) throw new NotFoundError(`No project ${ctx.projectId}`);
+  if (!Number.isInteger(input.maximumMinor) || input.maximumMinor <= 0) {
+    throw new DomainError('ACU_LIMIT_INVALID', 'The allowance is a whole number of ACUs above zero', 422, [{ field: 'maximumMinor', message: 'A whole number above zero' }]);
+  }
+  if (input.reason.trim().length < 10) throw new DomainError('REASON_REQUIRED', 'Say what the allowance is for, in a sentence the record can keep');
+  const at = now.toISOString();
+  if (input.expiresAt !== undefined && input.expiresAt <= at) {
+    throw new DomainError('SPONSORSHIP_EXPIRY_INVALID', 'The allowance has to end after today', 422, [{ field: 'expiresAt', message: 'Choose a date in the future' }]);
+  }
+  let memberships: 'ALL' | string[] = 'ALL';
+  if (input.membershipIds && input.membershipIds.length > 0) {
+    for (const id of input.membershipIds) {
+      let membership: ProjectMembership;
+      try {
+        membership = membershipOf(platform, id);
+      } catch {
+        throw new DomainError('MEMBERSHIP_NOT_ON_PROJECT', `No external membership ${id} on this project`, 422, [{ field: 'membershipIds', message: 'Only this project’s external members' }]);
+      }
+      if (membership.tenantId !== ctx.tenantId || membership.projectId !== ctx.projectId || membership.relationship === 'HOME_MEMBER') {
+        throw new DomainError('MEMBERSHIP_NOT_ON_PROJECT', `${membership.person.name} is not an external member of this project`, 422, [{ field: 'membershipIds', message: 'Only this project’s external members' }]);
+      }
+    }
+    memberships = [...new Set(input.membershipIds)];
+  }
+
+  let receiptId: string | undefined;
+  let clientName: string | undefined;
+  if (input.kind === 'CLIENT_FUNDED_ALLOWANCE') {
+    clientName = input.clientName?.trim();
+    if (!clientName) throw new DomainError('CLIENT_REQUIRED', 'Name the client whose payment funds this', 422, [{ field: 'clientName', message: 'The client who paid' }]);
+    if (input.authorisationType !== 'PROJECT_ALLOWANCE') {
+      throw new DomainError('CLIENT_ALLOWANCE_ONE_WINDOW', 'A client-funded allowance is one amount for the project, not a monthly one: a monthly limit would re-spend the same payment every month', 422, [{ field: 'authorisationType', message: 'Project allowance' }]);
+    }
+    const net = input.receiptId ? receiptNet(platform, input.receiptId) : undefined;
+    if (!net || net.receipt.tenantId !== ctx.tenantId) {
+      throw new DomainError('RECEIPT_NOT_FOUND', 'Name a payment this organisation has received', 422, [{ field: 'receiptId', message: 'A payment credited to this organisation' }]);
+    }
+    if (net.receipt.chargeId) {
+      throw new DomainError('RECEIPT_NOT_A_CREDIT', 'That payment settled a subscription charge and credited no wallet, so it cannot fund AI', 422, [{ field: 'receiptId', message: 'A wallet top-up' }]);
+    }
+    const headroom = receiptHeadroom(platform, net.receipt.id, undefined, now);
+    if (input.maximumMinor > headroom) {
+      throw new DomainError('CLIENT_ALLOWANCE_EXCEEDS_PAYMENT', `That payment has ${headroom} ACUs left to allocate — what was paid, less refunds and other allowances on it`, 422, [{ field: 'maximumMinor', message: `At most ${headroom}` }]);
+    }
+    receiptId = net.receipt.id;
+  } else {
+    const existing = sponsorshipsOf(platform, ctx.tenantId).find(
+      (sponsorship) => sponsorship.pool && sponsorship.sponsorType === 'PROJECT_WALLET' && sponsorship.projectId === ctx.projectId && sponsorshipInForce(sponsorship, now),
+    );
+    if (existing) throw new DomainError('PROJECT_ALLOWANCE_EXISTS', 'This project already has an allowance from this organisation’s wallet. Change its limit or withdraw it first.', 409);
+  }
+
+  const requester = { tenantId: ctx.tenantId, userId: ctx.auth.actorId, name: personName(platform, ctx.auth.actorId) };
+  const allowance: AcuSponsorship = {
+    id: ulid(),
+    tenantId: ctx.tenantId,
+    hostTenantId: ctx.tenantId,
+    projectId: ctx.projectId,
+    membershipId: '',
+    person: { name: memberships === 'ALL' ? 'Every external member of the project' : `${memberships.length} named external member${memberships.length === 1 ? '' : 's'}`, email: '' },
+    sponsorType: input.kind,
+    authorisationType: input.authorisationType,
+    workflow: null,
+    maximumMinor: input.maximumMinor,
+    overageAllowed: false,
+    requestedBy: requester,
+    requestedAt: at,
+    reason: input.reason,
+    startsAt: at,
+    expiresAt: input.expiresAt ?? null,
+    status: 'PENDING',
+    createdAt: at,
+    updatedAt: at,
+    pool: { memberships, ...(receiptId ? { receiptId } : {}), ...(clientName ? { clientName } : {}) },
+  };
+  commit(platform, allowance, 'ACU_SPONSORSHIP_REQUESTED', { refType: 'User', refId: ctx.auth.actorId }, ctx.correlationId);
+  const approved: AcuSponsorship = { ...allowance, status: 'ACTIVE', decidedBy: requester, decidedAt: at, decisionReason: 'Set aside by the host organisation in the act of raising it' };
+  commit(platform, approved, 'ACU_SPONSORSHIP_APPROVED', { refType: 'User', refId: ctx.auth.actorId }, ctx.correlationId);
+  return approved;
+}
+
+/** The allowances set aside for one project, with what has been drawn on each. */
+export function projectAllowances(platform: Platform, ctx: EngineContext, now = new Date()) {
+  authorise(ctx, 'BILLING_ACU', 'R');
+  const allowances = sponsorshipsOf(platform, ctx.tenantId)
+    .filter((sponsorship) => sponsorship.pool && sponsorship.projectId === ctx.projectId)
+    .map((sponsorship) => ({
+      ...sponsorship,
+      receipt: sponsorship.pool?.receiptId ? receiptNet(platform, sponsorship.pool.receiptId) ?? null : null,
+      usage: sponsorshipInForce(sponsorship, now) ? usageOf(platform, sponsorship, now) : null,
+    }));
+  // The payments a client-funded allowance can be pinned to: this
+  // organisation's wallet top-ups, with what is left of each.
+  const fundable = platform.ledger
+    .listByTenant(ctx.tenantId, 'PaymentReceipt')
+    .map((record) => record.state as unknown as PaymentReceipt)
+    .filter((receipt) => !receipt.chargeId)
+    .map((receipt) => ({ id: receipt.id, reference: receipt.reference, amountMinor: receipt.amountMinor, recordedAt: receipt.recordedAt, availableMinor: receiptHeadroom(platform, receipt.id, undefined, now) }))
+    .filter((receipt) => receipt.availableMinor > 0);
+  return { allowances, fundable };
 }

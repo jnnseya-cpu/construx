@@ -47,12 +47,12 @@ export type LicenceSource = (typeof LICENCE_SOURCES)[number];
 
 /**
  * Who pays for an external person's AI. `PROJECT_WALLET` and
- * `CLIENT_FUNDED_ALLOWANCE` are named by the requirement and deliberately not
- * offered: no project wallet exists on this platform — every wallet belongs
- * to a tenancy — and offering a sponsor type nothing can fund would be a
- * setting that does nothing. Recorded in STATE under what is not built.
+ * `CLIENT_FUNDED_ALLOWANCE` are project allowances (`createProjectAllowance`):
+ * the host's credit set aside for a project's guests, the second pinned to a
+ * payment its client made. Every wallet still belongs to a tenancy; an
+ * allowance is a limit on the host's, not a wallet of its own.
  */
-export const ACU_SPONSOR_TYPES = ['HOME_ORGANISATION', 'HOST_ORGANISATION', 'ONE_TIME_AUTHORISATION'] as const;
+export const ACU_SPONSOR_TYPES = ['HOME_ORGANISATION', 'HOST_ORGANISATION', 'ONE_TIME_AUTHORISATION', 'PROJECT_WALLET', 'CLIENT_FUNDED_ALLOWANCE'] as const;
 export type AcuSponsorType = (typeof ACU_SPONSOR_TYPES)[number];
 
 export const MEMBERSHIP_STATUSES = ['PENDING', 'ACTIVE', 'SUSPENDED', 'EXPIRED', 'REVOKED'] as const;

@@ -12725,7 +12725,7 @@ named so it is not mistaken for finished.
 | Commitment extraction | Reads a held letter for what it promises and what it demands, drops anything not quoted verbatim from the letter, and registers a confirmed one in the obligation calendar that already exists | Needs a provider that reads prose; a local deployment is refused rather than given an invented undertaking. The wire contract is proven against real vendor response shapes; the reading is not |
 | Clause extraction | From supplied text, or in one step from an ingested file: "Read as specification" on the Documents screen runs the same reading over the text ingestion read out of the file, with the file's own hash as the document and `INGESTED_FILE` as the source on the record. A table recovered from an ingested bill goes onto an open measurement schedule as measured items in one step too ("Into a measurement schedule"), each sourced to the document, page and table | A scan still has to be transcribed by a model and confirmed before either step; the clause reading needs a provider that reads prose, as before |
 | 4D scheduling | Twin states link to task ids, and **are now drawn** (2026-12): *Design & BIM* → *4D: the programme as the site shows it* (`GET /v1/projects/:id/bim/4d`, `bim.fourD`) puts each activity's scheduled bar with every site capture linked to it at its date — a circle where the site matched the model, an outlined triangle where it did not — and, as at a chosen date, what the programme expected (not due, under way, complete) against what the latest capture by then saw (not observed, as the model, deviating), counting work due and never looked at; captures linked to no activity on the programme are listed. Needs both twin and programme read; a role with one is not asked. Tested (`tests/fourd.test.ts`) and walked in Chromium | A 3D view of the model in time — elements coloured by state — is not built: the platform reads IFC structure and fingerprints geometry but evaluates none (see *Model ingestion*) |
-| Cross-organisation access | Memberships, portable home and group Controller seats, the Project Controller Pass, ACU sponsorship with home consent and limits, the billing dashboard, and the console for both sides (see *One person, one home organisation, one Controller seat*) | Permission scope below the project — package, workstream, data room, record — is not modelled, so an external member's roles apply across the one project they hold; a project-level shared wallet does not exist, so `PROJECT_WALLET` and `CLIENT_FUNDED_ALLOWANCE` are not offered as sponsors; the anti-abuse detections are **now built** (2026-12, `domain/crossorgchecks.ts`, `GET /v1/cross-organisation/checks`, *Team & Access* → *Cross-organisation checks*): a possibly shared sign-in (an external identity used from more machines in a window than one person uses, from the device register), one address brought on as belonging to two organisations, external access in force that has recorded nothing for the configured days, and two organisations funding each other's people. Read only, raised for a person; tested (`tests/crossorgchecks.test.ts`) and seen in Chromium. Scope below the project and the project wallet remain unbuilt by choice, not oversight: each changes a settled structure (the permission matrix's project scope; every wallet belonging to a tenancy) and needs the owner's decision — see *2026-12 Cross-organisation checks* |
+| Cross-organisation access | Memberships, portable home and group Controller seats, the Project Controller Pass, ACU sponsorship with home consent and limits, the billing dashboard, and the console for both sides (see *One person, one home organisation, one Controller seat*) | Permission scope below the project — package, workstream, data room, record — is not modelled, so an external member's roles apply across the one project they hold; the project wallet is **now built** as a project allowance (2026-12, `createProjectAllowance`, `GET|POST /v1/projects/:id/acu-allowances`, *Enterprise* → *AI allowances for this project's guests*): `PROJECT_WALLET` sets the host's credit aside for every external member of a project, or named ones, up to a limit, and `CLIENT_FUNDED_ALLOWANCE` pins it to a payment the client made, never past what is left of it after refunds, disputes and other allowances; the anti-abuse detections are **now built** (2026-12, `domain/crossorgchecks.ts`, `GET /v1/cross-organisation/checks`, *Team & Access* → *Cross-organisation checks*): a possibly shared sign-in (an external identity used from more machines in a window than one person uses, from the device register), one address brought on as belonging to two organisations, external access in force that has recorded nothing for the configured days, and two organisations funding each other's people. Read only, raised for a person; tested (`tests/crossorgchecks.test.ts`) and seen in Chromium. Scope below the project remains — see *2026-12 Cross-organisation checks* |
 | Newsletter delivery | SMTP submission verified against a socket, per-recipient outcomes recorded, a permanent refusal (5xx) suppressing the address until an operator lifts it from the Newsletter screen, a transient one retried on the next issue. A bounce that arrives after the relay accepted the message is recorded against the delivery it concerns (`POST /v1/newsletter/bounces`, the "Record a bounce" door and a per-recipient button on the Newsletter screen): the delivery becomes `FAILED` with the diagnostic verbatim, a permanent bounce suppresses the address exactly as a synchronous refusal does, a transient one is retried by a forced re-issue . **A relay can now post the bounce itself** (2026-12): `POST /v1/newsletter/bounces/inbound` takes the raw RFC 3464 delivery status report, signed `t=…,v1=HMAC-SHA256(NEWSLETTER_BOUNCE_SECRET, "<t>.<body>")` within five minutes; `messaging/dsn.ts` reads each recipient's action, status and diagnostic and the returned Message-ID (the delivery's own id), and each failure is recorded through the same `recordBounce` under the relay as a system actor — 5.x.x suppresses, 4.x.x does not, a delay is ignored, a repeat is answered as already recorded, a non-report is refused (422), and with no secret everything is refused (503). Tested over HTTP (`tests/bouncerelay.test.ts`) | Free-text bounces a server sends without a delivery status report are not read, deliberately — guessing from prose suppresses live addresses. No specific relay vendor's JSON webhook format is parsed; any relay that can forward the bounce message (or a mailbox pipe) can use the endpoint. Exercised here against generated reports, not a live relay. DKIM belongs at the relay, where the key should live |
 
 ---
@@ -17124,9 +17124,8 @@ now use Controller roles where the seat arithmetic is the subject, and
 `seatpurchase` proves a participant admitted without one.
 
 **What is stated rather than built.** The requirement's `PROJECT_WALLET` and
-`CLIENT_FUNDED_ALLOWANCE` sponsor types are not offered: no project wallet
-exists on this platform — every wallet belongs to a tenancy — and a sponsor
-type nothing can fund would be a setting that does nothing. Permission
+`CLIENT_FUNDED_ALLOWANCE` sponsor types were not offered then; they are now, as
+project allowances (see *2026-12 Project allowances*). Permission
 *scope* below the project (package, workstream, data room, record) is not
 modelled: an external membership opens one project and the roles are the
 identity's across it, as the existing permission matrix works; tenant-level
@@ -40013,12 +40012,8 @@ of the reciprocal case, and the card seen in Chromium.
   included — a change to `identity/` and to the read path of the whole
   platform, which this file's rules reserve for an agreed design. Supplier
   people already have package-scoped grants inside subcontractor coordination.
-- *A project wallet* (`PROJECT_WALLET`, `CLIENT_FUNDED_ALLOWANCE` sponsors).
-  Every wallet belongs to a tenancy, and the ledger, the reserve-and-settle and
-  the profit floor are written on that. A wallet owned by a project — and
-  funded by a client who may not be a tenancy at all — is a money structure, and
-  money structures are not added without the owner agreeing how they are funded,
-  refunded and reported.
+- *A project wallet* — since built as a project allowance; see *2026-12
+  Project allowances*.
 
 ## 2026-12 Bounces from the relay
 
@@ -40122,3 +40117,41 @@ ones. `.chart-tools` now has `transition: none` under reduced motion, placed
 after the rule it overrides, so a running fade is cancelled the moment the
 preference applies — checked in Chromium by hovering a chart and then
 switching.
+
+## 2026-12 Project allowances — the project wallet and the client-funded allowance
+
+The requirement's `PROJECT_WALLET` and `CLIENT_FUNDED_ALLOWANCE` sponsor types
+are built without a second kind of wallet. Every wallet still belongs to a
+tenancy, and the reserve-and-settle, the rate and the profit floor are
+untouched: a project allowance is a sponsorship record on the host's chain that
+covers a project's external members rather than one person, and every hold and
+debit drawn on it carries its id, so its use is measured from the wallet's own
+entries like every other sponsorship.
+
+- **`PROJECT_WALLET`.** The host's credit set aside for a project: every
+  external member, or the ones named, up to a limit, monthly or for the whole
+  appointment. One per project at a time. Setting it is the approval, by
+  somebody holding `BILLING_ACU` update — the host's money.
+- **`CLIENT_FUNDED_ALLOWANCE`.** The same, pinned to a payment the host has
+  received (a wallet top-up already credited through a verified payment) and
+  attributed to the client who paid it. Its limit can never exceed what is left
+  of that payment: the payment, less refunds and disputes against it, less
+  every other allowance on it (the limit of one standing, what one that ended
+  spent). A refund after the fact lowers the limit it is measured against;
+  raising it past the payment, or letting it run on past it with overage, is
+  refused; it is one amount for the project, never monthly, because a monthly
+  limit would spend the same payment every month. **Nothing is ever credited
+  here** — the client's money is in the host's wallet because it was paid, and
+  the allowance only says how much of it the guests may use. It is not
+  segregated: the host's own work could spend the same credit.
+- **Who draws first.** A person's own sponsorship (the more specific decision),
+  then the client's payment, then the host's wallet; an exhausted allowance
+  steps aside for the next. Withdrawing one releases anything in flight against
+  it.
+
+`tests/projectallowance.test.ts` drives it through a paying host tenancy (the
+demonstration tenancy's AI is granted free, so an allowance there would never
+run down): two guests drawing on one allowance at the platform rate, exhaustion,
+one per project, authority, every client-funded refusal, the order of draw, a
+refund shrinking the limit, overage refused, withdrawal, and the HTTP surface
+including the guest refused. Walked in Chromium: set aside, listed, withdrawn.
