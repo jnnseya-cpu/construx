@@ -40323,3 +40323,52 @@ Reed-Solomon coded and compressed differently. Its release and preview are
 read and the record says why its objects are not; saved in any other DWG
 release, or as DXF, they are. Before R13 (R12 and earlier): a different format
 again, and refused by name.
+
+## 2026-12 Sync held to the gates every command passes
+
+Found by proving the native app's HTTP client against the gateway: **field sync
+reached the ledger directly, and so passed none of the platform's gates.**
+Three defects, each verified before it was fixed:
+
+- **A push wrote without authorisation.** The read-only regulator, the QS and
+  the FM — none of whom may create site records — each wrote a site observation
+  through `POST …/sync/push` and were answered 201. Nothing checked the
+  operation's capability.
+- **A pull ignored memberships and package scope.** An external guest refused
+  a project (`PROJECT_PERMISSION_DENIED` on every other route) was handed its
+  events with their full content through `GET …/sync/pull`; a guest limited to
+  one package would have been handed the others'.
+- **A malformed operation was a server fault.** An operation with no `entity`
+  answered 500, where the batch contract promises a whole-batch refusal.
+
+Now (`field/sync.ts`): every push and pull goes through `platform.context` —
+tenancy, an external member's memberships, deactivation, the operator barrier
+and package scope — and a pull reads events through the ledger that context
+hands back, so a scoped guest is given its own packages' events and nothing
+else. Each pushed operation is authorised for its record's capability area,
+create or update, as the online command is; a record in another project, or one
+the person's package scope withholds, is refused in the same words as a role
+that may not write, so a device learns nothing about whether it exists. Each
+refusal is a recorded `SyncConflict`, as every rejection already was. An
+operation missing its id, device, timestamp, event, entity or state refuses the
+whole batch (`SYNC_OPERATION_MALFORMED`, 422) with nothing applied; a project
+not on the account is `NOT_FOUND` so the device purges it; a batch key and a
+device cursor are now the person's, not shared across people. **Lifecycle phase
+is deliberately not applied to sync:** work captured offline before a project
+changed phase is still the record of what happened and must land; the role and
+the project gates apply. `tests/syncaccess.test.ts` covers each, and two
+mutations — the pull on the unscoped ledger, the per-operation check removed —
+each fail it.
+
+**The native field app** (`mobile/`), never compiled until now, type-checks
+under React Native's types with a resolved lockfile, its sync and conflict
+rules and its local schema are tested (Jest; the schema's SQL executed by a real
+SQLite), and its HTTP client is proved against the gateway
+(`tests/mobileclient.test.ts`): idempotent retry, If-Match conflict with both
+versions, 401/400/403 as the platform means them, a timeout and a 503 as
+unknown. Its schema no longer imports WatermelonDB — never a dependency, and
+unable to open the SQLCipher store `app.config.ts` requires — and is plain SQL
+for op-sqlite. A CI job (`mobile`) runs its typecheck and tests on every push.
+**Not done, and not doable here:** a binary (the Android SDK and Expo's build
+service are not reachable from this environment), any screen beyond the four
+modules the scaffold had, and a run on a device.

@@ -1,11 +1,14 @@
 import { hashEvidence } from '../core/canonical.ts';
 import { keepWithheldMoney, withholdsMoney } from '../identity/money.ts';
-import { ConflictError, DomainError } from '../core/errors.ts';
+import { ConflictError, DomainError, NotFoundError } from '../core/errors.ts';
 import { ulid } from '../core/ids.ts';
 import type { GoldenThreadLedger } from '../goldenthread/ledger.ts';
 import type { EntityRef, EventSource } from '../goldenthread/types.ts';
 import { visiblePage, type VisibleEvent } from '../goldenthread/visibility.ts';
 import type { AuthContext } from '../identity/auth.ts';
+import { evaluateAccess } from '../identity/abac.ts';
+import { classifyEntity } from '../identity/entityAccess.ts';
+import { AUTHZ_OPTIONS, assertMayWrite, type EngineContext } from '../engines/context.ts';
 
 /**
  * Offline-first field execution.
@@ -288,8 +291,32 @@ export class SyncEngine {
    */
   readonly #batches = new Map<string, SyncPushResult>();
 
-  constructor(ledger: GoldenThreadLedger) {
+  /**
+   * The project context a person may hold — the same gate every other command
+   * passes: tenancy, an external member's live memberships, a deactivated
+   * identity, the operator barrier, and the package scope below the project.
+   * Sync reached the ledger directly and so passed none of them.
+   */
+  readonly #access: (auth: AuthContext, projectId: string) => EngineContext;
+
+  constructor(ledger: GoldenThreadLedger, access: (auth: AuthContext, projectId: string) => EngineContext) {
     this.#ledger = ledger;
+    this.#access = access;
+  }
+
+  /**
+   * The project, through the gate, or the one answer for every project this
+   * person cannot have — never this tenancy's, gone, or not theirs — so a
+   * device purges what it holds for it rather than retrying. Lifecycle phase
+   * is deliberately not applied here: work captured offline before a project
+   * moved phase is still the record of what happened, and lands.
+   */
+  #project(auth: AuthContext, projectId: string): EngineContext {
+    const project = this.#ledger.get({ refType: 'Project', refId: projectId });
+    if (!project || project.tenantId !== auth.tenantId) {
+      throw new NotFoundError('No such project on this account. Purge anything held for it locally.');
+    }
+    return this.#access(auth, projectId);
   }
 
   /**
@@ -342,8 +369,28 @@ export class SyncEngine {
       );
     }
 
+    // A batch the server cannot read is refused whole, here too: an operation
+    // with no entity, no event or no state is not one to guess at.
+    operations.forEach((operation, index) => {
+      const problem = malformed(operation);
+      if (problem) {
+        throw new DomainError(
+          'SYNC_OPERATION_MALFORMED',
+          `Operation ${index + 1}${typeof operation?.operationId === 'string' ? ` (${operation.operationId})` : ''} ${problem}. ` +
+            'Nothing in the batch has been applied.',
+          422,
+        );
+      }
+    });
+
+    // Whether this person may hold the project at all, before anything in the batch is read.
+    const ctx = this.#project(auth, projectId);
+    assertMayWrite(ctx);
+
     // A batch the device has already sent gets the answer it got before, rather
-    // than five hundred fresh duplicate reports.
+    // than five hundred fresh duplicate reports. Keyed by the person and the
+    // project too: a key is the device's, and another person's batch is not its answer.
+    if (batchKey !== undefined) batchKey = `${auth.actorId}:${projectId}:${batchKey}`;
     if (batchKey !== undefined) {
       const seen = this.#batches.get(batchKey);
       if (seen) return seen;
@@ -387,7 +434,43 @@ export class SyncEngine {
         continue;
       }
 
-      const current = this.#ledger.get(operation.entity);
+      // --- Whether this person may write this record ----------------------
+      //
+      // The capability the record's area asks for — create, or update where it
+      // exists — as every online command checks it. A record in another
+      // project, or one the person's package scope withholds, is refused in
+      // the same words as a role that may not write: whether it exists is not
+      // the device's to learn.
+      const held = this.#ledger.get(operation.entity);
+      const visible = ctx.ledger.get(operation.entity);
+      const elsewhere = held !== undefined && (held.projectId !== projectId || held.tenantId !== auth.tenantId || visible === undefined);
+      const classification = classifyEntity(operation.entity.refType);
+      const permitted =
+        !elsewhere &&
+        classification !== undefined &&
+        evaluateAccess(
+          auth,
+          classification.area,
+          held ? 'U' : 'C',
+          { tenantId: auth.tenantId, projectId, dataSensitivity: classification.sensitivity },
+          AUTHZ_OPTIONS,
+        ).decision === 'ALLOW';
+      if (!permitted) {
+        const refusal: Resolution = {
+          operationId: operation.operationId,
+          entity: operation.entity,
+          reason: 'ACCESS_DENIED',
+          resolution: 'REJECTED',
+          message: `This person may not record ${operation.eventType} against ${operation.entity.refType} ${operation.entity.refId} on this project.`,
+        };
+        conflicts.push({
+          ...refusal,
+          conflictId: this.#raise(auth, projectId, correlationId, syncSessionId, operation, refusal, undefined),
+        });
+        continue;
+      }
+
+      const current = held;
 
       // --- Conflict detection ----------------------------------------------
       //
@@ -487,7 +570,10 @@ export class SyncEngine {
     since: string | undefined,
     limit = 500,
   ): SyncPullResult {
-    const held = this.#deviceCursors.get(`${deviceId}:${projectId}`);
+    // The same gate as every other read, and the ledger it hands back: a guest
+    // limited to some packages is given the events of those and nothing else.
+    const ctx = this.#project(auth, projectId);
+    const held = this.#deviceCursors.get(`${auth.actorId}:${deviceId}:${projectId}`);
     if (since && held && since < held) {
       throw new ConflictError(
         'The supplied cursor is older than the one this device already holds; pull from the held cursor instead',
@@ -503,14 +589,14 @@ export class SyncEngine {
     // a device holding one from before this change resumes inclusively from
     // it, once, and is handed a full cursor back.
     const [sinceTimestamp, sinceEventId] = since ? since.split('|', 2) : [undefined, undefined];
-    const all = this.#ledger
+    const all = ctx.ledger
       .events({ tenantId: auth.tenantId, projectId, from: sinceTimestamp })
       .filter((event) => !(sinceEventId && event.timestamp === sinceTimestamp && event.eventId <= sinceEventId));
     const page = all.slice(0, limit);
     const last = page[page.length - 1];
     const cursor = last ? `${last.timestamp}|${last.eventId}` : (since ?? new Date().toISOString());
 
-    this.#deviceCursors.set(`${deviceId}:${projectId}`, cursor);
+    this.#deviceCursors.set(`${auth.actorId}:${deviceId}:${projectId}`, cursor);
 
     // Content the caller may not read is withheld, exactly as the audit feed
     // withholds it. This pull filtered on tenancy alone, which meant a device
@@ -572,9 +658,17 @@ export class SyncEngine {
     for (const wanted of projects) {
       const project = this.#ledger.get({ refType: 'Project', refId: wanted.projectId });
       // Not "exists but not yours": that answer is itself information, and the
-      // same sentence covers a project that was never this tenant's and one the
-      // device has just been taken off.
-      if (!project || project.tenantId !== auth.tenantId) {
+      // same sentence covers a project that was never this tenant's, one the
+      // device has just been taken off, and one this person may not hold.
+      let reachable = project !== undefined && project.tenantId === auth.tenantId;
+      if (reachable) {
+        try {
+          this.#access(auth, wanted.projectId);
+        } catch {
+          reachable = false;
+        }
+      }
+      if (!reachable) {
         unavailable.push({
           projectId: wanted.projectId,
           because: 'No such project on this account. Purge anything held for it locally.',
@@ -778,4 +872,17 @@ export class SyncEngine {
  */
 export function fieldEvidenceHash(deviceId: string, capturedAt: string, content: string): string {
   return hashEvidence(`${deviceId}|${capturedAt}|${content}`);
+}
+
+/** What is wrong with an operation's shape, or nothing. */
+function malformed(operation: SyncOperation | undefined): string | undefined {
+  if (!operation || typeof operation !== 'object') return 'is not an operation';
+  if (typeof operation.operationId !== 'string' || operation.operationId === '') return 'has no operationId';
+  if (typeof operation.deviceId !== 'string' || operation.deviceId === '') return 'has no deviceId';
+  if (typeof operation.deviceTimestamp !== 'string' || Number.isNaN(Date.parse(operation.deviceTimestamp))) return 'has no device timestamp a clock could have written';
+  if (typeof operation.eventType !== 'string' || operation.eventType === '') return 'names no event';
+  const entity = operation.entity as Partial<EntityRef> | undefined;
+  if (!entity || typeof entity.refType !== 'string' || typeof entity.refId !== 'string' || entity.refId === '') return 'names no entity';
+  if (!operation.nextState || typeof operation.nextState !== 'object' || Array.isArray(operation.nextState)) return 'carries no state';
+  return undefined;
 }

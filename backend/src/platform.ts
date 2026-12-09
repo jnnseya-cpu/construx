@@ -410,7 +410,8 @@ export class Platform {
     this.orchestrator.useClearanceGrants((tenantId, provider) => grantedClearance(this.ledger, tenantId, provider));
     this.evidence = evidence;
     this.signing = signing;
-    this.sync = new SyncEngine(this.ledger);
+    // Sync is held to the same project gate as every other command: the context a person may hold.
+    this.sync = new SyncEngine(this.ledger, (auth, projectId) => this.context(auth, projectId, { source: 'ANDROID' }));
     // Devices and passkeys resolve out of this ledger from here on. Bound in
     // the constructor rather than at first use because the failure mode of
     // forgetting is a *silent* one: `identity/devices.ts` falls back to an

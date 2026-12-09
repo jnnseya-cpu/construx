@@ -151,7 +151,9 @@ describe('what a withheld role sends back', () => {
     write(qs, { eventType: 'RISK_SCORED', entity, nextState: { title: 'Crane overturn', expectedCostMinor: 70_000_00, mitigationCostMinor: 5_000_00, likelihood: 3 }, reason: 'test' });
 
     const current = platform.ledger.get(entity)!;
-    const result = platform.sync.push(seed.users.siteManager!.auth, seed.projectId, [{
+    // A construction manager may rescore a risk and is shown no amounts — the device case this is about.
+    // (A supervisor may raise a risk but not rescore one; sync is held to that as the command is.)
+    const result = platform.sync.push(seed.users.constructionManager!.auth, seed.projectId, [{
       operationId: `op-money-${Date.now()}`,
       deviceId: 'handset-1',
       source: 'PWA',

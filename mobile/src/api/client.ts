@@ -63,6 +63,12 @@ export type Request = {
   body?: unknown;
   /** Required on every material write. Minted with the command, never regenerated. */
   idempotencyKey?: string;
+  /**
+   * The version of the record the person was looking at, sent as If-Match on a
+   * material write. The platform refuses a stale one with 409 and both versions,
+   * which is what the conflict screen renders — rather than last-write-wins.
+   */
+  ifMatch?: number | string;
   correlationId?: string;
   signal?: AbortSignal;
 };
@@ -88,6 +94,7 @@ export class ApiClient {
     if (request.body !== undefined) headers['Content-Type'] = 'application/json';
     if (token) headers.Authorization = `Bearer ${token}`;
     if (request.idempotencyKey) headers['Idempotency-Key'] = request.idempotencyKey;
+    if (request.ifMatch !== undefined) headers['If-Match'] = String(request.ifMatch);
     if (request.correlationId) headers['X-Correlation-Id'] = request.correlationId;
     if (device) {
       headers['X-Device-Id'] = device.deviceId;

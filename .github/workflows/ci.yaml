@@ -166,6 +166,31 @@ jobs:
   # they can do nothing about — the browser holds the matrix, the clearances and
   # whether the person is a guest, so it should never have asked. Separate from
   # `verify` so the suite's time and the browser's do not add up.
+  # The native field app is its own package with its own toolchain (React Native,
+  # Expo). Nothing here builds a binary — that needs the Android SDK and EAS —
+  # but its code is type-checked under React Native's own types and its rules
+  # tested, so it cannot drift from compiling unnoticed. Its HTTP client is
+  # proved against the gateway in the server suite (`mobileclient.test.ts`).
+  mobile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - name: Install
+        run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Test
+        run: npm test
+
   browser:
     runs-on: ubuntu-latest
     timeout-minutes: 50

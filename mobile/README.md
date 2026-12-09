@@ -7,15 +7,30 @@ Built to *CONSTRUX Site Field Android/iOS Developer Specification v1.0* and the
 
 ## Read this before anything else
 
-**None of this code has been compiled, run, or tested.** It was written in a
-Linux container with no Xcode, no Android SDK, no simulator, no device. Nothing
-here has been through a build.
+**No binary has been built, and nothing has run on a device.** There is no
+Xcode, no Android SDK, no simulator and no device in the container this is
+written in, and no native module has been exercised.
 
-That is not a disclaimer to skim. Dependency versions are a considered starting
-point, not a resolved lockfile. No native module has been exercised. The API
-surface is written against the CONSTRUX gateway in this repository — that part
-*is* verified, because the server has 6,261 passing tests — but this client's
-behaviour against it is not.
+What *is* verified, on every push (CI job `mobile`):
+
+- **It type-checks** under React Native's own types (`npm run typecheck`), with
+  the dependencies resolved into `package-lock.json`.
+- **Its rules are tested** (`npm test`, Jest): the sync states and their legal
+  transitions, the conflict classes (no machine resolves a material one), and
+  the local schema — whose SQL is executed by a real SQLite engine, the one
+  SQLCipher is built on.
+- **Its HTTP client is proved against the gateway**, not a stub of it, in the
+  server suite (`backend/tests/mobileclient.test.ts`): a retried batch under the
+  same Idempotency-Key is the same answer; a stale If-Match comes back as a
+  conflict carrying both versions; 401, 400 and 403 are what the platform means
+  by them; a timeout and a 503 are *unknown*, so the command stays queued.
+
+That proof found and fixed real defects on both sides: the schema imported
+WatermelonDB, which was never a dependency and cannot open a SQLCipher store
+(the schema is now plain SQL for op-sqlite, `src/db/define.ts`); the client had
+no way to send If-Match; and the server's sync accepted writes from roles that
+may not make them and handed a guest events of projects it was refused (see
+`docs/STATE.md`, *Sync held to the gates every command passes*).
 
 The design is the deliverable. Read it, disagree where you disagree, get it
 building.
@@ -81,9 +96,10 @@ forty screens are written on top of them.
 | `app.config.ts` | Bundle ids, permission strings, SQLCipher, iOS 15 / Android 10 floors | §A3, §16.6 |
 | `eas.json` | Build profiles and store submission, no Mac required | §17.5 |
 | `src/db/schema.ts` | Append-only outbox plus materialised read models | §A4, §13.2 |
+| `src/db/define.ts` | The schema as data, and the SQLite it creates on the SQLCipher store | §A3, §14.1 |
 | `src/sync/state.ts` | Eight sync states, legal transitions, what each means to a person | §14.3, Appendix A |
 | `src/sync/conflicts.ts` | Conflict classification, and which classes a machine may resolve | §14.5 |
-| `src/api/client.ts` | Idempotent requests, 409 as data, timeout as *unknown* | §15.1 |
+| `src/api/client.ts` | Idempotent requests, If-Match, 409 as data, timeout as *unknown* | §15.1 |
 
 Four decisions worth arguing with before building on them, because each has a
 plausible alternative that is wrong only on a bad connection:
@@ -118,20 +134,17 @@ Named plainly, so nobody mistakes an absence for an oversight:
 - The evidence pipeline and resumable upload (§C6) — the server half is also
   still to build.
 - Cert pinning, jailbreak detection, MDM configuration (§F1).
-- Any test at all.
+- A build: `eas build` needs an Expo account, and a device test needs a device.
 
 ## Getting it building
 
 ```bash
 cd mobile
-npm install                 # expect to resolve version conflicts on the first run
-npm run typecheck           # the first milestone that can pass without a device
+npm ci                      # the lockfile is resolved
+npm run typecheck           # passes
+npm test                    # passes
 eas build --platform android --profile development
 ```
-
-`npm run typecheck` is the honest first target. It is the one check that can be
-made to pass with no device and no cloud build, and until it does, nothing else
-means much.
 
 ## The server it talks to
 

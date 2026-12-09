@@ -1,4 +1,4 @@
-import { appSchema, tableSchema } from '@nozbe/watermelondb';
+import { appSchema, tableSchema } from './define';
 
 /**
  * The local store — §13.2's local entity catalogue, and §A4's two-layer model.

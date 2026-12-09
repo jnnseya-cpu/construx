@@ -221,7 +221,7 @@ export function chargeableWallet(ctx: EngineContext): ACUWallet {
  * around it is decoration. See `billing/entitlement.ts` for what it enforces
  * and why.
  */
-function assertMayWrite(ctx: EngineContext): void {
+export function assertMayWrite(ctx: EngineContext): void {
   if (ctx.standing.mayWrite) return;
   throw new DomainError(
     'SUBSCRIPTION_NOT_ACTIVE',
