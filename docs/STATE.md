@@ -12719,7 +12719,7 @@ named so it is not mistaken for finished.
 | Take-off | Governs, evidences and prices measured items, traced to sheet and revision. Quantities can be read off a held drawing by a multimodal provider and confirmed before they become BoQ items | No provider call has been made from this environment. The **wire contract** is now proven against the response shapes the three configured vendors actually send (`tests/modeloutput.test.ts`); what remains unproven is the **reading** — whether a real model measures this drawing correctly |
 | Drawing register | Title-block reading from the held drawing itself or from supplied text, supersession, markup→RFI carrying the activity it blocks | Same: the wire contract is proven against real vendor response shapes; the quality of the reading is not |
 | Model ingestion | Records the model, hash, discipline, LOD and the declared element count as a governed event; once the IFC is held, `readModel` parses it (`engines/ifc.ts`) and records the schema, view definition, authoring application, spatial structure, length unit, element count by class and a geometry hash per element, keeping the declared count beside the read one where they disagree; two read revisions are compared element by element by GlobalId; a federation is held to the unit the file carries; an `.ifczip` is read by expanding the one `.ifc` entry inside its container under a size cap, with the container and the entry on the reading | Geometry is fingerprinted, not evaluated: no volumes, bounding boxes or intersections, so clash detection still needs an engine that computes them; RVT, NWD and DWG are proprietary binaries and are not read; ifcXML is a different encoding of the schema and is refused by name rather than read |
-| Digital twin | Reconciles observed against expected element status | Observations are structured input, not derived from imagery |
+| Digital twin | Reconciles observed against expected element status, and **is now fed from a site photograph** (2026-12): the `TWIN_FROM_IMAGE` perception task (`POST /v1/projects/:id/perception/twin`, `{hash, context}`) is told the zone, how the photograph was taken, the activities it bears on and the 1–100 model elements it should show with the status the programme expects of each (INSTALLED, PARTIAL, NOT_STARTED); the model says only what it sees of each, `NOT_VISIBLE` where it cannot judge. Nothing reaches the twin until a person confirms; confirming records, through the same `updateTwinFromSite` command as structured input, only elements that were asked about, seen, and named once — an invented id, a repeat and an unseen element are dropped, and a reading with nothing seen is refused. Offered on *Field Execution* (with the other photograph reads) and on *Design & BIM* (*Site photographs into the twin*), because the BIM role updates the twin and does not hold the field screen; the flow is one module, `frontend/lib/twinread.js`. Tested (`tests/twinimage.test.ts`) and walked in Chromium as the owner on the field screen and as BIM on the design screen, with a stand-in vision model | How well a live model reads element state from a real photograph is not measured here — no live model can be called from this environment. A photograph cannot name a model element, so the person lists what it should show; elements are typed as ids, not picked from an ingested model, because the platform reads IFC structure but not geometry (see *Model ingestion*) |
 | Evidence capture | Real SHA-256 over the real file, recorded against the event, the file itself held in a tenant-scoped content-addressed store, and every ingested file sent to a signature scanner where one is configured (see *Signature scanning* below) | A deletion policy, deliberately: evidence under the golden thread is retained, and `evidence/registry.ts` reports what the record names against what the volume holds rather than deciding what is old enough to remove |
 | File ingestion | Structural inspection, rules classification with its signals, native text and table extraction — a PDF's own text layer included, page by page, through its fonts, and its tables recovered as rows from where the text sits (the text matrix, the transformation and each font's own glyph widths), shown as rows on the Documents screen — and a lexical index over what was read. A scan reports `NEEDS_OCR` with what was seen (pages, image-only pages) and is transcribed by a model through `DOCUMENT_TEXT`, confirmed by a person, into the same record. A file that is not what it claims to be is quarantined with the finding on the record | A photograph or a scan on a deployment with no multimodal provider stays unread and says so; the transcription path is proven against a stub, not a real model; the index is lexical, so it finds a near-duplicate and not a paraphrase |
 | Signature scanning | `evidence/scanner.ts` speaks clamd's INSTREAM protocol over a socket. Every ingested file is sent to it where one is configured, and the record names the daemon and its signature database. Unset means unscanned and every record and every read says so; configured-and-unreachable refuses the ingestion rather than recording an unscanned file as checked | The platform holds no signatures itself and never will. ~~Verified against a daemon of the suite's own, not against ClamAV~~ — **now verified against ClamAV 1.4 itself** (2026-12, `tests/scanner.live.test.ts`, run in CI against the official image): the version and signature database read, the EICAR test file named by signature, a clean file and a six-megabyte stream passed, the test file found behind three megabytes inside an archive (so every chunk arrived), and an upload quarantined on ingestion with the daemon and the signature on the record. What remains is only what is true of any scanner: it finds what its signatures know |
@@ -39950,3 +39950,30 @@ actually voiced — and the criteria that are judgements (whether a label is cle
 whether an error suggestion helps). "WCAG 2.2 AA compliant" remains a claim this
 platform does not make.
 
+
+## 2026-12 The digital twin read from a site photograph
+
+The twin reconciled observed against expected element status, but every
+observation was typed in. A photograph can now be read into it: the person
+names the zone, how it was taken, the activities it bears on and the elements
+it should show with the status the programme expects; the model says what it
+sees of each (`NOT_VISIBLE` where it cannot judge); a person corrects and
+confirms; only elements asked about and seen are recorded, through the same
+`updateTwinFromSite` command as typed input. The perception pipeline gained an
+optional per-task `context` for this — validated by the task, refused on a task
+that takes none, kept on the draft. Field Execution and Design & BIM both offer
+it from one module (`frontend/lib/twinread.js`); the route-resolution guard
+(`tests/consoleforms.test.ts`) now reads `frontend/lib/` as well as the pages,
+so an endpoint called from a shared flow cannot go dead unnoticed.
+
+**Found on the way, and fixed:**
+- **The field screen's photograph confirmations reported `undefined`.** The
+  confirm route answers `{draftId, task, result}`; the progress, PPE, plant and
+  defect toasts read `reference`, `cumulativeIfAccepted`, `severity`, `ncrs`
+  from the top level, so a confirmed progress claim said " — undefined
+  cumulative if accepted" and a defect reading listed no NCRs. They read
+  `result` now, as the documents and site-services screens already did.
+- **A photograph appeared twice in the list of photographs to read** once the
+  twin had recorded a capture from it, because the twin files the same file as a
+  reality capture. The list is one row per file, showing the entry a person
+  filed.

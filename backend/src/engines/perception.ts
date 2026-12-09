@@ -11,7 +11,7 @@ import type { CapabilityArea, PermissionCode } from '../identity/roles.ts';
 import type { Engine } from '../ai/orchestrator.ts';
 import { submitProgress } from '../domain/progressverification.ts';
 import { authorise, currentPhase, registerEvidence, runAI, write, type EngineContext } from './context.ts';
-import { registerDrawing } from './bim.ts';
+import { registerDrawing, updateTwinFromSite } from './bim.ts';
 import { captureSiteObservation } from './planning.ts';
 import { raiseNCR } from './quality.ts';
 import { logSafetyObservation } from './safety.ts';
@@ -119,7 +119,8 @@ export type PerceptionTask =
   | 'DEFECT_DETECTION'
   | 'GROUND_MATERIAL'
   | 'SITE_SERVICES_BRIEF'
-  | 'DOCUMENT_TEXT';
+  | 'DOCUMENT_TEXT'
+  | 'TWIN_FROM_IMAGE';
 
 type TaskDefinition = {
   engine: Engine;
@@ -165,6 +166,12 @@ type TaskDefinition = {
    */
   acceptsText?: true;
   prompt: string;
+  /**
+   * What the caller must say beside the file, where a photograph alone cannot
+   * be read for this task — checked and normalised here, sent with the file,
+   * and kept on the draft for its confirmation. A task without it takes none.
+   */
+  context?: (raw: unknown) => Record<string, unknown>;
   responseSchema: Record<string, unknown>;
   /** Whether the model returned enough to be worth showing anybody. */
   usable: (extraction: Record<string, unknown>) => boolean;
@@ -703,6 +710,71 @@ export const PERCEPTION_TASKS: Record<PerceptionTask, TaskDefinition> = {
     absent: 'completed work it could put a quantity against',
   },
 
+  TWIN_FROM_IMAGE: {
+    engine: 'BIM_TWIN',
+    taskType: 'twin_state_from_image',
+    // What `updateTwinFromSite` requires.
+    area: 'BIM_TWIN',
+    code: 'U',
+    label: 'Read the state of model elements from a site photograph',
+    accepts: SITE_IMAGE,
+    acceptsLabel: 'a site photograph',
+    // The model is told which elements to look for — it cannot know a model's
+    // element ids from a picture — and may only say what it sees of each. One
+    // it cannot see is NOT_VISIBLE, never a guess either way.
+    prompt:
+      'The context names a zone of a construction site and the model elements expected in it, each with an id, ' +
+      'a description and its expected status. For each element, report what this photograph shows of it: ' +
+      'INSTALLED (complete as described), PARTIAL (started, not complete), NOT_STARTED (its location is in view ' +
+      'and nothing of it is there), or NOT_VISIBLE (out of frame, obstructed or too far to judge). Use only the ' +
+      'element ids given; say briefly what you saw for each.',
+    context: (raw) => {
+      const value = (raw ?? {}) as Record<string, unknown>;
+      const zone = typeof value.zone === 'string' ? value.zone.trim() : '';
+      const source = String(value.source ?? '');
+      const linkedTaskIds = Array.isArray(value.linkedTaskIds) ? value.linkedTaskIds.map(String).slice(0, 50) : [];
+      const elements = Array.isArray(value.elements) ? (value.elements as Array<Record<string, unknown>>) : [];
+      const fields: Array<{ field: string; message: string }> = [];
+      if (zone.length < 1 || zone.length > 120) fields.push({ field: 'context.zone', message: 'The zone the photograph shows' });
+      if (!['DRONE', 'CCTV', 'MOBILE', 'IOT', 'LASER_SCAN'].includes(source)) fields.push({ field: 'context.source', message: 'DRONE, CCTV, MOBILE, IOT or LASER_SCAN' });
+      if (elements.length < 1 || elements.length > 100) fields.push({ field: 'context.elements', message: 'Between 1 and 100 expected elements' });
+      const cleaned = elements.map((element) => ({
+        elementId: String(element.elementId ?? '').trim().slice(0, 120),
+        description: String(element.description ?? '').trim().slice(0, 200),
+        expectedStatus: String(element.expectedStatus ?? '').trim().slice(0, 40),
+      }));
+      // The status the programme expects, in the twin's own terms: a free-text
+      // "installed" would read as a deviation from INSTALLED on every element.
+      if (cleaned.some((element) => !element.elementId || !['INSTALLED', 'PARTIAL', 'NOT_STARTED'].includes(element.expectedStatus))) fields.push({ field: 'context.elements', message: 'Each element needs an id and an expected status of INSTALLED, PARTIAL or NOT_STARTED' });
+      if (new Set(cleaned.map((element) => element.elementId)).size !== cleaned.length) fields.push({ field: 'context.elements', message: 'An element is listed twice' });
+      if (fields.length) throw new DomainError('FIELD_INVALID', 'Reading a photograph into the twin needs the zone, the source and the elements expected there.', 422, fields);
+      return { zone, source, linkedTaskIds, elements: cleaned };
+    },
+    responseSchema: {
+      type: 'object',
+      properties: {
+        elements: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              elementId: { type: 'string' },
+              observedStatus: { type: 'string', enum: ['INSTALLED', 'PARTIAL', 'NOT_STARTED', 'NOT_VISIBLE'] },
+              seen: { type: 'string' },
+            },
+            required: ['elementId', 'observedStatus'],
+          },
+        },
+        viewpoint: { type: ['string', 'null'] },
+      },
+      required: ['elements'],
+    },
+    usable: (extraction) =>
+      Array.isArray(extraction.elements) &&
+      extraction.elements.some((element) => ['INSTALLED', 'PARTIAL', 'NOT_STARTED'].includes(String((element as { observedStatus?: unknown }).observedStatus))),
+    absent: 'any expected element it could see well enough to judge',
+  },
+
   PPE_COMPLIANCE: {
     engine: 'RISK_SAFETY',
     taskType: 'ppe_compliance_from_image',
@@ -954,6 +1026,8 @@ export const PERCEPTION_TASKS: Record<PerceptionTask, TaskDefinition> = {
 export type PerceptionDraft = {
   id: string;
   task: PerceptionTask;
+  /** What the caller said beside the file, where the task takes it. */
+  context?: Record<string, unknown>;
   evidenceHash: string;
   evidenceId: string;
   contentType: string;
@@ -1021,10 +1095,15 @@ export async function scanBundle(ctx: EngineContext, store: EvidenceStore, hash:
 export async function extract(
   ctx: EngineContext,
   store: EvidenceStore,
-  input: { hash: string; task: PerceptionTask; pages?: { from: number; to: number } },
+  input: { hash: string; task: PerceptionTask; pages?: { from: number; to: number }; context?: unknown },
 ): Promise<{ draftId: string; task: PerceptionTask; extraction: Record<string, unknown>; confidence?: number; acuConsumed: number }> {
   const definition = PERCEPTION_TASKS[input.task];
   if (!definition) throw new DomainError('PERCEPTION_TASK_UNKNOWN', `No perception task "${input.task}"`);
+  // Checked before anything is fetched or charged.
+  if (input.context !== undefined && !definition.context) {
+    throw new DomainError('FIELD_INVALID', `${definition.label} takes nothing beside the file.`, 422, [{ field: 'context', message: 'Not taken by this task' }]);
+  }
+  const context = definition.context ? definition.context(input.context) : undefined;
 
   if (definition.module) requireModule(ctx.grantedModules, definition.module);
   authorise(ctx, definition.area, definition.code, { lifecyclePhase: currentPhase(ctx) });
@@ -1111,6 +1190,7 @@ export async function extract(
         evidenceHash: input.hash,
         contentType: file.contentType,
         ...(input.pages ? { pages: input.pages } : {}),
+        ...(context ? { context } : {}),
       },
       responseSchema: definition.responseSchema,
       media: {
@@ -1156,6 +1236,7 @@ export async function extract(
           evidenceId: record.refId,
           contentType: file.contentType,
           extraction: underExpectedKey(definition.responseSchema, output),
+          ...(context ? { context } : {}),
           confidence,
           status: 'DRAFT',
           producedAt: new Date().toISOString(),
@@ -1902,6 +1983,26 @@ export async function confirm(
       evidenceHash: draft.evidenceHash,
     });
     result = { observationId: observation.observationId, reference: observation.reference };
+  } else if (draft.task === 'TWIN_FROM_IMAGE') {
+    // Only elements it was asked about, read as something it could see: one it
+    // could not see is not evidence either way, and an id it invented is not an
+    // element of the model.
+    const context = (draft.context ?? {}) as { zone?: string; source?: string; linkedTaskIds?: string[]; elements?: Array<{ elementId: string; expectedStatus: string }> };
+    const expected = new Map((context.elements ?? []).map((element) => [element.elementId, element.expectedStatus]));
+    const read = ((extraction.elements as Array<Record<string, unknown>> | undefined) ?? [])
+      .map((element) => ({ elementId: String(element.elementId ?? ''), observedStatus: String(element.observedStatus ?? '') }))
+      .filter((element, index, all) => expected.has(element.elementId) && ['INSTALLED', 'PARTIAL', 'NOT_STARTED'].includes(element.observedStatus) && all.findIndex((other) => other.elementId === element.elementId) === index);
+    if (read.length === 0) {
+      throw new DomainError('PERCEPTION_NOTHING_TO_CONFIRM', 'Nothing in this reading is an expected element seen well enough to judge, so there is no site state to record.', 422);
+    }
+    const updated = await updateTwinFromSite(ctx, {
+      observationHash: draft.evidenceHash,
+      source: context.source as 'DRONE' | 'CCTV' | 'MOBILE' | 'IOT' | 'LASER_SCAN',
+      zone: String(context.zone ?? ''),
+      linkedTaskIds: context.linkedTaskIds ?? [],
+      observedElements: read.map((element) => ({ elementId: element.elementId, expectedStatus: expected.get(element.elementId)!, observedStatus: element.observedStatus })),
+    });
+    result = { twinStateId: updated.twinStateId, deviations: updated.deviations, recorded: read.length, notVisible: expected.size - read.length };
   } else if (draft.task === 'PROGRESS_FROM_IMAGES') {
     if (!input.taskId || !input.periodFrom || !input.periodTo) {
       throw new DomainError(

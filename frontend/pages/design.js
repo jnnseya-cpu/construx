@@ -5,6 +5,7 @@ import { badge, date, drillable, html, humanise, money, notice, pct, positionRep
 import { lookupPanel, wireLookups } from '../lib/lookup.js';
 import { barChart, ganttChart, gauge, pieChart } from '../lib/charts.js';
 import { insightPanel } from '../lib/insight.js';
+import { askTwinRead, photographsHeld, rejectReading, reviewTwinRead, twinReadPanel } from '../lib/twinread.js';
 import { blockedReason, can, draw, state } from '../app.js';
 
 /**
@@ -145,6 +146,13 @@ export async function design(root) {
       // current", because neither holds a revision of a file.
       api.read(`/v1/projects/${projectId}/cde`, 'DESIGN_INFORMATION').catch((error) => ({ error })),
     ]);
+
+  // A photograph read into the twin. Offered where the deployment publishes the
+  // read and the role may update the twin — the BIM role, which does not hold
+  // the field screen the photographs are filed on.
+  const twinTask = (perception?.capability?.tasks ?? []).find((entry) => entry.task === 'TWIN_FROM_IMAGE');
+  const twinReadable = Boolean(twinTask) && can(twinTask.area, twinTask.code);
+  const sitePhotographs = photographsHeld(evidence);
 
   const containers = cde?.containers ?? [];
   // Offered by reference rather than by container id, because "which drawing"
@@ -541,6 +549,8 @@ export async function design(root) {
       </div>
 
       ${fourDCard(fourD)}
+
+      ${twinReadPanel({ perception, photographs: sitePhotographs, usable: twinReadable })}
 
       ${
         reviews && reviews.cycles.length > 0
@@ -2121,6 +2131,27 @@ export async function design(root) {
   });
 
   root.addEventListener('click', async (event) => {
+    const twinRead = event.target.closest('[data-twin-read]');
+    if (twinRead) {
+      const draft = await askTwinRead({ projectId, hash: twinRead.dataset.twinRead, tasks });
+      if (!draft) return;
+      // Redrawn whether or not it is confirmed now: an unconfirmed reading
+      // waits in the list below rather than vanishing.
+      await reviewTwinRead({ projectId, draft });
+      await draw();
+      return;
+    }
+    const twinReview = event.target.closest('[data-twin-review]');
+    if (twinReview) {
+      const draft = (perception?.drafts ?? []).find((entry) => entry.id === twinReview.dataset.twinReview);
+      if (draft && (await reviewTwinRead({ projectId, draft }))) await draw();
+      return;
+    }
+    const twinReject = event.target.closest('[data-twin-reject]');
+    if (twinReject) {
+      if (await rejectReading({ projectId, draftId: twinReject.dataset.twinReject })) await draw();
+      return;
+    }
     const readModel = event.target.closest('[data-read-model]');
     if (readModel) {
       readModel.disabled = true;

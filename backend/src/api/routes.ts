@@ -1184,6 +1184,7 @@ const PERCEPTION_PATHS: Record<perception.PerceptionTask, string> = {
   GROUND_MATERIAL: 'ground-material',
   SITE_SERVICES_BRIEF: 'site-services-brief',
   DOCUMENT_TEXT: 'document-text',
+  TWIN_FROM_IMAGE: 'twin',
 };
 
 /**
@@ -34118,12 +34119,16 @@ export const ROUTES: Route[] = [
         // `fromPage`/`toPage` carve a page range out of a bundled PDF before it
         // is read — both or neither; the engine refuses a range on a non-PDF or
         // outside the document.
-        properties: { hash: stringField, fromPage: { type: 'integer', minimum: 1 }, toPage: { type: 'integer', minimum: 1 } },
+        // `context` only where the task takes one — what a photograph alone
+        // cannot say, such as which model elements to look for; the engine
+        // checks its shape.
+        properties: { hash: stringField, fromPage: { type: 'integer', minimum: 1 }, toPage: { type: 'integer', minimum: 1 }, ...(definition.context ? { context: { type: 'object' } } : {}) },
+        ...(definition.context ? { required: ['hash', 'context'] } : {}),
         additionalProperties: false,
       },
       ai: { engine: definition.engine, taskType: definition.taskType, capability: 'PERCEPTION' },
       handler: (platform, ctx) => {
-        const { hash, fromPage, toPage } = body<{ hash: string; fromPage?: number; toPage?: number }>(ctx);
+        const { hash, fromPage, toPage, context } = body<{ hash: string; fromPage?: number; toPage?: number; context?: unknown }>(ctx);
         if ((fromPage === undefined) !== (toPage === undefined)) {
           throw new DomainError('PERCEPTION_PAGE_RANGE', 'A page range needs both a first and a last page.', 422);
         }
@@ -34131,6 +34136,7 @@ export const ROUTES: Route[] = [
           hash,
           task,
           ...(fromPage !== undefined && toPage !== undefined ? { pages: { from: fromPage, to: toPage } } : {}),
+          ...(context !== undefined ? { context } : {}),
         });
       },
     })),

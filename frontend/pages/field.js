@@ -8,6 +8,7 @@ import * as outbox from '../lib/outbox.js';
 import { recordVoice, recordingDescription, voiceSupport } from '../lib/voice.js';
 import { mountSiteTwin } from '../lib/sitetwin.js';
 import { siteVisitGuide } from '../lib/sitevisitguide.js';
+import { askTwinRead, photographsHeld, reviewTwinRead, twinSummary } from '../lib/twinread.js';
 import { blockedReason, can, draw, state } from '../app.js';
 
 /**
@@ -62,7 +63,15 @@ const VISION_TASKS = [
     // can stand on it.
     lands: 'what the ground is made of, which the shape of it cannot tell you',
   },
+  {
+    task: 'TWIN_FROM_IMAGE',
+    label: 'Twin',
+    // A photograph cannot name a model element, so the person says which ones
+    // the frame should show; the model only says what it sees of each.
+    lands: 'the observed state of the model elements you name, recorded in the digital twin against what was expected',
+  },
 ];
+
 
 const FINDING_TONE = {
   ZONE_OVERLAP: 'warn',
@@ -540,6 +549,7 @@ function visionSummary(draft) {
     const items = extraction.items ?? [];
     return items.map((item) => `${item.count} × ${item.description} (${humanise(item.state)})`).join('; ');
   }
+  if (draft.task === 'TWIN_FROM_IMAGE') return twinSummary(draft);
   if (draft.task === 'GROUND_MATERIAL') {
     const surfaces = extraction.surfaces ?? [];
     if (surfaces.length === 0) return 'no surface classified';
@@ -677,9 +687,7 @@ export async function field(root) {
   // approach the design screen takes with drawings, rather than a second upload
   // path into the evidence store.
   const evidence = await api.get(`/v1/projects/${projectId}/evidence`).catch(() => null);
-  const photographs = (evidence?.entries ?? []).filter(
-    (entry) => entry.held && String(entry.contentType ?? '').startsWith('image/'),
-  );
+  const photographs = photographsHeld(evidence);
 
   // Days earned against days spent. The arithmetic already existed inside the
   // delay forecast, where nothing could read it on its own.
@@ -2329,9 +2337,9 @@ export async function field(root) {
       if (confirmed) {
         toast(
           'Claim submitted',
-          `${confirmed.reference ?? ''} — ${confirmed.cumulativeIfAccepted} cumulative if accepted.` +
-            (confirmed.exceedsControlTotal ? ' This would exceed the control total.' : ''),
-          confirmed.exceedsControlTotal ? 'warn' : 'ok',
+          `${confirmed.result?.reference ?? ''} — ${confirmed.result?.cumulativeIfAccepted} cumulative if accepted.` +
+            (confirmed.result?.exceedsControlTotal ? ' This would exceed the control total.' : ''),
+          confirmed.result?.exceedsControlTotal ? 'warn' : 'ok',
         );
         await draw();
       }
@@ -2375,7 +2383,7 @@ export async function field(root) {
         }),
       });
       if (confirmed) {
-        toast('Filed', `Safety observation recorded at ${confirmed.severity ?? 'unclassified'} severity.`, 'ok');
+        toast('Filed', `Safety observation recorded at ${confirmed.result?.severity ?? 'unclassified'} severity.`, 'ok');
         await draw();
       }
       return;
@@ -2410,11 +2418,16 @@ export async function field(root) {
       if (confirmed) {
         toast(
           'Filed',
-          `Observation ${confirmed.reference ?? ''} — ${confirmed.itemsRecorded} item(s), ${confirmed.idle} standing.`,
+          `Observation ${confirmed.result?.reference ?? ''} — ${confirmed.result?.itemsRecorded} item(s), ${confirmed.result?.idle} standing.`,
           'ok',
         );
         await draw();
       }
+      return;
+    }
+
+    if (draft.task === 'TWIN_FROM_IMAGE') {
+      if (await reviewTwinRead({ projectId, draft })) await draw();
       return;
     }
 
@@ -2462,7 +2475,7 @@ export async function field(root) {
       }),
     });
     if (confirmed) {
-      toast('Raised', (confirmed.ncrs ?? []).map((ncr) => `${ncr.reference} (${ncr.severity})`).join(' · '), 'ok');
+      toast('Raised', (confirmed.result?.ncrs ?? []).map((ncr) => `${ncr.reference} (${ncr.severity})`).join(' · '), 'ok');
       await draw();
     }
   }
@@ -2481,6 +2494,8 @@ export async function field(root) {
         EQUIPMENT_RECOGNITION: () => api.post(`/v1/projects/${projectId}/perception/equipment`, { hash }),
         DEFECT_DETECTION: () => api.post(`/v1/projects/${projectId}/perception/defects`, { hash }),
         GROUND_MATERIAL: () => api.post(`/v1/projects/${projectId}/perception/ground-material`, { hash }),
+        // The one read that needs to be told what to look for before it looks.
+        TWIN_FROM_IMAGE: () => askTwinRead({ projectId, hash, tasks: b.Task }),
       };
       let draft;
       try {
@@ -2489,9 +2504,14 @@ export async function field(root) {
         toast('Nothing was read', error.detail ?? error.message ?? 'The read failed.', 'warn');
         return;
       }
+      // Cancelled before anything was read.
+      if (!draft) return;
       // The response is the extraction; the draft the review form needs carries
-      // the same fields under the names the register uses.
-      await reviewVision({ id: draft.draftId, task: draft.task, extraction: draft.extraction, confidence: draft.confidence });
+      // the same fields under the names the register uses. The twin read
+      // already returns it in that shape, with the context it was read against.
+      await reviewVision(
+        draft.draftId ? { id: draft.draftId, task: draft.task, extraction: draft.extraction, confidence: draft.confidence } : draft,
+      );
       return;
     }
 

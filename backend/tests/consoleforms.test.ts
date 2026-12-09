@@ -70,15 +70,19 @@ function concrete(path: string): string {
 const GATEWAY_HANDLED = new Set(['/v1/routes']);
 
 const PAGE_FILES = readdirSync(PAGES_DIR).filter((file) => file.endsWith('.js') && file !== 'index.js');
+// Shared flows a page delegates to — the twin read from a photograph is one —
+// call endpoints too, and a renamed route must fail here rather than on site.
+const LIB_DIR = join(REPO_ROOT, 'frontend', 'lib');
+const LIB_FILES = readdirSync(LIB_DIR).filter((file) => file.endsWith('.js'));
 
 describe('every path the console calls resolves to a route', () => {
   it('reads more than a handful of pages, so a broken glob cannot pass this quietly', () => {
     assert.ok(PAGE_FILES.length >= 15, `only found ${PAGE_FILES.length} page modules — check the path`);
   });
 
-  for (const file of PAGE_FILES) {
+  for (const [dir, file] of [...PAGE_FILES.map((name) => [PAGES_DIR, name]), ...LIB_FILES.map((name) => [LIB_DIR, name])] as Array<[string, string]>) {
     it(`${file} calls only endpoints that exist`, () => {
-      const source = readFileSync(join(PAGES_DIR, file), 'utf8');
+      const source = readFileSync(join(dir, file), 'utf8');
       const dead: string[] = [];
 
       for (const declared of pathsIn(source)) {
