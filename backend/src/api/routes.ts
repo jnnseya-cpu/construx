@@ -24,6 +24,7 @@ import { CATEGORIES, CATEGORY_TITLES, NOTIFICATION_EVENTS } from '../notificatio
 import * as notifyEngine from '../notifications/notify.ts';
 import * as federation from '../identity/federation.ts';
 import * as saml from '../identity/saml.ts';
+import * as scim from '../identity/scim.ts';
 
 const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
 /** The small page a company sign-in lands on: it sends the browser on, or says why not. */
@@ -509,6 +510,8 @@ export type Route = {
   quoteScope?: 'TENANT';
   handler: RouteHandler;
   public?: boolean;
+  /** A SCIM provisioning route: authenticated by a provisioning token in the handler, answered as application/scim+json. */
+  scim?: boolean;
   /** Handler returns a complete HTML page rather than a JSON payload. */
   html?: boolean;
   /** Which content-security policy an html route is served under. */
@@ -2709,6 +2712,168 @@ export const ROUTES: Route[] = [
     description: 'Stop using the company’s identity provider. People sign in with a one-time code again',
     schema: { type: 'object', properties: {}, additionalProperties: false },
     handler: (platform, ctx) => federation.disableProvider(platform.ledger, requireTenantAdministrator(ctx, 'manage company sign-on'), ctx.params.providerId as string),
+  },
+  {
+    method: 'GET',
+    pattern: '/scim/v2/ServiceProviderConfig',
+    public: true,
+    scim: true,
+    description: 'SCIM: what this provisioning service supports (RFC 7643 §5), for a company’s identity provider',
+    handler: (platform, ctx) => scim.handle(platform, ctx.scimToken, (connection) => scim.serviceProviderConfig()),
+  },
+  {
+    method: 'GET',
+    pattern: '/scim/v2/ResourceTypes',
+    public: true,
+    scim: true,
+    description: 'SCIM: the resource types served — User and Group',
+    handler: (platform, ctx) => scim.handle(platform, ctx.scimToken, (connection) => scim.resourceTypes()),
+  },
+  {
+    method: 'GET',
+    pattern: '/scim/v2/Schemas',
+    public: true,
+    scim: true,
+    description: 'SCIM: the attributes of User and Group this service reads',
+    handler: (platform, ctx) => scim.handle(platform, ctx.scimToken, (connection) => scim.schemas()),
+  },
+  {
+    method: 'GET',
+    pattern: '/scim/v2/Users',
+    public: true,
+    scim: true,
+    description: 'SCIM: this company’s people, filtered by userName, externalId, e-mail or id — never a guest from another organisation',
+    handler: (platform, ctx) => scim.handle(platform, ctx.scimToken, (connection) => scim.listUsers(platform, connection, ctx.query)),
+  },
+  {
+    method: 'POST',
+    pattern: '/scim/v2/Users',
+    public: true,
+    scim: true,
+    // Its shape at the edge; the provider may add extension attributes, which are accepted and not kept.
+    schema: { type: 'object', properties: { schemas: { type: 'array', maxItems: 10 }, userName: { type: 'string', maxLength: 320 }, externalId: { type: 'string', maxLength: 300 }, displayName: { type: 'string', maxLength: 300 }, name: { type: 'object' }, emails: { type: 'array', maxItems: 20 } } },
+    description: 'SCIM: create a person, with the connection’s roles (or their mapped groups’), under the seat limit',
+    handler: (platform, ctx) => scim.handle(platform, ctx.scimToken, (connection) => scim.createUser(platform, connection, body(ctx))),
+  },
+  {
+    method: 'GET',
+    pattern: '/scim/v2/Users/:userId',
+    public: true,
+    scim: true,
+    description: 'SCIM: one person',
+    handler: (platform, ctx) => scim.handle(platform, ctx.scimToken, (connection) => scim.getUser(platform, connection, ctx.params.userId as string)),
+  },
+  {
+    method: 'PUT',
+    pattern: '/scim/v2/Users/:userId',
+    public: true,
+    scim: true,
+    // Its shape at the edge; the provider may add extension attributes, which are accepted and not kept.
+    schema: { type: 'object', properties: { schemas: { type: 'array', maxItems: 10 }, userName: { type: 'string', maxLength: 320 }, externalId: { type: 'string', maxLength: 300 }, displayName: { type: 'string', maxLength: 300 }, name: { type: 'object' }, emails: { type: 'array', maxItems: 20 } } },
+    description: 'SCIM: replace a person’s name and whether they are active; the address is not changed from the provider',
+    handler: (platform, ctx) => scim.handle(platform, ctx.scimToken, (connection) => scim.replaceUser(platform, connection, ctx.params.userId as string, body(ctx))),
+  },
+  {
+    method: 'PATCH',
+    pattern: '/scim/v2/Users/:userId',
+    public: true,
+    scim: true,
+    // Its shape at the edge; the provider may add extension attributes, which are accepted and not kept.
+    schema: { type: 'object', required: ['Operations'], properties: { schemas: { type: 'array', maxItems: 10 }, Operations: { type: 'array', minItems: 1, maxItems: 1000, items: { type: 'object' } } } },
+    description: 'SCIM: change a person’s name or whether they are active (PatchOp)',
+    handler: (platform, ctx) => scim.handle(platform, ctx.scimToken, (connection) => scim.patchUser(platform, connection, ctx.params.userId as string, body(ctx))),
+  },
+  {
+    method: 'DELETE',
+    pattern: '/scim/v2/Users/:userId',
+    public: true,
+    scim: true,
+    // Its shape at the edge; the provider may add extension attributes, which are accepted and not kept.
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    description: 'SCIM: remove a person — they are deactivated; erasure stays a separate, governed act',
+    handler: (platform, ctx) => scim.handle(platform, ctx.scimToken, (connection) => scim.deleteUser(platform, connection, ctx.params.userId as string)),
+  },
+  {
+    method: 'GET',
+    pattern: '/scim/v2/Groups',
+    public: true,
+    scim: true,
+    description: 'SCIM: the provider’s groups held here, filtered by displayName, externalId or id',
+    handler: (platform, ctx) => scim.handle(platform, ctx.scimToken, (connection) => scim.listGroups(platform, connection, ctx.query)),
+  },
+  {
+    method: 'POST',
+    pattern: '/scim/v2/Groups',
+    public: true,
+    scim: true,
+    // Its shape at the edge; the provider may add extension attributes, which are accepted and not kept.
+    schema: { type: 'object', properties: { schemas: { type: 'array', maxItems: 10 }, displayName: { type: 'string', maxLength: 200 }, externalId: { type: 'string', maxLength: 300 }, members: { type: 'array', maxItems: 50000 } } },
+    description: 'SCIM: create a group; where it is mapped to roles, its members hold them',
+    handler: (platform, ctx) => scim.handle(platform, ctx.scimToken, (connection) => scim.createGroup(platform, connection, body(ctx))),
+  },
+  {
+    method: 'GET',
+    pattern: '/scim/v2/Groups/:groupId',
+    public: true,
+    scim: true,
+    description: 'SCIM: one group and its members',
+    handler: (platform, ctx) => scim.handle(platform, ctx.scimToken, (connection) => scim.getGroup(platform, connection, ctx.params.groupId as string)),
+  },
+  {
+    method: 'PUT',
+    pattern: '/scim/v2/Groups/:groupId',
+    public: true,
+    scim: true,
+    // Its shape at the edge; the provider may add extension attributes, which are accepted and not kept.
+    schema: { type: 'object', properties: { schemas: { type: 'array', maxItems: 10 }, displayName: { type: 'string', maxLength: 200 }, externalId: { type: 'string', maxLength: 300 }, members: { type: 'array', maxItems: 50000 } } },
+    description: 'SCIM: replace a group’s name and members',
+    handler: (platform, ctx) => scim.handle(platform, ctx.scimToken, (connection) => scim.replaceGroup(platform, connection, ctx.params.groupId as string, body(ctx))),
+  },
+  {
+    method: 'PATCH',
+    pattern: '/scim/v2/Groups/:groupId',
+    public: true,
+    scim: true,
+    // Its shape at the edge; the provider may add extension attributes, which are accepted and not kept.
+    schema: { type: 'object', required: ['Operations'], properties: { schemas: { type: 'array', maxItems: 10 }, Operations: { type: 'array', minItems: 1, maxItems: 1000, items: { type: 'object' } } } },
+    description: 'SCIM: add or remove members, or rename (PatchOp); members’ roles are reconciled',
+    handler: (platform, ctx) => scim.handle(platform, ctx.scimToken, (connection) => scim.patchGroup(platform, connection, ctx.params.groupId as string, body(ctx))),
+  },
+  {
+    method: 'DELETE',
+    pattern: '/scim/v2/Groups/:groupId',
+    public: true,
+    scim: true,
+    // Its shape at the edge; the provider may add extension attributes, which are accepted and not kept.
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    description: 'SCIM: remove a group; its members’ roles are reconciled',
+    handler: (platform, ctx) => scim.handle(platform, ctx.scimToken, (connection) => scim.deleteGroup(platform, connection, ctx.params.groupId as string)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/company/provisioning',
+    readOnly: true,
+    description: 'Provisioning from the company’s identity provider (SCIM 2.0): the connection (never its token), the base address to give the provider, how many people it manages and the groups it has pushed with the roles they map to',
+    handler: (platform, ctx) => scim.overview(platform, requireTenantAdministrator(ctx, 'manage provisioning').tenantId),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/company/provisioning',
+    description: 'Connect (or reconnect) provisioning: the roles a person the provider creates is given, and which provider groups carry which roles. The bearer token is in this answer only; an earlier token stops working',
+    schema: {
+      type: 'object',
+      required: ['defaultRoles'],
+      properties: { defaultRoles: { type: 'array', minItems: 1, items: { type: 'string', enum: TENANT_GRANTABLE_ROLES } }, groupRoles: { type: 'array', maxItems: 50, items: { type: 'object', required: ['group', 'roles'], properties: { group: stringField, roles: { type: 'array', minItems: 1, items: { type: 'string', enum: TENANT_GRANTABLE_ROLES } } }, additionalProperties: false } } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => scim.createConnection(platform, requireTenantAdministrator(ctx, 'manage provisioning'), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/company/provisioning/revoke',
+    description: 'Disconnect provisioning: the token stops working. People it created stay, as they are',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => scim.revokeConnection(platform, requireTenantAdministrator(ctx, 'manage provisioning')),
   },
   {
     method: 'POST',

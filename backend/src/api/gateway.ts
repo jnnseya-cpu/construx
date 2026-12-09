@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config } from '../config.ts';
-import { DomainError, ForbiddenError, NotFoundError, ValidationError, toProblem } from '../core/errors.ts';
+import { DomainError, ForbiddenError, NotFoundError, RateLimitError, ValidationError, toProblem } from '../core/errors.ts';
 import type { Platform } from '../platform.ts';
 import { notifyWalletSignal } from '../billing/usagealerts.ts';
 import { countedByRail, railForRoute, recordRefused } from '../billing/webhookdelivery.ts';
@@ -17,6 +17,7 @@ import {
   logRequest,
   readIdempotent,
   sendHtml,
+  sendScim,
   sendJson,
   sendProblem,
   storeIdempotent,
@@ -425,7 +426,7 @@ async function handle(platform: Platform, req: IncomingMessage, res: ServerRespo
       await applyRateLimit(ctx, remote);
     }
 
-    authenticate(req, ctx, isPublic);
+    authenticate(req, ctx, isPublic, matched.route.scim === true);
 
     // A credential that is an integration rather than a person.
     const viaApiKey = /^Bearer ck_(live|test)_/.test(req.headers.authorization ?? '');
@@ -614,6 +615,14 @@ async function handle(platform: Platform, req: IncomingMessage, res: ServerRespo
 
     // A handful of routes answer a browser rather than the application. They
     // are marked on the route, never inferred from the shape of the result.
+    // Provisioning answers in SCIM's own form and status, errors included.
+    if (matched.route.scim) {
+      const answer = result as { status: number; body?: unknown };
+      sendScim(res, ctx, answer.status, answer.body);
+      logRequest(ctx, answer.status);
+      return;
+    }
+
     if (matched.route.html) {
       // A page is 200 even when it is the result of a POST — 201 Created would
       // describe a resource, and there is no resource here to point at.
@@ -748,7 +757,15 @@ async function handle(platform: Platform, req: IncomingMessage, res: ServerRespo
       if (!countedByRail(code)) recordRefused(rail, code);
     }
 
-    sendProblem(res, ctx, error);
+    // A provisioning client reads SCIM's error form, whatever refused it — the
+    // schema, the rate limit, the token — so it answers in that form here too.
+    if (ctx.path === '/scim/v2' || ctx.path.startsWith('/scim/v2/')) {
+      const status = error instanceof Error && 'status' in error && typeof (error as { status: unknown }).status === 'number' ? (error as { status: number }).status : 500;
+      if (error instanceof RateLimitError) res.setHeader('Retry-After', error.retryAfterSeconds);
+      sendScim(res, ctx, status, { schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], status: String(status), ...(status === 400 ? { scimType: 'invalidSyntax' } : {}), detail: status >= 500 ? 'The request could not be completed.' : (error as Error).message });
+    } else {
+      sendProblem(res, ctx, error);
+    }
     logRequest(ctx, error instanceof Error && 'status' in error ? (error as { status: number }).status : 500, error);
 
     // A failure of the platform, not a refusal: captured and grouped for whoever

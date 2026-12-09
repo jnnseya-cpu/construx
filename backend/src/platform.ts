@@ -1108,17 +1108,28 @@ export class Platform {
         403,
       );
     }
-    if (input.roles.length === 0) {
+    this.#checkRoleChange(user, input.roles);
+    if (input.reason.trim().length < 10) {
+      throw new DomainError('ROLE_CHANGE_UNEXPLAINED', 'Say why the roles are changing');
+    }
+
+    return this.#applyRoles(user, input.roles, input.reason, { refType: 'User', refId: actor.actorId }, 'WEB');
+  }
+
+  /**
+   * What any change of an identity's built-in roles must respect, whoever asks
+   * for it — an administrator on the people screen, or the company's identity
+   * provider through provisioning (`identity/scim.ts`).
+   */
+  #checkRoleChange(user: PlatformUser, roles: Role[]): void {
+    if (roles.length === 0) {
       throw new DomainError('ROLES_REQUIRED', 'An identity with no role can do nothing; revoke the seat instead');
     }
-    if (input.roles.includes('PLATFORM_ADMIN')) {
+    if (roles.includes('PLATFORM_ADMIN')) {
       throw new ForbiddenError(
         'A delivery identity cannot be given an operator role — the account layers are separate by construction',
         'ACCOUNT_LAYER_SEPARATION',
       );
-    }
-    if (input.reason.trim().length < 10) {
-      throw new DomainError('ROLE_CHANGE_UNEXPLAINED', 'Say why the roles are changing');
     }
     // A guest's roles are the membership's to set, never this route's.
     //
@@ -1155,7 +1166,7 @@ export class Platform {
     // a Viewer. The Controller authority stays — it is in the company role —
     // and the seat goes back. The company role has to come off first, which is
     // one more deliberate act by somebody who can see what they are removing.
-    if (accessClassOf(input.roles) !== 'CONTROLLER' && (user.customRoles ?? []).length > 0) {
+    if (accessClassOf(roles) !== 'CONTROLLER' && (user.customRoles ?? []).length > 0) {
       const defined = this.customRoles(user.tenantId);
       const blocking = (user.customRoles ?? [])
         .map((id) => defined.find((role) => role.id === id))
@@ -1173,7 +1184,6 @@ export class Platform {
       }
     }
 
-    return this.#applyRoles(user, input.roles, input.reason, { refType: 'User', refId: actor.actorId }, 'WEB');
   }
 
   /**
@@ -1832,30 +1842,88 @@ export class Platform {
       throw new DomainError('ALREADY_ACTIVE', `${user.name} is already active`, 409);
     }
 
-    // The seat first: if there is none, nothing below happens.
-    const subscription = this.subscription(actor.tenantId);
-    const reseated = assignIdentity(subscription, user.id, user.roles, purchasedSeats(this.ledger, actor.tenantId), { licensedElsewhere: user.external === true });
-    this.#subscriptions.set(actor.tenantId, reseated);
+    this.#reactivate(user, { refType: 'User', refId: actor.actorId }, input.reason, 'WEB');
+    return { userId: input.userId, status: 'ACTIVE' };
+  }
+
+  /** The one writer of a reactivation. The seat first: if there is none, nothing below happens. */
+  #reactivate(user: PlatformUser, actor: { refType: 'User' | 'System'; refId: string }, reason: string, source: EventSource): void {
+    const subscription = this.subscription(user.tenantId);
+    const reseated = assignIdentity(subscription, user.id, user.roles, purchasedSeats(this.ledger, user.tenantId), { licensedElsewhere: user.external === true });
+    this.#subscriptions.set(user.tenantId, reseated);
     if (reseated !== subscription) this.commitSeatAssigned(reseated);
     user.status = 'ACTIVE';
 
     this.ledger.commit({
-      tenantId: actor.tenantId,
-      projectId: `${actor.tenantId}-governance`,
-      actor: { refType: 'User', refId: actor.actorId },
-      source: 'WEB',
+      tenantId: user.tenantId,
+      projectId: `${user.tenantId}-governance`,
+      actor,
+      source,
       correlationId: ulid(),
       eventType: 'USER_REACTIVATED',
-      entity: { refType: 'User', refId: input.userId },
+      entity: { refType: 'User', refId: user.id },
       nextState: {
         ...this.userRecord(user),
         status: 'ACTIVE',
         reactivatedAt: new Date().toISOString(),
-        reactivatedBy: actor.actorId,
-        reason: input.reason,
+        reactivatedBy: actor.refId,
+        reason,
       },
     });
-    return { userId: input.userId, status: 'ACTIVE' };
+  }
+
+  // --- provisioning by the company's identity provider (identity/scim.ts) -----------
+
+  /**
+   * The provisioning surface. Each acts as the company's identity provider —
+   * a System actor named by the connection — under exactly the rules an
+   * administrator's command is held to: one identity per address, the seat
+   * limit, no operator role, no external person touched, never the last
+   * administrator deactivated. Deletion is deactivation; erasure stays the
+   * separate, governed act.
+   */
+  provisionUser(tenantId: string, input: { name: string; email: string; roles: Role[] }): PlatformUser {
+    const email = input.email.trim().toLowerCase();
+    if (this.userByEmail(email)) throw new DomainError('EMAIL_IN_USE', 'That address already holds an identity on this platform.', 409);
+    this.#checkRoleChange({ id: '', tenantId, name: input.name, email, roles: [], status: 'ACTIVE' } as PlatformUser, input.roles);
+    return this.createUser({ tenantId, name: input.name.trim(), email, roles: input.roles });
+  }
+
+  #provisioned(tenantId: string, userId: string): PlatformUser {
+    const user = this.#users.get(userId);
+    if (!user || user.tenantId !== tenantId || user.erasedAt !== undefined) throw new NotFoundError(`No user ${userId}`);
+    if (user.external) throw new ForbiddenError(`${user.name} is here from another organisation; their access is set by their project membership, not by this company’s provider.`, 'EXTERNAL_ROLES_VIA_MEMBERSHIP');
+    return user;
+  }
+
+  provisionName(tenantId: string, userId: string, name: string, by: string): void {
+    const user = this.#provisioned(tenantId, userId);
+    const next = name.trim();
+    if (next.length < 1 || next.length > 200) throw new DomainError('FIELD_INVALID', 'A name of 1 to 200 characters.', 422);
+    if (next === user.name) return;
+    user.name = next;
+    this.ledger.commit({ tenantId, projectId: `${tenantId}-governance`, actor: { refType: 'System', refId: by }, source: 'SYSTEM', correlationId: ulid(), eventType: 'USER_RENAMED', entity: { refType: 'User', refId: user.id }, nextState: { ...this.userRecord(user), renamedBy: by, renamedAt: new Date().toISOString() } });
+  }
+
+  provisionRoles(tenantId: string, userId: string, roles: Role[], by: string, reason: string): void {
+    const user = this.#provisioned(tenantId, userId);
+    if ([...roles].sort().join() === [...user.roles].sort().join()) return;
+    this.#checkRoleChange(user, roles);
+    // Taking administration away from the last administrator would lock the company out.
+    if (!roles.includes('ENTERPRISE_ADMIN') && !roles.includes('OWNER')) this.assertNotLastAdministrator(tenantId, user);
+    this.#applyRoles(user, roles, reason, { refType: 'System', refId: by }, 'SYSTEM');
+  }
+
+  provisionActive(tenantId: string, userId: string, active: boolean, by: string, reason: string): void {
+    const user = this.#provisioned(tenantId, userId);
+    if (active === (user.status === 'ACTIVE')) return;
+    if (active) {
+      if (user.erasureRequestedAt !== undefined) throw new DomainError('ERASURE_OUTSTANDING', 'An erasure request is outstanding for this identity.', 409);
+      this.#reactivate(user, { refType: 'System', refId: by }, reason, 'SYSTEM');
+      return;
+    }
+    this.assertNotLastAdministrator(tenantId, user);
+    this.#deactivate(user, { refType: 'System', refId: by }, reason, 'SYSTEM');
   }
 
   /** The identity as the ledger records it — the fields `rehydrate` rebuilds from. */

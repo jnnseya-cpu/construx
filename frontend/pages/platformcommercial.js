@@ -93,17 +93,17 @@ export async function platformCommercial(root) {
       method: 'POST',
       path: '/v1/admin/benchmark-consent',
       fields: [],
-      body: { granted: granting },
-      onDone: () => {
-        toast(
-          granting ? 'Consent recorded' : 'Consent withdrawn',
-          granting
-            ? 'This company now contributes to cross-company benchmarks.'
-            : 'This company no longer contributes to future benchmarks.',
-          'ok',
-        );
-        platformCommercial(root);
-      },
+      transform: () => ({ granted: granting }),
+    }).then((done) => {
+      if (!done) return;
+      toast(
+        granting ? 'Consent recorded' : 'Consent withdrawn',
+        granting
+          ? 'This company now contributes to cross-company benchmarks.'
+          : 'This company no longer contributes to future benchmarks.',
+        'ok',
+      );
+      platformCommercial(root);
     });
   });
 }

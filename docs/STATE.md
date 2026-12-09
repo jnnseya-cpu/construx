@@ -39305,10 +39305,11 @@ The first of the phase-1 gaps listed above, closed.
 - **The client secret** is stored encrypted (AES-256-GCM under a key derived from
   the platform secret for this purpose alone, `idp-secret`), readable after a
   rotation while the previous secret is kept, and never returned.
-- ~~SAML~~ (built below, "Company sign-on through SAML 2.0"). **Not built:**
-  automatic provisioning or de-provisioning from the provider (SCIM) — people
-  are added on the platform as before; signing in through a provider into a
-  supplier's sponsored seat (supplier people use their invitation and code).
+- ~~SAML~~ (built below, "Company sign-on through SAML 2.0"); ~~automatic
+  provisioning or de-provisioning from the provider (SCIM)~~ (built below,
+  "Provisioning from the company's identity provider"). **Not built:** signing in
+  through a provider into a supplier's sponsored seat (supplier people use their
+  invitation and code).
 - **Tests** (`tests/federation.test.ts`, 6, against an OpenID provider running in
   the test with real RSA keys, published configuration and keys, and a token
   endpoint that checks the PKCE verifier and client secret): registration refused
@@ -39530,3 +39531,64 @@ wired into `identity/federation.ts`), with no dependency.
   same response refused a second time, an unsolicited one, another key, a
   stranger and an answer to another sign-in refused, a second identity refused
   until a reset.
+
+## 2026-12 Provisioning from the company's identity provider (SCIM 2.0)
+
+`identity/scim.ts`, served at `/scim/v2` (RFC 7643/7644).
+
+- **The connection.** A company administrator connects provisioning on
+  *Security → Company sign-on*: the roles a person the provider creates is
+  given, and optionally which provider groups carry which roles
+  (`Site Leads = CONSTRUCTION_MANAGER`). The bearer token is shown once; only its
+  SHA-256 is kept. Reconnecting issues a new token and retires the old;
+  disconnecting stops it and changes nobody.
+- **The token** is recognised at the edge by its prefix and is good on the SCIM
+  routes only; a person's session is not accepted there, and the token opens no
+  other route. The SCIM routes are public at the router for that reason alone,
+  and are pinned as their own list in the public-surface tests.
+- **Users:** list and find by `userName`, `externalId`, `emails.value` or `id`,
+  with paging; create; read; `PUT`; `PATCH` (as Entra and Okta send it —
+  capitalised ops, `"False"` as a string, a value object with no path); `DELETE`.
+  Each change goes through the platform's own rules (`provisionUser`,
+  `provisionName`, `provisionRoles`, `provisionActive`, sharing the guards of the
+  people screen): one identity per address, the seat limit, no operator role, a
+  guest from another organisation neither listed nor touched, never the last
+  administrator deactivated or demoted. `DELETE` deactivates; erasure stays the
+  governed act it is. The address is immutable here (`mutability`): a new
+  address is a new identity. What can refuse is done first, so a refused request
+  writes nothing. A name change is a new event, `USER_RENAMED`.
+- **Groups:** create, list, read, `PUT`, `PATCH` (add, remove by filter, replace,
+  rename), `DELETE`. A person the provider has written to holds the union of
+  their mapped groups' roles, or the default when in none, reconciled whenever
+  membership, a group's name or the mapping changes; a person it never wrote to
+  keeps what an administrator gave them.
+- **Answers** are `application/scim+json` with SCIM's own status and error form
+  (`scimType` uniqueness, mutability, invalidFilter, invalidValue, invalidPath).
+- People it creates are not e-mailed by the platform: they reach it from the
+  company's sign-in link, or their provider's application portal.
+- **Tests** (`tests/scim.test.ts`, 9, through the gateway): connecting refused to
+  a non-administrator and for an operator role, the token shown once and never
+  again; no token, a wrong one, a person's session all refused in SCIM's form, the
+  token refused on any other route; find-then-create with the default role, a
+  repeat and a non-address refused, found by externalId, an unsupported filter
+  refused; deactivate and reactivate by Entra-style PATCH, rename by PUT, an
+  address change refused, an unheld attribute accepted; a guest invisible and
+  untouchable; delete deactivating without erasing; a mapped group's role given
+  and taken away, an unknown member refused, a manually managed person
+  untouched, rename and removal reconciled; the last administrator neither
+  deactivated nor demoted, with a refused request writing nothing; disconnecting
+  ends the token. Walked in Chromium: SAML set up and provisioning connected on
+  the Security screen, the token shown once.
+
+## 2026-12 Defects found and fixed alongside: forms that silently did nothing
+
+- `command()` takes a plain object and ignores unknown options. Seven calls
+  passed `onDone` (never run) and one passed `body` (never sent): the device
+  enrolment's one-time secret was never shown, the sign-on and passkey screens
+  never refreshed after a change, and *Contribute to benchmarks* posted an empty
+  body. Each now waits for the command's result. `tests/commandoptions.test.ts`
+  reads `command()`'s own signature and refuses any option it does not read,
+  anywhere in the frontend, with a control that proves the reader finds them.
+- A select whose options were plain strings rendered options with no value, so
+  *Enrol this device* always failed validation. The form renderer now takes a
+  string as its own value and label, and that form gives readable labels.

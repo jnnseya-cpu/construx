@@ -147,8 +147,12 @@ function control(field) {
     // An entry carrying its own `options` is a heading, not a value — see
     // `SECTOR_GROUPED`. Nothing about the submitted body changes; the grouping
     // only affects where a reader's eye lands in a nine-item list.
+    // A bare string is its own value and label: a list of strings used to render
+    // as options with no value at all, so whatever was picked was sent empty.
     const option = (o) =>
-      o.options
+      typeof o === 'string'
+        ? option({ value: o, label: o })
+        : o.options
         ? `<optgroup label="${esc(o.label)}">${o.options.map(option).join('')}</optgroup>`
         : `<option value="${esc(o.value)}"${String(o.value) === String(field.value ?? '') ? ' selected' : ''}>${esc(o.label)}</option>`;
 

@@ -158,6 +158,8 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   // identity and its record stay exactly as they are.
   def('USER_DEACTIVATED', 'User', 'UPDATE', 'GOVERNANCE'),
   def('USER_REACTIVATED', 'User', 'UPDATE', 'GOVERNANCE'),
+  // A name changed by the company's identity provider through provisioning.
+  def('USER_RENAMED', 'User', 'UPDATE', 'GOVERNANCE'),
   // Where a person sits in the organisation: their unit and who they report
   // to. Structure, not authority — roles decide what they may do.
   def('USER_PLACED', 'User', 'UPDATE', 'GOVERNANCE'),
@@ -3112,6 +3114,11 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('CLIENT_LINK_ACTIVATED', 'ClientLink', 'CREATE', 'PROCUREMENT'),
   def('CLIENT_LINK_ENDED', 'ClientLink', 'UPDATE', 'PROCUREMENT'),
   def('HOST_SCOPE_COPIED', 'HostScopeCopy', 'CREATE', 'DELIVERY'),
+  def('SCIM_CONNECTION_CREATED', 'ScimConnection', 'CREATE', 'GOVERNANCE'),
+  def('SCIM_CONNECTION_REVOKED', 'ScimConnection', 'UPDATE', 'GOVERNANCE'),
+  def('SCIM_IDENTITY_LINKED', 'ScimIdentity', 'UPDATE', 'GOVERNANCE', { creates: true }),
+  def('SCIM_GROUP_SAVED', 'ScimGroup', 'UPDATE', 'GOVERNANCE', { creates: true }),
+  def('SCIM_GROUP_DELETED', 'ScimGroup', 'UPDATE', 'GOVERNANCE'),
   def('SUPPLIER_ADMIN_APPOINTED', 'SupplierAdministrator', 'CREATE', 'GOVERNANCE'),
   def('SUPPLIER_ADMIN_ENDED', 'SupplierAdministrator', 'UPDATE', 'GOVERNANCE'),
   def('SUPPLIER_ACCESS_REQUESTED', 'SupplierAccessRequest', 'CREATE', 'GOVERNANCE'),

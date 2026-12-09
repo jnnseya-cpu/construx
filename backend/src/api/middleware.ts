@@ -18,6 +18,8 @@ import type { SharedLimiter } from './sharedlimiter.ts';
  */
 
 export type RequestContext = {
+  /** A provisioning token, on a SCIM route only (`authenticate`). */
+  scimToken?: string;
   traceId: string;
   correlationId: string;
   /** The route publishes the platform's own prices: its amounts are not withheld from anybody (`identity/money.ts`). */
@@ -323,7 +325,7 @@ export async function applyRateLimit(ctx: RequestContext, remoteAddress: string)
 
 // --- Authentication ---------------------------------------------------------
 
-export function authenticate(req: IncomingMessage, ctx: RequestContext, routeIsPublic: boolean): void {
+export function authenticate(req: IncomingMessage, ctx: RequestContext, routeIsPublic: boolean, routeIsScim = false): void {
   const authorization = header(req, 'authorization');
 
   /** Reason codes only. A security log that records the token is the leak. */
@@ -359,6 +361,16 @@ export function authenticate(req: IncomingMessage, ctx: RequestContext, routeIsP
   // A key resolves to an identity whose scopes are narrower than the person who
   // issued it, and whose tenancy is the sandbox one where the key is a sandbox
   // key. Everything after this point treats it exactly like any other caller.
+  // A provisioning token from a company's identity provider (`identity/scim.ts`).
+  // Good on the SCIM routes and nowhere else, and resolved there by the handler
+  // — it is not a person, carries no roles, and opens nothing but provisioning.
+  if (token!.startsWith('scim_')) {
+    if (!routeIsScim) fail('KEY_INVALID', 'That credential is for provisioning only');
+    ctx.scimToken = token!;
+    ctx.authResult = { ok: true };
+    return;
+  }
+
   if (token!.startsWith('ck_live_') || token!.startsWith('ck_test_')) {
     const identity = resolveKey(token!);
     // One answer for an unknown key, a revoked one and an expired one. Three
@@ -596,6 +608,21 @@ export function sendJson(res: ServerResponse, ctx: RequestContext, status: numbe
     // signed-in person's own device may hold this read to show without signal.
     ...(keep ? { 'x-device-keep': String(keep) } : {}),
     ...(withholding?.withheld ? { 'x-money-withheld': String(withholding.withheld) } : {}),
+    ...BASELINE_HEADERS,
+    'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+  });
+  res.end(payload);
+}
+
+/** A SCIM answer (RFC 7644): its own status and media type; a 204 carries no body. */
+export function sendScim(res: ServerResponse, ctx: RequestContext, status: number, body: unknown): void {
+  const payload = status === 204 || body === undefined ? '' : JSON.stringify(body);
+  res.writeHead(status, {
+    ...(payload ? { 'Content-Type': 'application/scim+json; charset=utf-8' } : {}),
+    'Content-Length': Buffer.byteLength(payload),
+    'x-trace-id': ctx.traceId,
+    'x-correlation-id': ctx.correlationId,
+    'Cache-Control': 'no-store',
     ...BASELINE_HEADERS,
     'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
   });

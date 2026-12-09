@@ -97,7 +97,30 @@ describe('what an anonymous caller can obtain', () => {
     const sitePaths = new Set(
       [...SITE_PAGES.map((p) => p.path), ...POST_PAGES.map((p) => p.path)].map((path) => `GET ${path}`),
     );
-    const publicApi = publicRoutes.filter((id) => !sitePaths.has(id));
+    // Provisioning from a company's identity provider (SCIM 2.0). Public at the
+    // router only because the caller is not a person with a session: every one
+    // of them is marked `scim`, and the handler refuses anything but that
+    // company's provisioning token — which in turn opens no other route.
+    const SCIM = [
+      'DELETE /scim/v2/Groups/:groupId',
+      'DELETE /scim/v2/Users/:userId',
+      'GET /scim/v2/Groups',
+      'GET /scim/v2/Groups/:groupId',
+      'GET /scim/v2/ResourceTypes',
+      'GET /scim/v2/Schemas',
+      'GET /scim/v2/ServiceProviderConfig',
+      'GET /scim/v2/Users',
+      'GET /scim/v2/Users/:userId',
+      'PATCH /scim/v2/Groups/:groupId',
+      'PATCH /scim/v2/Users/:userId',
+      'POST /scim/v2/Groups',
+      'POST /scim/v2/Users',
+      'PUT /scim/v2/Groups/:groupId',
+      'PUT /scim/v2/Users/:userId',
+    ];
+    assert.deepEqual(publicRoutes.filter((id) => id.includes(' /scim/')), SCIM);
+    assert.ok(ROUTES.filter((r) => r.pattern.startsWith('/scim/')).every((r) => r.scim === true && r.public === true), 'every SCIM route is token-authenticated by its handler');
+    const publicApi = publicRoutes.filter((id) => !sitePaths.has(id) && !id.includes(' /scim/'));
 
     assert.deepEqual(publicApi, [
       // A post published from the console. Same class as the compiled six, but

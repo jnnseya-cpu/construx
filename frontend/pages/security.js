@@ -1,7 +1,7 @@
 import { api, session } from '../lib/api.js';
-import { can, enrolmentSatisfied, state } from '../app.js';
+import { can, enrolmentSatisfied, state, tenantGrantableRoles } from '../app.js';
 import { command } from '../lib/command.js';
-import { badge, date, esc, html, notice, raw, render, table, time, toast } from '../lib/ui.js';
+import { badge, date, esc, html, humanise, notice, raw, reading, render, table, time, toast } from '../lib/ui.js';
 import { barChart, donutChart, gauge, kpiCard, lineChart, proportionBar, treemap } from '../lib/charts.js';
 
 /**
@@ -45,13 +45,14 @@ export async function security(root) {
   // client-side rule that had drifted from the server's. `can()` is the
   // server's own matrix, and cannot drift from it.
   const administers = can('ENTERPRISE_STRUCTURE', 'R');
-  const [mine, tenancy, protection, sso] = await Promise.all([
+  const [mine, tenancy, protection, sso, provisioning] = await Promise.all([
     api.get('/v1/me/security'),
     administers ? api.get('/v1/admin/credentials').catch((error) => ({ error })) : Promise.resolve({ error: 'not asked' }),
     administers
       ? api.get('/v1/admin/data-protection').catch((error) => ({ error }))
       : Promise.resolve({ error: 'not asked' }),
     administers ? api.get('/v1/company/identity-providers').catch((error) => ({ error })) : Promise.resolve({ error: 'not asked' }),
+    administers ? api.get('/v1/company/provisioning').catch((error) => ({ error })) : Promise.resolve({ error: 'not asked' }),
   ]);
 
   const mayAdminister = !tenancy.error;
@@ -75,7 +76,7 @@ export async function security(root) {
         </div>
       </div>
 
-      ${chosenTab === 'mine' ? mineView(mine) : chosenTab === 'protection' ? protectionView(protection) : chosenTab === 'sso' && !sso.error ? ssoView(sso) : tenancyView(tenancy)}
+      ${chosenTab === 'mine' ? mineView(mine) : chosenTab === 'protection' ? protectionView(protection) : chosenTab === 'sso' && !sso.error ? html`${ssoView(sso)}${provisioningView(provisioning)}` : tenancyView(tenancy)}
     `,
   );
 
@@ -102,8 +103,7 @@ export async function security(root) {
         assertsMfa: values.assertsMfa === 'yes',
         enforce: values.enforce === 'yes',
       }),
-      onDone: () => security(root),
-    });
+    }).then((done) => done && security(root));
   root.querySelector('[data-sso-saml]')?.addEventListener('click', samlForm);
   root.querySelector('[data-sso-configure]')?.addEventListener('click', () =>
     provider?.protocol === 'SAML' ? samlForm() : command({
@@ -120,11 +120,42 @@ export async function security(root) {
         { name: 'enforce', label: 'Require everybody in the company to use it?', type: 'select', options: [{ value: 'no', label: 'No — codes still work' }, { value: 'yes', label: 'Yes — e-mail the sign-in link instead of a code' }], value: provider?.enforce ? 'yes' : 'no' },
       ],
       transform: (values) => ({ ...(provider ? { id: provider.id } : {}), displayName: values.displayName, issuer: values.issuer, clientId: values.clientId, ...(values.clientSecret ? { clientSecret: values.clientSecret } : {}), assertsMfa: values.assertsMfa === 'yes', enforce: values.enforce === 'yes' }),
-      onDone: () => security(root),
-    }),
+    }).then((done) => done && security(root)),
+  );
+  // --- provisioning (SCIM) ---
+  const connectProvisioning = () =>
+    command({
+      title: provisioning.connection ? 'Reconnect provisioning' : 'Connect provisioning',
+      intent: `SCIM 2.0. Give your identity provider the base address ${provisioning.baseUrl} and the token shown next — it is shown once. ${provisioning.connection ? 'The current token stops working. ' : ''}People it creates get the roles below, or their groups’ roles where a group is mapped.`,
+      method: 'POST',
+      path: '/v1/company/provisioning',
+      submitLabel: provisioning.connection ? 'Reconnect' : 'Connect',
+      fields: [
+        { name: 'defaultRoles', label: 'Roles for a person in no mapped group', type: 'multiselect', required: true, options: tenantGrantableRoles().map((role) => ({ value: role, label: humanise(role) })), value: provisioning.connection?.defaultRoles ?? ['VIEWER'] },
+        { name: 'groupRoles', label: 'Provider groups that carry roles, one per line: Group name = ROLE, ROLE', type: 'textarea', required: false, value: (provisioning.connection?.groupRoles ?? []).map((entry) => `${entry.group} = ${entry.roles.join(', ')}`).join('\n') },
+      ],
+      transform: (values) => ({
+        defaultRoles: values.defaultRoles,
+        groupRoles: String(values.groupRoles ?? '')
+          .split('\n')
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .map((line) => {
+            const at = line.lastIndexOf('=');
+            return { group: line.slice(0, at).trim(), roles: line.slice(at + 1).split(',').map((role) => role.trim().toUpperCase().replace(/\s+/g, '_')).filter(Boolean) };
+          }),
+      }),
+    }).then(async (result) => {
+        if (!result) return;
+        await reading({ title: 'Provisioning token', intent: 'Paste it into your identity provider as the secret token, with the base address. It is not shown again; only its fingerprint is kept.', content: html`<div class="sub">Base address</div><div class="mono" style="word-break:break-all;margin-bottom:10px">${result.baseUrl}</div><div class="sub">Token</div><div class="mono" style="word-break:break-all;padding:10px;border:1px solid var(--line);border-radius:6px">${result.token}</div>` });
+        security(root);
+      });
+  root.querySelector('[data-scim-connect]')?.addEventListener('click', connectProvisioning);
+  root.querySelector('[data-scim-revoke]')?.addEventListener('click', () =>
+    command({ title: 'Disconnect provisioning', intent: 'The token stops working. People it created stay as they are; nobody is deactivated by disconnecting.', method: 'POST', path: '/v1/company/provisioning/revoke', submitLabel: 'Disconnect', fields: [] }).then((done) => done && security(root)),
   );
   root.querySelector('[data-sso-disable]')?.addEventListener('click', () =>
-    command({ title: `Stop using ${provider.displayName}`, intent: 'People sign in with a one-time code again. The record of who signed in through it stays.', method: 'POST', path: `/v1/company/identity-providers/${provider.id}/disable`, fields: [], onDone: () => security(root) }),
+    command({ title: `Stop using ${provider.displayName}`, intent: 'People sign in with a one-time code again. The record of who signed in through it stays.', method: 'POST', path: `/v1/company/identity-providers/${provider.id}/disable`, fields: [] }).then((done) => done && security(root)),
   );
   root.querySelector('[data-sso-copy]')?.addEventListener('click', async () => {
     try {
@@ -155,18 +186,18 @@ export async function security(root) {
           name: 'platform',
           label: 'Kind',
           type: 'select',
-          options: ['BROWSER', 'MOBILE', 'TABLET', 'DESKTOP', 'UNKNOWN'],
+          options: ['BROWSER', 'MOBILE', 'TABLET', 'DESKTOP', 'UNKNOWN'].map((value) => ({ value, label: humanise(value) })),
         },
       ],
-      onDone: (result) => {
-        // Shown once, said plainly. The server holds only a digest of this.
-        toast(
-          'Device enrolled — copy the secret now',
-          `${result.deviceSecret}\n\nThis is the only time it is shown. ${result.howToUse}`,
-          'ok',
-        );
-        security(root);
-      },
+    }).then((result) => {
+      if (!result) return;
+      // Shown once, said plainly. The server holds only a digest of this.
+      toast(
+        'Device enrolled — copy the secret now',
+        `${result.deviceSecret}\n\nThis is the only time it is shown. ${result.howToUse}`,
+        'ok',
+      );
+      security(root);
     }),
   );
 
@@ -178,8 +209,7 @@ export async function security(root) {
         method: 'POST',
         path: `/v1/me/devices/${button.dataset.revokeDevice}/revoke`,
         fields: [{ name: 'reason', label: 'Why?', required: true, placeholder: 'Left on a train' }],
-        onDone: () => security(root),
-      }),
+      }).then((done) => done && security(root)),
     );
   }
 
@@ -191,8 +221,7 @@ export async function security(root) {
         method: 'POST',
         path: `/v1/me/passkeys/${button.dataset.revokePasskey}/revoke`,
         fields: [],
-        onDone: () => security(root),
-      }),
+      }).then((done) => done && security(root)),
     );
   }
 
@@ -556,6 +585,25 @@ function ssoView(sso) {
         </tbody></table>
         <div class="actions" style="margin-top:10px"><button class="btn" data-sso-copy>Copy the sign-in link</button><button class="btn quiet" data-sso-configure>Change</button><button class="btn quiet" data-sso-disable>Stop using it</button></div>`
       : html`${notice('No identity provider is set up. People sign in with a one-time code.', 'info')}<div class="actions" style="margin-top:10px"><button class="btn" data-sso-configure>Set up with OpenID Connect</button><button class="btn quiet" data-sso-saml>Set up with SAML</button></div>`}
+  </div>`;
+}
+
+function provisioningView(provisioning) {
+  if (provisioning.error) return '';
+  const connection = provisioning.connection;
+  return html`<div class="card" style="margin-top:14px">
+    <h2>Provisioning from your identity provider</h2>
+    <p class="sub">Your provider creates, renames, deactivates and reactivates people here over SCIM 2.0, and its groups can carry roles. It works under the same rules as this screen: the seat limit, no operator role, never a guest from another organisation, never the last administrator. Removing a person deactivates them; erasure stays your decision.</p>
+    ${connection
+      ? html`<table class="table"><tbody>
+          <tr><th>Status</th><td>${badge('Connected', 'ok')} since ${date(connection.createdAt)}</td></tr>
+          <tr><th>Base address</th><td class="mono">${provisioning.baseUrl}</td></tr>
+          <tr><th>People it manages</th><td>${provisioning.managed}</td></tr>
+          <tr><th>Roles by default</th><td>${connection.defaultRoles.map(humanise).join(', ')}</td></tr>
+          <tr><th>Groups</th><td>${provisioning.groups.length ? provisioning.groups.map((group) => html`<div>${group.displayName} · ${group.members} member${group.members === 1 ? '' : 's'}${group.mappedTo ? html` → ${group.mappedTo.map(humanise).join(', ')}` : html` <span class="sub">(no roles)</span>`}</div>`) : html`<span class="sub">None pushed yet</span>`}${connection.groupRoles.filter((entry) => !provisioning.groups.some((group) => group.displayName.toLowerCase() === entry.group.toLowerCase())).map((entry) => html`<div class="sub">${entry.group} → ${entry.roles.map(humanise).join(', ')} (not pushed yet)</div>`)}</td></tr>
+        </tbody></table>
+        <div class="actions" style="margin-top:10px"><button class="btn quiet" data-scim-connect>Reconnect (new token)</button><button class="btn quiet" data-scim-revoke>Disconnect</button></div>`
+      : html`${notice('Not connected. People are added here by hand.', 'info')}<div class="actions" style="margin-top:10px"><button class="btn" data-scim-connect>Connect provisioning</button></div>`}
   </div>`;
 }
 
