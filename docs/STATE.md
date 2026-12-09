@@ -12778,9 +12778,12 @@ parsing work, not wiring.
   `docker compose config`, and 23 invariants in `tests/topology.test.ts` hold
   them to the properties that matter — the record on a volume, fsync on, the
   collector unpublished, the signing secret and the domain required rather than
-  defaulted. What is still absent is **Terraform and managed services**:
-  Kong, MSK, RDS and S3 as infrastructure-as-code. This is one host with
-  compose, and it says so
+  defaulted. **The host itself is now code too** (2026-12, below):
+  `deploy/provision.sh` stands one up from nothing and `compose.postgres.yaml`
+  puts the ledger's database beside it. What is still absent is **Terraform and
+  managed services** — Kong, MSK, RDS and S3 — deliberately: this deployment is
+  one host, none of those is used, and infrastructure-as-code for a cloud
+  nobody runs could be neither applied nor tested
 - **Native Android and iOS clients** — the installed PWA covers the field case
   today, including offline capture, and the `ANDROID`/`IOS` event sources exist
   server-side for when a native client arrives. Two things a PWA cannot do that
@@ -39817,3 +39820,74 @@ evaluation harness, `CONFORMANCE`).
 - **Not verified here, and cannot be:** a run against the live keys. That is
   one press on the deployment, and its result is what says whether the
   assistant works there.
+
+## 2026-12 The host as code, and the ledger's database beside it
+
+**Provisioning (`deploy/provision.sh`).** The runbook's host steps as one
+idempotent script for Debian or Ubuntu: Docker from Docker's signed repository,
+`/srv/construx` laid out, the repository cloned on the tracked branch, `.env`
+written from `.env.example` only when there is none (mode 600; a JWT secret,
+evidence key and Ed25519 signing key generated for a new deployment and never
+regenerated), the front door chosen, 80 and 443 opened under the gateway, the
+deploy timer installed, the platform started with the files autodeploy uses and
+waited for, and `env-check.sh` run to list what only a person supplies.
+Autodeploy learned the front door from `.env` (`CONSTRUX_FRONT`: `edge`, the
+default and today's host, or `gateway`), and behind the gateway asks for
+readiness inside the container — the gateway publishes no port, and the local
+poll would have rolled back every deploy.
+
+**The database on the same host (`deploy/compose.postgres.yaml`).** Opt-in with
+`CONSTRUX_POSTGRES=on`. Postgres 16, never published, on an internal network;
+the schema applied on every deploy by a one-shot job that also gives
+`construx_app` its login (the password through a psql variable on standard
+input, so no character in it can end the statement); the platform connecting as
+that role with the superuser's password blanked in its environment; mirror mode
+unless `.env` says primary; a `pg_dump` beside every journal backup, pruned with
+it; autodeploy refusing `on` with the store off, and a rollback to a commit from
+before the overlay starting without it.
+
+**Run for real here**, in Docker, with the platform image built from
+`deploy/Dockerfile` less its one `apt` step (this sandbox's proxy carries no
+plain-HTTP mirror; `tini` was replaced by Docker's own init for the test only):
+- the overlay up, the schema job applied, the platform in mirror; two sign-ups
+  shipped — 723 events in the journal and 723 in Postgres across two tenancies;
+  the app role, its password holding both quote characters, signing in and
+  seeing nothing without a tenancy set;
+- switched to primary: booted from the database, in step; the dump taken and
+  listed;
+- **the journal's volume destroyed** under primary: the platform came back with
+  all 723 events from Postgres and wrote itself a new journal (the ACU wallet
+  file is not in Postgres, as the runbook says — it is copied on failover);
+- `provision.sh` run as root against a scratch root: cloned, `.env` generated,
+  gateway and Postgres up, the platform ready, port 80 redirecting to https;
+  run again, `.env` byte-for-byte unchanged; `env-check.sh` left exactly three
+  critical items, all a person's (the mail server and the off-host bucket).
+
+**Defects found doing it, both older than this work:**
+- **`schema.sql` was not idempotent**, though the runbook said it was:
+  `CREATE POLICY` has no `IF NOT EXISTS`, so step 1 of bringing an existing
+  deployment onto the store failed on any database that already had it. CI and
+  `verify.sh` only ever applied it to an empty one. Each policy is now dropped
+  and created (both tables FORCE row-level security, so in between every row
+  is refused, never exposed); `verify.sh` applies it a second time to a database
+  holding a record and re-checks isolation (22 checks, and it fails on the old
+  file), and CI applies it twice.
+- **The runbook, the Caddyfile and the webhook remedy message named
+  `GATEWAY_TRUSTED_PROXIES`**, a variable nothing reads; the setting is
+  `TRUSTED_PROXY_CIDRS`. An operator following any of the three left every
+  client in one rate-limit bucket. All three corrected, and provisioning sets
+  it (with `TRUST_FORWARDED_PROTO`) for the gateway's network.
+
+**Tests:** `tests/topology.test.ts` holds the overlay (unpublished, internal,
+the platform's role, the superuser password blanked, the schema job, the
+password on stdin, mirror by default, pinned to 16), the policies' drop-and-
+create, autodeploy's switch, refusal, dump, prune and rollback, both front
+doors and in-container readiness, and provisioning's rules (no secret
+regenerated, the same files as autodeploy, no www domain, Docker's signed
+repository, the right proxy variable).
+
+**Not done here, and why:** the live host is not switched to the database —
+that is `CONSTRUX_POSTGRES=on` and two passwords in its `.env`, which only the
+person holding that host can add. And Terraform for managed cloud services
+remains unbuilt, as above.
+

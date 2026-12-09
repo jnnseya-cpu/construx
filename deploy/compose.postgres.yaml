@@ -1,0 +1,115 @@
+# The Golden Thread in Postgres, on the same host.
+#
+#   docker compose -f deploy/compose.yaml -f deploy/compose.edge.yaml \
+#     -f deploy/compose.postgres.yaml --env-file .env up -d
+#
+# `autodeploy.sh` adds this file itself when `.env` sets CONSTRUX_POSTGRES=on.
+#
+# What it gives the deployment: a Postgres 16 holding the same record as the
+# journal (`LEDGER_POSTGRES_MODE=mirror` by default), so the record survives the
+# loss of the volume the journal is on, and a second host can be stood up from
+# it (`docs/RUNBOOK.md`, *The ledger store*). The journal stays the write-ahead
+# log in every mode; nothing about a deploy or a restart changes.
+#
+# What it deliberately is not: a managed database. It is one more container on
+# one host, with its own volume and a dump taken beside the journal's backup on
+# every deploy. Moving to a managed Postgres is setting `POSTGRES_HOST` to it and
+# not using this file.
+
+name: construx
+
+services:
+  # Never published. It sits on a network with no route out and nothing on it
+  # but the platform, so the only thing that can reach it is the process whose
+  # record it holds.
+  postgres:
+    image: postgres:16-alpine
+    container_name: construx-postgres
+    environment:
+      POSTGRES_USER: postgres
+      # The superuser, used only by the schema job below. Row-level security does
+      # not apply to a superuser, which is why the platform never connects as it.
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?set POSTGRES_ADMIN_PASSWORD before starting the database}
+      POSTGRES_DB: ${POSTGRES_DATABASE:-construx}
+    volumes:
+      - ledger-db:/var/lib/postgresql/data
+    networks:
+      - ledger-db
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres -d "$${POSTGRES_DB}"']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    stop_grace_period: 30s
+    # A database sharing a host with the platform and two other sites must not
+    # be the reason the host runs out of memory.
+    mem_limit: ${POSTGRES_MEM_LIMIT:-512m}
+    logging:
+      driver: json-file
+      options: { max-size: '10m', max-file: '3' }
+
+  # Applies the schema on every `up`, not only on an empty volume: the file is
+  # idempotent and adds what a newer platform needs to a database that already
+  # holds the log. Then gives the platform's role its login. It exits, and the
+  # platform waits for it to have succeeded.
+  postgres-schema:
+    image: postgres:16-alpine
+    container_name: construx-postgres-schema
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGUSER: postgres
+      PGPASSWORD: ${POSTGRES_ADMIN_PASSWORD:?set POSTGRES_ADMIN_PASSWORD before starting the database}
+      PGDATABASE: ${POSTGRES_DATABASE:-construx}
+      APP_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD, the platform's own database password}
+    volumes:
+      - ./postgres/schema.sql:/schema.sql:ro
+    networks:
+      - ledger-db
+    # The password reaches psql as a variable and is quoted by psql itself, so a
+    # quote in it cannot end the statement. On standard input, because psql
+    # substitutes variables in what it reads and not in a `-c` command.
+    command:
+      - sh
+      - -c
+      - >-
+        psql -v ON_ERROR_STOP=1 -q -f /schema.sql &&
+        echo "ALTER ROLE construx_app LOGIN PASSWORD :'app_password';" |
+        psql -v ON_ERROR_STOP=1 -q -v app_password="$$APP_PASSWORD" &&
+        echo 'schema applied; construx_app may sign in'
+    restart: 'no'
+
+  construx:
+    depends_on:
+      postgres-schema:
+        condition: service_completed_successfully
+    networks:
+      - ledger-db
+    environment:
+      # The container's name on the private network. Not overridable from .env
+      # here: a deployment pointing somewhere else should not be using this file.
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: '5432'
+      POSTGRES_USER: construx_app
+      # Plain, and only because the network it crosses is a bridge on this host
+      # with no route out. Any other database keeps the default, `require`.
+      POSTGRES_TLS: disable
+      # Mirror first, as the runbook says: the database fills behind the journal
+      # and the Event Store screen shows the two agreeing. `primary` is the next
+      # step, taken in `.env` once they do.
+      LEDGER_POSTGRES_MODE: ${LEDGER_POSTGRES_MODE:-mirror}
+      # The whole .env reaches the platform (compose.yaml's env_file), and with it
+      # the superuser's password. Blanked here: the platform connects as
+      # construx_app, which row-level security binds, and a compromised process
+      # holding the superuser's password would hold a way around it.
+      POSTGRES_ADMIN_PASSWORD: ''
+
+networks:
+  ledger-db:
+    internal: true
+
+volumes:
+  ledger-db:

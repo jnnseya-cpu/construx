@@ -206,7 +206,10 @@ describe('a deploy is not done until the site answers from outside', () => {
     // The previous commit would be exactly as unreachable. Rolling back would
     // churn the deployment and fix nothing, so the failure is reported and the
     // code is left where it is.
-    const unreachable = script.slice(script.indexOf('WARNING'), script.indexOf('exit 3'));
+    // From the unreachable report to its exit — not the first WARNING in the
+    // file, which is now the database dump's.
+    const from = script.indexOf('WARNING: $SHORT_TARGET is healthy');
+    const unreachable = script.slice(from, script.indexOf('exit 3', from));
     assert.doesNotMatch(unreachable, /git reset --hard/, 'a routing failure triggers a code rollback');
     assert.match(unreachable, /docker network connect/, 'the one repair that matches the cause is not attempted');
   });

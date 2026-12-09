@@ -97,7 +97,28 @@ fi
 # grows with the record. Too short a wait would roll back a healthy deploy.
 READY_TIMEOUT="${CONSTRUX_READY_TIMEOUT:-180}"
 
-COMPOSE="docker compose -f deploy/compose.yaml -f deploy/compose.edge.yaml --env-file .env"
+# A setting from `.env`, read the way the port is: compose reads .env and
+# systemd does not.
+env_value() {
+  [ -f "$APP_DIR/.env" ] || return 0
+  sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$APP_DIR/.env" | head -1 | tr -d '\r' | sed 's/[[:space:]]*#.*$//; s/[[:space:]]*$//'
+}
+
+# The front door: a proxy the host already has (edge, the default and what
+# this host was first deployed behind), or this deployment's own gateway — what
+# provision.sh sets up on a host that has none.
+FRONT="$(env_value CONSTRUX_FRONT)"
+case "$FRONT" in
+  ''|edge) FRONT=edge; COMPOSE="docker compose -f deploy/compose.yaml -f deploy/compose.edge.yaml --env-file .env" ;;
+  gateway) COMPOSE="docker compose -f deploy/compose.yaml -f deploy/compose.gateway.yaml --env-file .env" ;;
+  *) COMPOSE="" ;;
+esac
+
+# The database on this host, when `.env` asks for it.
+WITH_POSTGRES=0
+case "$(env_value CONSTRUX_POSTGRES)" in
+  on|true|1) WITH_POSTGRES=1 ;;
+esac
 
 log() {
   # Unbuffered and timestamped. journalctl captures stdout, and a deploy log
@@ -117,6 +138,25 @@ if [ "${CONSTRUX_LOCKED:-}" != "1" ]; then
 fi
 
 cd "$APP_DIR"
+
+if [ -z "$COMPOSE" ]; then
+  log "FAILED: CONSTRUX_FRONT=$(env_value CONSTRUX_FRONT) in .env — it is edge or gateway"
+  exit 1
+fi
+
+if [ "$WITH_POSTGRES" = "1" ]; then
+  # A database nothing writes to is worse than none: it reads as a second copy
+  # of the record and holds nothing. So `on` with the store off is refused
+  # before anything is touched, and said in the deploy log.
+  case "$(env_value LEDGER_POSTGRES_MODE)" in
+    mirror|primary|'') ;;
+    *)
+      log "FAILED: CONSTRUX_POSTGRES=on and LEDGER_POSTGRES_MODE=$(env_value LEDGER_POSTGRES_MODE) — set it to mirror (then primary) in .env"
+      exit 1
+      ;;
+  esac
+  COMPOSE="$COMPOSE -f deploy/compose.postgres.yaml"
+fi
 
 # ----------------------------------------------------------------- is there work
 
@@ -154,6 +194,19 @@ if docker exec construx sh -c 'cat /data/ledger.jsonl' > "$BACKUP_DIR/ledger-$ST
   for SIDE in acu views revoked; do
     docker exec construx sh -c "cat /data/ledger.jsonl.$SIDE" > "$BACKUP_DIR/$SIDE-$STAMP.jsonl" 2>/dev/null || rm -f "$BACKUP_DIR/$SIDE-$STAMP.jsonl"
   done
+  # The database's own copy of the record, when this host runs one. A dump in
+  # Postgres's custom format, consistent without stopping anything, restored
+  # with pg_restore (`docs/RUNBOOK.md`, *The ledger store*). It is a second copy
+  # of what the journal holds, so a failure here is said and does not stop the
+  # deploy; the journal backup above is the one the deploy depends on.
+  if [ "$WITH_POSTGRES" = "1" ]; then
+    if docker exec construx-postgres sh -c 'pg_dump -U postgres -Fc "$POSTGRES_DB"' > "$BACKUP_DIR/postgres-$STAMP.dump" 2>/dev/null; then
+      log "database dumped to $BACKUP_DIR/postgres-$STAMP.dump"
+    else
+      rm -f "$BACKUP_DIR/postgres-$STAMP.dump"
+      log "WARNING: the database could not be dumped (first deploy with it, or it is down); the journal backup stands"
+    fi
+  fi
   if docker exec construx sh -c 'cd /data && ls -d evidence site-media 2>/dev/null | tar cf - -T -' > "$BACKUP_DIR/files-$STAMP.tar" 2>/dev/null; then
     log "journal and files backed up to $BACKUP_DIR/*-$STAMP.*"
   else
@@ -165,7 +218,7 @@ if docker exec construx sh -c 'cat /data/ledger.jsonl' > "$BACKUP_DIR/ledger-$ST
   # on — so the backups were what filled the volume the journal needed.
   ls -1t "$BACKUP_DIR"/ledger-*.jsonl 2>/dev/null | tail -n +"$((BACKUP_KEEP + 1))" | while read -r OLD; do
     OLD_STAMP="${OLD##*/ledger-}"; OLD_STAMP="${OLD_STAMP%.jsonl}"
-    rm -f "$BACKUP_DIR"/*-"$OLD_STAMP".jsonl "$BACKUP_DIR"/files-"$OLD_STAMP".tar
+    rm -f "$BACKUP_DIR"/*-"$OLD_STAMP".jsonl "$BACKUP_DIR"/files-"$OLD_STAMP".tar "$BACKUP_DIR"/postgres-"$OLD_STAMP".dump
   done
 else
   # A first deploy, or a container that is already down. Neither is a reason to
@@ -215,6 +268,21 @@ poll() {
 }
 
 ready() {
+  if [ "$FRONT" = "gateway" ]; then
+    # Behind its own gateway the platform publishes nothing to the host — there
+    # is no local port to poll, and polling one would fail every deploy and roll
+    # each one back. Asked inside the container instead, with the image's own
+    # healthcheck probe.
+    i=0
+    while [ "$i" -lt "$READY_TIMEOUT" ]; do
+      if docker exec construx node -e "fetch('http://127.0.0.1:'+(process.env.PORT||8080)+'/readyz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" > /dev/null 2>&1; then
+        return 0
+      fi
+      i=$((i + 2))
+      sleep 2
+    done
+    return 1
+  fi
   poll "$LOCAL_HEALTH_URL" "$READY_TIMEOUT"
 }
 
@@ -242,19 +310,25 @@ if deploy && ready; then
   log "WARNING: $SHORT_TARGET is healthy on $LOCAL_HEALTH_URL but $PUBLIC_HEALTH_URL does not answer"
   log "         the application booted; the reverse proxy cannot reach it"
 
-  EDGE_NETWORK="${CONSTRUX_EDGE_NETWORK:-construx-edge}"
-  if docker network connect "$EDGE_NETWORK" construx 2>/dev/null; then
-    log "         re-attached construx to $EDGE_NETWORK; rechecking"
-    if reachable; then
-      log "live on $SHORT_TARGET (the edge attachment had been lost and was restored)"
-      exit 0
+  if [ "$FRONT" = "gateway" ]; then
+    # Its own gateway: there is no attachment to lose, and the usual cause is a
+    # certificate not yet issued (DNS not pointing here, or 80 not reaching it).
+    log "         this host runs its own gateway: docker logs construx-gateway says whether the certificate was issued"
+  else
+    EDGE_NETWORK="${CONSTRUX_EDGE_NETWORK:-construx-edge}"
+    if docker network connect "$EDGE_NETWORK" construx 2>/dev/null; then
+      log "         re-attached construx to $EDGE_NETWORK; rechecking"
+      if reachable; then
+        log "live on $SHORT_TARGET (the edge attachment had been lost and was restored)"
+        exit 0
+      fi
     fi
-  fi
 
-  log "         Check that the proxy is on that network too:"
-  log "           docker network inspect $EDGE_NETWORK --format '{{range .Containers}}{{.Name}} {{end}}'"
-  log "         It must list the proxy as well as construx. Attach it with:"
-  log "           docker network connect $EDGE_NETWORK <proxy-container>"
+    log "         Check that the proxy is on that network too:"
+    log "           docker network inspect $EDGE_NETWORK --format '{{range .Containers}}{{.Name}} {{end}}'"
+    log "         It must list the proxy as well as construx. Attach it with:"
+    log "           docker network connect $EDGE_NETWORK <proxy-container>"
+  fi
   # Non-zero: the deploy did not result in a working site, whatever the
   # container says about itself. The code is left deployed because it is not
   # what is broken.
@@ -271,6 +345,12 @@ docker logs --tail 60 construx 2>&1 | sed 's/^/    /' || true
 
 log "rolling back to $SHORT_CURRENT"
 git reset --hard --quiet "$CURRENT"
+# A commit from before the database overlay existed cannot be started with it.
+# The journal is the record in every mode, so the previous commit comes up from
+# it exactly as it did before the database was switched on.
+if [ ! -f deploy/compose.postgres.yaml ]; then
+  COMPOSE="${COMPOSE% -f deploy/compose.postgres.yaml}"
+fi
 
 if deploy && ready; then
   log "rolled back; the site is up on the previous commit"

@@ -291,6 +291,26 @@ yields "the loser's event is not in the log" \
    SELECT count(*) FROM event WHERE event_id IN ('writer-one','writer-two');" "1"
 
 echo
+echo "6. Applied again, to a database that holds a record"
+# The runbook's first step, and every deploy with deploy/compose.postgres.yaml,
+# applies this file to a database that already has it. It once failed there —
+# CREATE POLICY has no IF NOT EXISTS — and nothing noticed, because this script
+# and CI only ever applied it to an empty one.
+if PGUSER=construx psql -v ON_ERROR_STOP=1 -q -f "$HERE/schema.sql" >"$WORK/reapply.log" 2>&1; then
+  echo "  ✓ schema.sql applies cleanly a second time"
+  pass=$((pass + 1))
+else
+  echo "  ✗ schema.sql failed on a database that already had it:"
+  sed 's/^/      /' "$WORK/reapply.log"
+  fail=$((fail + 1))
+fi
+yields "isolation holds after it: tenant B still sees only its own" \
+  "SET search_path TO goldenthread; SET construx.tenant_id = 'tenant-b';
+   SELECT count(*) FROM event;" "1"
+yields "and a connection that set no tenancy still sees nothing" \
+  "SET search_path TO goldenthread; SELECT count(*) FROM event;" "0"
+
+echo
 echo "──────────────────────────────────────────────"
 echo "$pass passed, $fail failed"
 [[ $fail -eq 0 ]] || exit 1

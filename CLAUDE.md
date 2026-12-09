@@ -199,10 +199,13 @@ Stated so it is not mistaken for compliance. These follow from
   a snapshot beside it so boot replays only the tail, and a scheduled copy to
   an object store when one is configured. Postgres with RLS and append-only rules is built behind
   `LEDGER_POSTGRES_MODE` (mirror, primary, follower) and verified against a
-  live Postgres 16 in CI, and is `off` by default; one process still extends
-  the chain at a time, and failover is a promotion somebody starts.
-- **Deployment reproducibility** — no Terraform, gateway or infrastructure
-  topology exists.
+  live Postgres 16 in CI, and is `off` by default; `deploy/compose.postgres.yaml`
+  runs it on the same host when `.env` says `CONSTRUX_POSTGRES=on`. One process
+  still extends the chain at a time, and failover is a promotion somebody starts.
+- **Deployment reproducibility** — the host is reproducible: compose files for
+  the gateway, edge, telemetry and database, and `deploy/provision.sh` stands a
+  Debian or Ubuntu host up from nothing. No Terraform for managed cloud
+  services exists, because none is used.
 - **Caching and performance tuning** — no measured bottleneck exists to tune
   against, and rule 7 says not to build for one.
 - **Accessibility and responsive behaviour** — semantic HTML and keyboard focus

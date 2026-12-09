@@ -52,7 +52,7 @@ www.{$CONSTRUX_DOMAIN} {
 	# failure this avoids.
 	reverse_proxy construx:8080 {
 		# The platform reads these to resolve the real client address for rate
-		# limiting — see `GATEWAY_TRUSTED_PROXIES` in `.env.example`. Without
+		# limiting — see `TRUSTED_PROXY_CIDRS` in `.env.example`. Without
 		# them every request appears to come from the gateway, and one abusive
 		# client would rate-limit everybody.
 		header_up X-Forwarded-For {remote_host}

@@ -222,7 +222,7 @@ export const REFUSALS: Record<string, WebhookRefusal> = {
   },
   RATE_LIMITED: {
     meaning: 'The delivery was refused by the rate limiter before it reached verification.',
-    remedy: 'The limiter keys on the client address. If no trusted proxy is configured, every request appears to come from the gateway and shares one budget, so a busy minute can refuse Stripe. Set GATEWAY_TRUSTED_PROXIES so the real address is read.',
+    remedy: 'The limiter keys on the client address. If no trusted proxy is configured, every request appears to come from the gateway and shares one budget, so a busy minute can refuse Stripe. Set TRUSTED_PROXY_CIDRS so the real address is read.',
     moneyAtRisk: true,
   },
   KODA_UNCONFIGURED: {

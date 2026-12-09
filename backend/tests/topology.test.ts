@@ -25,11 +25,16 @@ const base = read('compose.yaml');
 const telemetry = read('compose.telemetry.yaml');
 const gateway = read('compose.gateway.yaml');
 const edge = read('compose.edge.yaml');
+const postgres = read('compose.postgres.yaml');
+const autodeploy = read('autodeploy.sh');
+const envCheck = read('env-check.sh');
+const schema = read('postgres/schema.sql');
+const provision = read('provision.sh');
 const caddyfile = read('Caddyfile');
 const collector = read('otel-collector.yaml');
 
 describe('every overlay is an overlay', () => {
-  for (const [name, file] of [['telemetry', telemetry], ['gateway', gateway], ['edge', edge]] as const) {
+  for (const [name, file] of [['telemetry', telemetry], ['gateway', gateway], ['edge', edge], ['postgres', postgres]] as const) {
     it(`${name} declares the same compose project as the base, so both describe one deployment`, () => {
       // A `name:` that differs makes compose treat the overlay as a second
       // project: `docker compose down` from one file then leaves the other
@@ -176,3 +181,114 @@ describe('the two front-door overlays are alternatives, and say so', () => {
     assert.match(gateway, /never both|or `?compose\.edge/i);
   });
 });
+
+describe('the database on the same host', () => {
+  /** One service's block, up to the next service at the same indent. */
+  const service = (name: string): string => new RegExp(`\n  ${name}:\n((?: {4}.*\n|\n)*)`).exec(postgres)?.[1] ?? '';
+
+  it('is never published, and sits on a network with no route out', () => {
+    // A database reachable from the internet is one password away from the
+    // whole record. Nothing but the platform needs to reach it.
+    assert.doesNotMatch(service('postgres'), /\n {4}ports:/, 'the database must publish no port');
+    assert.match(postgres, /\nnetworks:\n {2}ledger-db:\n {4}internal: true\n/, 'its network must be internal');
+    assert.match(service('postgres'), /networks:\n {6}- ledger-db\n/);
+  });
+
+  it('keeps its data on a named volume', () => {
+    assert.match(service('postgres'), /- ledger-db:\/var\/lib\/postgresql\/data/);
+    assert.match(postgres, /\nvolumes:\n {2}ledger-db:\n/);
+  });
+
+  it('connects the platform as its own role, never as the superuser, and keeps the superuser’s password away from it', () => {
+    // Row-level security does not apply to a superuser. The platform connecting
+    // as one would see every tenancy, and holding its password would let a
+    // compromised process do so.
+    const platform = service('construx');
+    assert.match(platform, /POSTGRES_USER: construx_app\n/);
+    assert.match(platform, /POSTGRES_ADMIN_PASSWORD: ''\n/, 'the superuser password must be blanked for the platform');
+  });
+
+  it('applies the schema on every up, and the platform waits for it', () => {
+    assert.match(service('postgres-schema'), /\.\/postgres\/schema\.sql:\/schema\.sql:ro/);
+    assert.match(service('construx'), /postgres-schema:\n {8}condition: service_completed_successfully/);
+  });
+
+  it('hands the role’s password to psql as a variable on standard input, so a quote cannot end the statement', () => {
+    // psql substitutes :'name' in what it reads and not in a -c command; the
+    // first version passed it with -c and failed on its first real run.
+    const job = service('postgres-schema');
+    assert.match(job, /echo "ALTER ROLE construx_app LOGIN PASSWORD :'app_password';" \|/);
+    assert.doesNotMatch(job, /-c "ALTER ROLE/);
+  });
+
+  it('starts in mirror unless the deployment says otherwise', () => {
+    assert.match(service('construx'), /LEDGER_POSTGRES_MODE: \$\{LEDGER_POSTGRES_MODE:-mirror\}/);
+  });
+
+  it('is pinned to the major version the schema is verified against', () => {
+    assert.match(service('postgres'), /image: postgres:16-alpine\n/);
+  });
+
+  it('can be applied twice: every policy is dropped before it is created', () => {
+    const policies = [...schema.matchAll(/^CREATE POLICY (\w+) ON (\w+)/gm)];
+    assert.ok(policies.length >= 2);
+    for (const [, name, table] of policies) {
+      assert.match(schema, new RegExp(`DROP POLICY IF EXISTS ${name} ON ${table};\\nCREATE POLICY ${name} ON ${table}`), `${name} is created without being dropped first`);
+    }
+  });
+
+  it('is switched on by autodeploy only when .env asks, refused when the store is off, dumped with the backup and pruned with it', () => {
+    assert.match(autodeploy, /case "\$\(env_value CONSTRUX_POSTGRES\)" in\n {2}on\|true\|1\) WITH_POSTGRES=1 ;;/);
+    assert.match(autodeploy, /COMPOSE="\$COMPOSE -f deploy\/compose\.postgres\.yaml"/);
+    assert.match(autodeploy, /FAILED: CONSTRUX_POSTGRES=on and LEDGER_POSTGRES_MODE=/);
+    assert.match(autodeploy, /pg_dump -U postgres -Fc/);
+    assert.match(autodeploy, /"\$BACKUP_DIR"\/postgres-"\$OLD_STAMP"\.dump/);
+    // A rollback to a commit from before this file existed must not ask for it.
+    assert.match(autodeploy, /if \[ ! -f deploy\/compose\.postgres\.yaml \]; then\n {2}COMPOSE="\$\{COMPOSE% -f deploy\/compose\.postgres\.yaml\}"/);
+    assert.match(envCheck, /The database on this host \(CONSTRUX_POSTGRES=on\)/);
+  });
+});
+
+describe('autodeploy behind either front door', () => {
+  it('starts the files the host’s front door needs, and refuses one it does not know', () => {
+    assert.match(autodeploy, /''\|edge\) FRONT=edge; COMPOSE="docker compose -f deploy\/compose\.yaml -f deploy\/compose\.edge\.yaml --env-file \.env"/);
+    assert.match(autodeploy, /gateway\) COMPOSE="docker compose -f deploy\/compose\.yaml -f deploy\/compose\.gateway\.yaml --env-file \.env"/);
+    assert.match(autodeploy, /FAILED: CONSTRUX_FRONT=.* it is edge or gateway/);
+  });
+
+  it('asks for readiness inside the container behind the gateway, where no port is published', () => {
+    // Under compose.gateway.yaml the platform publishes nothing; polling a
+    // local port there would fail every deploy and roll each one back.
+    assert.match(gateway, /construx:\n {4}ports: !reset \[\]/);
+    assert.match(autodeploy, /if \[ "\$FRONT" = "gateway" \]; then[\s\S]*?docker exec construx node -e "fetch\('http:\/\/127\.0\.0\.1:'/);
+  });
+});
+
+describe('provisioning a host', () => {
+  it('never regenerates a secret in an .env that exists', () => {
+    // A new signing key or evidence key on an existing deployment orphans every
+    // signature and every encrypted file made under the old one.
+    assert.match(provision, /if \[\[ -f \.env \]\]; then\n {2}skip "\.env exists and is kept/);
+    const generated = provision.slice(provision.indexOf('if [[ "$NEW_ENV" == "1" ]]; then'));
+    for (const key of ['GATEWAY_JWT_SECRET', 'EVIDENCE_MASTER_KEY', 'SIGNING_PRIVATE_KEY_PEM']) {
+      assert.match(generated.slice(0, generated.indexOf('\nfi\n')), new RegExp(`set_if_blank ${key} `), `${key} is generated only for a new .env`);
+    }
+    assert.match(provision, /cp \.env\.example \.env\n {2}chmod 600 \.env/);
+  });
+
+  it('starts the same files autodeploy will, so the first start and every later deploy agree', () => {
+    assert.match(provision, /COMPOSE\+=\(-f deploy\/compose\.gateway\.yaml\); else COMPOSE\+=\(-f deploy\/compose\.edge\.yaml\)/);
+    assert.match(provision, /CONSTRUX_POSTGRES\[\[:space:\]\]\*=\[\[:space:\]\]\*\(on\|true\|1\)" \.env; then COMPOSE\+=\(-f deploy\/compose\.postgres\.yaml\)/);
+  });
+
+  it('refuses a www domain and installs Docker only from Docker’s signed repository', () => {
+    assert.match(provision, /\[\[ "\$DOMAIN" != www\.\* \]\] \|\| die/);
+    assert.match(provision, /signed-by=\/etc\/apt\/keyrings\/docker\.asc\] https:\/\/download\.docker\.com/);
+  });
+
+  it('trusts forwarded headers only from the gateway’s network, by the name the platform reads', () => {
+    assert.match(provision, /set_if_blank TRUSTED_PROXY_CIDRS "172\.16\.0\.0\/12"/);
+    assert.doesNotMatch(provision + read('Caddyfile'), /GATEWAY_TRUSTED_PROXIES/, 'a name nothing reads');
+  });
+});
+

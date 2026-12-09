@@ -276,6 +276,26 @@ if is_set CONSTRUX_DOMAIN; then
   fi
 fi
 
+if grep -qE "^[[:space:]]*CONSTRUX_POSTGRES[[:space:]]*=[[:space:]]*(on|true|1)[[:space:]]*(#.*)?$" "$ENV_FILE"; then
+  echo
+  echo "The database on this host (CONSTRUX_POSTGRES=on)"
+  report critical POSTGRES_ADMIN_PASSWORD  "the database will not start — compose refuses without it"
+  report critical POSTGRES_PASSWORD        "the platform's role has no password and cannot sign in to its own database"
+  mode="$(sed -n 's/^[[:space:]]*LEDGER_POSTGRES_MODE[[:space:]]*=[[:space:]]*//p' "$ENV_FILE" | head -1 | sed 's/[[:space:]]*#.*$//; s/[[:space:]]*$//')"
+  case "$mode" in
+    mirror|primary) echo "  ok       LEDGER_POSTGRES_MODE is $mode" ;;
+    ''|off)
+      echo "  MISSING  LEDGER_POSTGRES_MODE is ${mode:-unset} — the database runs and nothing is written to it; autodeploy refuses (set mirror, then primary)"
+      missing_critical=$((missing_critical + 1)) ;;
+    *)
+      echo "  WARNING  LEDGER_POSTGRES_MODE is $mode — a follower does not belong on the host that runs the database"
+      missing_critical=$((missing_critical + 1)) ;;
+  esac
+  if is_set POSTGRES_HOST; then
+    echo "  WARNING  POSTGRES_HOST is set and is ignored: the overlay points the platform at its own database"
+  fi
+fi
+
 echo
 echo "Duplicated keys"
 # The trap this whole script exists to prevent somebody walking into. Appending

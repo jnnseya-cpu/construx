@@ -151,10 +151,17 @@ ALTER TABLE chain_head FORCE ROW LEVEL SECURITY;
 -- `current_setting(..., true)` returns NULL rather than raising when unset, so
 -- a connection that forgot to set the tenancy sees nothing instead of erroring
 -- into a code path somebody might catch and ignore.
+-- Dropped and created rather than created once, so applying this file again —
+-- which the runbook and every deploy with compose.postgres.yaml do — succeeds
+-- and leaves the current definition in force. Both tables FORCE row-level
+-- security, so for the instant between the two statements the policy is absent
+-- and every row is refused, never exposed.
+DROP POLICY IF EXISTS event_tenant_isolation ON event;
 CREATE POLICY event_tenant_isolation ON event
   USING (tenant_id = current_setting('construx.tenant_id', true))
   WITH CHECK (tenant_id = current_setting('construx.tenant_id', true));
 
+DROP POLICY IF EXISTS chain_head_tenant_isolation ON chain_head;
 CREATE POLICY chain_head_tenant_isolation ON chain_head
   USING (tenant_id = current_setting('construx.tenant_id', true))
   WITH CHECK (tenant_id = current_setting('construx.tenant_id', true));

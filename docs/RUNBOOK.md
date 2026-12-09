@@ -134,6 +134,36 @@ anything that stops the container starting; a change that boots fine and breaks
 a page will deploy. That is the same exposure as a manual deploy, arriving
 sooner — so watch the CI badge, not the site.
 
+#### A new host, from nothing
+
+`deploy/provision.sh` is the steps of this document as one idempotent script,
+for a Debian or Ubuntu host with nothing on it:
+
+```bash
+git clone --branch <tracked branch> <repository> /srv/construx/app   # or let --repo do it
+sudo /srv/construx/app/deploy/provision.sh --front gateway \
+     --domain example.com --email ops@example.com --postgres
+```
+
+It installs Docker from Docker's own repository, lays out `/srv/construx`,
+writes `.env` from `.env.example` **only if there is none** (mode 600, with a
+JWT secret, an evidence key and a signing key generated for this deployment),
+sets `CONSTRUX_FRONT`, opens 80 and 443 under the gateway, installs the timer,
+starts the platform with the same files autodeploy uses and waits for it, then
+runs `deploy/env-check.sh` to list what only a person can supply — the mail
+server, the off-host backup bucket. Run it again and it changes only what is
+missing; an existing `.env` is never regenerated.
+
+**A host replacing an existing deployment restores that deployment's `.env`
+first.** A new signing key or evidence key would orphan every signature already
+witnessed and every file already encrypted. Copy the generated keys off the host
+the day they are made.
+
+`CONSTRUX_FRONT` is how autodeploy knows which front door the host has: `edge`
+(the default, a proxy that already exists, `compose.edge.yaml`) or `gateway`
+(this deployment's own Caddy, `compose.gateway.yaml`, which publishes no port —
+so readiness is asked inside the container). Never both.
+
 #### Installing it, once
 
 ```bash
@@ -440,7 +470,7 @@ host, which this platform joins by container name.
 
 Under the gateway the platform publishes nothing to the host at all — there is
 no port for anything else to find, including the plain-HTTP one the base file
-binds to loopback. Set `GATEWAY_TRUSTED_PROXIES` so the platform reads the
+binds to loopback. Set `TRUSTED_PROXY_CIDRS` so the platform reads the
 forwarded client address; without it every request appears to come from the
 gateway and one abusive client rate-limits everybody.
 
@@ -581,6 +611,18 @@ and in `/v1/admin/events` under `store`, never hidden.
    beyond it (the tail a crash left unshipped), and — on a host whose journal is
    shorter than the database — rewrites the journal from the database so a boot
    without the database can still replay.
+
+**The database on the same host.** With no managed Postgres to hand, set
+`CONSTRUX_POSTGRES=on` with `POSTGRES_ADMIN_PASSWORD`, `POSTGRES_PASSWORD` and
+`LEDGER_POSTGRES_MODE=mirror` in `.env` (`provision.sh --postgres` does all
+four). Autodeploy then adds `deploy/compose.postgres.yaml`: Postgres 16 on a
+network with no route out and no published port, `schema.sql` applied on every
+deploy (it is idempotent, and `verify.sh` and CI apply it twice to keep it so),
+the platform connecting as `construx_app` with the superuser's password blanked
+in its environment, and a `pg_dump` beside each journal backup. Autodeploy
+refuses `on` with the store off rather than run a database nothing writes to.
+Move to `primary` as in step 3. Verified by destroying the journal's volume
+under `primary` and watching the platform come back from the database.
 
 **Failover to a new host.** Give it an empty volume, the same `POSTGRES_*` and
 `LEDGER_POSTGRES_MODE=primary`, and start it. It replays the whole record from
