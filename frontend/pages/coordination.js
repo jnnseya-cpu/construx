@@ -64,7 +64,7 @@ let lookaheadWeeks = 2;
 
 export async function coordination(root) {
   const projectId = state.session.projectId;
-  const [register, board, seats, notices, ahead, inbox, money, migration, helper, helped, staffing, estate, crossLinks, records, supplierLinks, clientWork] = await Promise.all([
+  const [register, board, seats, notices, ahead, inbox, money, migration, helper, helped, staffing, estate, crossLinks, records, supplierLinks, clientWork, delegation] = await Promise.all([
     api.get(`/v1/projects/${projectId}/coordination/packages`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/exceptions`).catch((error) => ({ error })),
     api.get(`/v1/projects/${projectId}/coordination/seats`).catch((error) => ({ error })),
@@ -82,6 +82,7 @@ export async function coordination(root) {
     api.get(`/v1/projects/${projectId}/coordination/retention`).catch((error) => ({ error })),
     can('PROCUREMENT_AWARD', 'R') ? api.get('/v1/company/coordination/supplier-links').catch((error) => ({ error })) : Promise.resolve({ error: 'not asked' }),
     api.get(`/v1/projects/${projectId}/coordination/client-work`).catch((error) => ({ error })),
+    api.get(`/v1/projects/${projectId}/coordination/delegation`).catch((error) => ({ error })),
   ]);
   if (register.error) {
     const denied = register.error.status === 403;
@@ -277,8 +278,11 @@ export async function coordination(root) {
             if (seat.grant && seat.grant.status === 'ACTIVE') actions.push(html`<button class="btn quiet sm" data-see-as="${seat.grant.id}">What they see</button>`);
             if (seat.grant && seat.grant.status !== 'REVOKED' && canEdit) actions.push(html`<button class="btn quiet sm" data-revoke="${seat.grant.id}">Revoke</button>`);
             if (seat.renewable && canEdit) actions.push(html`<button class="btn quiet sm" data-renew="${seat.id}">Renew</button>`);
+            const administers = delegation.error ? null : delegation.administrators.find((entry) => entry.grantId === seat.grant?.id && entry.inForce);
+            if (administers && canApprove) actions.push(html`<button class="btn quiet sm" data-end-admin="${administers.id}">End administrator</button>`);
+            else if (!administers && seat.grant?.status === 'ACTIVE' && canApprove && !delegation.error) actions.push(html`<button class="btn quiet sm" data-appoint="${seat.grant.id}">Make administrator</button>`);
             return [
-              html`${seat.name}<div class="sub">${seat.email}</div>`,
+              html`${seat.name}${administers ? html` ${badge('Administrator', 'ok')}` : ''}<div class="sub">${seat.email}</div>`,
               seat.supplier,
               html`${badge(humanise(seat.status), seat.holdsPlace ? 'ok' : 'neutral')}<div class="sub">Place ${seat.slot}${seat.holdsPlace ? '' : ', given back'}</div>`,
               seat.grant ? html`${seat.grant.packageIds.map(codeOf).join(', ')}<div class="sub">${seat.grant.actions.map(humanise).join(', ')} · grant ${humanise(seat.grant.status)}</div>` : '—',
@@ -290,6 +294,27 @@ export async function coordination(root) {
           }),
           empty: 'Nobody is on a sponsored seat',
           emptyDetail: 'Bring a supplier’s person onto their packages: they see their own scope, interfaces and releases, and nothing of anybody else’s money.',
+        })}
+      </div>`;
+
+  const asked = delegation.error ? [] : delegation.requests;
+  const requestsCard = !asked.length
+    ? ''
+    : html`<div class="card pad0" style="margin-bottom:14px">
+        <div style="padding:15px 17px 0"><h2>Requests from suppliers’ administrators</h2><div class="sub">A supplier’s administrator can take access away from their own people, but a further person or a replacement is yours to approve. Approving is the ordinary sponsored seat, with its cap, licence and charge; a replacement takes the outgoing person’s place and ends their access.</div></div>
+        ${table({
+          headers: ['Asked for', 'Supplier', 'Packages and actions', 'Why', ''],
+          rows: asked.map((request) => [
+            html`${request.name}<div class="sub">${request.email} · ${request.kind === 'REPLACE' ? `to replace ${request.replacesName}` : 'a further person'}</div>`,
+            html`${request.supplier}<div class="sub">asked by ${request.requestedByName}, ${date(request.requestedAt)}</div>`,
+            html`${request.packages.join(', ')}<div class="sub">${request.actions.map(humanise).join(', ')}</div>`,
+            request.reason,
+            request.status === 'OPEN'
+              ? canEdit
+                ? html`<button class="btn sm" data-decide-request="${request.id}">Decide</button>`
+                : badge('Open', 'warn')
+              : html`${badge(humanise(request.status), request.status === 'APPROVED' ? 'ok' : request.status === 'DECLINED' ? 'bad' : 'neutral')}${request.decisionReason ? html`<div class="sub">${request.decisionReason}</div>` : ''}`,
+          ]),
         })}
       </div>`;
 
@@ -596,6 +621,7 @@ export async function coordination(root) {
       ${programmeCard}
       ${staffingCard}
       ${seatsCard}
+      ${requestsCard}
       ${notices.error
         ? notice(`The notices sent could not be read: ${notices.error.message}`, notices.error.status === 403 ? 'warn' : 'bad')
         : html`<div class="card pad0" style="margin-bottom:14px">
@@ -1263,6 +1289,35 @@ export async function coordination(root) {
           }),
         },
         'Transfer proposed',
+      );
+    }),
+  );
+
+  // --- Suppliers' administrators -------------------------------------------------------------
+  root.querySelectorAll('[data-appoint]').forEach((button) =>
+    button.addEventListener('click', () =>
+      run({ title: 'Make this person the supplier’s administrator', intent: 'They may narrow or remove their own colleagues here at once, and ask you for a further person or a replacement — never beyond what the supplier already holds. Naming another person ends the earlier appointment.', path: `/v1/projects/${projectId}/coordination/supplier-administrators`, submitLabel: 'Appoint', fields: [], transform: () => ({ grantId: button.dataset.appoint }) }, 'Administrator appointed'),
+    ),
+  );
+  root.querySelectorAll('[data-end-admin]').forEach((button) =>
+    button.addEventListener('click', () => run({ title: 'End the appointment', intent: 'They keep their own access; they no longer manage their colleagues.', path: `/v1/projects/${projectId}/coordination/supplier-administrators/${button.dataset.endAdmin}/end`, submitLabel: 'End it', fields: [{ name: 'reason', label: 'Why', type: 'textarea', required: true }] }, 'Appointment ended')),
+  );
+  root.querySelectorAll('[data-decide-request]').forEach((button) =>
+    button.addEventListener('click', () => {
+      const request = asked.find((entry) => entry.id === button.dataset.decideRequest);
+      run(
+        {
+          title: `${request.kind === 'REPLACE' ? `Replace ${request.replacesName} with` : 'Bring on'} ${request.name}?`,
+          intent: `${request.supplier}’s administrator asks: ${request.reason}${seats.terms?.configured ? ` A seat costs ${exact(seats.terms.chargeMinorPerPeriod)} per ${seats.terms.periodDays} days once accepted.` : ''}`,
+          path: `/v1/projects/${projectId}/coordination/supplier-requests/${request.id}/decision`,
+          submitLabel: 'Record the decision',
+          fields: [
+            { name: 'decision', label: 'Decision', type: 'select', required: true, options: [{ value: 'APPROVE', label: request.kind === 'REPLACE' ? 'Approve — invite them and end the outgoing access' : 'Approve — invite them on a sponsored seat' }, { value: 'DECLINE', label: 'Decline' }] },
+            { name: 'reason', label: 'Reason (required to decline)', type: 'textarea', required: false },
+          ],
+          transform: (values) => ({ decision: values.decision, ...(values.reason ? { reason: values.reason } : {}) }),
+        },
+        (result) => (result.request.status === 'APPROVED' ? `${request.name} invited` : 'Declined'),
       );
     }),
   );

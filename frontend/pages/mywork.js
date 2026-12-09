@@ -48,6 +48,8 @@ export async function mywork(root) {
   const money = work.grants.some((grant) => grant.actions.includes('COMMERCIAL'))
     ? await api.get(`/v1/projects/${projectId}/my-work/commercial`).catch((error) => ({ error }))
     : null;
+  // Only the supplier's administrator gets its people; anyone else is told who that is.
+  const crew = work.grants.length ? await api.get(`/v1/projects/${projectId}/my-work/people`).catch(() => null) : null;
   const faces = new Map(work.interfaces.map((face) => [face.id, face]));
   // Submissions this device is holding for this project, and any the platform refused.
   const held = (await outbox.pendingCommands().catch(() => [])).filter((entry) => entry.projectId === projectId && entry.path.includes('/coordination/interfaces/'));
@@ -74,6 +76,36 @@ export async function mywork(root) {
             })}
           </div>`
         : ''}
+      ${crew?.administrator
+        ? html`<div class="card pad0" style="margin-bottom:14px">
+            <div style="padding:15px 17px 0;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">
+              <div><h2>Your organisation’s people here</h2><div class="sub">The host has named you its administrator on this project. You can take access away from a colleague at once. Anybody new, or a replacement, is a request the host approves, because the host funds the seat. You can only give packages and actions your organisation already holds here.</div></div>
+              <div class="actions">${readOnly ? '' : html`<button class="btn quiet" data-ask-person>Ask for a person</button>`}</div>
+            </div>
+            ${table({
+              headers: ['Person', 'Packages', 'May', ''],
+              rows: crew.people.map((person) => [
+                html`${person.name}${person.self ? html` ${badge('You', 'neutral')}` : ''}<div class="sub">${person.email}${person.writable ? '' : ' · read-only until the host renews the seat'}</div>`,
+                person.packages.join(', '),
+                person.actions.map(humanise).join(', '),
+                person.self || readOnly ? '' : html`<button class="btn quiet sm" data-narrow="${person.grantId}">Narrow</button> <button class="btn quiet sm" data-replace="${person.grantId}">Replace</button> <button class="btn quiet sm" data-remove="${person.grantId}">Remove</button>`,
+              ]),
+            })}
+            ${crew.requests.length
+              ? table({
+                  headers: ['Asked for', 'Packages and actions', 'State', ''],
+                  rows: crew.requests.map((request) => [
+                    html`${request.name}<div class="sub">${request.kind === 'REPLACE' ? `to replace ${request.replacesName}` : 'a further person'} · ${date(request.requestedAt)}</div>`,
+                    html`${request.packageIds.map((id) => crew.packages.find((entry) => entry.packageId === id)?.code ?? id).join(', ')}<div class="sub">${request.actions.map(humanise).join(', ')}</div>`,
+                    html`${badge(humanise(request.status), request.status === 'APPROVED' ? 'ok' : request.status === 'DECLINED' ? 'bad' : request.status === 'OPEN' ? 'warn' : 'neutral')}${request.decisionReason ? html`<div class="sub">${request.decisionReason}</div>` : ''}`,
+                    request.status === 'OPEN' && !readOnly ? html`<button class="btn quiet sm" data-withdraw-request="${request.id}">Withdraw</button>` : '',
+                  ]),
+                })
+              : ''}
+          </div>`
+        : crew?.administratorName
+          ? html`<div class="sub" style="margin:-4px 0 12px">${crew.administratorName} manages your organisation’s people on this project.</div>`
+          : ''}
       ${held.length
         ? html`<div class="card pad0" style="margin-bottom:14px">
             <div style="padding:15px 17px 0;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">
@@ -317,6 +349,58 @@ export async function mywork(root) {
       ),
     ),
   );
+
+  if (crew?.administrator) {
+    const packageOptions = crew.packages.map((entry) => ({ value: entry.packageId, label: entry.code }));
+    const actionOptions = crew.actions.map((action) => ({ value: action, label: humanise(action) }));
+    const ask = (replacing) =>
+      run(
+        {
+          title: replacing ? `Ask for ${replacing.name} to be replaced` : 'Ask for a further person',
+          intent: replacing ? `When the host approves, the new person is invited to ${replacing.name}’s place and ${replacing.name}’s access ends.` : 'The host decides, because the host funds the seat. Beyond its two sponsored places a seat needs your company’s own licence.',
+          path: `/v1/projects/${projectId}/my-work/people/requests`,
+          submitLabel: 'Send to the host',
+          fields: [
+            { name: 'name', label: 'Their name', type: 'text', required: true },
+            { name: 'email', label: 'Their e-mail', type: 'text', required: true },
+            { name: 'packageIds', label: 'Packages', type: 'multiselect', required: true, options: packageOptions, value: replacing?.packageIds ?? [] },
+            { name: 'actions', label: 'May', type: 'multiselect', required: true, options: actionOptions, value: replacing?.actions ?? ['VIEW'] },
+            { name: 'reason', label: 'Why', type: 'textarea', required: true },
+          ],
+          transform: (values) => ({ kind: replacing ? 'REPLACE' : 'ADD', ...(replacing ? { replacesGrantId: replacing.grantId } : {}), name: values.name, email: values.email, packageIds: values.packageIds, actions: values.actions, reason: values.reason }),
+        },
+        'Sent to the host',
+      );
+    root.querySelector('[data-ask-person]')?.addEventListener('click', () => ask(null));
+    const personOf = (id) => crew.people.find((person) => person.grantId === id);
+    root.querySelectorAll('[data-replace]').forEach((button) => button.addEventListener('click', () => ask(personOf(button.dataset.replace))));
+    root.querySelectorAll('[data-narrow]').forEach((button) =>
+      button.addEventListener('click', () => {
+        const person = personOf(button.dataset.narrow);
+        run(
+          {
+            title: `Narrow ${person.name}’s access`,
+            intent: 'Untick what they should no longer have. It takes effect on their next request. Only ever less: to give more, ask the host.',
+            path: `/v1/projects/${projectId}/my-work/people/${person.grantId}/narrow`,
+            submitLabel: 'Narrow',
+            fields: [
+              { name: 'packageIds', label: 'Packages', type: 'multiselect', required: true, options: person.packageIds.map((id, index) => ({ value: id, label: person.packages[index] })), value: person.packageIds },
+              { name: 'actions', label: 'May', type: 'multiselect', required: true, options: person.actions.map((action) => ({ value: action, label: humanise(action) })), value: person.actions },
+              { name: 'reason', label: 'Why', type: 'textarea', required: true },
+            ],
+          },
+          'Access narrowed',
+        );
+      }),
+    );
+    root.querySelectorAll('[data-remove]').forEach((button) => {
+      const person = personOf(button.dataset.remove);
+      button.addEventListener('click', () => run({ title: `Remove ${person.name} from this project`, intent: 'Their access ends on their next request and the host’s seat is given back. What they submitted stays on the record.', path: `/v1/projects/${projectId}/my-work/people/${person.grantId}/remove`, submitLabel: 'Remove', fields: [{ name: 'reason', label: 'Why', type: 'textarea', required: true }] }, 'Removed'));
+    });
+    root.querySelectorAll('[data-withdraw-request]').forEach((button) =>
+      button.addEventListener('click', () => run({ title: 'Withdraw the request', intent: 'The host will no longer see it.', path: `/v1/projects/${projectId}/my-work/people/requests/${button.dataset.withdrawRequest}/withdraw`, submitLabel: 'Withdraw', fields: [] }, 'Withdrawn')),
+    );
+  }
 
   root.querySelectorAll('[data-started]').forEach((button) =>
     button.addEventListener('click', () => run({ title: 'Record that work has started', intent: 'The host sees it; if an interface behind this front is reopened, the host decides whether the work continues.', path: `/v1/projects/${projectId}/coordination/releases/${button.dataset.started}/started`, submitLabel: 'Record', fields: [] }, 'Recorded')),

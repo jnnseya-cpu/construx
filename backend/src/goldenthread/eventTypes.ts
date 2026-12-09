@@ -3112,6 +3112,10 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('CLIENT_LINK_ACTIVATED', 'ClientLink', 'CREATE', 'PROCUREMENT'),
   def('CLIENT_LINK_ENDED', 'ClientLink', 'UPDATE', 'PROCUREMENT'),
   def('HOST_SCOPE_COPIED', 'HostScopeCopy', 'CREATE', 'DELIVERY'),
+  def('SUPPLIER_ADMIN_APPOINTED', 'SupplierAdministrator', 'CREATE', 'GOVERNANCE'),
+  def('SUPPLIER_ADMIN_ENDED', 'SupplierAdministrator', 'UPDATE', 'GOVERNANCE'),
+  def('SUPPLIER_ACCESS_REQUESTED', 'SupplierAccessRequest', 'CREATE', 'GOVERNANCE'),
+  def('SUPPLIER_ACCESS_REQUEST_DECIDED', 'SupplierAccessRequest', 'UPDATE', 'GOVERNANCE'),
 ];
 
 /**

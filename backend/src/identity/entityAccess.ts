@@ -491,6 +491,8 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   SupplierTenantLink: { area: 'PROCUREMENT_AWARD' },
   ClientLink: { area: 'WORKPACKAGES_TASKS' },
   HostScopeCopy: { area: 'WORKPACKAGES_TASKS' },
+  SupplierAdministrator: { area: 'WORKPACKAGES_TASKS' },
+  SupplierAccessRequest: { area: 'WORKPACKAGES_TASKS' },
   ImsAcknowledgement: { area: 'MANAGEMENT_SYSTEM' },
   ImsAudit: { area: 'MANAGEMENT_SYSTEM' },
   ImsAuditFinding: { area: 'MANAGEMENT_SYSTEM' },

@@ -270,6 +270,12 @@ export function exceptionBoard(ctx: EngineContext, input: { horizonDays?: number
     rows.push({ id: `SEAT_FUNDING:${seat.id}:${seat.version}`, rule: 'SEAT_FUNDING', severity: lapsed ? (seatWritable(seat, at) ? 'HIGH' : 'CRITICAL') : 'MEDIUM', package: '—', subject: seat.name, title: `${seat.name}'s ${seat.fundedBy === 'SUPPLIER_LICENCE' ? 'seat on the supplier’s licence' : 'sponsored seat'} ${lapsed ? `ran out on ${seat.paidUntil.slice(0, 10)}` : `is funded to ${seat.paidUntil.slice(0, 10)}`}`, impact: seatWritable(seat, at) ? 'After the grace days the person can read but not submit.' : 'The person can read but not submit until it is renewed.', owner: seat.fundedBy === 'SUPPLIER_LICENCE' ? 'Host package owner (renewed while the supplier’s licence is in force)' : 'Host billing administrator', dueAt: seat.paidUntil, nextAction: 'Renew the seat, or revoke it.', escalateTo: 'Project owner', ids: [seat.id], routing: route([], [], ['OWNER'], ['ENTERPRISE_ADMIN']) });
   }
 
+  // A supplier's administrator has asked for a person: a seat is the host's to fund, so the host decides.
+  for (const request of states<{ id: string; version: number; status: string; kind: string; name: string; replacesName?: string; requestedByName: string; requestedAt: string; packageIds: string[]; supplierId: string }>(ctx, 'SupplierAccessRequest')) {
+    if (request.status !== 'OPEN') continue;
+    rows.push({ id: `SUPPLIER_ACCESS_REQUEST:${request.id}:${request.version}`, rule: 'SUPPLIER_ACCESS_REQUEST', severity: 'MEDIUM', package: code(request.packageIds[0]!), subject: request.name, title: request.kind === 'REPLACE' ? `${request.requestedByName} asks for ${request.name} to replace ${request.replacesName ?? 'a colleague'}` : `${request.requestedByName} asks for ${request.name} to join`, impact: 'Nobody new works on the package until the host approves the seat.', owner: owner(request.packageIds[0]!), dueAt: request.requestedAt, nextAction: 'Approve it as a sponsored seat, or decline it with the reason.', escalateTo: 'Project owner', ids: [request.id], routing: route(request.packageIds, [], ['CONSTRUCTION_MANAGER']) });
+  }
+
   // Compliance: the executing organisations' standing, now and inside the horizon.
   const liveReleases = releases(ctx).filter((release) => releaseStatusNow(ctx, release) === 'RELEASED');
   const effective = effectiveAssignments(ctx, at);

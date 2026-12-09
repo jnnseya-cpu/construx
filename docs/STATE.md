@@ -38827,8 +38827,8 @@ validated AI coverage dashboards~~ (built below; event replay is the webhook
 replay built with telling people and integrations). ~~Federated identity~~
 (OpenID Connect company sign-on, built below; SAML is not). ~~Downstream
 private workspaces~~ (a supplier's own licensed company linked to the host's
-register, built below). **Not built:** delegated administration of coordination
-below the permission matrix.
+register, built below); ~~delegated administration of coordination below the
+permission matrix~~ (a supplier's administrator, built below).
 
 ## 2026-12 Subcontractor coordination — telling people and integrations
 
@@ -39363,3 +39363,51 @@ A supplier that is a company on the platform in its own right
   Chromium across two companies: the host offers a code, the supplier's
   administrator enters it and copies the awarded package, and the host sees the
   link.
+
+## 2026-12 Subcontractor coordination — a supplier's administrator
+
+Delegated administration below the permission matrix
+(`domain/subcoord/delegation.ts`). It adds no role and changes no row of the
+matrix: the authority is an appointment on one project, over one supplier's
+people, read on every request.
+
+- **The appointment.** The host (`WORKPACKAGES_TASKS` A) names one of a
+  supplier's people who already holds active access as that supplier's
+  **administrator** on the project (*Make administrator* on the seat). One at a
+  time: naming another ends the earlier one. It lapses by itself when the
+  administrator's own grant does, and the host can end it with a reason.
+- **At once, only ever less.** The administrator may **narrow** a colleague's
+  grant — fewer packages, fewer actions; VIEW is kept, since a person who
+  cannot see a package is not working on it (`PACKAGE_GRANT_NARROWED`) — and
+  **remove** a colleague, which is the host's revocation exactly: access ends on
+  the next request and the seat is given back. Not themselves
+  (`SELF_REMOVAL`), and not another supplier's people (not acknowledged to
+  exist). A lapsed seat makes the administrator read-only like anyone else.
+- **Asked, never granted.** A further person, or a replacement for a colleague,
+  is a **request** (`SUPPLIER_ACCESS_REQUESTED`) on packages and actions the
+  supplier already holds on the project — anything beyond is refused
+  (`BEYOND_SUPPLIER_GRANT`), commercial access included. It appears on the
+  host's exception board (`SUPPLIER_ACCESS_REQUEST`, medium), so it is routed
+  and told like any other. Approving is the ordinary sponsorship — seat cap,
+  supplier licence and charge — run in full before anything is written, so a
+  refusal (`SEATS_EXHAUSTED`, `ACU_INSUFFICIENT`) leaves the request open and
+  nobody's access touched. A replacement takes the outgoing person's place and
+  then ends their access; declining needs a reason; the administrator may
+  withdraw a request still open.
+- **Screens:** on My work, *Your organisation's people here* (the
+  administrator only; colleagues are told who it is); on Coordination, the
+  administrator badge and *Make administrator* / *End administrator* on the
+  seats, and *Requests from suppliers' administrators* with *Decide*.
+- **Host-side delegation** of money is the existing delegation of authority
+  (limits by person and budget bucket), not this.
+- **Tests** (`tests/subcoorddelegation.test.ts`, 7): the appointment the host's
+  alone, of an active person, others told who it is, the register refused to a
+  supplier; narrowing that refuses another supplier's grant, anything wider,
+  dropping VIEW and no change, then holds on the next request; requests beyond
+  the supplier's holdings and for oneself refused, duplicates refused, shown on
+  the board; an addition beyond the host's two refused at approval with nothing
+  written, then declined; a replacement taking the same place and ending the
+  outgoing access; a withdrawal; removal of a colleague but not oneself; the
+  appointment lapsing with its holder's grant. Walked in Chromium: the host
+  appoints, the supplier's administrator asks for a person (an empty package
+  choice refused by name), the host sees it on the board and approves it.

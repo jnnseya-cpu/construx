@@ -444,6 +444,7 @@ import * as subPreview from '../domain/subcoord/preview.ts';
 import * as subCross from '../domain/subcoord/crossproject.ts';
 import * as subRetention from '../domain/subcoord/retention.ts';
 import * as subLink from '../domain/subcoord/supplierlink.ts';
+import * as subDelegation from '../domain/subcoord/delegation.ts';
 import { coordinationAlertPosition, coordinationNotices, sweepCoordinationAlerts } from '../ops/coordinationalerts.ts';
 import { PLATFORM_TENANT_ID, type Platform } from '../platform.ts';
 import { parseVerification, VERIFICATION_SCHEME, type ExportAudience, type ExportFormat } from '../export/exporter.ts';
@@ -13009,6 +13010,69 @@ export const ROUTES: Route[] = [
     readOnly: true,
     description: 'A supplier’s own commitments and applications on the packages its grant opens commercially — and nothing of anybody else’s',
     handler: (platform, ctx) => subBoard.myCommercial(projectContext(platform, ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/my-work/people',
+    readOnly: true,
+    description: 'For the person the host has named as their organisation’s administrator on this project: its people here with what each may do, and its requests to the host. Anyone else is told who the administrator is',
+    handler: (platform, ctx) => subDelegation.supplierPeople(projectContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/my-work/people/:grantId/narrow',
+    description: 'As the supplier’s administrator, take packages or actions away from a colleague — only ever fewer than they hold',
+    schema: { type: 'object', required: ['packageIds', 'actions', 'reason'], properties: { packageIds: { type: 'array', minItems: 1, maxItems: 50, items: stringField }, actions: { type: 'array', minItems: 1, maxItems: 4, items: { type: 'string', enum: ['VIEW', 'SUBMIT_EVIDENCE', 'DECIDE_INTERFACE', 'COMMERCIAL'] } }, reason: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => subDelegation.narrowColleague(projectContext(platform, ctx), ctx.params.grantId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/my-work/people/:grantId/remove',
+    description: 'As the supplier’s administrator, remove a colleague from this project: their access ends on their next request and the host’s seat is given back',
+    schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => subDelegation.removeColleague(platform, projectContext(platform, ctx), ctx.params.grantId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/my-work/people/requests',
+    description: 'As the supplier’s administrator, ask the host for a further person or for a colleague to be replaced, on packages and actions your organisation already holds here. The host approves it as an ordinary sponsored seat',
+    schema: { type: 'object', required: ['kind', 'name', 'email', 'packageIds', 'actions', 'reason'], properties: { kind: { type: 'string', enum: ['ADD', 'REPLACE'] }, name: stringField, email: stringField, packageIds: { type: 'array', minItems: 1, maxItems: 50, items: stringField }, actions: { type: 'array', minItems: 1, maxItems: 4, items: { type: 'string', enum: ['VIEW', 'SUBMIT_EVIDENCE', 'DECIDE_INTERFACE', 'COMMERCIAL'] } }, replacesGrantId: stringField, reason: { type: 'string', minLength: 10, maxLength: 400 } }, additionalProperties: false },
+    handler: (platform, ctx) => subDelegation.requestAccess(projectContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/my-work/people/requests/:requestId/withdraw',
+    description: 'As the supplier’s administrator, withdraw a request the host has not decided',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => subDelegation.withdrawRequest(projectContext(platform, ctx), ctx.params.requestId as string),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/coordination/delegation',
+    readOnly: true,
+    description: 'Who administers each supplier’s people on this project, and the requests they have made — open ones first',
+    handler: (platform, ctx) => subDelegation.delegationRegister(projectContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/supplier-administrators',
+    description: 'Name one of a supplier’s active people as its administrator on this project: they may narrow or remove colleagues and ask for people, within what the supplier already holds. Naming another ends the earlier appointment',
+    schema: { type: 'object', required: ['grantId'], properties: { grantId: stringField }, additionalProperties: false },
+    handler: (platform, ctx) => subDelegation.appointAdministrator(projectContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/supplier-administrators/:adminId/end',
+    description: 'End a supplier administrator’s appointment, with the reason',
+    schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => subDelegation.endAdministrator(projectContext(platform, ctx), ctx.params.adminId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/coordination/supplier-requests/:requestId/decision',
+    description: 'Approve a supplier administrator’s request — as an ordinary sponsored seat, with its cap, licence and charge; a replacement ends the outgoing person’s access — or decline it with the reason',
+    schema: { type: 'object', required: ['decision'], properties: { decision: { type: 'string', enum: ['APPROVE', 'DECLINE'] }, reason: { type: 'string', maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => subDelegation.decideRequest(platform, projectContext(platform, ctx), ctx.params.requestId as string, body(ctx)),
   },
   // --------------------------------------------- ETABLIX site services (§2)
   //

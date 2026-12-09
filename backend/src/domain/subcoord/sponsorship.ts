@@ -113,6 +113,7 @@ export function sponsorSupplierPerson(
   ctx: EngineContext,
   input: SponsorInput,
   idempotencyKey: string | undefined,
+  options: { replacingSeatId?: string } = {},
 ): { seatId: string; grantId: string; invitationId: string; slot: number; extended: boolean; replayed: boolean; quote: ReturnType<typeof seatQuote> } {
   requireCoordination(ctx);
   authorise(ctx, 'WORKPACKAGES_TASKS', 'U');
@@ -141,7 +142,8 @@ export function sponsorSupplierPerson(
   const at = new Date().toISOString();
 
   // The same person already holds a place here: widen the grant.
-  const live = liveSeats(ctx, at).filter((seat) => seat.supplierId === input.supplierId);
+  // A replacement is counted as taking the place of the seat it replaces, which the caller revokes straight after.
+  const live = liveSeats(ctx, at).filter((seat) => seat.supplierId === input.supplierId && seat.id !== options.replacingSeatId);
   const same = live.find((seat) => seat.email === email);
   if (same) {
     const grant = stateOf<PackageGrant>(ctx, 'PackageGrant', same.grantId, 'GRANT_NOT_FOUND');
@@ -343,8 +345,17 @@ function release(ctx: EngineContext, seat: SponsoredSeat & { version: number }, 
 export function revokeGrant(platform: Platform, ctx: EngineContext, grantId: string, input: { reason: string }): { grantId: string; seatId: string; status: 'REVOKED' } {
   requireCoordination(ctx);
   authorise(ctx, 'WORKPACKAGES_TASKS', 'U');
-  const reason = text(input.reason, 'reason', 10, 1000);
-  const grant = stateOf<PackageGrant>(ctx, 'PackageGrant', grantId, 'GRANT_NOT_FOUND');
+  return endGrant(platform, ctx, stateOf<PackageGrant>(ctx, 'PackageGrant', grantId, 'GRANT_NOT_FOUND'), input.reason);
+}
+
+/**
+ * The revocation itself, for a caller that has already established its
+ * authority — the host above, or a supplier's administrator over a colleague
+ * (`delegation.ts`).
+ */
+export function endGrant(platform: Platform, ctx: EngineContext, grant: PackageGrant & { version: number }, reasonIn: string): { grantId: string; seatId: string; status: 'REVOKED' } {
+  const reason = text(reasonIn, 'reason', 10, 1000);
+  const grantId = grant.id;
   if (grant.status === 'REVOKED') throw new DomainError('GRANT_REVOKED', 'That grant is already revoked.', 409);
   const { version: _version, ...state } = grant;
   write(ctx, { eventType: 'PACKAGE_GRANT_REVOKED', entity: { refType: 'PackageGrant', refId: grantId }, nextState: { ...state, status: 'REVOKED', revokedAt: new Date().toISOString(), revokedReason: reason, revision: grant.revision + 1 } });
