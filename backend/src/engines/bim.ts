@@ -8,6 +8,8 @@ import { findByHash } from '../evidence/registry.ts';
 import type { EvidenceStore } from '../evidence/store.ts';
 import { diffIfc, IfcParseError, parseIfc, type IfcDiff, type IfcSummary } from './ifc.ts';
 import { boxClashes, modelGeometry, type ElementBox } from './ifcgeometry.ts';
+import { CadReadError, cadRelease, readDwg, readRevit, type CadPreview, type RevitReading } from './cadfiles.ts';
+import { looksLikeDxf, readDxf, type DxfText } from '../evidence/dxf.ts';
 import { config } from '../config.ts';
 import { networkFloat } from './planning.ts';
 import { programmeView } from '../domain/programme.ts';
@@ -284,7 +286,7 @@ export async function ingestModel(
   input: {
     fileHash: string;
     fileUri?: string;
-    format: 'IFC' | 'RVT' | 'NWD' | 'DWG';
+    format: 'IFC' | 'RVT' | 'NWD' | 'DWG' | 'DXF';
     discipline: string;
     lod: number;
     elementCount: number;
@@ -357,24 +359,17 @@ function readingIfc<T>(read: () => T): T {
   }
 }
 
-/** The model's IFC file as held, refused by name where it is not an IFC or not held. */
-async function heldIfcBytes(
-  ctx: EngineContext,
-  store: EvidenceStore,
-  modelId: string,
-): Promise<{ record: ReturnType<EngineContext['ledger']['require']>; bytes: Buffer }> {
+/** The model's record on this project, or a 404. */
+function modelRecord(ctx: EngineContext, modelId: string): ReturnType<EngineContext['ledger']['require']> {
   const record = ctx.ledger.get({ refType: 'Model', refId: modelId });
   if (!record || record.state.projectId !== ctx.projectId) {
     throw new DomainError('MODEL_NOT_FOUND', `No model ${modelId} on this project`, 404);
   }
-  if (record.state.format !== 'IFC') {
-    throw new DomainError(
-      'MODEL_FORMAT_OPAQUE',
-      `${String(record.state.format)} is a proprietary binary format; nothing here reads it. Export the model as IFC — every ` +
-        'authoring tool can — and register that.',
-      415,
-    );
-  }
+  return record;
+}
+
+/** The model file's bytes as held, whatever its format, refused by name where only the hash is held. */
+async function heldModelFile(ctx: EngineContext, store: EvidenceStore, record: ReturnType<EngineContext['ledger']['require']>): Promise<Buffer> {
   const hash = String(record.state.fileHash);
   if (!(await store.holds(ctx.tenantId, hash))) {
     throw new DomainError(
@@ -384,8 +379,101 @@ async function heldIfcBytes(
       409,
     );
   }
-  const { bytes } = await store.fetch(ctx.tenantId, hash);
-  return { record, bytes };
+  return (await store.fetch(ctx.tenantId, hash)).bytes;
+}
+
+/** The model's IFC file as held, refused by name where it is not an IFC or not held. */
+async function heldIfcBytes(
+  ctx: EngineContext,
+  store: EvidenceStore,
+  modelId: string,
+): Promise<{ record: ReturnType<EngineContext['ledger']['require']>; bytes: Buffer }> {
+  const record = modelRecord(ctx, modelId);
+  if (record.state.format !== 'IFC') {
+    throw new DomainError(
+      'MODEL_FORMAT_NOT_IFC',
+      `This needs element geometry, and only an IFC carries it in a form that can be read. ${String(record.state.format)} ` +
+        'files are read for what they say about themselves, not their elements. Export the model as IFC — every authoring ' +
+        'tool can — and register that.',
+      415,
+    );
+  }
+  return { record, bytes: await heldModelFile(ctx, store, record) };
+}
+
+/** What a read of a Revit, DWG or DXF file records on the model. */
+export type NativeModelReading = {
+  format: 'RVT' | 'DWG' | 'DXF';
+  /** What the file is, in a line. */
+  summary: string;
+  revit?: Omit<RevitReading, 'preview'>;
+  dwg?: { versionCode: string; release: string };
+  dxf?: {
+    version?: string;
+    release?: string;
+    layers: string[];
+    blocks: string[];
+    entities: Array<{ type: string; count: number }>;
+    extents?: { min: [number, number]; max: [number, number] };
+    /** The words on the drawing, by layer — at most 200 of them on the record. */
+    annotations: DxfText[];
+    annotationCount: number;
+  };
+  /** The thumbnail the authoring tool drew, held in the evidence store. */
+  preview?: { hash: string; mediaType: CadPreview['mediaType']; bytes: number };
+  readAt: string;
+  readBy: string;
+};
+
+const NATIVE_ANNOTATIONS = 200;
+
+/** Read a Revit, DWG or DXF file for what it says about itself; a file that is not what it was declared as is a 422. */
+function readNative(format: 'RVT' | 'DWG' | 'DXF', bytes: Buffer): { reading: Omit<NativeModelReading, 'readAt' | 'readBy' | 'preview'>; preview?: CadPreview } {
+  try {
+    if (format === 'RVT') {
+      const { preview, ...revit } = readRevit(bytes);
+      const what = revit.kind === 'RFA' ? `Revit family${revit.family?.title ? ` "${revit.family.title}"` : ''}` : 'Revit model';
+      const summary =
+        `${what}, saved in Revit ${revit.release ?? '(release not stated)'}` +
+        `${revit.family?.categories.length ? ` · ${revit.family.categories.join(', ')}` : ''}` +
+        `${revit.workshared ? ' · workshared' : ''}` +
+        ` · ${revit.externalReferences.length} external reference(s)`;
+      return { reading: { format, summary, revit }, ...(preview ? { preview } : {}) };
+    }
+    if (format === 'DWG') {
+      const { preview, ...dwg } = readDwg(bytes);
+      return { reading: { format, summary: `DWG drawing, ${dwg.release} format (${dwg.versionCode})`, dwg }, ...(preview ? { preview } : {}) };
+    }
+    if (!looksLikeDxf(bytes)) {
+      throw new DomainError('DXF_NOT_RECOGNISED', 'The file has no DXF section, so it is not a DXF drawing.', 422);
+    }
+    const drawing = readDxf(bytes);
+    if (drawing.kind === 'UNREADABLE') throw new DomainError('DXF_BINARY_NOT_READ', drawing.reason, 422);
+    const release = drawing.version ? cadRelease(drawing.version) : undefined;
+    // BLOCK and ENDBLK open and close a block's definition; they are not things drawn.
+    const total = drawing.entities.filter((entity) => entity.type !== 'BLOCK' && entity.type !== 'ENDBLK').reduce((sum, entity) => sum + entity.count, 0);
+    return {
+      reading: {
+        format,
+        summary:
+          `DXF drawing${release ? `, ${release} format` : ''} · ${drawing.layers.length} layer(s) · ${total} entities · ` +
+          `${drawing.annotations.length} text item(s)`,
+        dxf: {
+          ...(drawing.version ? { version: drawing.version } : {}),
+          ...(release ? { release } : {}),
+          layers: drawing.layers,
+          blocks: drawing.blocks,
+          entities: drawing.entities,
+          ...(drawing.extents ? { extents: drawing.extents } : {}),
+          annotations: drawing.annotations.slice(0, NATIVE_ANNOTATIONS),
+          annotationCount: drawing.annotations.length,
+        },
+      },
+    };
+  } catch (error) {
+    if (error instanceof CadReadError) throw new DomainError(error.code, error.message, 422);
+    throw error;
+  }
 }
 
 /**
@@ -407,9 +495,21 @@ export async function readModel(
   ctx: EngineContext,
   store: EvidenceStore,
   input: { modelId: string },
-): Promise<{ modelId: string; reading: ModelReading; declaredElementCount?: number }> {
+): Promise<{ modelId: string; reading?: ModelReading; native?: NativeModelReading; declaredElementCount?: number }> {
   authorise(ctx, 'BIM_TWIN', 'I', { lifecyclePhase: currentPhase(ctx) });
-  const { record, parsed } = await heldIfc(ctx, store, input.modelId);
+  const record = modelRecord(ctx, input.modelId);
+  const format = String(record.state.format);
+  if (format === 'NWD') {
+    throw new DomainError(
+      'MODEL_FORMAT_OPAQUE',
+      'A Navisworks file is a compressed proprietary container with no published structure, and nothing here reads it. ' +
+        'Register the IFC the federated models were exported as.',
+      415,
+    );
+  }
+  if (format === 'RVT' || format === 'DWG' || format === 'DXF') return readNativeModel(ctx, store, record, format);
+
+  const { parsed } = await heldIfc(ctx, store, input.modelId);
   const { elements: _elements, ...summary } = parsed;
   const reading: ModelReading = { ...summary, readAt: new Date().toISOString(), readBy: ctx.auth.actorId };
   const declared = Number(record.state.elementCount);
@@ -429,6 +529,70 @@ export async function readModel(
   });
 
   return { modelId: input.modelId, reading, ...(disagrees ? { declaredElementCount: declared } : {}) };
+}
+
+/**
+ * Read a Revit, DWG or DXF model for what it says about itself.
+ *
+ * The element count stays as declared: none of these is read for its
+ * elements. What is recorded is what the file states — its release, a Revit
+ * file's worksharing, central model, family and external references, a DXF's
+ * layers, blocks, entities and text — and the thumbnail the authoring tool
+ * drew, which is put in the evidence store and named by an evidence record so
+ * the retention sweep keeps it. Deterministic; nothing charged.
+ */
+async function readNativeModel(
+  ctx: EngineContext,
+  store: EvidenceStore,
+  record: ReturnType<EngineContext['ledger']['require']>,
+  format: 'RVT' | 'DWG' | 'DXF',
+): Promise<{ modelId: string; native: NativeModelReading }> {
+  const modelId = record.refId;
+  const bytes = await heldModelFile(ctx, store, record);
+  const { reading, preview } = readNative(format, bytes);
+  const evidenceRefs: EntityRef[] = [];
+  const modelFile = findByHash(ctx.ledger, ctx.tenantId, String(record.state.fileHash));
+  if (modelFile) evidenceRefs.push({ refType: 'EvidenceItem', refId: modelFile.refId });
+
+  let held: NativeModelReading['preview'];
+  if (preview) {
+    const hash = hashEvidence(preview.bytes);
+    await store.store(ctx.tenantId, hash, preview.bytes, preview.mediaType);
+    const named = findByHash(ctx.ledger, ctx.tenantId, hash);
+    evidenceRefs.push(
+      named
+        ? { refType: 'EvidenceItem', refId: named.refId }
+        : registerEvidence(ctx, {
+            type: 'MODEL_PREVIEW',
+            hash,
+            description: `The thumbnail stored inside the ${format} file of model ${modelId}`,
+            linkedEntities: [{ refType: 'Model', refId: modelId }],
+          }),
+    );
+    held = { hash, mediaType: preview.mediaType, bytes: preview.bytes.length };
+  }
+  const native: NativeModelReading = { ...reading, ...(held ? { preview: held } : {}), readAt: new Date().toISOString(), readBy: ctx.auth.actorId };
+  write(ctx, {
+    eventType: 'MODEL_READ',
+    entity: { refType: 'Model', refId: modelId },
+    nextState: { ...record.state, nativeRead: native },
+    evidenceRefs,
+  });
+  return { modelId, native };
+}
+
+/** The thumbnail a Revit or DWG file carried, as read by `readModel`. */
+export async function modelPreview(
+  ctx: EngineContext,
+  store: EvidenceStore,
+  modelId: string,
+): Promise<{ bytes: Buffer; contentType: string }> {
+  authorise(ctx, 'BIM_TWIN', 'R');
+  const record = modelRecord(ctx, modelId);
+  const preview = (record.state.nativeRead as NativeModelReading | undefined)?.preview;
+  if (!preview) throw new DomainError('MODEL_PREVIEW_NOT_HELD', 'This model has not been read, or its file carried no thumbnail.', 404);
+  const { bytes } = await store.fetch(ctx.tenantId, preview.hash);
+  return { bytes, contentType: preview.mediaType };
 }
 
 /**

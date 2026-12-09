@@ -88,6 +88,8 @@ export async function design(root) {
   const openClashes = b.Clash.filter((c) => c.status === 'OPEN');
   // The models whose geometry can be read: IFCs already read onto their record.
   const readModels = b.Model.filter((m) => m.format === 'IFC' && m.read);
+  // The formats the platform reads: an IFC for its elements; Revit, DWG and DXF for what they say about themselves.
+  const READABLE = new Set(['IFC', 'RVT', 'DWG', 'DXF']);
   // The model in time: the chosen read model's elements as solids, coloured by
   // what the site had shown of each by the 4D date. Asked only of a role that
   // reads the twin, and only where a model has been read.
@@ -95,6 +97,25 @@ export async function design(root) {
   const scene = sceneModel && can('BIM_TWIN', 'R')
     ? await api.get(`/v1/projects/${projectId}/bim/4d/scene?modelId=${encodeURIComponent(sceneModel._refId)}&asAt=${encodeURIComponent(fourDAsAt)}`).catch((error) => ({ error }))
     : null;
+  // What a Revit, DWG or DXF file says about itself, as `readModel` recorded it.
+  const nativeReading = (m) => {
+    const native = m.nativeRead;
+    const revit = native.revit;
+    const dxf = native.dxf;
+    const details = [
+      revit?.build,
+      revit?.centralModelPath ? `central model ${revit.centralModelPath}` : undefined,
+      revit?.family?.parameters?.length ? `${revit.family.parameters.length} family parameter(s)` : undefined,
+      ...(revit?.externalReferences ?? []).slice(0, 5).map((reference) => `${reference.type}: ${reference.path || '(no path)'}${reference.loadState ? ` (${reference.loadState.toLowerCase()})` : ''}`),
+      dxf?.layers?.length ? `layers ${dxf.layers.slice(0, 8).join(', ')}${dxf.layers.length > 8 ? ', …' : ''}` : undefined,
+      ...(dxf?.annotations ?? []).slice(0, 3).map((annotation) => `“${annotation.value}”`),
+    ].filter(Boolean);
+    return html`${native.summary}${details.length > 0 ? html`<br /><span class="metric-sub">${details.join(' · ')}</span>` : ''}${
+      native.preview
+        ? html`<br /><img data-authed-src="/v1/projects/${projectId}/bim/models/${m._refId}/preview" alt="The thumbnail stored in the ${m.format} file" style="max-width:220px;max-height:140px;margin-top:6px" />`
+        : ''
+    }`;
+  };
   const modelLabel = (m) => `${humanise(m.discipline ?? 'Model')} · LOD ${m.lod ?? '—'} · ${Number(m.elementCount ?? 0).toLocaleString()} elements`;
   const criticalClashes = openClashes.filter((c) => c.severity === 'CRITICAL');
   const asBuilt = b.Model.filter((m) => m.status === 'AS_BUILT');
@@ -884,7 +905,10 @@ export async function design(root) {
                   <p class="metric-sub" style="margin-bottom:12px">
                     What each model was declared to be at ingestion, and what its file says once the platform has read it. An
                     IFC is read from its own bytes — schema, storeys, unit, elements by class and a geometry hash per element —
-                    with no model in the loop. Two read revisions can be compared element by element, by GlobalId.
+                    with no model in the loop. Two read revisions can be compared element by element, by GlobalId. A Revit,
+                    DWG or DXF file is read for what it says about itself — its release, worksharing, family, links, layers
+                    and text, and the thumbnail it carries — not for its elements, so its count stays as declared. A
+                    Navisworks file is not read.
                   </p>
                 </div>
                 ${table({
@@ -902,7 +926,9 @@ export async function design(root) {
                               ? html`<br /><span class="metric-sub">${Number(m.declaredElementCount).toLocaleString()} were declared</span>`
                               : ''
                           }`
-                        : html`${Number(m.elementCount ?? 0).toLocaleString()}<br /><span class="metric-sub">as declared, not read</span>`,
+                        : html`${Number(m.elementCount ?? 0).toLocaleString()}<br /><span class="metric-sub">${
+                            m.nativeRead ? `as declared; a ${m.format} file is not read for its elements` : 'as declared, not read'
+                          }</span>`,
                       read
                         ? html`${read.schema}${read.viewDefinition ? ` · ${read.viewDefinition}` : ''}${read.lengthUnit ? ` · ${read.lengthUnit}` : ''}${
                             read.authoringApplication ? ` · ${read.authoringApplication}` : ''
@@ -913,13 +939,15 @@ export async function design(root) {
                             .slice(0, 4)
                             .map(([type, count]) => `${count} ${type.replace(/^IFC/, '').toLowerCase()}`)
                             .join(', ')}${(read.warnings ?? []).length > 0 ? ` · ${read.warnings.join(' ')}` : ''}</span>`
-                        : m.format !== 'IFC'
-                          ? html`<span class="metric-sub">${m.format} is a proprietary binary; nothing here reads it. Export an IFC to have it read.</span>`
-                          : held
+                        : m.nativeRead
+                          ? nativeReading(m)
+                          : m.format === 'NWD'
+                            ? html`<span class="metric-sub">A Navisworks file is a proprietary container nothing here reads. Register the IFC the federated models were exported as.</span>`
+                            : held
                             ? html`<span class="metric-sub">The file is held and has not been read yet.</span>`
                             : html`<span class="metric-sub">The platform holds the hash and not the file. Supply the file to have it read.</span>`,
                       html`${
-                        m.format === 'IFC' && held && !read && can('BIM_TWIN', 'I')
+                        READABLE.has(m.format) && held && !read && !m.nativeRead && can('BIM_TWIN', 'I')
                           ? html`<button class="btn sm" data-read-model="${m._refId}">Read the model</button>`
                           : ''
                       }
@@ -1272,6 +1300,9 @@ export async function design(root) {
       })}
     `,
   );
+
+  // The thumbnails a Revit or DWG file carried are behind the gateway, so they are fetched with the session.
+  void api.hydrateImages(root);
 
   // The 3D view is a canvas drawn after the page: one renderer per visit,
   // disposed before the next draw so a revisited screen does not leak one.
@@ -2231,13 +2262,17 @@ export async function design(root) {
       readModel.textContent = 'Reading…';
       try {
         const result = await api.post(`/v1/projects/${projectId}/bim/models/${readModel.dataset.readModel}/read`, {});
-        toast(
-          'Model read',
-          `${result.reading.schema}: ${result.reading.elementCount.toLocaleString()} elements on ${result.reading.storeys.length} storey(s)${
-            result.declaredElementCount !== undefined ? ` — ${result.declaredElementCount.toLocaleString()} were declared` : ''
-          }.`,
-          result.declaredElementCount !== undefined ? 'warn' : 'ok',
-        );
+        if (result.native) {
+          toast('Model read', `${result.native.summary}.`, 'ok');
+        } else {
+          toast(
+            'Model read',
+            `${result.reading.schema}: ${result.reading.elementCount.toLocaleString()} elements on ${result.reading.storeys.length} storey(s)${
+              result.declaredElementCount !== undefined ? ` — ${result.declaredElementCount.toLocaleString()} were declared` : ''
+            }.`,
+            result.declaredElementCount !== undefined ? 'warn' : 'ok',
+          );
+        }
         await draw();
       } catch (error) {
         toast('Not read', error.message, 'err');

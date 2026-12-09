@@ -243,6 +243,8 @@ describe('reading a held model onto its record', () => {
   it('reads the held file onto the record, keeping the declared count beside the one read', async () => {
     store.put(seed.tenantId, hashBytes(ORIGINAL), ORIGINAL, 'application/x-step');
     const result = await readModel(ctxFor('bim'), store, { modelId: originalId });
+    assert.ok(result.reading, 'an IFC is read as an IFC');
+    assert.equal(result.native, undefined);
     assert.equal(result.reading.schema, 'IFC4');
     assert.equal(result.reading.elementCount, 5);
     assert.equal(result.declaredElementCount, 6, 'six were declared; five are in the file');
@@ -257,10 +259,13 @@ describe('reading a held model onto its record', () => {
     assert.equal('elements' in (model.state.read as object), false, 'the per-element list is not put on the ledger');
   });
 
-  it('refuses a proprietary format rather than pretending to read it', async () => {
+  it('refuses a file declared Revit that is not one, and Navisworks by name', async () => {
     const rvt = await ingestModel(ctxFor('bim'), { fileHash: hashBytes(Buffer.from('binary')), format: 'RVT', discipline: 'STRUCTURE', lod: 300, elementCount: 10 });
     store.put(seed.tenantId, hashBytes(Buffer.from('binary')), Buffer.from('binary'), 'application/octet-stream');
-    await rejectsCode(() => readModel(ctxFor('bim'), store, { modelId: rvt.modelId }), 'MODEL_FORMAT_OPAQUE');
+    // Read for what it says about itself — and these bytes are not a compound file, so they are not Revit.
+    await rejectsCode(() => readModel(ctxFor('bim'), store, { modelId: rvt.modelId }), 'CFB_NOT_COMPOUND');
+    const nwd = await ingestModel(ctxFor('bim'), { fileHash: hashBytes(Buffer.from('binary')), format: 'NWD', discipline: 'FEDERATED', lod: 300, elementCount: 10 });
+    await rejectsCode(() => readModel(ctxFor('bim'), store, { modelId: nwd.modelId }), 'MODEL_FORMAT_OPAQUE');
   });
 
   it('refuses a file that is not a STEP physical file, by name', async () => {

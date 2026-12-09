@@ -25809,7 +25809,7 @@ export const ROUTES: Route[] = [
       properties: {
         fileHash: stringField,
         fileUri: { type: 'string' },
-        format: { type: 'string', enum: ['IFC', 'RVT', 'NWD', 'DWG'] },
+        format: { type: 'string', enum: ['IFC', 'RVT', 'NWD', 'DWG', 'DXF'] },
         discipline: stringField,
         // Level of detail, on the 100–500 scale. A model claiming LOD 6 is a typo
         // that would otherwise be recorded as fact.
@@ -25823,9 +25823,29 @@ export const ROUTES: Route[] = [
   {
     method: 'POST',
     pattern: '/v1/projects/:projectId/bim/models/:modelId/read',
-    description: 'Read the held IFC: schema, spatial structure, unit, element count by class and a geometry hash per element',
+    description:
+      'Read the held model file. An IFC: schema, spatial structure, unit, element count by class and a geometry hash per ' +
+      'element. A Revit, DWG or DXF file: what it says about itself, and the thumbnail it carries',
     schema: { type: 'object', properties: {}, additionalProperties: false },
     handler: (platform, ctx) => bim.readModel(projectContext(platform, ctx), platform.evidence, { modelId: ctx.params.modelId as string }),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/bim/models/:modelId/preview',
+    readOnly: true,
+    binary: true,
+    description: 'The thumbnail a Revit or DWG file carried, once the model has been read',
+    handler: async (platform, ctx) => {
+      const modelId = ctx.params.modelId as string;
+      const preview = await bim.modelPreview(projectContext(platform, ctx), platform.evidence, modelId);
+      return {
+        bytes: preview.bytes,
+        contentType: preview.contentType,
+        filename: `${modelId}-preview${preview.contentType === 'image/png' ? '.png' : '.bmp'}`,
+        // A PNG or a bitmap the server itself took out of the file; neither runs anything.
+        disposition: 'inline' as const,
+      };
+    },
   },
   {
     method: 'GET',

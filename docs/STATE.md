@@ -12716,7 +12716,7 @@ named so it is not mistaken for finished.
 |---|---|---|
 | Take-off | Governs, evidences and prices measured items, traced to sheet and revision. Quantities can be read off a held drawing by a multimodal provider and confirmed before they become BoQ items | No provider call has been made from this environment. The **wire contract** is now proven against the response shapes the three configured vendors actually send (`tests/modeloutput.test.ts`); what remains unproven is the **reading** — whether a real model measures this drawing correctly |
 | Drawing register | Title-block reading from the held drawing itself or from supplied text, supersession, markup→RFI carrying the activity it blocks | Same: the wire contract is proven against real vendor response shapes; the quality of the reading is not |
-| Model ingestion | Records the model, hash, discipline, LOD and the declared element count as a governed event; once the IFC is held, `readModel` parses it (`engines/ifc.ts`) and records the schema, view definition, authoring application, spatial structure, length unit, element count by class and a geometry hash per element, keeping the declared count beside the read one where they disagree; two read revisions are compared element by element by GlobalId; a federation is held to the unit the file carries; an `.ifczip` is read by expanding the one `.ifc` entry inside its container under a size cap, with the container and the entry on the reading ; and **geometry is now evaluated to world boxes** (2026-12, `engines/ifcgeometry.ts`): placements, extrusions of the common profiles, faceted B-reps and face sets, explicit boxes, mapped items and boolean first operands, in metres from the file's unit — so clash detection runs from two held models (`POST /v1/projects/:id/bim/clashes/from-models`, *Design & BIM* → *Detect clashes from the models*) into the same triage and register. Since refined: candidates from axis-aligned boxes are confirmed on oriented solids (one per representation item, in its own frame, separating-axis test), overlaps inside an opening the host provides (`IfcRelVoidsElement`) are not clashes, and swept disks, revolved solids and IFC4 indexed poly-curves (arcs by their whole circle) are evaluated. Tested on a hand-built fixture with known answers and run on buildingSMART's own Simple-Scene exports (IFC4 and IFC2x3) | The solids are boxes in each item's frame, not exact surfaces: a round duct is its square section, an L-shaped slab its rectangle. Clipping by half-spaces is bounded by the uncut operand. NURBS, advanced B-reps and surface-curve sweeps are not evaluated and are listed as not placed. RVT, NWD and DWG are proprietary binaries and are not read; ifcXML is a different encoding of the schema and is refused by name rather than read |
+| Model ingestion | Records the model, hash, discipline, LOD and the declared element count as a governed event; once the IFC is held, `readModel` parses it (`engines/ifc.ts`) and records the schema, view definition, authoring application, spatial structure, length unit, element count by class and a geometry hash per element, keeping the declared count beside the read one where they disagree; two read revisions are compared element by element by GlobalId; a federation is held to the unit the file carries; an `.ifczip` is read by expanding the one `.ifc` entry inside its container under a size cap, with the container and the entry on the reading ; and **geometry is now evaluated to world boxes** (2026-12, `engines/ifcgeometry.ts`): placements, extrusions of the common profiles, faceted B-reps and face sets, explicit boxes, mapped items and boolean first operands, in metres from the file's unit — so clash detection runs from two held models (`POST /v1/projects/:id/bim/clashes/from-models`, *Design & BIM* → *Detect clashes from the models*) into the same triage and register. Since refined: candidates from axis-aligned boxes are confirmed on oriented solids (one per representation item, in its own frame, separating-axis test), overlaps inside an opening the host provides (`IfcRelVoidsElement`) are not clashes, and swept disks, revolved solids and IFC4 indexed poly-curves (arcs by their whole circle) are evaluated. Tested on a hand-built fixture with known answers and run on buildingSMART's own Simple-Scene exports (IFC4 and IFC2x3) | The solids are boxes in each item's frame, not exact surfaces: a round duct is its square section, an L-shaped slab its rectangle. Clipping by half-spaces is bounded by the uncut operand. NURBS, advanced B-reps and surface-curve sweeps are not evaluated and are listed as not placed. Revit (RVT/RFA), DWG and DXF are read for what they say about themselves and their thumbnail, not for elements or geometry (*2026-12 Revit, DWG and DXF models read*); NWD is not read; ifcXML is a different encoding of the schema and is refused by name rather than read |
 | Digital twin | Reconciles observed against expected element status, and **is now fed from a site photograph** (2026-12): the `TWIN_FROM_IMAGE` perception task (`POST /v1/projects/:id/perception/twin`, `{hash, context}`) is told the zone, how the photograph was taken, the activities it bears on and the 1–100 model elements it should show with the status the programme expects of each (INSTALLED, PARTIAL, NOT_STARTED); the model says only what it sees of each, `NOT_VISIBLE` where it cannot judge. Nothing reaches the twin until a person confirms; confirming records, through the same `updateTwinFromSite` command as structured input, only elements that were asked about, seen, and named once — an invented id, a repeat and an unseen element are dropped, and a reading with nothing seen is refused. Offered on *Field Execution* (with the other photograph reads) and on *Design & BIM* (*Site photographs into the twin*), because the BIM role updates the twin and does not hold the field screen; the flow is one module, `frontend/lib/twinread.js`. Tested (`tests/twinimage.test.ts`) and walked in Chromium as the owner on the field screen and as BIM on the design screen, with a stand-in vision model | How well a live model reads element state from a real photograph is not measured here — no live model can be called from this environment. A photograph cannot name a model element, so the person lists what it should show; elements are typed as ids, not picked from an ingested model, because the platform reads IFC structure but not geometry (see *Model ingestion*) |
 | Evidence capture | Real SHA-256 over the real file, recorded against the event, the file itself held in a tenant-scoped content-addressed store, and every ingested file sent to a signature scanner where one is configured (see *Signature scanning* below) | A deletion policy, deliberately: evidence under the golden thread is retained, and `evidence/registry.ts` reports what the record names against what the volume holds rather than deciding what is old enough to remove |
 | File ingestion | Structural inspection, rules classification with its signals, native text and table extraction — a PDF's own text layer included, page by page, through its fonts, and its tables recovered as rows from where the text sits (the text matrix, the transformation and each font's own glyph widths), shown as rows on the Documents screen — and a lexical index over what was read. A scan reports `NEEDS_OCR` with what was seen (pages, image-only pages) and is transcribed by a model through `DOCUMENT_TEXT`, confirmed by a person, into the same record. A file that is not what it claims to be is quarantined with the finding on the record | A photograph or a scan on a deployment with no multimodal provider stays unread and says so; the transcription path is proven against a stub, not a real model; the index is lexical, so it finds a near-duplicate and not a paraphrase |
@@ -40209,3 +40209,47 @@ and `--text-3` tokens, resolved at draw time. `tests/fourdscene.test.ts` covers
 the states, the solids, a date before any capture, and the refusals; drawn in
 Chromium from buildingSMART's Simple-Scene architecture model, with a capture
 turning one wall green and the roof red.
+
+## 2026-12 Revit, DWG and DXF models read
+
+The model row said RVT, NWD and DWG were proprietary binaries and not read.
+Three of the four are now read for what they say about themselves.
+`engines/cadfiles.ts` (new) reads the Microsoft Compound File a Revit file is
+kept in ([MS-CFB]: header, FAT and DIFAT, directory, mini stream, with loop
+and bounds checks) and, from it, `BasicFileInfo` (release, build, worksharing,
+central model, locale, document identity — both the 2018-and-earlier `Revit
+Build:` lines and the 2019-onward `Format:`/`Build:` ones, at either byte
+alignment), `PartAtom` (a family's title, category and parameters),
+`TransmissionData` (every external file it references, with its load state) and
+`RevitPreview4.0` (the thumbnail, a PNG). A DWG is read for its release code
+and the preview AutoCAD stores at the address at `0x0D` in every release from
+R13 — a PNG from 2013, before that a bitmap given the file header a browser
+needs. A DXF model goes through the drawing reader the documents already use
+(`evidence/dxf.ts`), not a second one.
+
+`readModel` now dispatches on the declared format: an IFC as before; RVT, DWG
+or DXF to the native reading, recorded as `nativeRead` on the model with the
+element count left as declared; NWD refused by name (`MODEL_FORMAT_OPAQUE`). A
+file that is not what it was declared as is a 422 naming what it is not. The
+thumbnail is put in the evidence store and named by a `MODEL_PREVIEW` evidence
+record linked to the model, so the retention sweep keeps it, once however often
+the model is read; `GET /v1/projects/:id/bim/models/:modelId/preview` serves it
+to whoever may read models (`BIM_TWIN` R). The username a Revit file records is
+not kept, and the last save path is cut to the file name. Clash detection and
+the model diff, which need elements, refuse anything but an IFC as
+`MODEL_FORMAT_NOT_IFC` (was `MODEL_FORMAT_OPAQUE`). The design screen's
+*Models held* shows the reading, the thumbnail and *Read the model* for these
+formats.
+
+Proved against real files, outside the suite: RevitTestFramework's Revit 2013
+and 2014 families, and LibreDWG's test drawings — DWG R13, R14, 2000, 2004,
+2007, 2010, 2013 and 2018, and DXF R12 to 2018 — every preview decoded and drawn
+in Chromium. `tests/cadfiles.test.ts` keeps the proof with hand-built files laid
+out as those are (`tests/fixtures/cad.ts`, a CFB writer checked against
+`olefile`), plus the engine path, the preview route and its refusal, and the
+refusals.
+
+**Not read, and why.** A Revit model's elements and a DWG's objects: both are
+undocumented binary encodings (a DWG's are compressed and, from 2004,
+section-encrypted), so the text on a DWG is not read — its DXF or PDF is.
+Navisworks: no published structure and no sample to prove a reader against.
