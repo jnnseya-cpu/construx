@@ -587,25 +587,32 @@ export async function detectClashes(
  * Clash detection from the geometry in two held models.
  *
  * `detectClashes` takes clashes somebody else computed. This computes them:
- * both files are read for every element's world box (`ifcgeometry.ts`), the
- * boxes of one model are swept against the other's, and every pair overlapping
- * by more than the tolerance on all three axes is handed to `detectClashes` —
- * the same triage, the same record, the same severity scale — with the two
- * models' disciplines, the overlap volume in cubic metres and the storey.
+ * both files are read for every element's solids (`ifcgeometry.ts`), the
+ * boxes of one model are swept against the other's, each candidate's oriented
+ * solids are tested against each other, and every pair that interpenetrates by
+ * more than the tolerance — outside any opening one of them provides — is
+ * handed to `detectClashes`: the same triage, the same record, the same
+ * severity scale, with the two models' disciplines, the overlap volume in cubic
+ * metres and the storey.
  *
- * Box against box is the first pass, and is called that on the result: a
- * diagonal duct's box is larger than the duct. Elements whose geometry nothing
- * here evaluates are listed, model by model, not dropped. Nothing is triaged
- * when nothing overlaps, so an empty run spends nothing.
+ * The solids are oriented boxes per representation item, so an element is
+ * bounded tightly in its own frame but not to its exact surface: a round duct
+ * is its square section. Elements whose geometry nothing here evaluates are
+ * listed, model by model, not dropped. Nothing is triaged when nothing
+ * overlaps, so an empty run spends nothing.
  */
 export async function detectClashesFromModels(
   ctx: EngineContext,
   store: EvidenceStore,
   input: { modelAId: string; modelBId: string },
 ): Promise<{
-  method: 'AXIS_ALIGNED_BOX';
+  method: 'ORIENTED_BOX';
   toleranceMm: number;
   candidates: number;
+  /** Boxed over each other, but their oriented solids do not meet: a diagonal or sloped element beside the other. */
+  clearedBySolids: number;
+  /** Met only inside an opening one of them provides: a designed penetration. */
+  throughOpenings: number;
   clashIds: string[];
   critical: number;
   acuConsumed: number;
@@ -623,7 +630,8 @@ export async function detectClashesFromModels(
   const geometryB = readingIfc(() => modelGeometry(b.bytes));
   const toleranceMm = config.ops.clashToleranceMm;
   const idsB = new Set(geometryB.boxes.map((box) => box.globalId));
-  const found = boxClashes(geometryA.boxes, geometryB.boxes, toleranceMm / 1000);
+  const sweep = boxClashes(geometryA.boxes, geometryB.boxes, toleranceMm / 1000);
+  const found = sweep.clashes;
   const recorded = found.slice(0, config.ops.clashRecordLimit);
   const label = (box: ElementBox) => `${box.name ?? box.type.replace(/^IFC/, '').toLowerCase()} (${box.globalId})`;
   const notLocated = [
@@ -631,9 +639,11 @@ export async function detectClashesFromModels(
     ...geometryB.notLocated.map((entry) => ({ model: 'B' as const, ...entry })),
   ];
   const base = {
-    method: 'AXIS_ALIGNED_BOX' as const,
+    method: 'ORIENTED_BOX' as const,
     toleranceMm,
     candidates: found.length,
+    clearedBySolids: sweep.clearedBySolids,
+    throughOpenings: sweep.throughOpenings,
     located: { modelA: geometryA.boxes.length, modelB: geometryB.boxes.length },
     sharedElements: geometryA.boxes.filter((box) => idsB.has(box.globalId)).length,
     notLocated,
@@ -650,7 +660,7 @@ export async function detectClashesFromModels(
       overlapVolume: Number(clash.overlapVolume.toFixed(6)),
       location:
         `${clash.elementA.storey ?? clash.elementB.storey ?? 'No storey'} — ${label(clash.elementA)} × ${label(clash.elementB)}, ` +
-        `boxes overlapping ${Math.round(clash.penetration * 1000)} mm deep`,
+        `solids interpenetrating ${Math.round(clash.penetration * 1000)} mm`,
     })),
   }, 'clash_triage_from_models');
   return { ...base, ...result };

@@ -72,7 +72,21 @@ const ARCH = step(
     '#123=IFCCARTESIANPOINT((10000.,0.,0.));',
     '#124=IFCDIRECTION((0.,1.,0.));',
     '#125=IFCPRODUCTDEFINITIONSHAPE($,$,(#104));',
-    "#130=IFCRELCONTAINEDINSPATIALSTRUCTURE('0rel',$,$,$,(#100,#120),#40);",
+    // Wall 3, at y=20 m, with an opening 400 wide, 300 deep and 400 high
+    // provided at x 2.0–2.4, z 1.0–1.4 for a duct to pass.
+    "#140=IFCWALL('wall-3',$,'Wall 3',$,$,#141,#103,$,$);",
+    '#141=IFCLOCALPLACEMENT(#50,#142);',
+    '#142=IFCAXIS2PLACEMENT3D(#143,$,$);',
+    '#143=IFCCARTESIANPOINT((0.,20000.,0.));',
+    "#150=IFCOPENINGELEMENT('open-1',$,'Duct opening',$,$,#151,#153,$,.OPENING.);",
+    '#151=IFCLOCALPLACEMENT(#141,#152);',
+    '#152=IFCAXIS2PLACEMENT3D(#52,$,$);',
+    '#153=IFCPRODUCTDEFINITIONSHAPE($,$,(#154));',
+    "#154=IFCSHAPEREPRESENTATION(#5,'Body','BoundingBox',(#155));",
+    '#155=IFCBOUNDINGBOX(#156,400.,300.,400.);',
+    '#156=IFCCARTESIANPOINT((2000.,-150.,1000.));',
+    "#157=IFCRELVOIDSELEMENT('0void',$,$,$,#140,#150);",
+    "#130=IFCRELCONTAINEDINSPATIALSTRUCTURE('0rel',$,$,$,(#100,#120,#140),#40);",
   ],
   '#31=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);',
 );
@@ -118,14 +132,70 @@ const MEP = step(
     "#282=IFCSHAPEREPRESENTATION(#5,'Body','BoundingBox',(#283));",
     '#283=IFCBOUNDINGBOX(#284,0.2,0.2,0.2);',
     '#284=IFCCARTESIANPOINT((3.,0.095,1.));',
-    // A cable swept along a curve: nothing here evaluates it, and it is said.
+    // A cable swept along a polyline at y=2: a tube of radius 0.02, clear of wall 1.
     "#300=IFCCABLESEGMENT('cable-1',$,'Cable 1',$,$,#50,#301,$,$);",
     '#301=IFCPRODUCTDEFINITIONSHAPE($,$,(#302));',
     "#302=IFCSHAPEREPRESENTATION(#5,'Body','SweptSolid',(#303));",
     '#303=IFCSWEPTDISKSOLID(#111,0.02,$,$,$);',
-    '#111=IFCPOLYLINE((#52,#112));',
-    '#112=IFCCARTESIANPOINT((5.,0.,0.));',
-    "#320=IFCRELCONTAINEDINSPATIALSTRUCTURE('0rel',$,$,$,(#200,#220,#240,#260,#280,#300),#40);",
+    '#111=IFCPOLYLINE((#113,#112));',
+    '#112=IFCCARTESIANPOINT((5.,2.,0.));',
+    '#113=IFCCARTESIANPOINT((0.,2.,0.));',
+    // A duct through wall 3's opening: a designed penetration, not a clash.
+    "#400=IFCDUCTSEGMENT('duct-2',$,'Duct 2',$,$,#401,#404,$,$);",
+    '#401=IFCLOCALPLACEMENT(#50,#402);',
+    '#402=IFCAXIS2PLACEMENT3D(#403,#410,#411);',
+    '#403=IFCCARTESIANPOINT((2.2,18.,1.2));',
+    '#410=IFCDIRECTION((0.,1.,0.));',
+    '#411=IFCDIRECTION((1.,0.,0.));',
+    '#404=IFCPRODUCTDEFINITIONSHAPE($,$,(#405));',
+    "#405=IFCSHAPEREPRESENTATION(#5,'Body','SweptSolid',(#406));",
+    '#406=IFCEXTRUDEDAREASOLID(#407,#51,#53,4.);',
+    '#407=IFCCIRCLEPROFILEDEF(.AREA.,$,$,0.1);',
+    // The same duct two metres along: through solid wall, a clash.
+    "#420=IFCDUCTSEGMENT('duct-3',$,'Duct 3',$,$,#421,#404,$,$);",
+    '#421=IFCLOCALPLACEMENT(#50,#422);',
+    '#422=IFCAXIS2PLACEMENT3D(#423,#410,#411);',
+    '#423=IFCCARTESIANPOINT((4.,18.,1.2));',
+    // A duct running diagonally past the end of wall 1: its axis-aligned box
+    // overlaps the wall's, its solid passes 0.18 m clear of the corner.
+    "#440=IFCDUCTSEGMENT('duct-diagonal',$,'Diagonal duct',$,$,#441,#444,$,$);",
+    '#441=IFCLOCALPLACEMENT(#50,#442);',
+    '#442=IFCAXIS2PLACEMENT3D(#443,#450,#451);',
+    '#443=IFCCARTESIANPOINT((4.,1.5,1.5));',
+    '#450=IFCDIRECTION((1.,-1.,0.));',
+    '#451=IFCDIRECTION((0.,0.,1.));',
+    '#444=IFCPRODUCTDEFINITIONSHAPE($,$,(#445));',
+    "#445=IFCSHAPEREPRESENTATION(#5,'Body','SweptSolid',(#446));",
+    '#446=IFCEXTRUDEDAREASOLID(#447,#51,#53,3.5355339);',
+    '#447=IFCCIRCLEPROFILEDEF(.AREA.,$,$,0.1);',
+    // A tank revolved about a vertical-in-profile axis: a cylinder of radius 1, 2 high, at x=30.
+    "#460=IFCTANK('tank-1',$,'Tank 1',$,$,#461,#464,$,$);",
+    '#461=IFCLOCALPLACEMENT(#50,#462);',
+    '#462=IFCAXIS2PLACEMENT3D(#463,$,$);',
+    '#463=IFCCARTESIANPOINT((30.,0.,0.));',
+    '#464=IFCPRODUCTDEFINITIONSHAPE($,$,(#465));',
+    "#465=IFCSHAPEREPRESENTATION(#5,'Body','SweptSolid',(#466));",
+    '#466=IFCREVOLVEDAREASOLID(#467,#51,#470,6.28318530718);',
+    '#467=IFCRECTANGLEPROFILEDEF(.AREA.,$,#468,1.,2.);',
+    '#468=IFCAXIS2PLACEMENT2D(#469,$);',
+    '#469=IFCCARTESIANPOINT((0.5,1.));',
+    '#470=IFCAXIS1PLACEMENT(#52,#471);',
+    '#471=IFCDIRECTION((0.,1.,0.));',
+    // A plinth whose outline is an IFC4 indexed curve with an arc: a half-disc
+    // of radius 1 about (41, 0), bounded by its whole circle.
+    "#480=IFCPLATE('plinth-1',$,'Plinth',$,$,#50,#481,$,$);",
+    '#481=IFCPRODUCTDEFINITIONSHAPE($,$,(#482));',
+    "#482=IFCSHAPEREPRESENTATION(#5,'Body','SweptSolid',(#483));",
+    '#483=IFCEXTRUDEDAREASOLID(#484,#51,#53,0.5);',
+    '#484=IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,#485);',
+    '#485=IFCINDEXEDPOLYCURVE(#486,(IFCLINEINDEX((1,2)),IFCARCINDEX((2,3,1))),.F.);',
+    '#486=IFCCARTESIANPOINTLIST2D(((40.,0.),(42.,0.),(41.,1.)));',
+    // A proxy in advanced B-rep: nothing here evaluates it, and it is said.
+    "#500=IFCBUILDINGELEMENTPROXY('proxy-1',$,'Sculpture',$,$,#50,#501,$,$);",
+    '#501=IFCPRODUCTDEFINITIONSHAPE($,$,(#502));',
+    "#502=IFCSHAPEREPRESENTATION(#5,'Body','AdvancedBrep',(#503));",
+    '#503=IFCADVANCEDBREP(#52);',
+    "#320=IFCRELCONTAINEDINSPATIALSTRUCTURE('0rel',$,$,$,(#200,#220,#240,#260,#280,#300,#400,#420,#440,#460,#480,#500),#40);",
   ],
   '#31=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);',
 );
@@ -145,7 +215,7 @@ describe('element boxes from IFC geometry', () => {
     assert.deepEqual(wall2.max.map((v) => Number(v.toFixed(9))), [10.1, 5, 3]);
   });
 
-  it('reads round extrusions on a turned axis, mapped items, meshes and explicit boxes — and lists what it cannot read', () => {
+  it('reads round extrusions on a turned axis, mapped items, meshes, explicit boxes, swept disks, revolutions and arcs — and lists what it cannot read', () => {
     const mep = modelGeometry(MEP);
     assert.equal(mep.lengthUnit, 'm');
     const duct = mep.boxes.find((box) => box.globalId === 'duct-1')!;
@@ -155,18 +225,30 @@ describe('element boxes from IFC geometry', () => {
     assert.deepEqual(fitting.min.map((v) => Number(v.toFixed(9))), [9.95, 2, 1]);
     const terminal = mep.boxes.find((box) => box.globalId === 'terminal-1')!;
     assert.deepEqual([terminal.min, terminal.max], [[20, 0, 0], [21, 1, 1]]);
-    assert.deepEqual(mep.notLocated, [{ globalId: 'cable-1', type: 'IFCCABLESEGMENT', item: 'IFCSWEPTDISKSOLID' }]);
+    const cable = mep.boxes.find((box) => box.globalId === 'cable-1')!;
+    assert.deepEqual([cable.min, cable.max].map((p) => p.map((v) => Number(v.toFixed(9)))), [[-0.02, 1.98, -0.02], [5.02, 2.02, 0.02]]);
+    const tank = mep.boxes.find((box) => box.globalId === 'tank-1')!;
+    assert.deepEqual([tank.min, tank.max].map((p) => p.map((v) => Number(v.toFixed(9)))), [[29, 0, -1], [31, 2, 1]], 'a whole revolution about the profile’s axis');
+    const plinth = mep.boxes.find((box) => box.globalId === 'plinth-1')!;
+    assert.deepEqual([plinth.min, plinth.max].map((p) => p.map((v) => Number(v.toFixed(9)))), [[40, -1, 0], [42, 1, 0.5]], 'the arc bounded by its whole circle, never inside it');
+    assert.deepEqual(mep.notLocated, [{ globalId: 'proxy-1', type: 'IFCBUILDINGELEMENTPROXY', item: 'IFCADVANCEDBREP' }]);
+    const wall3 = modelGeometry(ARCH).boxes.find((box) => box.globalId === 'wall-3')!;
+    assert.equal(wall3.openings.length, 1, 'the opening voiding it, through IfcRelVoidsElement');
   });
 
-  it('finds the two real overlaps, measures them, and does not call a shared face or a 5 mm graze a clash', () => {
-    const found = boxClashes(modelGeometry(ARCH).boxes, modelGeometry(MEP).boxes, 0.01);
-    assert.deepEqual(found.map((clash) => [clash.elementA.globalId, clash.elementB.globalId]), [['wall-1', 'duct-1'], ['wall-2', 'fitting-1']]);
+  it('finds the real overlaps, measures them, and does not call a shared face, a 5 mm graze, a diagonal passing clear or a provided opening a clash', () => {
+    const sweep = boxClashes(modelGeometry(ARCH).boxes, modelGeometry(MEP).boxes, 0.01);
+    const found = sweep.clashes;
+    assert.deepEqual(found.map((clash) => [clash.elementA.globalId, clash.elementB.globalId]), [['wall-1', 'duct-1'], ['wall-3', 'duct-3'], ['wall-2', 'fitting-1']]);
     near(found[0]!.overlapVolume, 5 * 0.2 * 0.3, 'duct through wall 1');
-    near(found[1]!.overlapVolume, 0.1 * 0.1 * 0.1, 'fitting in wall 2');
-    near(found[0]!.penetration, 0.2, 'the wall thickness is the shallowest extent');
+    near(found[1]!.overlapVolume, 0.2 * 0.2 * 0.2, 'duct 3 through solid wall 3');
+    near(found[2]!.overlapVolume, 0.1 * 0.1 * 0.1, 'fitting in wall 2');
+    near(found[0]!.penetration, 0.25, 'the distance to separate them: wall half-thickness plus duct radius');
+    assert.equal(sweep.clearedBySolids, 1, 'the diagonal duct boxes over wall 1 and its solid does not meet it');
+    assert.equal(sweep.throughOpenings, 1, 'duct 2 passes through the opening wall 3 provides');
     // With no tolerance the 5 mm graze is an overlap; the resting plate still is not.
     const strict = boxClashes(modelGeometry(ARCH).boxes, modelGeometry(MEP).boxes, 0);
-    assert.deepEqual(strict.map((clash) => clash.elementB.globalId).sort(), ['bracket-1', 'duct-1', 'fitting-1']);
+    assert.deepEqual(strict.clashes.map((clash) => clash.elementB.globalId).sort(), ['bracket-1', 'duct-1', 'duct-3', 'fitting-1']);
   });
 });
 
@@ -224,12 +306,13 @@ describe('clash detection from two held models', () => {
     store.put(seed.tenantId, hashBytes(ARCH), ARCH, 'application/x-step');
     store.put(seed.tenantId, hashBytes(MEP), MEP, 'application/x-step');
     const result = await detectClashesFromModels(ctxFor('bim'), store, { modelAId: archId, modelBId: mepId });
-    assert.equal(result.method, 'AXIS_ALIGNED_BOX');
-    assert.equal(result.candidates, 2);
-    assert.equal(result.clashIds.length, 2);
-    assert.deepEqual(result.located, { modelA: 2, modelB: 5 });
+    assert.equal(result.method, 'ORIENTED_BOX');
+    assert.equal(result.candidates, 3);
+    assert.equal(result.clashIds.length, 3);
+    assert.deepEqual([result.clearedBySolids, result.throughOpenings], [1, 1]);
+    assert.deepEqual(result.located, { modelA: 3, modelB: 11 });
     assert.equal(result.sharedElements, 0);
-    assert.deepEqual(result.notLocated, [{ model: 'B', globalId: 'cable-1', type: 'IFCCABLESEGMENT', item: 'IFCSWEPTDISKSOLID' }]);
+    assert.deepEqual(result.notLocated, [{ model: 'B', globalId: 'proxy-1', type: 'IFCBUILDINGELEMENTPROXY', item: 'IFCADVANCEDBREP' }]);
     const recorded = result.clashIds.map((id) => platform.ledger.get({ refType: 'Clash', refId: id })!.state as Record<string, unknown>);
     const duct = recorded.find((clash) => clash.elementB === 'duct-1')!;
     assert.equal(duct.elementA, 'wall-1');

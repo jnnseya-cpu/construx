@@ -2062,9 +2062,10 @@ export async function design(root) {
     'detect-clashes': {
       title: 'Detect clashes from the models',
       intent:
-        'Both files are read for where every element is, and every pair of elements overlapping by more than the ' +
-        'tolerance is recorded and triaged by rework cost. It is a bounding-box pass: a diagonal element’s box is larger ' +
-        'than the element, so each clash is a candidate to check before anybody moves anything.',
+        'Both files are read for where every element is, and every pair of elements whose solids interpenetrate by more ' +
+        'than the tolerance is recorded and triaged by rework cost. A duct through an opening the wall provides is not a ' +
+        'clash. The solids are boxes in each element’s own frame — a round duct is its square section — so check each ' +
+        'before anybody moves anything.',
       path: `/v1/projects/${projectId}/bim/clashes/from-models`,
       submitLabel: 'Detect',
       fields: [
@@ -2078,6 +2079,8 @@ export async function design(root) {
           message:
             `${result.clashIds.length} recorded from ${result.candidates} overlap${result.candidates === 1 ? '' : 's'}` +
             `${result.candidates > result.clashIds.length ? ` (the largest ${result.clashIds.length} kept)` : ''}, ${result.critical} critical; ` +
+            `${result.clearedBySolids ? `${result.clearedBySolids} boxed together but clear, ` : ''}` +
+            `${result.throughOpenings ? `${result.throughOpenings} through provided openings, ` : ''}` +
             `${result.located.modelA + result.located.modelB} elements placed` +
             `${unread.length ? `, ${result.notLocated.length} not placed (${unread.join(', ')})` : ''}` +
             `${result.sharedElements ? `, ${result.sharedElements} carried by both models` : ''}.`,
