@@ -111,6 +111,19 @@ jobs:
           CONSTRUX_PG_LIVE=1 PGHOST=127.0.0.1 PGPORT=55433 PGDATABASE=postgres \
             node --test backend/tests/postgres.live.test.ts backend/tests/pgstore.live.test.ts
 
+      # Signature scanning against a real ClamAV, for the reason the limiter
+      # and the ledger store are tested against real servers: the scanner was
+      # proved against a daemon of the suite's own, and the official image is
+      # what a deployment runs. Its own signature database, no update.
+      - name: Signature scanning against a real clamd
+        run: |
+          docker run -d --name clamd -e CLAMAV_NO_FRESHCLAMD=true -p 127.0.0.1:3310:3310 clamav/clamav:1.4
+          for i in $(seq 1 90); do
+            if printf 'zPING\0' | timeout 2 nc 127.0.0.1 3310 2>/dev/null | grep -q PONG; then break; fi
+            sleep 2
+          done
+          CONSTRUX_CLAMD_LIVE=1 ANTIVIRUS_CLAMD_HOST=127.0.0.1 node --test backend/tests/scanner.live.test.ts
+
       # Proves the container builds from a clean context and that the
       # .dockerignore has not started excluding something the image needs.
       - name: Build the image
