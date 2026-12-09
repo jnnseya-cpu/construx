@@ -158,7 +158,7 @@ if (config.ledger.postgresMode !== 'off') {
  * copy a promotion comes up from too.
  */
 const follower = ledgerStore !== undefined && config.ledger.postgresMode === 'follower';
-let following: { stop: () => void } | undefined;
+let following: { poll: () => Promise<number>; stop: () => void } | undefined;
 if (follower && ledgerStore) {
   let stored: Awaited<ReturnType<PostgresLedgerStore['load']>>;
   try {
@@ -195,6 +195,7 @@ if (follower && ledgerStore) {
       rebuild();
     },
   });
+  platform.followerPoll = following.poll;
   durability =
     `FOLLOWER — ${restored} event${restored === 1 ? '' : 's'} replayed from Postgres into ${entities} entities, ` +
     `${identity.users} users across ${identity.tenants} tenancies; polling every ${config.ledger.followIntervalMs}ms; every write is ` +

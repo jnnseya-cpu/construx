@@ -110,6 +110,10 @@ jobs:
             -c "ALTER ROLE construx_app LOGIN PASSWORD 'ci-only-not-a-real-credential'"
           CONSTRUX_PG_LIVE=1 PGHOST=127.0.0.1 PGPORT=55433 PGDATABASE=postgres \
             node --test backend/tests/postgres.live.test.ts backend/tests/pgstore.live.test.ts
+          # Two servers on that Postgres: a primary and a forwarding follower as
+          # two real processes, on a database of the test's own.
+          CONSTRUX_PG_LIVE=1 PGHOST=127.0.0.1 PGPORT=55433 \
+            node --test backend/tests/twoservers.live.test.ts
 
       # Signature scanning against a real ClamAV, for the reason the limiter
       # and the ledger store are tested against real servers: the scanner was

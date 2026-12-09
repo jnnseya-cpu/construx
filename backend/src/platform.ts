@@ -354,6 +354,8 @@ export class Platform {
    * on the volume is the only durable copy, and the event store screen says so.
    */
   ledgerStore: PostgresLedgerStore | undefined;
+  /** On a follower: poll the database now, so a forwarded write can be read back at once. */
+  followerPoll: (() => Promise<number>) | undefined;
 
   readonly #wallets = new Map<string, ACUWallet>();
   /**

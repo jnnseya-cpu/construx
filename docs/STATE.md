@@ -9658,7 +9658,10 @@ writer lease" is a better sentence at 3am than "the trigger refused it".
 **What this is still not:** one writer. Two processes extending one hash chain
 would each need the other's in-memory record, which is the rewrite `pgstore.ts`
 explains is not worth its cost. The single writer is now *elected and fenced*
-instead of assumed, and the standby takes over by itself.
+instead of assumed, and the standby takes over by itself. *Update, 2026-12:*
+two servers now **take** writes — a follower forwards each command to the
+primary and answers once its replica holds the result (see "Two servers taking
+writes" at the end of this file). The chain keeps its one writer, deliberately.
 
 ---
 
@@ -12822,7 +12825,9 @@ parsing work, not wiring.
   be made to do on cue. What is still **not** done, and is the same rewrite
   `pgstore.ts` describes: two processes extending one chain concurrently. The
   writer is now *elected and fenced* instead of assumed, and the standby takes
-  over by itself — but it is still one writer
+  over by itself — but it is still one writer (two servers *taking* writes is
+  now built: a follower forwards commands to the primary — "Two servers taking
+  writes", 2026-12)
 - ~~**A metrics store and dashboards**~~ — **closed**, and it was closer than
   the entry below suggested. The egress was already verified against a receiver
   that really answers (`tests/otlp.test.ts`, 19 tests), and the dashboards
@@ -40403,3 +40408,57 @@ connection routes were already gated (`gridWriteContext` calls the gate).
 Covered in `api.test.ts` (*tenant isolation*): another tenancy's project is a
 404 on all three exports with none of its content in the answer, a settlement
 against it is refused and nothing is filed, and the owning tenancy still exports.
+
+## 2026-12 Two servers taking writes
+
+"Two servers writing the ledger at once" was recorded as needing a rewrite of
+the ledger's core. It needed something smaller, and more correct: a hash chain
+has one head, and two processes extending it at once fork it — which is exactly
+what the database's chain trigger exists to refuse. What a deployment actually
+wants from two servers is that a person can send a command to **either** and
+read it back from the one they sent it to. That is built.
+
+- **The follower forwards** (`backend/src/api/forward.ts`, wired in
+  `api/gateway.ts`). With `LEDGER_PRIMARY_URL` and `LEDGER_FORWARD_SECRET` set,
+  a follower no longer refuses commands with `503 LEDGER_FOLLOWER`: it hands each
+  one to the primary as it arrived — method, path, headers, the body streamed
+  unread, hop-by-hop headers dropped, `x-forwarded-for` appended — and hands the
+  answer back with `x-ledger-forwarded: primary`. Unset, it refuses as before.
+- **Read your own writes.** The primary recognises a forwarded command by the
+  shared secret (compared in constant time; a guess is ignored), ships what it
+  wrote to Postgres before answering, and sends its record's length in
+  `x-ledger-position`. The follower polls the database at once and answers only
+  when its replica is that long (`x-ledger-caught-up: true`), bounded by
+  `LEDGER_FORWARD_CATCHUP_MS` (5s) — past it the answer still goes back, marked
+  `false`, because the command *was* recorded. The internal position header is
+  not passed to the caller. An idempotent retry answered from the primary's
+  record gets the same treatment.
+- **The primary down.** `502 LEDGER_PRIMARY_UNREACHABLE` as problem+json, saying
+  that nothing was recorded by this server and that whether the primary
+  recorded it is unknown — retry under the same Idempotency-Key. Reads go on
+  being answered from the replica.
+- **Configuration** in `config.ts` (`LEDGER_PRIMARY_URL`, `LEDGER_FORWARD_SECRET`,
+  `LEDGER_FORWARD_CATCHUP_MS`, `LEDGER_FORWARD_TIMEOUT_MS`), `.env.example`, and a
+  production advisory when only one of the pair is set. The follower's address
+  goes in the primary's `TRUSTED_PROXY_CIDRS`, so the caller's own address is the
+  one the primary rate-limits. `docs/RUNBOOK.md` has the procedure and the new
+  code (pinned by `tests/runbook.test.ts`).
+
+**Proved as two real processes on one real Postgres 16**
+(`backend/tests/twoservers.live.test.ts`, in CI's live Postgres step, on a
+database of its own): a primary and a forwarding follower started as
+`node backend/src/main.ts`, the follower's own poll set to a minute so a read
+that sees a write saw it because the command waited for it. A command to the
+follower is readable through the follower at once; an Idempotency-Key retry
+through the follower records once; 24 commands sent to both servers at the same
+moment each record exactly once, and the database replayed from nothing as the
+application role verifies every chain hash and holds the same risks as both
+servers; a forged forwarding header is not believed; with the primary stopped
+the follower refuses with 502 and still answers reads. With the catch-up
+disabled, three of the five fail — the test measures the property, not the
+plumbing.
+
+**What this is not:** two processes extending one chain. That stays a single,
+elected, fenced writer, and is the right design rather than a gap. A follower
+also still shows an empty ACU wallet (the wallets are not in Postgres); an AI
+action forwarded through it runs on, and is charged by, the primary.

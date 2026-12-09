@@ -657,6 +657,28 @@ last applied; `/readyz` says the same under `ledger.store`. The ACU wallets are
 not in Postgres and read as empty on a follower — it cannot quote or run an AI
 action, which it could not do anyway, being unable to write.
 
+**Two servers taking writes: a follower that forwards.** Set
+`LEDGER_PRIMARY_URL` (the primary as the follower reaches it, e.g.
+`http://10.0.0.5:8080`) and `LEDGER_FORWARD_SECRET` on the follower, and the
+same `LEDGER_FORWARD_SECRET` on the primary. Each follower then takes commands
+as well as reads: it hands every command to the primary as it arrived, the
+primary records it, ships it to Postgres before answering and says how long its
+record now is, and the follower polls the database until its replica is that
+long before answering — so a person behind a load balancer reads back what
+they just did through whichever server took it. The answer carries
+`x-ledger-forwarded: primary` and `x-ledger-caught-up: true`; `false` means
+the replica had not caught up within `LEDGER_FORWARD_CATCHUP_MS` and the
+command *was* recorded. Put the follower's address in the primary's
+`TRUSTED_PROXY_CIDRS`, or every forwarded caller is rate-limited as the
+follower. The chain still has one writer — that is what keeps it a chain — and
+`backend/tests/twoservers.live.test.ts` proves it as two real processes on one
+real Postgres: commands to both at the same moment, one record that verifies.
+With the primary down the follower answers reads and refuses commands with
+`502 LEDGER_PRIMARY_UNREACHABLE` (whether the primary recorded an in-flight
+command is unknown, so a client retries under the same Idempotency-Key, which
+the primary answers from its record). Failover is unchanged: promote a
+follower, then point the others' `LEDGER_PRIMARY_URL` at it.
+
 **Failover with a follower.** Stop the primary — the database refuses a second
 writer's events rather than forking, but stopping it first is what keeps the
 last unshipped events from being lost; check the primary's Event Store screen

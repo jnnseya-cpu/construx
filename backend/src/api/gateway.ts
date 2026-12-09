@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { forwardedByFollower, forwardsCommands, forwardToPrimary, settleForwarded } from './forward.ts';
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -561,6 +562,13 @@ async function handle(platform: Platform, req: IncomingMessage, res: ServerRespo
     // ledger itself refuses too (`LEDGER_READ_ONLY`); this is the same rule
     // said earlier and more usefully.
     if (platform.ledgerStore?.mode === 'follower' && ctx.method !== 'GET' && !matched.route.readOnly) {
+      // With a primary to hand it to, the command goes there instead, and the
+      // answer waits until this server's replica holds what it wrote.
+      if (forwardsCommands()) {
+        await forwardToPrimary(platform, req, res, ctx.correlationId);
+        logRequest(ctx, res.statusCode);
+        return;
+      }
       throw new DomainError(
         'LEDGER_FOLLOWER',
         'This process follows the record from Postgres and does not extend it. Every read is answered here; send commands, ' +
@@ -603,12 +611,15 @@ async function handle(platform: Platform, req: IncomingMessage, res: ServerRespo
     // performing the state change twice.
     const cached = readIdempotent(ctx.idempotencyKey, ctx);
     if (cached) {
+      if (forwardedByFollower(req)) await settleForwarded(platform, res);
       sendJson(res, ctx, cached.status, cached.body);
       logRequest(ctx, cached.status);
       return;
     }
 
     const { result, disclosure } = await recordingDisclosure(() => matched.route.handler(platform, ctx));
+    // A command a follower forwarded: shipped before the answer, and the record's length said with it.
+    if (forwardedByFollower(req)) await settleForwarded(platform, res);
     const status = ctx.method === 'POST' && !matched.route.readOnly ? 201 : 200;
     if (ctx.method === 'GET' && config.offline.readMaxAgeHours > 0 && !matched.route.html && !matched.route.binary && deviceMayKeep(disclosure, matched.route.deviceKeep === true)) {
       ctx.deviceKeep = { hours: config.offline.readMaxAgeHours, declared: matched.route.deviceKeep === true };

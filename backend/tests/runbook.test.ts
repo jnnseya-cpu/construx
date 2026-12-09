@@ -181,7 +181,7 @@ describe('every failure the runbook teaches an operator to recognise', () => {
     // The boot refusals and follower refusal the runbook tabulates. A code that
     // has been renamed leaves an operator searching a log for a string that no
     // longer appears, and concluding the failure is something else.
-    const codes = ['JOURNAL_CHAIN_BROKEN', 'LEDGER_FOLLOWER'];
+    const codes = ['JOURNAL_CHAIN_BROKEN', 'LEDGER_FOLLOWER', 'LEDGER_PRIMARY_UNREACHABLE'];
     for (const code of codes) {
       assert.ok(runbook.includes(code), `${code} has fallen out of the runbook`);
       assert.ok(platformSource.includes(code), `the runbook teaches ${code} and nothing in the platform raises it`);

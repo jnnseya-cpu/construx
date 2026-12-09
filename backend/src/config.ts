@@ -335,6 +335,19 @@ export const config = {
     /** How often a follower asks the database for what the primary has shipped. */
     followIntervalMs: Math.max(250, num('LEDGER_FOLLOW_INTERVAL_MS', 2_000)),
     /**
+     * A follower with these two set forwards every command to the primary
+     * rather than refusing it, and answers once its own replica holds what the
+     * primary wrote — so either server takes writes. The secret is shared by
+     * the two and proves to the primary that a request came from a follower;
+     * it grants nothing else. See `api/forward.ts`.
+     */
+    primaryUrl: str('LEDGER_PRIMARY_URL', ''),
+    forwardSecret: str('LEDGER_FORWARD_SECRET', ''),
+    /** How long a follower waits for its replica to hold a forwarded write before answering anyway. */
+    forwardCatchUpMs: Math.max(100, num('LEDGER_FORWARD_CATCHUP_MS', 5_000)),
+    /** How long a follower waits for the primary to answer a forwarded command. */
+    forwardTimeoutMs: Math.max(1_000, num('LEDGER_FORWARD_TIMEOUT_MS', 60_000)),
+    /**
      * A snapshot of the ledger's state beside the journal, so a boot replays
      * only the events written since it rather than every event ever. Taken on
      * this interval when at least `snapshotMinEvents` have been written since
@@ -2230,6 +2243,9 @@ export function productionSafetyWarnings(): ProductionWarning[] {
       );
     }
     {
+      if ((config.ledger.primaryUrl === '') !== (config.ledger.forwardSecret === '')) {
+        advise('LEDGER_PRIMARY_URL and LEDGER_FORWARD_SECRET are set one without the other — a follower forwards commands only with both');
+      }
       const raw = (process.env.LEDGER_POSTGRES_MODE ?? '').trim().toLowerCase();
       if (raw !== '' && raw !== 'off' && raw !== 'mirror' && raw !== 'primary' && raw !== 'follower') {
         advise(`LEDGER_POSTGRES_MODE is "${raw}", which is not off, mirror, primary or follower — the ledger store is off`);
