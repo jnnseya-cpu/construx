@@ -7,6 +7,8 @@ import { authorise, currentPhase, registerEvidence, runAI, write, type EngineCon
 import { findByHash } from '../evidence/registry.ts';
 import type { EvidenceStore } from '../evidence/store.ts';
 import { diffIfc, IfcParseError, parseIfc, type IfcDiff, type IfcSummary } from './ifc.ts';
+import { boxClashes, modelGeometry, type ElementBox } from './ifcgeometry.ts';
+import { config } from '../config.ts';
 import { networkFloat } from './planning.ts';
 import { programmeView } from '../domain/programme.ts';
 import {
@@ -341,6 +343,26 @@ async function heldIfc(
   store: EvidenceStore,
   modelId: string,
 ): Promise<{ record: ReturnType<EngineContext['ledger']['require']>; parsed: IfcSummary }> {
+  const { record, bytes } = await heldIfcBytes(ctx, store, modelId);
+  return { record, parsed: readingIfc(() => parseIfc(bytes)) };
+}
+
+/** A parse error is the file's fault, said as a 422, not a server error. */
+function readingIfc<T>(read: () => T): T {
+  try {
+    return read();
+  } catch (error) {
+    if (error instanceof IfcParseError) throw new DomainError(error.code, error.message, 422);
+    throw error;
+  }
+}
+
+/** The model's IFC file as held, refused by name where it is not an IFC or not held. */
+async function heldIfcBytes(
+  ctx: EngineContext,
+  store: EvidenceStore,
+  modelId: string,
+): Promise<{ record: ReturnType<EngineContext['ledger']['require']>; bytes: Buffer }> {
   const record = ctx.ledger.get({ refType: 'Model', refId: modelId });
   if (!record || record.state.projectId !== ctx.projectId) {
     throw new DomainError('MODEL_NOT_FOUND', `No model ${modelId} on this project`, 404);
@@ -363,12 +385,7 @@ async function heldIfc(
     );
   }
   const { bytes } = await store.fetch(ctx.tenantId, hash);
-  try {
-    return { record, parsed: parseIfc(bytes) };
-  } catch (error) {
-    if (error instanceof IfcParseError) throw new DomainError(error.code, error.message, 422);
-    throw error;
-  }
+  return { record, bytes };
 }
 
 /**
@@ -513,6 +530,9 @@ export function scoreClashes<T extends { disciplineA: string; disciplineB: strin
 export async function detectClashes(
   ctx: EngineContext,
   input: ClashInput,
+  // The run's own task type, so a quote can tell clashes computed here from
+  // the models apart from clashes supplied from elsewhere. Same triage.
+  taskType: 'clash_triage' | 'clash_triage_from_models' = 'clash_triage',
 ): Promise<{ clashIds: string[]; critical: number; acuConsumed: number }> {
   authorise(ctx, 'BIM_TWIN', 'X', { lifecyclePhase: currentPhase(ctx) });
 
@@ -521,7 +541,7 @@ export async function detectClashes(
 
   const result = await runAI(ctx, {
     engine: 'BIM_TWIN',
-    taskType: 'clash_triage',
+    taskType,
     capability: 'REASONING',
     inputRefs: [
       { refType: 'Model', refId: input.modelAId },
@@ -561,6 +581,79 @@ export async function detectClashes(
     critical: scored.filter((c) => c.severity === 'CRITICAL').length,
     acuConsumed: result.acuConsumed,
   };
+}
+
+/**
+ * Clash detection from the geometry in two held models.
+ *
+ * `detectClashes` takes clashes somebody else computed. This computes them:
+ * both files are read for every element's world box (`ifcgeometry.ts`), the
+ * boxes of one model are swept against the other's, and every pair overlapping
+ * by more than the tolerance on all three axes is handed to `detectClashes` —
+ * the same triage, the same record, the same severity scale — with the two
+ * models' disciplines, the overlap volume in cubic metres and the storey.
+ *
+ * Box against box is the first pass, and is called that on the result: a
+ * diagonal duct's box is larger than the duct. Elements whose geometry nothing
+ * here evaluates are listed, model by model, not dropped. Nothing is triaged
+ * when nothing overlaps, so an empty run spends nothing.
+ */
+export async function detectClashesFromModels(
+  ctx: EngineContext,
+  store: EvidenceStore,
+  input: { modelAId: string; modelBId: string },
+): Promise<{
+  method: 'AXIS_ALIGNED_BOX';
+  toleranceMm: number;
+  candidates: number;
+  clashIds: string[];
+  critical: number;
+  acuConsumed: number;
+  located: { modelA: number; modelB: number };
+  /** Elements with the same GlobalId in both models: one object carried by both, never a clash with itself. */
+  sharedElements: number;
+  notLocated: Array<{ model: 'A' | 'B'; globalId: string; type: string; item: string }>;
+}> {
+  authorise(ctx, 'BIM_TWIN', 'X', { lifecyclePhase: currentPhase(ctx) });
+  if (input.modelAId === input.modelBId) {
+    throw new DomainError('CLASH_SAME_MODEL', 'Clash detection runs one model against another. Name two different models — the federated disciplines whose coordination is in question.', 422);
+  }
+  const [a, b] = [await heldIfcBytes(ctx, store, input.modelAId), await heldIfcBytes(ctx, store, input.modelBId)];
+  const geometryA = readingIfc(() => modelGeometry(a.bytes));
+  const geometryB = readingIfc(() => modelGeometry(b.bytes));
+  const toleranceMm = config.ops.clashToleranceMm;
+  const idsB = new Set(geometryB.boxes.map((box) => box.globalId));
+  const found = boxClashes(geometryA.boxes, geometryB.boxes, toleranceMm / 1000);
+  const recorded = found.slice(0, config.ops.clashRecordLimit);
+  const label = (box: ElementBox) => `${box.name ?? box.type.replace(/^IFC/, '').toLowerCase()} (${box.globalId})`;
+  const notLocated = [
+    ...geometryA.notLocated.map((entry) => ({ model: 'A' as const, ...entry })),
+    ...geometryB.notLocated.map((entry) => ({ model: 'B' as const, ...entry })),
+  ];
+  const base = {
+    method: 'AXIS_ALIGNED_BOX' as const,
+    toleranceMm,
+    candidates: found.length,
+    located: { modelA: geometryA.boxes.length, modelB: geometryB.boxes.length },
+    sharedElements: geometryA.boxes.filter((box) => idsB.has(box.globalId)).length,
+    notLocated,
+  };
+  if (recorded.length === 0) return { ...base, clashIds: [], critical: 0, acuConsumed: 0 };
+  const result = await detectClashes(ctx, {
+    modelAId: input.modelAId,
+    modelBId: input.modelBId,
+    clashes: recorded.map((clash) => ({
+      elementA: clash.elementA.globalId,
+      elementB: clash.elementB.globalId,
+      disciplineA: String(a.record.state.discipline ?? 'UNKNOWN'),
+      disciplineB: String(b.record.state.discipline ?? 'UNKNOWN'),
+      overlapVolume: Number(clash.overlapVolume.toFixed(6)),
+      location:
+        `${clash.elementA.storey ?? clash.elementB.storey ?? 'No storey'} — ${label(clash.elementA)} × ${label(clash.elementB)}, ` +
+        `boxes overlapping ${Math.round(clash.penetration * 1000)} mm deep`,
+    })),
+  }, 'clash_triage_from_models');
+  return { ...base, ...result };
 }
 
 /**

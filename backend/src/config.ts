@@ -627,6 +627,14 @@ export const config = {
     externalSharedDeviceLimit: num('EXTERNAL_SHARED_DEVICE_LIMIT', 3),
     externalSharedDeviceWindowDays: num('EXTERNAL_SHARED_DEVICE_WINDOW_DAYS', 14),
     /**
+     * Clash detection from model geometry (`engines/ifcgeometry.ts`): two
+     * element boxes overlapping by no more than this on any axis share a face
+     * and are not a clash; and at most this many clashes, largest overlap
+     * first, are recorded from one run — the rest are counted.
+     */
+    clashToleranceMm: num('CLASH_TOLERANCE_MM', 10),
+    clashRecordLimit: num('CLASH_RECORD_LIMIT', 500),
+    /**
      * How long each class of coordination record is kept after its trigger
      * (`domain/subcoord/retention.ts`), in years. Defaults: twelve for the
      * record of who owned, released and accepted what, and its evidence — the

@@ -1091,6 +1091,12 @@ input:focus, select:focus, textarea:focus {
 }
 .chart:hover .chart-tools,
 .chart:focus-within .chart-tools { opacity: 1; }
+/* No transition at all under reduced motion, not the global floor's 0.01ms: a
+   fade begun on hover before the preference took effect keeps its own timing.
+   After the rule above, which it has to override. */
+@media (prefers-reduced-motion: reduce) {
+  .chart-tools { transition: none; }
+}
 .chart-tool {
   font: 500 10.5px/1 var(--sans);
   letter-spacing: 0.02em;

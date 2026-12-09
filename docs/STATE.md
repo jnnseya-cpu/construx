@@ -12583,9 +12583,8 @@ against any other read model. A federation set now refuses where a read
 model's declared unit is not the one its file carries. Refused by name: a
 proprietary binary (`MODEL_FORMAT_OPAQUE` — export an IFC), a file the
 platform does not hold, an ifcXML or anything not beginning `ISO-10303-21`.
-What this does not do: no geometry is evaluated — no volumes, bounding boxes
-or intersections — so a hash says whether an element's geometry changed and
-not by how much, and clash detection still needs an engine that computes.
+What this did not do then: evaluate geometry. It does now, to world boxes —
+see *2026-12 Clash detection from the models' geometry*.
 `ifc.test.ts` covers the parser, the hash's invariance under renumbering, the
 diff, and the platform path through ingest, read, compare and federate.
 
@@ -12717,7 +12716,7 @@ named so it is not mistaken for finished.
 |---|---|---|
 | Take-off | Governs, evidences and prices measured items, traced to sheet and revision. Quantities can be read off a held drawing by a multimodal provider and confirmed before they become BoQ items | No provider call has been made from this environment. The **wire contract** is now proven against the response shapes the three configured vendors actually send (`tests/modeloutput.test.ts`); what remains unproven is the **reading** — whether a real model measures this drawing correctly |
 | Drawing register | Title-block reading from the held drawing itself or from supplied text, supersession, markup→RFI carrying the activity it blocks | Same: the wire contract is proven against real vendor response shapes; the quality of the reading is not |
-| Model ingestion | Records the model, hash, discipline, LOD and the declared element count as a governed event; once the IFC is held, `readModel` parses it (`engines/ifc.ts`) and records the schema, view definition, authoring application, spatial structure, length unit, element count by class and a geometry hash per element, keeping the declared count beside the read one where they disagree; two read revisions are compared element by element by GlobalId; a federation is held to the unit the file carries; an `.ifczip` is read by expanding the one `.ifc` entry inside its container under a size cap, with the container and the entry on the reading | Geometry is fingerprinted, not evaluated: no volumes, bounding boxes or intersections, so clash detection still needs an engine that computes them; RVT, NWD and DWG are proprietary binaries and are not read; ifcXML is a different encoding of the schema and is refused by name rather than read |
+| Model ingestion | Records the model, hash, discipline, LOD and the declared element count as a governed event; once the IFC is held, `readModel` parses it (`engines/ifc.ts`) and records the schema, view definition, authoring application, spatial structure, length unit, element count by class and a geometry hash per element, keeping the declared count beside the read one where they disagree; two read revisions are compared element by element by GlobalId; a federation is held to the unit the file carries; an `.ifczip` is read by expanding the one `.ifc` entry inside its container under a size cap, with the container and the entry on the reading ; and **geometry is now evaluated to world boxes** (2026-12, `engines/ifcgeometry.ts`): placements, extrusions of the common profiles, faceted B-reps and face sets, explicit boxes, mapped items and boolean first operands, in metres from the file's unit — so clash detection runs from two held models (`POST /v1/projects/:id/bim/clashes/from-models`, *Design & BIM* → *Detect clashes from the models*) into the same triage and register. Tested on a hand-built fixture with known answers and run on buildingSMART's own Simple-Scene exports (IFC4 and IFC2x3) | Box against box, not solid against solid: a diagonal or sloped element's box is larger than it, so a clash is a candidate to check, and a duct through a provided opening is still reported (openings are not subtracted). Swept disks, revolved and surface-curve sweeps, NURBS and IFC4 indexed curves are not evaluated and are listed as not placed. RVT, NWD and DWG are proprietary binaries and are not read; ifcXML is a different encoding of the schema and is refused by name rather than read |
 | Digital twin | Reconciles observed against expected element status, and **is now fed from a site photograph** (2026-12): the `TWIN_FROM_IMAGE` perception task (`POST /v1/projects/:id/perception/twin`, `{hash, context}`) is told the zone, how the photograph was taken, the activities it bears on and the 1–100 model elements it should show with the status the programme expects of each (INSTALLED, PARTIAL, NOT_STARTED); the model says only what it sees of each, `NOT_VISIBLE` where it cannot judge. Nothing reaches the twin until a person confirms; confirming records, through the same `updateTwinFromSite` command as structured input, only elements that were asked about, seen, and named once — an invented id, a repeat and an unseen element are dropped, and a reading with nothing seen is refused. Offered on *Field Execution* (with the other photograph reads) and on *Design & BIM* (*Site photographs into the twin*), because the BIM role updates the twin and does not hold the field screen; the flow is one module, `frontend/lib/twinread.js`. Tested (`tests/twinimage.test.ts`) and walked in Chromium as the owner on the field screen and as BIM on the design screen, with a stand-in vision model | How well a live model reads element state from a real photograph is not measured here — no live model can be called from this environment. A photograph cannot name a model element, so the person lists what it should show; elements are typed as ids, not picked from an ingested model, because the platform reads IFC structure but not geometry (see *Model ingestion*) |
 | Evidence capture | Real SHA-256 over the real file, recorded against the event, the file itself held in a tenant-scoped content-addressed store, and every ingested file sent to a signature scanner where one is configured (see *Signature scanning* below) | A deletion policy, deliberately: evidence under the golden thread is retained, and `evidence/registry.ts` reports what the record names against what the volume holds rather than deciding what is old enough to remove |
 | File ingestion | Structural inspection, rules classification with its signals, native text and table extraction — a PDF's own text layer included, page by page, through its fonts, and its tables recovered as rows from where the text sits (the text matrix, the transformation and each font's own glyph widths), shown as rows on the Documents screen — and a lexical index over what was read. A scan reports `NEEDS_OCR` with what was seen (pages, image-only pages) and is transcribed by a model through `DOCUMENT_TEXT`, confirmed by a person, into the same record. A file that is not what it claims to be is quarantined with the finding on the record | A photograph or a scan on a deployment with no multimodal provider stays unread and says so; the transcription path is proven against a stub, not a real model; the index is lexical, so it finds a near-duplicate and not a paraphrase |
@@ -40053,3 +40052,61 @@ refusals (unsigned, wrong secret, stale, tampered body, not a report, no
 secret), a permanent bounce pinned by Message-ID and suppressing, a transient
 one not suppressing, a delay ignored, an unknown address answered, a retry
 answered. Not exercised against a live relay from here.
+
+## 2026-12 Clash detection from the models' geometry
+
+`detectClashes` triaged clashes somebody else had computed; the platform could
+fingerprint geometry and evaluate none. `engines/ifcgeometry.ts` now computes
+where every physical element is — the same elements `parseIfc` counts — as an
+axis-aligned world box in metres:
+
+- **Placement**: `IfcLocalPlacement` chains of `IfcAxis2Placement3D`
+  (location, axis, reference direction), composed to world.
+- **Geometry**: `IfcExtrudedAreaSolid` over rectangle (and hollow and rounded),
+  circle (and hollow), I, T, U and L sections and polyline profiles, each at
+  its profile position and extrusion direction; `IfcFacetedBrep`, shell- and
+  face-based surface models and `IfcPolygonalFaceSet` / `IfcTriangulatedFaceSet`
+  by every vertex; `IfcBoundingBox`; `IfcMappedItem` through its target
+  operator with scale; boolean results by the first operand (a cut only removes
+  material). The body representation is preferred; an axis line or footprint
+  is never taken for it. Anything else is listed as not placed, by item type.
+- **The sweep**: one model's boxes against the other's, sorted on x; a pair
+  overlapping by more than `CLASH_TOLERANCE_MM` (10) on every axis is a clash,
+  so a shared face or a modelling graze is not. The same GlobalId in both models
+  is one object carried by both — buildingSMART's own exports carry "origin" and
+  "geo-reference" markers in every aspect model — and is counted, not clashed.
+  At most `CLASH_RECORD_LIMIT` (500), largest first, are recorded per run.
+
+`detectClashesFromModels` reads both held files and hands the overlaps to
+`detectClashes`: the same triage, severity scale and register, with the two
+models' disciplines, the overlap volume and the storey and depth in the
+location. Nothing is triaged when nothing overlaps. Refused: a model against
+itself, a file not held, a format not IFC, a role without clash-detection
+rights.
+
+**Tested and tried.** `tests/ifcclash.test.ts` builds two models whose answer
+is known by hand — a straight and a turned wall in millimetres, a round duct on
+a turned axis, a mapped fitting, a mesh, a resting plate, a 5 mm graze and a
+swept-disk cable in metres — and checks every box, both clashes and their
+volumes, what is not a clash, what is not placed, and the platform path. Run on
+buildingSMART's Simple-Scene architecture, HVAC and structural exports in both
+IFC4 and IFC2x3: every element with geometry is placed, the two schemas give the
+same extents, and what is found is coordination work — the duct and the chimney
+cover through the roof slab, the flue through the chimney, the sand bedding into
+the footing — plus the sloped roof slab's box over the walls beneath it, which is
+the box approximation and why each clash is a candidate. Walked in Chromium as
+BIM: two clashes recorded, sixteen elements placed, two shared markers skipped.
+
+**Not done.** Solid-against-solid intersection (so diagonal and sloped elements
+over-report), subtracting openings (so a duct through a provided sleeve is
+reported and closed as within tolerance), and the curved sweeps, revolutions,
+NURBS and IFC4 indexed curves listed above.
+
+**Found by CI on the way, and fixed.** The accessibility audit failed once on
+the 4D commit: the chart tools' hover fade was caught running under reduced
+motion. The audit switches the preference after a screen has rendered, and a
+fade begun on hover keeps its own timing; the global floor only shortens new
+ones. `.chart-tools` now has `transition: none` under reduced motion, placed
+after the rule it overrides, so a running fade is cancelled the moment the
+preference applies — checked in Chromium by hovering a chart and then
+switching.

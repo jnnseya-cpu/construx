@@ -83,6 +83,9 @@ export async function design(root) {
   const current = b.Drawing.filter((d) => d.status === 'CURRENT');
   const superseded = b.Drawing.filter((d) => d.status === 'SUPERSEDED');
   const openClashes = b.Clash.filter((c) => c.status === 'OPEN');
+  // The models whose geometry can be read: IFCs already read onto their record.
+  const readModels = b.Model.filter((m) => m.format === 'IFC' && m.read);
+  const modelLabel = (m) => `${humanise(m.discipline ?? 'Model')} · LOD ${m.lod ?? '—'} · ${Number(m.elementCount ?? 0).toLocaleString()} elements`;
   const criticalClashes = openClashes.filter((c) => c.severity === 'CRITICAL');
   const asBuilt = b.Model.filter((m) => m.status === 'AS_BUILT');
   const maturity = b.DesignMaturityAssessment.at(-1);
@@ -318,6 +321,14 @@ export async function design(root) {
             { id: 'decide-review', label: 'Decide a review', permitted: can('DESIGN_INFORMATION', 'A'), reason: blockedReason('DESIGN_INFORMATION', 'A') },
             { id: 'markup', label: 'Add markup', permitted: can('DESIGN_INFORMATION', 'C'), reason: blockedReason('DESIGN_INFORMATION', 'C') },
             { id: 'answer', label: 'Answer an RFI', permitted: can('DESIGN_INFORMATION', 'U'), reason: blockedReason('DESIGN_INFORMATION', 'U') },
+            {
+              id: 'detect-clashes',
+              label: 'Detect clashes from the models',
+              permitted: can('BIM_TWIN', 'X') && readModels.length >= 2,
+              reason: !can('BIM_TWIN', 'X')
+                ? blockedReason('BIM_TWIN', 'X')
+                : 'Clash detection reads two IFC models’ geometry. Fewer than two models on this project have been read.',
+            },
             { id: 'resolve-clash', label: 'Close a clash', permitted: can('BIM_TWIN', 'A'), reason: blockedReason('BIM_TWIN', 'A') },
             { id: 'specification', label: 'Read a specification', permitted: can('DESIGN_INFORMATION', 'I'), reason: blockedReason('DESIGN_INFORMATION', 'I') },
             {
@@ -2047,6 +2058,32 @@ export async function design(root) {
         { name: 'documentHash', label: 'Source document', type: 'file' },
       ],
       transform: ({ documentHash, ...rest }) => ({ ...rest, documentHash }),
+    },
+    'detect-clashes': {
+      title: 'Detect clashes from the models',
+      intent:
+        'Both files are read for where every element is, and every pair of elements overlapping by more than the ' +
+        'tolerance is recorded and triaged by rework cost. It is a bounding-box pass: a diagonal element’s box is larger ' +
+        'than the element, so each clash is a candidate to check before anybody moves anything.',
+      path: `/v1/projects/${projectId}/bim/clashes/from-models`,
+      submitLabel: 'Detect',
+      fields: [
+        { name: 'modelAId', label: 'Model', type: 'select', options: readModels.map((m) => ({ value: m._refId, label: modelLabel(m) })) },
+        { name: 'modelBId', label: 'Against', type: 'select', value: readModels[1]?._refId, options: readModels.map((m) => ({ value: m._refId, label: modelLabel(m) })) },
+      ],
+      report: (result) => {
+        const unread = [...new Set((result.notLocated ?? []).map((entry) => entry.item))];
+        return {
+          title: result.clashIds.length ? 'Clashes recorded' : 'No clashes',
+          message:
+            `${result.clashIds.length} recorded from ${result.candidates} overlap${result.candidates === 1 ? '' : 's'}` +
+            `${result.candidates > result.clashIds.length ? ` (the largest ${result.clashIds.length} kept)` : ''}, ${result.critical} critical; ` +
+            `${result.located.modelA + result.located.modelB} elements placed` +
+            `${unread.length ? `, ${result.notLocated.length} not placed (${unread.join(', ')})` : ''}` +
+            `${result.sharedElements ? `, ${result.sharedElements} carried by both models` : ''}.`,
+          tone: result.critical ? 'warn' : 'ok',
+        };
+      },
     },
     'resolve-clash': {
       title: 'Close a clash',

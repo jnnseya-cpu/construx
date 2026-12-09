@@ -100,6 +100,8 @@ export class IfcParseError extends Error {
 }
 
 type Instance = { type: string; attrs: string };
+/** One `#n=TYPE(...)` instance of the data section, as read. */
+export type StepInstance = Instance;
 
 /** Classes that are physical elements and do not end in a word the heuristic below catches. */
 const ELEMENT_TYPES = new Set([
@@ -128,7 +130,7 @@ const NOT_ELEMENTS = new Set([
 
 const ELEMENT_SUFFIX = /(ELEMENT|SEGMENT|FITTING|TERMINAL|DEVICE|EQUIPMENT|ACCESSORY|CONTROLLER|SENSOR|ACTUATOR|ALARM|UNITARY|CHAMBER|ASSEMBLY|PROXY|FURNITURE|BOILER|CHILLER|PUMP|FAN|VALVE|DAMPER|FILTER|COIL|TANK|DUCT|PIPE|CABLE|LAMP|LIGHTFIXTURE|OUTLET|SWITCHINGDEVICE|TRANSFORMER|GENERATOR|MOTOR|COMPRESSOR|CONDENSER|EVAPORATOR|HUMIDIFIER|COOLINGTOWER|HEATEXCHANGER|BURNER|ENGINE|INTERCEPTOR|STACKTERMINAL|WASTETERMINAL|SANITARYTERMINAL|FIRESUPPRESSIONTERMINAL|SPACEHEATER|TUBEBUNDLE|SOLARDEVICE|ELECTRICAPPLIANCE|JUNCTIONBOX|PROTECTIVEDEVICE|AUDIOVISUALAPPLIANCE|COMMUNICATIONSAPPLIANCE|MEDICALDEVICE|FLOWMETER|FLOWINSTRUMENT|EVAPORATIVECOOLER|AIRTOAIRHEATRECOVERY|AIRTERMINALBOX|DISTRIBUTIONCHAMBERELEMENT|DISTRIBUTIONBOARD|ELECTRICDISTRIBUTIONBOARD|ELECTRICMOTOR|ELECTRICTIMECONTROL|ELECTRICGENERATOR)$/;
 
-function isElement(type: string): boolean {
+export function isElement(type: string): boolean {
   if (NOT_ELEMENTS.has(type)) return false;
   if (ELEMENT_TYPES.has(type)) return true;
   if (!type.startsWith('IFC') || type.startsWith('IFCREL') || type.endsWith('TYPE') || type.endsWith('STYLE')) return false;
@@ -136,7 +138,7 @@ function isElement(type: string): boolean {
 }
 
 /** Top-level attribute split: commas outside strings and nested parentheses. */
-function splitAttrs(text: string): string[] {
+export function splitAttrs(text: string): string[] {
   const out: string[] = [];
   let depth = 0;
   let inString = false;
@@ -163,7 +165,7 @@ function splitAttrs(text: string): string[] {
 }
 
 /** A STEP string attribute, unquoted; undefined for `$` or anything else. */
-function stringAttr(token: string | undefined): string | undefined {
+export function stringAttr(token: string | undefined): string | undefined {
   if (!token || !token.startsWith("'")) return undefined;
   return decodeStepString(token.slice(1, token.endsWith("'") ? -1 : undefined));
 }
@@ -186,12 +188,12 @@ function decodeStepString(raw: string): string {
     .replace(/\\X\\([0-9A-Fa-f]{2})/g, (_match, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
 }
 
-function refAttr(token: string | undefined): number | undefined {
+export function refAttr(token: string | undefined): number | undefined {
   const match = token ? /^#(\d+)$/.exec(token) : null;
   return match ? Number(match[1]) : undefined;
 }
 
-function refList(token: string | undefined): number[] {
+export function refList(token: string | undefined): number[] {
   if (!token || !token.startsWith('(')) return [];
   return [...token.matchAll(/#(\d+)/g)].map((match) => Number(match[1]));
 }
@@ -244,7 +246,11 @@ function sha256(text: string): string {
 const MAX_IFC_BYTES = 512 * 1024 * 1024;
 
 /** Read an IFC-SPF file, as it is or inside an `.ifczip`. Throws `IfcParseError` where the bytes are neither. */
-export function parseIfc(bytes: Buffer): IfcSummary {
+/**
+ * The file as STEP text: a `.ifczip` container expanded to its one `.ifc` entry
+ * under the size cap, and anything that is not ISO-10303-21 refused by name.
+ */
+function stepText(bytes: Buffer): { text: string; container: IfcSummary['container']; containerEntry?: string } {
   let container: IfcSummary['container'] = 'STEP';
   let containerEntry: string | undefined;
   // A container begins with a local header, or — holding nothing — with the
@@ -274,6 +280,65 @@ export function parseIfc(bytes: Buffer): IfcSummary {
         : `The ${container === 'IFCZIP' ? `entry ${containerEntry} ` : 'file '}does not begin with ISO-10303-21, so it is not an IFC in STEP physical file form. An .ifcXML is not read here.`,
     );
   }
+  return { text, container, ...(containerEntry ? { containerEntry } : {}) };
+}
+
+/** The DATA section's instances, by number, and how many statements were not instances. */
+function dataInstances(text: string, headerEnd: number): { instances: Map<number, Instance>; malformed: number } {
+  const dataStart = text.indexOf('DATA;', headerEnd < 0 ? 0 : headerEnd);
+  if (dataStart < 0) throw new IfcParseError('IFC_NO_DATA', 'The file has a header and no DATA section, so it describes nothing.');
+  const dataEnd = text.lastIndexOf('ENDSEC;');
+  const data = text.slice(dataStart + 5, dataEnd > dataStart ? dataEnd : undefined);
+
+  const instances = new Map<number, Instance>();
+  let malformed = 0;
+  for (const statement of statements(data)) {
+    const match = /^#(\d+)\s*=\s*([A-Z0-9_]+)\s*\(([\s\S]*)\)$/.exec(statement);
+    if (!match) {
+      malformed += 1;
+      continue;
+    }
+    instances.set(Number(match[1]), { type: match[2]!, attrs: match[3]! });
+  }
+  if (instances.size === 0) throw new IfcParseError('IFC_EMPTY', 'The data section carries no instances.');
+  return { instances, malformed };
+}
+
+/** The project's length unit as written: mm, cm, m, km, ft, in — the first length unit the file declares. */
+function lengthUnitOf(instances: Map<number, Instance>): string | undefined {
+  for (const instance of instances.values()) {
+    if (instance.type === 'IFCSIUNIT') {
+      const attrs = splitAttrs(instance.attrs);
+      if (attrs[1] === '.LENGTHUNIT.') {
+        const prefix = attrs[2] ?? '$';
+        return prefix === '.MILLI.' ? 'mm' : prefix === '.CENTI.' ? 'cm' : prefix === '.KILO.' ? 'km' : prefix === '$' ? 'm' : `${prefix.replace(/\./g, '').toLowerCase()}m`;
+      }
+    } else if (instance.type === 'IFCCONVERSIONBASEDUNIT') {
+      const attrs = splitAttrs(instance.attrs);
+      if (attrs[1] === '.LENGTHUNIT.') {
+        const name = (stringAttr(attrs[2]) ?? '').toUpperCase();
+        const unit = name.includes('FOOT') || name.includes('FEET') ? 'ft' : name.includes('INCH') ? 'in' : name.toLowerCase() || undefined;
+        if (unit) return unit;
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The file's instances and length unit, for a reader that evaluates geometry
+ * (`ifcgeometry.ts`) and needs the same STEP reading `parseIfc` does.
+ */
+export function readStep(bytes: Buffer): { instances: Map<number, StepInstance>; lengthUnit?: string } {
+  const { text } = stepText(bytes);
+  const headerEnd = text.indexOf('ENDSEC;', text.indexOf('HEADER;'));
+  const { instances } = dataInstances(text, headerEnd);
+  const lengthUnit = lengthUnitOf(instances);
+  return { instances, ...(lengthUnit ? { lengthUnit } : {}) };
+}
+
+export function parseIfc(bytes: Buffer): IfcSummary {
+  const { text, container, containerEntry } = stepText(bytes);
   const warnings: string[] = [];
 
   // Header.
@@ -306,23 +371,8 @@ export function parseIfc(bytes: Buffer): IfcSummary {
   }
 
   // Data.
-  const dataStart = text.indexOf('DATA;', headerEnd < 0 ? 0 : headerEnd);
-  if (dataStart < 0) throw new IfcParseError('IFC_NO_DATA', 'The file has a header and no DATA section, so it describes nothing.');
-  const dataEnd = text.lastIndexOf('ENDSEC;');
-  const data = text.slice(dataStart + 5, dataEnd > dataStart ? dataEnd : undefined);
-
-  const instances = new Map<number, Instance>();
-  let malformed = 0;
-  for (const statement of statements(data)) {
-    const match = /^#(\d+)\s*=\s*([A-Z0-9_]+)\s*\(([\s\S]*)\)$/.exec(statement);
-    if (!match) {
-      malformed += 1;
-      continue;
-    }
-    instances.set(Number(match[1]), { type: match[2]!, attrs: match[3]! });
-  }
+  const { instances, malformed } = dataInstances(text, headerEnd);
   if (malformed > 0) warnings.push(`${malformed} statement${malformed === 1 ? '' : 's'} in the data section could not be read as an instance and were skipped.`);
-  if (instances.size === 0) throw new IfcParseError('IFC_EMPTY', 'The data section carries no instances.');
 
   // Spatial structure and containment.
   const storeyById = new Map<number, IfcStorey>();
@@ -332,7 +382,7 @@ export function parseIfc(bytes: Buffer): IfcSummary {
   let buildingName: string | undefined;
   let spaces = 0;
   let propertySets = 0;
-  let lengthUnit: string | undefined;
+  const lengthUnit = lengthUnitOf(instances);
   for (const [id, instance] of instances) {
     switch (instance.type) {
       case 'IFCPROJECT':
@@ -366,22 +416,6 @@ export function parseIfc(bytes: Buffer): IfcSummary {
         const attrs = splitAttrs(instance.attrs);
         const structure = refAttr(attrs[5]);
         if (structure !== undefined) for (const element of refList(attrs[4])) containedIn.set(element, structure);
-        break;
-      }
-      case 'IFCSIUNIT': {
-        const attrs = splitAttrs(instance.attrs);
-        if (attrs[1] === '.LENGTHUNIT.' && lengthUnit === undefined) {
-          const prefix = attrs[2] ?? '$';
-          lengthUnit = prefix === '.MILLI.' ? 'mm' : prefix === '.CENTI.' ? 'cm' : prefix === '.KILO.' ? 'km' : prefix === '$' ? 'm' : `${prefix.replace(/\./g, '').toLowerCase()}m`;
-        }
-        break;
-      }
-      case 'IFCCONVERSIONBASEDUNIT': {
-        const attrs = splitAttrs(instance.attrs);
-        if (attrs[1] === '.LENGTHUNIT.' && lengthUnit === undefined) {
-          const name = (stringAttr(attrs[2]) ?? '').toUpperCase();
-          lengthUnit = name.includes('FOOT') || name.includes('FEET') ? 'ft' : name.includes('INCH') ? 'in' : name.toLowerCase() || undefined;
-        }
         break;
       }
       default:

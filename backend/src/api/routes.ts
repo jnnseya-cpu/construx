@@ -26522,6 +26522,19 @@ export const ROUTES: Route[] = [
   },
   {
     method: 'POST',
+    pattern: '/v1/projects/:projectId/bim/clashes/from-models',
+    ai: { engine: 'BIM_TWIN', taskType: 'clash_triage_from_models', capability: 'REASONING' },
+    description: 'Detect clashes from the geometry of two held, read IFC models — every element pair whose boxes overlap beyond the tolerance — and triage them by rework cost',
+    schema: {
+      type: 'object',
+      required: ['modelAId', 'modelBId'],
+      properties: { modelAId: stringField, modelBId: stringField },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => bim.detectClashesFromModels(projectContext(platform, ctx), platform.evidence, body(ctx)),
+  },
+  {
+    method: 'POST',
     pattern: '/v1/projects/:projectId/bim/clashes/:clashId/resolve',
     description: 'Engine E — close a clash out, naming how and which discipline moved',
     schema: {
