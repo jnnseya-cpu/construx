@@ -323,7 +323,7 @@ export async function aiengine(root) {
               </div>
               <div class="row">
                 <span class="lbl">Passing</span>
-                <span class="val">${latest ? `${latest.passed} of ${latest.cases.length}` : '—'}</span>
+                <span class="val">${latest ? `${latest.passed} of ${latest.cases.length}${latest.cases.some((item) => item.outcome === 'NOT_RUN') ? ` · ${latest.cases.filter((item) => item.outcome === 'NOT_RUN').length} not run` : ''}` : '—'}</span>
               </div>
               <div class="row">
                 <span class="lbl">Changed since the run before</span>
@@ -344,7 +344,7 @@ export async function aiengine(root) {
                     rows: latest.cases.map((item) => [
                       item.title,
                       humanise(item.kind),
-                      badge(item.outcome, item.outcome === 'PASS' ? 'ok' : 'bad'),
+                      badge(humanise(item.outcome), item.outcome === 'PASS' ? 'ok' : item.outcome === 'NOT_RUN' ? 'warn' : 'bad'),
                       item.detail,
                     ]),
                     empty: 'Nothing has been checked.',
@@ -356,6 +356,7 @@ export async function aiengine(root) {
 
             <div class="actions" style="margin-top:14px">
               <button class="btn quiet sm" id="run-evaluation">Run the harness</button>
+              <button class="btn quiet sm" id="run-evaluation-live">Run against the live providers</button>
               <!--
                 Asks each vendor directly, because the health flag cannot: it is
                 a circuit breaker — a key is set and fewer than three calls have
@@ -570,6 +571,32 @@ export async function aiengine(root) {
     button.textContent = 'Call each provider now';
   });
 
+  // The live check: the same harness through this deployment's own providers. It spends at each vendor, so it is asked for, never run on a press.
+  document.getElementById('run-evaluation-live')?.addEventListener('click', async () => {
+    try {
+      const result = await command({
+        title: 'Run the harness against the live providers',
+        intent:
+          'Builds a fresh demonstration project and runs every case through the providers this deployment is configured with — including each of the coordination assistant’s tasks, sent its real schema. About a dozen calls are made at the vendors and charged by them. Nothing is written to any customer’s project; only the result is recorded here.',
+        path: '/v1/admin/ai/evaluation',
+        fields: [],
+        submitLabel: 'Run it',
+        transform: () => ({ against: 'configured' }),
+      });
+      if (!result) return;
+      const notRun = result.run.cases.filter((item) => item.outcome === 'NOT_RUN').length;
+      toast(
+        'Live evaluation complete',
+        `${result.run.passed} passing, ${result.run.failed} failing${notRun ? `, ${notRun} not run` : ''}` +
+          (result.drift.changed.length > 0 ? ` — ${result.drift.changed.length} changed since the last run` : ''),
+        result.run.failed > 0 ? 'err' : notRun > 0 || result.drift.changed.length > 0 ? 'warn' : 'ok',
+      );
+      await aiengine(root);
+    } catch (error) {
+      toast('Live evaluation failed', error.message, 'err');
+    }
+  });
+
   document.getElementById('run-evaluation')?.addEventListener('click', async (event) => {
     const button = event.currentTarget;
     button.disabled = true;
@@ -581,6 +608,7 @@ export async function aiengine(root) {
       toast(
         'Evaluation complete',
         `${result.run.passed} of ${result.run.cases.length} passing` +
+          (result.run.cases.some((item) => item.outcome === 'NOT_RUN') ? ` — ${result.run.cases.filter((item) => item.outcome === 'NOT_RUN').length} need the live providers` : '') +
           (result.drift.changed.length > 0 ? ` — ${result.drift.changed.length} changed since the last run` : ''),
         result.run.failed > 0 || result.drift.changed.length > 0 ? 'warn' : 'ok',
       );

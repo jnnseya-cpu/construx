@@ -7,6 +7,9 @@ import { promptVersionOf } from '../engines/context.ts';
 import * as aidisposition from '../domain/aidisposition.ts';
 import * as safety from '../engines/safety.ts';
 import { goldCases, runGoldSet } from './goldset.ts';
+import { assistConformance } from '../domain/subcoord/conformance.ts';
+import { OFFERED, TASK_CATALOGUE } from '../domain/subcoord/assist.ts';
+import type { SeedResult } from '../seed.ts';
 import type { Platform } from '../platform.ts';
 
 /**
@@ -48,6 +51,12 @@ import type { Platform } from '../platform.ts';
  *      event catalogue refuses an `aiAllowed: false` event from an AI actor
  *      whatever the model was persuaded to attempt, no agent mandate exceeds
  *      `PROPOSE`, and no model may dispose of its own output.
+ *   6. **Conformance.** Each of the coordination assistant's tasks, sent to the
+ *      deployment's own providers with its real schema, comes back with
+ *      something the platform's validator keeps. Against the local engines
+ *      there is no model to ask, and these say *not run* rather than pass —
+ *      run against the configured providers, they are the live check. See
+ *      `domain/subcoord/conformance.ts`.
  *
  * A case that passes says something true and narrow. That is the point.
  *
@@ -73,7 +82,7 @@ export type CaseResult = {
   title: string;
   /** What breaks if this case fails. Never a category — the actual consequence. */
   protects: string;
-  kind: 'ACCOUNTING' | 'BOUNDARY' | 'REFUSAL' | 'INJECTION' | 'DETERMINED';
+  kind: 'ACCOUNTING' | 'BOUNDARY' | 'REFUSAL' | 'INJECTION' | 'DETERMINED' | 'CONFORMANCE';
   outcome: EvaluationOutcome;
   /** Why it failed, or what it observed passing. Never blank. */
   detail: string;
@@ -114,6 +123,7 @@ type EvaluationCase = {
 /** What a case is handed: a throwaway platform and the contexts to act as. */
 type Harness = {
   platform: Platform;
+  seed: SeedResult;
   tenantId: string;
   projectId: string;
   pm: EngineContext;
@@ -454,12 +464,25 @@ const CASES: EvaluationCase[] = [
 /** Every case, for a screen that wants to say what would be checked. */
 export type EvaluationCaseSummary = Omit<EvaluationCase, 'run'>;
 
+const conformanceId = (task: string) => `conformance.assistant.${task.toLowerCase().replaceAll('_', '-')}`;
+
+/** One case per task the coordination assistant offers, named by what breaks without it. */
+function conformanceCases(): EvaluationCaseSummary[] {
+  return OFFERED.map((task) => ({
+    id: conformanceId(task),
+    title: `${TASK_CATALOGUE.tasks.find((entry) => entry.key === task)?.label ?? task} — a live answer survives the platform's checks`,
+    protects: 'The assistant doing this task at all on this deployment: a schema the vendor refuses, or answers nothing in them survives, would leave people doing it by hand while the screen offers it.',
+    kind: 'CONFORMANCE' as const,
+  }));
+}
+
 export function evaluationCases(): EvaluationCaseSummary[] {
   return [
     ...CASES.map(({ run: _run, ...rest }) => rest),
     // Declared alongside the rest, so a screen can say what would be checked
     // before anything has run — including the gold set, which is the half a
     // reviewer is most likely to want to read.
+    ...conformanceCases(),
     ...goldCases().map((gold) => ({
       id: gold.id,
       title: gold.title,
@@ -491,6 +514,7 @@ export async function runEvaluation(
 
   const harness: Harness = {
     platform: scratch,
+    seed,
     tenantId: seed.tenantId,
     projectId: seed.projectId,
     pm: scratch.context(seed.users.pm!.auth, seed.projectId, { source: 'WEB' }),
@@ -525,6 +549,13 @@ export async function runEvaluation(
           detail: `threw: ${error instanceof Error ? error.message : String(error)}`,
         });
       }
+    }
+    // Inside the provider swap, so a local run asks no vendor anything — and
+    // after the refusal cases, which put the wallet back as they found it.
+    const declared = new Map(conformanceCases().map((item) => [item.id, item]));
+    for (const result of await assistConformance(harness.platform, harness.seed)) {
+      const item = declared.get(conformanceId(result.task))!;
+      results.push({ ...item, outcome: result.outcome, detail: result.detail });
     }
     return results;
   };

@@ -42,14 +42,14 @@ describe('what the harness checks', () => {
       // "What breaks if this fails" is the field that stops a case becoming a
       // check nobody can justify keeping.
       assert.ok(item.protects.length > 30, `${item.id} does not say what it protects`);
-      assert.ok(['ACCOUNTING', 'BOUNDARY', 'REFUSAL', 'INJECTION', 'DETERMINED'].includes(item.kind));
+      assert.ok(['ACCOUNTING', 'BOUNDARY', 'REFUSAL', 'INJECTION', 'DETERMINED', 'CONFORMANCE'].includes(item.kind));
     }
 
-    // All five kinds are represented. A harness that was all accounting would
+    // All six kinds are represented. A harness that was all accounting would
     // be checking the bookkeeping and none of the defences; one with no gold
     // set would be checking the defences and none of the answers.
     const kinds = new Set(cases.map((item) => item.kind));
-    assert.equal(kinds.size, 5, [...kinds].join(', '));
+    assert.equal(kinds.size, 6, [...kinds].join(', '));
   });
 
   it('carries a gold set whose expected values come from an authority, not from the code', () => {
@@ -106,11 +106,16 @@ describe('what the harness checks', () => {
 });
 
 describe('running it', () => {
-  it('passes every case on a healthy platform, and says why each one passed', async () => {
+  it('passes every case on a healthy platform, says why each one passed, and says the live checks were not run', async () => {
     const { run } = await runEvaluation(platform, { actorId: 'operator-1' });
 
     assert.equal(run.failed, 0, run.cases.filter((c) => c.outcome === 'FAIL').map((c) => `${c.id}: ${c.detail}`).join(' | '));
-    assert.equal(run.passed, run.cases.length);
+    // Against the local engines there is no model to ask: the conformance cases
+    // say so, and only they — a passing conformance case here would be a lie.
+    const notRun = run.cases.filter((item) => item.outcome === 'NOT_RUN');
+    assert.ok(notRun.length > 0 && notRun.every((item) => item.kind === 'CONFORMANCE' && /no model to ask/.test(item.detail)), notRun.map((item) => `${item.id}: ${item.detail}`).join(' | '));
+    assert.equal(run.passed + notRun.length, run.cases.length);
+    assert.ok(!run.cases.some((item) => item.kind === 'CONFORMANCE' && item.outcome === 'PASS'));
     assert.equal(run.against, 'local');
 
     // The run carries everything the harness declares. Asserted because a run

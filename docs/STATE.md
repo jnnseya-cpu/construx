@@ -39772,3 +39772,48 @@ The tool was checked against the old RIDDOR loader and reported it. One page
 error remains in a sweep that injects storage into every frame — the
 newsletter preview is a `sandbox=""` frame, correctly refusing storage — and is
 the sweep's own, not the product's; `tools/refusals.mjs` does not inject.
+
+## 2026-12 The coordination assistant, checked against the live providers
+
+The keys for real models are set on the deployment and cannot be reached from
+the environment this is built in, so every AI path here has been proved
+against stand-ins. What is built is the check the **deployment** runs against
+its own keys (`domain/subcoord/conformance.ts`, a sixth kind of case in the
+evaluation harness, `CONFORMANCE`).
+
+- **What it does.** On the harness's throwaway platform it builds one
+  coordination scenario — two trades meeting in a trench, a package written
+  only as text with its tender requirement, a programme, a minuted meeting, a
+  civils valuation against an executed subcontract, and a switchroom at
+  handover with its assets — and runs each of the eleven assistant tasks
+  through the providers the run uses, with the real schema. Asset and programme
+  matching run both halves.
+- **How it grades.** *Pass*: the provider answered and at least one proposal
+  survived the validation a real proposal goes through (the detail names the
+  provider, model class, kept and dropped). *Fail*: the provider errored, or
+  answered and nothing survived — the validator's reasons are the detail.
+  *Not run*: only the local stand-in answered, said as such and never counted
+  as a pass.
+- **Clearance.** The fixtures are invented, so the providers are cleared to
+  Commercial-L3 on the throwaway tenant only; the deployment's and every
+  company's clearance are untouched. What a provider may receive in real use is
+  still the provider probe's to report.
+- **Where.** *AI Engine* → *Evaluation harness* → **Run against the live
+  providers** (platform operator; it asks first and says it makes about a dozen
+  calls the vendors charge for). The local *Run the harness* now reports the
+  eleven as needing the live providers. Results are recorded with drift, so a
+  vendor changing under the platform shows up as a case that changed.
+- **The schemas.** Every schema the assistant sends (twelve) is proved, as
+  Gemini receives it after translation, to carry no type list, no keyword its
+  proto has no field for, and no array without items — the fault that once
+  stopped every live reading.
+- **Tests** (`tests/assistconformance.test.ts`, 3): a provider answering each
+  task well passes all eleven, with no valuation amount sent; the local engines
+  give eleven *not run*; a provider answering nothing fails all eleven with the
+  reason. `tests/aievaluation.test.ts` now requires a local run to pass every
+  case except the conformance ones, which must say they were not run. Walked
+  in Chromium as the operator: asked, run, recorded, 25 passing and 11 not run
+  in this environment.
+- **Not verified here, and cannot be:** a run against the live keys. That is
+  one press on the deployment, and its result is what says whether the
+  assistant works there.
