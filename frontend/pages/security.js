@@ -80,8 +80,33 @@ export async function security(root) {
   );
 
   const provider = sso.error ? undefined : sso.providers.find((entry) => entry.status === 'ACTIVE');
-  root.querySelector('[data-sso-configure]')?.addEventListener('click', () =>
+  const samlForm = () =>
     command({
+      title: provider ? `Change ${provider.displayName}` : 'Set up company sign-on with SAML',
+      intent: `SAML 2.0. Give your provider this platform’s metadata (${sso.serviceProvider.metadataUrl}) — entity id ${sso.serviceProvider.entityId}, assertion consumer ${sso.serviceProvider.acsUrl} — and have it sign assertions with SHA-256 and send the person’s e-mail. Then paste the provider’s metadata here, or enter its entity id, sign-on address and signing certificate.`,
+      method: 'POST',
+      path: '/v1/company/identity-providers/saml',
+      fields: [
+        { name: 'displayName', label: 'Name people will see', required: true, value: provider?.displayName ?? '' },
+        { name: 'metadataXml', label: 'The provider’s metadata XML (or leave blank and fill in the three below)', type: 'textarea', required: false },
+        { name: 'entityId', label: 'Provider entity id', required: false, value: provider?.protocol === 'SAML' ? provider.issuer : '' },
+        { name: 'ssoUrl', label: 'Single sign-on address (HTTP-Redirect)', required: false, value: provider?.saml?.ssoUrl ?? '' },
+        { name: 'certificate', label: 'Signing certificate (PEM)', type: 'textarea', required: false, value: provider?.saml?.certificates?.[0] ?? '' },
+        { name: 'assertsMfa', label: 'Does the provider always require a second factor?', type: 'select', options: [{ value: 'no', label: 'No — use what each sign-in reports' }, { value: 'yes', label: 'Yes — it always does' }], value: provider?.assertsMfa ? 'yes' : 'no' },
+        { name: 'enforce', label: 'Require everybody in the company to use it?', type: 'select', options: [{ value: 'no', label: 'No — codes still work' }, { value: 'yes', label: 'Yes — e-mail the sign-in link instead of a code' }], value: provider?.enforce ? 'yes' : 'no' },
+      ],
+      transform: (values) => ({
+        ...(provider ? { id: provider.id } : {}),
+        displayName: values.displayName,
+        ...(values.metadataXml ? { metadataXml: values.metadataXml } : { entityId: values.entityId, ssoUrl: values.ssoUrl, certificates: values.certificate ? [values.certificate] : [] }),
+        assertsMfa: values.assertsMfa === 'yes',
+        enforce: values.enforce === 'yes',
+      }),
+      onDone: () => security(root),
+    });
+  root.querySelector('[data-sso-saml]')?.addEventListener('click', samlForm);
+  root.querySelector('[data-sso-configure]')?.addEventListener('click', () =>
+    provider?.protocol === 'SAML' ? samlForm() : command({
       title: provider ? `Change ${provider.displayName}` : 'Set up company sign-on',
       intent: `OpenID Connect. Register this platform with your provider using the redirect address ${sso.redirectUri}. The provider’s published configuration is checked before anything is saved; a client secret is stored encrypted and never shown again.`,
       method: 'POST',
@@ -511,19 +536,26 @@ function ssoView(sso) {
   const provider = sso.providers.find((entry) => entry.status === 'ACTIVE');
   return html`<div class="card">
     <h2>Company sign-on</h2>
-    <p class="sub">People sign in through your own identity provider (OpenID Connect, with PKCE). Only people who already have an account here can sign in that way — a successful sign-in never creates access. Each person is bound to their identity at the provider the first time; if that identity is replaced, an administrator resets the binding from the person’s record.</p>
+    <p class="sub">People sign in through your own identity provider — OpenID Connect (with PKCE) or SAML 2.0 (signed assertions). Only people who already have an account here can sign in that way — a successful sign-in never creates access. Each person is bound to their identity at the provider the first time; if that identity is replaced, an administrator resets the binding from the person’s record.</p>
     ${provider
       ? html`<table class="table"><tbody>
           <tr><th>Provider</th><td>${provider.displayName} ${badge(provider.enforce ? 'Required' : 'Offered', provider.enforce ? 'ok' : 'neutral')}</td></tr>
-          <tr><th>Issuer</th><td class="mono">${provider.issuer}</td></tr>
-          <tr><th>Client id</th><td class="mono">${provider.clientId}</td></tr>
-          <tr><th>Client secret</th><td>${provider.hasSecret ? 'Held, encrypted' : 'None (public client)'}</td></tr>
+          <tr><th>Protocol</th><td>${provider.protocol === 'SAML' ? 'SAML 2.0' : 'OpenID Connect'}</td></tr>
+          ${provider.protocol === 'SAML'
+            ? html`<tr><th>Provider entity id</th><td class="mono">${provider.issuer}</td></tr>
+                <tr><th>Sign-on address</th><td class="mono">${provider.saml.ssoUrl}</td></tr>
+                <tr><th>Signing certificates</th><td>${provider.saml.certificates.length}</td></tr>
+                <tr><th>This platform’s entity id</th><td class="mono">${provider.serviceProvider.entityId}</td></tr>
+                <tr><th>Assertion consumer</th><td class="mono">${provider.serviceProvider.acsUrl}</td></tr>`
+            : html`<tr><th>Issuer</th><td class="mono">${provider.issuer}</td></tr>
+                <tr><th>Client id</th><td class="mono">${provider.clientId}</td></tr>
+                <tr><th>Client secret</th><td>${provider.hasSecret ? 'Held, encrypted' : 'None (public client)'}</td></tr>`}
           <tr><th>Second factor</th><td>${provider.assertsMfa ? 'The provider always requires one' : 'Taken from each sign-in'}</td></tr>
           <tr><th>Sign-in link</th><td class="mono">${provider.signInLink}</td></tr>
-          <tr><th>Redirect address</th><td class="mono">${provider.redirectUri}</td></tr>
+          ${provider.protocol === 'SAML' ? '' : html`<tr><th>Redirect address</th><td class="mono">${provider.redirectUri}</td></tr>`}
         </tbody></table>
         <div class="actions" style="margin-top:10px"><button class="btn" data-sso-copy>Copy the sign-in link</button><button class="btn quiet" data-sso-configure>Change</button><button class="btn quiet" data-sso-disable>Stop using it</button></div>`
-      : html`${notice('No identity provider is set up. People sign in with a one-time code.', 'info')}<div class="actions" style="margin-top:10px"><button class="btn" data-sso-configure>Set up company sign-on</button></div>`}
+      : html`${notice('No identity provider is set up. People sign in with a one-time code.', 'info')}<div class="actions" style="margin-top:10px"><button class="btn" data-sso-configure>Set up with OpenID Connect</button><button class="btn quiet" data-sso-saml>Set up with SAML</button></div>`}
   </div>`;
 }
 

@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, createPublicKey, constants, randomBytes, verify as verifySignature, type KeyObject } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createPublicKey, constants, randomBytes, verify as verifySignature, X509Certificate, type KeyObject } from 'node:crypto';
 
 type Jwk = { kty?: string; kid?: string; use?: string; alg?: string; [field: string]: unknown };
 import { config, isProduction } from '../config.ts';
@@ -6,6 +6,7 @@ import { DomainError, ForbiddenError } from '../core/errors.ts';
 import { ulid } from '../core/ids.ts';
 import type { GoldenThreadLedger } from '../goldenthread/ledger.ts';
 import type { Role } from './roles.ts';
+import { authnRequest, readIdpMetadata, signingKey, verifySamlResponse } from './saml.ts';
 import { currentSecret, deriveKey, keyId, previousSecrets } from './secrets.ts';
 
 /**
@@ -47,16 +48,31 @@ import { currentSecret, deriveKey, keyId, previousSecrets } from './secrets.ts';
  *
  * The client secret is encrypted at rest (AES-256-GCM under a key derived from
  * the platform secret for this purpose alone) and is never returned.
+ *
+ * **SAML 2.0** is the other protocol a company may choose (`saml.ts`): the
+ * platform is the service provider, the sign-in is started here (an
+ * AuthnRequest by HTTP-Redirect) and answered to the assertion consumer by
+ * HTTP-POST, and the signed assertion must answer that very request. Everything
+ * after the provider vouches for the person — existing people only, the subject
+ * binding, the second factor, enforcement, the one-time code — is the same code
+ * for both.
  */
 
 export type IdentityProvider = {
   id: string;
   tenantId: string;
   displayName: string;
+  /** Absent on providers registered before SAML existed: those are OpenID Connect. */
+  protocol?: 'OIDC' | 'SAML';
+  /** OpenID Connect: the issuer. SAML: the identity provider's entity id. */
   issuer: string;
-  clientId: string;
+  /** OpenID Connect only. */
+  clientId?: string;
   secret?: { kid: string; iv: string; tag: string; data: string };
-  endpoints: { authorization: string; token: string; jwks: string };
+  /** OpenID Connect only. */
+  endpoints?: { authorization: string; token: string; jwks: string };
+  /** SAML only: where sign-in starts (HTTP-Redirect), and the certificates or public keys its assertions are signed with. */
+  saml?: { ssoUrl: string; certificates: string[] };
   enforce: boolean;
   assertsMfa: boolean;
   status: 'ACTIVE' | 'DISABLED';
@@ -135,14 +151,33 @@ export function providers(ledger: GoldenThreadLedger, tenantId: string): Identit
   return ledger.listByTenant(tenantId, 'IdentityProvider').map((record) => record.state as unknown as IdentityProvider);
 }
 
-/** What an administrator sees: never the secret, only whether one is held. */
+const base = () => config.publicBaseUrl.replace(/\/$/, '');
+const protocolOf = (provider: IdentityProvider) => provider.protocol ?? 'OIDC';
+
+/** What an administrator sees: never the secret, only whether one is held — and for SAML, what to give the provider. */
 export function describe(provider: IdentityProvider) {
   const { secret, ...rest } = provider;
-  return { ...rest, hasSecret: Boolean(secret), signInLink: `${config.publicBaseUrl.replace(/\/$/, '')}/app#sso=${provider.id}`, redirectUri: redirectUri() };
+  return {
+    ...rest,
+    protocol: protocolOf(provider),
+    hasSecret: Boolean(secret),
+    signInLink: `${base()}/app#sso=${provider.id}`,
+    redirectUri: redirectUri(),
+    ...(protocolOf(provider) === 'SAML' ? { serviceProvider: { entityId: spEntityId(), acsUrl: acsUrl(), metadataUrl: spEntityId() } } : {}),
+  };
 }
 
 export function redirectUri(): string {
-  return `${config.publicBaseUrl.replace(/\/$/, '')}/v1/auth/sso/callback`;
+  return `${base()}/v1/auth/sso/callback`;
+}
+
+/** This platform as a SAML service provider: its entity id is also where its metadata is published. */
+export const spEntityId = () => `${base()}/v1/auth/saml/metadata`;
+export const acsUrl = () => `${base()}/v1/auth/saml/acs`;
+
+function oidcOf(provider: IdentityProvider): { clientId: string; endpoints: NonNullable<IdentityProvider['endpoints']> } {
+  if (protocolOf(provider) !== 'OIDC' || !provider.clientId || !provider.endpoints) throw new DomainError('IDP_PROTOCOL', 'That provider does not use OpenID Connect.', 409);
+  return { clientId: provider.clientId, endpoints: provider.endpoints };
 }
 
 /** Which tenancy each provider id belongs to: bound at boot, kept current on write. */
@@ -180,6 +215,7 @@ export async function configureProvider(
     id: existing?.id ?? ulid(),
     tenantId: actor.tenantId,
     displayName,
+    protocol: 'OIDC',
     issuer,
     clientId,
     ...(secret ? { secret } : {}),
@@ -189,6 +225,51 @@ export async function configureProvider(
     status: 'ACTIVE',
     configuredBy: actor.actorId,
     configuredAt: new Date().toISOString(),
+  };
+  commit(ledger, { eventType: 'IDENTITY_PROVIDER_CONFIGURED', refType: 'IdentityProvider', refId: provider.id, tenantId: actor.tenantId, actorId: actor.actorId, state: provider as unknown as Record<string, unknown> });
+  tenancyOf.get(ledger)?.set(provider.id, actor.tenantId);
+  return describe(provider);
+}
+
+/**
+ * Register or change a SAML identity provider: from its published metadata, or
+ * from its entity id, sign-in address and signing certificate entered by hand.
+ * A certificate that cannot be read, is not RSA, or has expired is refused.
+ */
+export function configureSamlProvider(
+  ledger: GoldenThreadLedger,
+  actor: { actorId: string; tenantId: string },
+  input: { id?: string; displayName: string; metadataXml?: string; entityId?: string; ssoUrl?: string; certificates?: string[]; enforce?: boolean; assertsMfa?: boolean },
+  now = Date.now(),
+): ReturnType<typeof describe> {
+  const displayName = String(input.displayName ?? '').trim();
+  if (displayName.length < 2 || displayName.length > 80) throw new DomainError('FIELD_INVALID', 'Name the provider as people will see it, 2 to 80 characters.', 422, [{ field: 'displayName', message: '2 to 80 characters' }]);
+  const existing = input.id ? providers(ledger, actor.tenantId).find((provider) => provider.id === input.id) : undefined;
+  if (input.id && !existing) throw new DomainError('IDP_NOT_FOUND', 'No such identity provider for this company.', 404);
+  if (!existing && providers(ledger, actor.tenantId).some((provider) => provider.status === 'ACTIVE')) throw new DomainError('IDP_EXISTS', 'This company already has an identity provider. Change it, or disable it first.', 409);
+  const read = input.metadataXml?.trim() ? readIdpMetadata(input.metadataXml) : { entityId: String(input.entityId ?? '').trim(), ssoUrl: String(input.ssoUrl ?? '').trim(), certificates: (input.certificates ?? []).map(String) };
+  if (!read.entityId) throw new DomainError('FIELD_INVALID', 'The identity provider’s entity id, or its metadata.', 422, [{ field: 'entityId', message: 'Required' }]);
+  if (!acceptableUrl(read.ssoUrl)) throw new DomainError('FIELD_INVALID', 'The provider’s single sign-on address must be https.', 422, [{ field: 'ssoUrl', message: 'An https URL' }]);
+  if (!read.certificates.length || read.certificates.length > 4) throw new DomainError('FIELD_INVALID', 'Give the provider’s signing certificate (up to four, while it rotates them).', 422, [{ field: 'certificates', message: '1 to 4' }]);
+  for (const pem of read.certificates) {
+    signingKey(pem);
+    if (pem.includes('BEGIN CERTIFICATE')) {
+      const certificate = new X509Certificate(pem.trim());
+      if (Date.parse(certificate.validTo) <= now) throw new DomainError('FIELD_INVALID', `A signing certificate expired on ${new Date(certificate.validTo).toISOString().slice(0, 10)}. Get the provider’s current one.`, 422, [{ field: 'certificates', message: 'Expired' }]);
+    }
+  }
+  const provider: IdentityProvider = {
+    id: existing?.id ?? ulid(),
+    tenantId: actor.tenantId,
+    displayName,
+    protocol: 'SAML',
+    issuer: read.entityId,
+    saml: { ssoUrl: read.ssoUrl, certificates: read.certificates.map((pem) => pem.trim()) },
+    enforce: input.enforce === true,
+    assertsMfa: input.assertsMfa === true,
+    status: 'ACTIVE',
+    configuredBy: actor.actorId,
+    configuredAt: new Date(now).toISOString(),
   };
   commit(ledger, { eventType: 'IDENTITY_PROVIDER_CONFIGURED', refType: 'IdentityProvider', refId: provider.id, tenantId: actor.tenantId, actorId: actor.actorId, state: provider as unknown as Record<string, unknown> });
   tenancyOf.get(ledger)?.set(provider.id, actor.tenantId);
@@ -210,7 +291,7 @@ export function enforcedProvider(ledger: GoldenThreadLedger, tenantId: string): 
 
 // --- the flow -------------------------------------------------------------------
 
-type Pending = { providerId: string; tenantId: string; nonce: string; verifier: string; expires: number };
+type Pending = { providerId: string; tenantId: string; nonce: string; verifier: string; expires: number; samlRequestId?: string };
 const pending = new Map<string, Pending>();
 const PENDING_LIMIT = 10_000;
 const PENDING_MS = 10 * 60_000;
@@ -234,10 +315,20 @@ export function startSignIn(ledger: GoldenThreadLedger, providerId: string, now 
   const state = b64url(randomBytes(32));
   const nonce = b64url(randomBytes(32));
   const verifier = b64url(randomBytes(48));
+  if (protocolOf(provider) === 'SAML') {
+    // The request id is what the assertion must answer; the state comes back as RelayState.
+    const requestId = `_${randomBytes(20).toString('hex')}`;
+    pending.set(state, { providerId, tenantId: provider.tenantId, nonce, verifier, expires: now + PENDING_MS, samlRequestId: requestId });
+    const url = new URL(provider.saml!.ssoUrl);
+    url.searchParams.set('SAMLRequest', authnRequest({ id: requestId, issueInstant: new Date(now).toISOString(), destination: provider.saml!.ssoUrl, acsUrl: acsUrl(), spEntityId: spEntityId() }));
+    url.searchParams.set('RelayState', state);
+    return { authorizationUrl: url.toString(), provider: provider.displayName };
+  }
+  const { clientId, endpoints } = oidcOf(provider);
   pending.set(state, { providerId, tenantId: provider.tenantId, nonce, verifier, expires: now + PENDING_MS });
-  const url = new URL(provider.endpoints.authorization);
+  const url = new URL(endpoints.authorization);
   url.searchParams.set('response_type', 'code');
-  url.searchParams.set('client_id', provider.clientId);
+  url.searchParams.set('client_id', clientId);
   url.searchParams.set('redirect_uri', redirectUri());
   url.searchParams.set('scope', 'openid email profile');
   url.searchParams.set('state', state);
@@ -254,13 +345,14 @@ async function keyFor(provider: IdentityProvider, kid: string | undefined, alg: 
     const usable = keys.filter((key) => key.use === undefined || key.use === 'sig');
     return kid ? usable.find((key) => key.kid === kid) : usable.length === 1 ? usable[0] : undefined;
   };
-  let cached = jwksCache.get(provider.endpoints.jwks);
+  const { endpoints } = oidcOf(provider);
+  let cached = jwksCache.get(endpoints.jwks);
   let jwk = cached && Date.now() - cached.at < 10 * 60_000 ? pick(cached.keys) : undefined;
   if (!jwk) {
-    const document = await getJson(provider.endpoints.jwks);
+    const document = await getJson(endpoints.jwks);
     const keys = Array.isArray(document.keys) ? (document.keys as Jwk[]) : [];
     cached = { at: Date.now(), keys };
-    jwksCache.set(provider.endpoints.jwks, cached);
+    jwksCache.set(endpoints.jwks, cached);
     jwk = pick(keys);
   }
   if (!jwk) throw new DomainError('SSO_TOKEN_INVALID', 'The provider signed the sign-in with a key it does not publish.', 401);
@@ -293,9 +385,10 @@ export async function verifyIdToken(provider: IdentityProvider, token: string, n
         : verifySignature('sha256', input, { key, dsaEncoding: 'ieee-p1363' }, signature);
   if (!ok) throw new DomainError('SSO_TOKEN_INVALID', 'The sign-in’s signature does not verify.', 401);
   const audience = Array.isArray(claims.aud) ? claims.aud.map(String) : [String(claims.aud ?? '')];
+  const { clientId } = oidcOf(provider);
   if (claims.iss !== provider.issuer) throw new DomainError('SSO_TOKEN_INVALID', 'The sign-in came from another issuer.', 401);
-  if (!audience.includes(provider.clientId)) throw new DomainError('SSO_TOKEN_INVALID', 'The sign-in was made for another application.', 401);
-  if (audience.length > 1 && claims.azp !== provider.clientId) throw new DomainError('SSO_TOKEN_INVALID', 'The sign-in names another authorised party.', 401);
+  if (!audience.includes(clientId)) throw new DomainError('SSO_TOKEN_INVALID', 'The sign-in was made for another application.', 401);
+  if (audience.length > 1 && claims.azp !== clientId) throw new DomainError('SSO_TOKEN_INVALID', 'The sign-in names another authorised party.', 401);
   if (typeof claims.exp !== 'number' || claims.exp * 1000 < now - 60_000) throw new DomainError('SSO_TOKEN_EXPIRED', 'The sign-in has expired. Start again.', 401);
   if (typeof claims.iat === 'number' && claims.iat * 1000 > now + 300_000) throw new DomainError('SSO_TOKEN_INVALID', 'The sign-in is dated in the future.', 401);
   if (claims.nonce !== nonce) throw new DomainError('SSO_TOKEN_INVALID', 'The sign-in was not the one this browser started.', 401);
@@ -303,11 +396,12 @@ export async function verifyIdToken(provider: IdentityProvider, token: string, n
 }
 
 async function exchange(provider: IdentityProvider, code: string, verifier: string): Promise<string> {
-  const form = new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirectUri(), client_id: provider.clientId, code_verifier: verifier });
+  const { clientId, endpoints } = oidcOf(provider);
+  const form = new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirectUri(), client_id: clientId, code_verifier: verifier });
   if (provider.secret) form.set('client_secret', openSecret(provider.secret));
   let response: Response;
   try {
-    response = await fetch(provider.endpoints.token, { method: 'POST', body: form, headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' }, signal: AbortSignal.timeout(10_000) });
+    response = await fetch(endpoints.token, { method: 'POST', body: form, headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' }, signal: AbortSignal.timeout(10_000) });
   } catch (error) {
     throw new DomainError('IDP_UNREACHABLE', `The identity provider could not be reached: ${(error as Error).message}`, 502);
   }
@@ -333,11 +427,46 @@ export async function completeSignIn(ledger: GoldenThreadLedger, people: SignInP
   if (!started || !input.code) throw new DomainError('SSO_STATE_UNKNOWN', 'This sign-in was not started here, or took too long. Start again from your company’s sign-in link.', 401);
   const provider = providerById(ledger, started.providerId);
   if (!provider || provider.status !== 'ACTIVE') throw new DomainError('IDP_NOT_FOUND', 'Your company’s sign-on is no longer in use.', 404);
+  if (protocolOf(provider) !== 'OIDC') throw new DomainError('SSO_STATE_UNKNOWN', 'This sign-in was not started for that provider. Start again from your company’s sign-in link.', 401);
   const claims = await verifyIdToken(provider, await exchange(provider, input.code, started.verifier), started.nonce, now);
   const subject = String(claims.sub ?? '');
   const email = String(claims.email ?? '').toLowerCase();
   if (!subject) throw new DomainError('SSO_TOKEN_INVALID', 'The sign-in names nobody.', 401);
   if (!email || claims.email_verified === false) throw new DomainError('SSO_EMAIL_UNVERIFIED', 'The provider did not vouch for an e-mail address.', 401);
+  const amr = Array.isArray(claims.amr) ? claims.amr.map(String) : [];
+  return admit(ledger, people, provider, { subject, email, providerMfa: amr.some((method) => MFA_AMR.has(method)) }, now);
+}
+
+/** Assertion ids already accepted, until they expire: a response is accepted once. */
+const seenAssertions = new Map<string, number>();
+
+/**
+ * Complete a SAML sign-in posted to the assertion consumer. The RelayState
+ * names the sign-in started here; the assertion must answer its request.
+ * An unsolicited (identity-provider-initiated) response has no such sign-in
+ * and is refused.
+ */
+export function completeSamlSignIn(ledger: GoldenThreadLedger, people: SignInPeople, input: { SAMLResponse?: string; RelayState?: string }, now = Date.now()): { redeem: string } {
+  sweep(now);
+  for (const [id, until] of seenAssertions) if (until < now) seenAssertions.delete(id);
+  const started = input.RelayState ? pending.get(input.RelayState) : undefined;
+  if (input.RelayState) pending.delete(input.RelayState);
+  if (!started?.samlRequestId || !input.SAMLResponse) throw new DomainError('SSO_STATE_UNKNOWN', 'This sign-in was not started here, or took too long. Start again from your company’s sign-in link.', 401);
+  const provider = providerById(ledger, started.providerId);
+  if (!provider || provider.status !== 'ACTIVE' || protocolOf(provider) !== 'SAML') throw new DomainError('IDP_NOT_FOUND', 'Your company’s sign-on is no longer in use.', 404);
+  const identity = verifySamlResponse(input.SAMLResponse, { idpEntityId: provider.issuer, keys: provider.saml!.certificates.map(signingKey), spEntityId: spEntityId(), acsUrl: acsUrl(), requestId: started.samlRequestId, now });
+  const replayKey = `${provider.id}|${identity.assertionId}`;
+  if (seenAssertions.has(replayKey)) throw new DomainError('SSO_STATE_UNKNOWN', 'That sign-in response has already been used.', 401);
+  seenAssertions.set(replayKey, identity.expiresAt + 120_000);
+  return admit(ledger, people, provider, { subject: identity.subject, email: identity.email, providerMfa: identity.mfa }, now);
+}
+
+/**
+ * The provider has vouched for a person: existing people only, held to one
+ * identity, with the second factor the provider reports. Shared by both protocols.
+ */
+function admit(ledger: GoldenThreadLedger, people: SignInPeople, provider: IdentityProvider, who: { subject: string; email: string; providerMfa: boolean }, now: number): { redeem: string } {
+  const { subject, email } = who;
   const person = people.usersOf(provider.tenantId).find((user) => user.email.toLowerCase() === email);
   if (!person || person.status !== 'ACTIVE') throw new ForbiddenError('Your company’s sign-on worked, but there is no active account for that address here. Ask your administrator to add you.', 'SSO_NO_ACCOUNT');
   // A released binding no longer holds anybody to anything.
@@ -349,8 +478,7 @@ export async function completeSignIn(ledger: GoldenThreadLedger, people: SignInP
     const binding: SsoBinding = { id: ulid(), tenantId: provider.tenantId, providerId: provider.id, userId: person.id, subject, boundAt: new Date(now).toISOString() };
     commit(ledger, { eventType: 'SSO_IDENTITY_BOUND', refType: 'SsoBinding', refId: binding.id, tenantId: provider.tenantId, actorId: person.id, state: binding as unknown as Record<string, unknown> });
   }
-  const amr = Array.isArray(claims.amr) ? claims.amr.map(String) : [];
-  const providerMfa = provider.assertsMfa || amr.some((method) => MFA_AMR.has(method));
+  const providerMfa = provider.assertsMfa || who.providerMfa;
   const redeem = b64url(randomBytes(32));
   ready.set(redeem, { userId: person.id, tenantId: provider.tenantId, mfaSatisfied: providerMfa || !people.secondFactorRequiredFor(person.id), expires: now + READY_MS });
   return { redeem };

@@ -1,0 +1,6 @@
+<root xmlns="urn:default" xmlns:a="urn:a" xmlns:b="urn:b" xmlns:unused="urn:unused">
+  <a:one b:z="1" a:y="2" plain="3 &amp; &lt; &quot; &#9; &#10; &#13;">text &amp; &lt; &gt; &#13; <![CDATA[<cdata>]]><!-- gone --></a:one>
+  <child xmlns="">no default <inner xmlns="urn:again"><deep/></inner></child>
+  <b:two xmlns:a="urn:a-redeclared"><a:three/></b:two>
+  <empty/>
+</root>

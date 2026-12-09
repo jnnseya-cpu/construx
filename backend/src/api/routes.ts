@@ -23,6 +23,12 @@ import * as notifications from '../notifications/catalogue.ts';
 import { CATEGORIES, CATEGORY_TITLES, NOTIFICATION_EVENTS } from '../notifications/catalogue.ts';
 import * as notifyEngine from '../notifications/notify.ts';
 import * as federation from '../identity/federation.ts';
+import * as saml from '../identity/saml.ts';
+
+const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
+/** The small page a company sign-in lands on: it sends the browser on, or says why not. */
+const signInPage = (title: string, body: string, refresh?: string) =>
+  `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">${refresh ? `<meta http-equiv="refresh" content="0;url=${escapeHtml(refresh)}">` : ''}<title>${escapeHtml(title)}</title></head><body style="font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;line-height:1.5"><h1 style="font-size:1.25rem">${escapeHtml(title)}</h1>${body}</body></html>`;
 import { PLATFORM_BRANDING } from '../notifications/render.ts';
 import * as preferences from '../notifications/preferences.ts';
 import * as notificationRender from '../notifications/render.ts';
@@ -2597,14 +2603,39 @@ export const ROUTES: Route[] = [
   },
   {
     method: 'GET',
+    pattern: '/v1/auth/saml/metadata',
+    public: true,
+    binary: true,
+    description: 'This platform’s SAML service-provider metadata — its entity id and assertion consumer — for a company administrator to give their identity provider',
+    handler: () => ({ contentType: 'application/samlmetadata+xml', filename: 'construx-sp-metadata.xml', disposition: 'inline', bytes: Buffer.from(saml.spMetadata({ spEntityId: federation.spEntityId(), acsUrl: federation.acsUrl() }), 'utf8') }),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/auth/saml/acs',
+    public: true,
+    html: true,
+    description: 'Where a SAML identity provider posts its signed response: verified against the sign-in this browser started, and the browser sent on with a one-time code for its session',
+    schema: { type: 'object', properties: { SAMLResponse: { type: 'string', maxLength: 1_400_000 }, RelayState: { type: 'string', maxLength: 200 } } },
+    handler: (platform, ctx) => {
+      const input = body<{ SAMLResponse?: string; RelayState?: string }>(ctx) ?? {};
+      try {
+        const done = federation.completeSamlSignIn(platform.ledger, { usersOf: (tenantId) => platform.users(tenantId), secondFactorRequiredFor: (userId) => platform.secondFactorRequiredFor(userId) }, { ...(input.SAMLResponse ? { SAMLResponse: input.SAMLResponse } : {}), ...(input.RelayState ? { RelayState: input.RelayState } : {}) });
+        const next = `/app#sso-done=${done.redeem}`;
+        return signInPage('Signing you in…', `<p><a href="${escapeHtml(next)}">Continue</a></p>`, next);
+      } catch (error) {
+        return signInPage('You are not signed in', `<p>${escapeHtml((error as Error).message)}</p><p><a href="/app">Back to sign-in</a></p>`);
+      }
+    },
+  },
+  {
+    method: 'GET',
     pattern: '/v1/auth/sso/callback',
     public: true,
     html: true,
     description: 'Where the identity provider returns: the code is exchanged and the ID token verified server-side, and the browser is sent on with a one-time code for its session — never a provider token',
     handler: async (platform, ctx) => {
-      const escape = (text: string) => text.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
-      const page = (title: string, body: string, refresh?: string) =>
-        `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">${refresh ? `<meta http-equiv="refresh" content="0;url=${escape(refresh)}">` : ''}<title>${escape(title)}</title></head><body style="font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;line-height:1.5"><h1 style="font-size:1.25rem">${escape(title)}</h1>${body}</body></html>`;
+      const escape = escapeHtml;
+      const page = signInPage;
       try {
         const done = await federation.completeSignIn(
           platform.ledger,
@@ -2636,10 +2667,10 @@ export const ROUTES: Route[] = [
     method: 'GET',
     pattern: '/v1/company/identity-providers',
     readOnly: true,
-    description: 'This company’s identity provider for single sign-on: issuer, client id, whether a secret is held (never the secret), the sign-in link to share and the redirect address to register with the provider',
+    description: 'This company’s identity provider for single sign-on: OpenID Connect (issuer, client id, whether a secret is held — never the secret) or SAML (entity id, sign-on address, certificates), the sign-in link to share, and what to register with the provider',
     handler: (platform, ctx) => {
       const actor = requireTenantAdministrator(ctx, 'manage company sign-on');
-      return { providers: federation.providers(platform.ledger, actor.tenantId).map(federation.describe), redirectUri: federation.redirectUri() };
+      return { providers: federation.providers(platform.ledger, actor.tenantId).map(federation.describe), redirectUri: federation.redirectUri(), serviceProvider: { entityId: federation.spEntityId(), acsUrl: federation.acsUrl(), metadataUrl: federation.spEntityId() } };
     },
   },
   {
@@ -2655,6 +2686,21 @@ export const ROUTES: Route[] = [
     handler: (platform, ctx) => {
       const actor = requireTenantAdministrator(ctx, 'manage company sign-on');
       return federation.configureProvider(platform.ledger, actor, body(ctx));
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/company/identity-providers/saml',
+    description: 'Register or change this company’s SAML 2.0 identity provider, from its metadata or its entity id, single sign-on address and signing certificate. Give the provider this platform’s metadata in return',
+    schema: {
+      type: 'object',
+      required: ['displayName'],
+      properties: { id: stringField, displayName: stringField, metadataXml: { type: 'string', maxLength: 200_000 }, entityId: { type: 'string', maxLength: 500 }, ssoUrl: { type: 'string', maxLength: 1000 }, certificates: { type: 'array', maxItems: 4, items: { type: 'string', maxLength: 10_000 } }, enforce: { type: 'boolean' }, assertsMfa: { type: 'boolean' } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => {
+      const actor = requireTenantAdministrator(ctx, 'manage company sign-on');
+      return federation.configureSamlProvider(platform.ledger, actor, body(ctx));
     },
   },
   {

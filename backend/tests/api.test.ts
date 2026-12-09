@@ -135,6 +135,9 @@ describe('the routing table itself', () => {
       // verifies the ID token server-side, and hands the browser on with a
       // one-time code — never a token — so a captured return address is worth
       // nothing without the browser state that started it.
+      // This platform's SAML service-provider metadata: what an administrator
+      // gives their identity provider. It names this service and nothing else.
+      'GET /v1/auth/saml/metadata',
       'GET /v1/auth/sso/callback',
       'GET /v1/booking/availability',
       'GET /v1/evidence/:hash',
@@ -179,6 +182,10 @@ describe('the routing table itself', () => {
       // Company sign-on: the one-time code from the callback, exchanged once
       // within a minute; and the start, which names a provider by its id from
       // the company's own sign-in link and returns its authorisation address.
+      // Where a SAML provider posts its signed response. Verified against the
+      // sign-in this browser started; it answers a page with a one-time code,
+      // never a token, so it issues nothing itself.
+      'POST /v1/auth/saml/acs',
       'POST /v1/auth/sso/redeem',
       'POST /v1/auth/sso/start',
       // Booking one. Public for the same reason, and it creates a record rather

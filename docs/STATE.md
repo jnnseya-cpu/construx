@@ -39305,10 +39305,10 @@ The first of the phase-1 gaps listed above, closed.
 - **The client secret** is stored encrypted (AES-256-GCM under a key derived from
   the platform secret for this purpose alone, `idp-secret`), readable after a
   rotation while the previous secret is kept, and never returned.
-- **Not built:** SAML; automatic provisioning or de-provisioning from the
-  provider (SCIM) — people are added on the platform as before; signing in
-  through a provider into a supplier's sponsored seat (supplier people use their
-  invitation and code).
+- ~~SAML~~ (built below, "Company sign-on through SAML 2.0"). **Not built:**
+  automatic provisioning or de-provisioning from the provider (SCIM) — people
+  are added on the platform as before; signing in through a provider into a
+  supplier's sponsored seat (supplier people use their invitation and code).
 - **Tests** (`tests/federation.test.ts`, 6, against an OpenID provider running in
   the test with real RSA keys, published configuration and keys, and a token
   endpoint that checks the PKCE verifier and client secret): registration refused
@@ -39475,3 +39475,58 @@ as the person accepting, with their edits.
   coverage for all six. Walked in Chromium: scope drafted from the electrical
   package's text and added with an edit, then its unlinked terminations matched
   to the cable pull and linked.
+
+## 2026-12 Company sign-on through SAML 2.0
+
+The other protocol a company may choose for its sign-on (`identity/saml.ts`,
+wired into `identity/federation.ts`), with no dependency.
+
+- **The platform is the service provider.** Its metadata is published at
+  `GET /v1/auth/saml/metadata` (public; the entity id is that address), and its
+  assertion consumer is `POST /v1/auth/saml/acs` (public, HTTP-POST binding).
+  An administrator registers the provider from its metadata, or from its entity
+  id, HTTP-Redirect sign-on address and signing certificate (up to four while it
+  rotates them; RSA only; an expired certificate is refused), on *Security →
+  Company sign-on → Set up with SAML*.
+- **The flow.** Sign-in starts from the company's link exactly as with OpenID
+  Connect: an AuthnRequest goes by HTTP-Redirect with the sign-in's state as
+  RelayState, and the response must answer that request. An unsolicited
+  (provider-initiated) response is refused, and each response is accepted once.
+- **The reader** refuses a document type (so no entity expansion or external
+  entity), processing instructions and unknown entities, bounds size and depth,
+  and drops comments while joining the text around them, so a comment cannot
+  shorten a name.
+- **The signature** is an enveloped XML signature over exclusive
+  canonicalisation, RSA with SHA-256 or SHA-512 and a SHA-256/512 digest;
+  anything else (another transform, SHA-1, several references) is refused. The
+  key is the configured certificate's, never one the message carries. The
+  signature must reference its own parent; that parent must be the Response or
+  its one Assertion; identifiers must be unique — so the signature-wrapping
+  shapes (a signed assertion hidden in a forged one, beside it, under its id, a
+  signed response hidden in a forged one) all fail.
+- **The assertion** must come from the configured issuer, be for this platform
+  (audience), to this consumer (recipient), answer this request, be inside its
+  validity window (two minutes' grace), carry a bearer confirmation and an
+  authentication statement. The e-mail is the name in emailAddress format or an
+  `email`/`mail` attribute. An encrypted assertion is refused with what to change.
+- **After that it is the same code as OpenID Connect** (`admit`): existing
+  people only, held to the identity first bound until an administrator resets
+  it, the second factor where the provider reports one (an MFA authentication
+  context) or is stated always to require one, enforcement by e-mailed link,
+  and a one-time code for the browser — never a provider token.
+- **Tests** (`tests/saml.test.ts`, 10). The canonical form matches libxml2's
+  exclusive canonicalisation byte for byte on seven vectors of an awkward
+  document (undeclared and redeclared namespaces, attributes in several
+  namespaces, escaping, inclusive prefix lists); three responses signed by an
+  independent implementation (signxml; `tests/fixtures/saml/generate.py`, its
+  private key never committed) verify — assertion signed, response signed, both
+  with SHA-512. Refused: a changed name, another key, another request, consumer,
+  audience or issuer, too late and too early, four wrapping shapes, unsigned,
+  encrypted, a document type, a failed status; a comment inside the name is read
+  as nothing. Then a whole sign-in through the gateway against a provider whose
+  key is made in the test: metadata published, configuration refused to a
+  non-administrator and for an http address or a bad certificate, a form-posted
+  response landing as a session with the provider's second factor counted, the
+  same response refused a second time, an unsolicited one, another key, a
+  stranger and an answer to another sign-in refused, a second identity refused
+  until a reset.
