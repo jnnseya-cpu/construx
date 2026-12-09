@@ -31,9 +31,11 @@ import { may, requireCoordination, states, text } from './shared.ts';
  *   or rejects; the receiver does;
  * - **Exception summary**: the board, for the coordination meeting, each line
  *   citing the exceptions it is about;
- * - **Scope extraction**: scope units drafted from a package's written scope
- *   of works, inclusions and criteria — each checked by the same rule a hand-
- *   drafted unit is, and added to the draft revision only when accepted;
+ * - **Tender scope extraction**: scope units drafted from the tender's
+ *   requirements (as the tender reader took them from the documents, with where
+ *   each is stated) and the package's written scope — each checked by the rule a
+ *   hand-drafted unit meets, added to the draft only when accepted, its tender
+ *   citation kept on the revision;
  * - **WBS and asset matching**: the programme activities a unit with no link
  *   is delivered by, and the scope unit that delivered each registered asset no
  *   scope claims yet — accepted, each is the ordinary link (`linkActivities`,
@@ -78,7 +80,7 @@ export const TASK_CATALOGUE = {
     { key: 'SCHEDULE_IMPACT_DRAFT', label: 'Schedule impact draft from outside forecasts', offered: true },
     { key: 'CLOSEOUT_CHECKS', label: 'Closeout checks: the chase list for a package', offered: true },
     { key: 'VERSION_COMPARISON', label: 'Version comparison: what a scope revision changes', offered: true },
-    { key: 'TENDER_SCOPE_EXTRACTION', label: 'Scope extraction from a package’s written scope of works', offered: true },
+    { key: 'TENDER_SCOPE_EXTRACTION', label: 'Tender scope extraction: scope units from the tender’s requirements and the package’s written scope, with citations', offered: true },
     { key: 'WBS_ASSET_MATCHING', label: 'WBS and asset matching: programme activities for unlinked scope, and the scope that delivered each unclaimed asset', offered: true },
     { key: 'CLAIM_LINE_MATCHING', label: 'Claim line matching', offered: false, reason: 'A payment application carries a gross valuation, not lines, so there is nothing to match a line to.' },
     { key: 'MINUTES_TO_ACTIONS', label: 'Minutes to actions', offered: true },
@@ -370,7 +372,36 @@ const live = (pkg: ScopePackage) => Boolean(pkg.coordination) && !['CLOSED', 'CA
 const withoutPin = ({ pinned: _pinned, ...unit }: ScopeUnit): Omit<ScopeUnit, 'pinned'> => unit;
 const plainDate = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value));
 
-/** Scope units from the package's written scope, each checked as a hand-drafted unit is. */
+type TenderLine = { sourceId: string; requirement: string; category: string; mandatory: boolean; citation: { document?: string; page?: number; clause?: string; quote?: string } | null };
+
+/**
+ * The tender's requirements, as the tender reader took them from the documents
+ * (the compliance matrix of each invitation read on this project), with where
+ * each is stated. Only for somebody who may read the tender — it is commercial
+ * record — and only the categories scope is made of.
+ */
+function tenderRequirements(ctx: EngineContext): { lines: TenderLine[]; withheld: boolean } {
+  try {
+    authorise(ctx, 'ESTIMATE_TENDER', 'R', { dataSensitivity: 'COMMERCIAL_L3' });
+  } catch {
+    return { lines: [], withheld: ctx.ledger.list(ctx.projectId, 'ITTAnalysis').length > 0 };
+  }
+  const lines = ctx.ledger.list(ctx.projectId, 'ITTAnalysis').flatMap((record) => {
+    const analysis = record.state as { reference?: string; matrix?: Array<{ reference: string; category: string; requirement: string; mandatory: boolean; source?: { document?: string; page?: number; clause?: string; quote?: string; located?: boolean } }> };
+    return (analysis.matrix ?? [])
+      .filter((line) => ['TECHNICAL', 'QUALITY', 'PROGRAMME', 'HEALTH_AND_SAFETY', 'ENVIRONMENTAL'].includes(line.category) && line.requirement?.trim())
+      .map((line) => ({
+        sourceId: `TENDER/${analysis.reference ?? record.refId}/${line.reference}`,
+        requirement: line.requirement,
+        category: line.category,
+        mandatory: line.mandatory,
+        citation: line.source?.located ? { ...(line.source.document ? { document: line.source.document } : {}), ...(line.source.page ? { page: line.source.page } : {}), ...(line.source.clause ? { clause: line.source.clause } : {}), ...(line.source.quote ? { quote: line.source.quote } : {}) } : null,
+      }));
+  });
+  return { lines: lines.slice(0, 300), withheld: false };
+}
+
+/** Scope units from the package's written scope and the tender's requirements, each checked as a hand-drafted unit is. */
 function prepareExtraction(ctx: EngineContext, packageId: string): Prepared {
   const pkg = packageOf(ctx, packageId) as ScopePackage & { scopeOfWorks?: string; inclusions?: string[]; exclusions?: string[]; acceptanceCriteria?: string[] };
   if (!live(pkg)) throw new DomainError('PACKAGE_NOT_COORDINATED', 'That package is not in coordination, or has ended.', 409);
@@ -380,20 +411,23 @@ function prepareExtraction(ctx: EngineContext, packageId: string): Prepared {
     ...(pkg.exclusions ?? []).map((item, n) => ({ sourceId: `EXC-${n + 1}`, text: item })),
     ...(pkg.acceptanceCriteria ?? []).map((item, n) => ({ sourceId: `AC-${n + 1}`, text: item })),
   ].filter((entry) => entry.text.trim());
-  if (!written.some((entry) => entry.sourceId === 'SOW' || entry.sourceId.startsWith('INC-'))) throw new DomainError('NOTHING_TO_PREPARE', `${pkg.coordination!.code} has no written scope of works to read.`, 409);
+  const tender = tenderRequirements(ctx);
+  if (!written.some((entry) => entry.sourceId === 'SOW' || entry.sourceId.startsWith('INC-')) && tender.lines.length === 0) throw new DomainError('NOTHING_TO_PREPARE', `${pkg.coordination!.code} has no written scope of works${tender.withheld ? ', and the tender’s requirements are not yours to read' : ' and the project has no tender read'} to draft from.`, 409);
   const latest = revisionsOf(ctx, packageId).at(-1);
   const held = new Set((latest?.units ?? []).map((unit) => unit.key));
-  const given = new Set(written.map((entry) => entry.sourceId));
+  const given = new Set([...written.map((entry) => entry.sourceId), ...tender.lines.map((line) => line.sourceId)]);
+  const citations = new Map(tender.lines.map((line) => [line.sourceId, line]));
   return {
     subject: packageId,
     inputRefs: [{ refType: 'ScopePackage', refId: packageId }],
     task:
       'You are drafting scope units for a main contractor’s package manager, who decides. From the package’s written scope of works, inclusions ' +
-      'and acceptance criteria, list the distinct deliverables as scope units: a short key (letters, digits, dashes), the deliverable, where it is, ' +
+      'and acceptance criteria — and, where given, the client’s tender requirements that fall to this package’s trade (leave the rest out) — ' +
+      'list the distinct deliverables as scope units: a short key (letters, digits, dashes), the deliverable, where it is, ' +
       `its work type (one of ${WORK_TYPES.join(', ')}), a quantity and unit only where the text states one, and the acceptance criteria the text ` +
       'gives or plainly implies. Cite the source ids each unit comes from. Leave out anything the exclusions exclude, and any key already held. ' +
       SOURCE_MATERIAL_RULE,
-    payload: { package: pkg.coordination!.code, trade: pkg.coordination!.trade, written, held: [...held] },
+    payload: { package: pkg.coordination!.code, trade: pkg.coordination!.trade, written, tender: tender.lines.map(({ sourceId, requirement, category, mandatory }) => ({ sourceId, requirement, category, mandatory })), held: [...held] },
     schema: { type: 'object', properties: { units: { type: 'array', items: { type: 'object', properties: { key: { type: 'string' }, deliverable: { type: 'string' }, location: { type: 'string' }, workType: { type: 'string' }, quantity: { type: 'string' }, unit: { type: 'string' }, acceptanceCriteria: { type: 'array', items: { type: 'string' } }, ...COMMON_FIELDS }, required: ['key', 'deliverable', 'location', 'workType', 'acceptanceCriteria', 'sources'] } } }, required: ['units'] },
     validate: (output) => {
       const list = Array.isArray(output.units) ? (output.units as Array<Record<string, unknown>>) : [];
@@ -410,12 +444,14 @@ function prepareExtraction(ctx: EngineContext, packageId: string): Prepared {
         }
         if (unit.deliverable.length < 3 || unit.location.length < 2) { reasons.push(`${unit.key}: no deliverable or location`); continue; }
         if (held.has(unit.key) || seen.has(unit.key)) { reasons.push(`${unit.key} is already in the scope`); continue; }
-        const sources = listOf(entry.sources, 10, 20);
+        const sources = listOf(entry.sources, 10, 200);
         if (sources.length === 0 || sources.some((id) => !given.has(id))) { reasons.push(`${unit.key}: cites text it was not given`); continue; }
         if (sources.every((id) => id.startsWith('EXC-'))) { reasons.push(`${unit.key}: drawn only from an exclusion`); continue; }
         seen.add(unit.key);
         const confidence = confidenceOf(entry.confidence);
-        kept.push({ taskKey: 'TENDER_SCOPE_EXTRACTION', trade: pkg.coordination!.trade, summary: `${pkg.coordination!.code}/${unit.key}: ${unit.deliverable}`, payload: { packageId, unit }, sources, confidence, assumptions: listOf(entry.assumptions, 5), weakEvidence: confidence !== null && confidence < 0.6 });
+        // Where a unit rests on the tender, where in the tender documents it is stated travels with it.
+        const fromTender = sources.filter((id) => citations.has(id)).map((id) => ({ sourceId: id, requirement: citations.get(id)!.requirement, citation: citations.get(id)!.citation }));
+        kept.push({ taskKey: 'TENDER_SCOPE_EXTRACTION', trade: pkg.coordination!.trade, summary: `${pkg.coordination!.code}/${unit.key}: ${unit.deliverable}`, payload: { packageId, unit, ...(fromTender.length ? { tender: fromTender } : {}) }, sources, confidence, assumptions: listOf(entry.assumptions, 5), weakEvidence: confidence !== null && confidence < 0.6 });
       }
       return { kept, reasons, total: list.length };
     },
@@ -825,7 +861,9 @@ export function decideProposal(
       // Added to the scope as drafted now: the draft, or the issued scope opening the next revision.
       const latest = revisionsOf(ctx, packageId).at(-1);
       const issued = issuedScope(ctx, packageId);
-      const drafted = draftScope(ctx, packageId, { basedOn: issued?.revision ?? 0, units: [...(latest?.units ?? []).map(withoutPin), unit], inclusions: latest?.inclusions ?? [], exclusions: latest?.exclusions ?? [], assumptions: latest?.assumptions ?? [] });
+      // Where it rests on the tender, the revision says where the tender states it.
+      const cited = ((payload.tender as Array<{ sourceId: string; citation: { document?: string; page?: number; clause?: string } | null }> | undefined) ?? []).map((entry) => `${unit.key} rests on the tender requirement ${entry.sourceId.split('/').slice(1).join(' ')}${entry.citation?.document ? ` — ${entry.citation.document}${entry.citation.page ? ` p.${entry.citation.page}` : ''}${entry.citation.clause ? ` ${entry.citation.clause}` : ''}` : ''}.`.slice(0, 480));
+      const drafted = draftScope(ctx, packageId, { basedOn: issued?.revision ?? 0, units: [...(latest?.units ?? []).map(withoutPin), unit], inclusions: latest?.inclusions ?? [], exclusions: latest?.exclusions ?? [], assumptions: [...(latest?.assumptions ?? []), ...cited] });
       result = { refType: 'ScopeRevision', refId: drafted.revisionId };
     } else if (proposal.taskKey === 'WBS_ASSET_MATCHING' && payload.kind === 'ASSETS') {
       // Added to whatever that unit already delivers; another unit may be chosen instead.

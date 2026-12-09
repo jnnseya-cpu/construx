@@ -37,9 +37,20 @@ const iso = (days: number) => new Date(Date.now() + days * 86_400_000).toISOStri
 const run = (task: string, input: Record<string, string> = {}, who = 'pm') => assist.runAssist(as(who), task, input);
 const accept = (id: string, edits: Record<string, unknown> = {}, who = 'pm') => assist.decideProposal(as(who), id, { decision: 'ACCEPT', edits }, key());
 
+let lastPayload: Record<string, any> | undefined;
 function answer(request: ProviderRequest): Record<string, unknown> {
   const payload = request.payload as Record<string, any>;
+  lastPayload = payload;
   const properties = Object.keys(((request.responseSchema ?? {}) as { properties?: Record<string, unknown> }).properties ?? {});
+  if (properties.includes('units') && (payload.tender ?? []).length) {
+    const [line] = payload.tender as Array<{ sourceId: string }>;
+    return {
+      units: [
+        { key: 'ELE-EARTH', deliverable: 'Earthing and bonding to the switchroom', location: 'Switchroom', workType: 'INSTALL', acceptanceCriteria: ['Earth resistance below 1 ohm'], sources: [line!.sourceId], confidence: 0.85 },
+        { key: 'ELE-INVENT', deliverable: 'From a tender line nobody read', location: 'Site', workType: 'INSTALL', acceptanceCriteria: ['Done'], sources: ['TENDER/ITT-9/T.99'] },
+      ],
+    };
+  }
   if (properties.includes('units')) {
     return {
       units: [
@@ -147,6 +158,41 @@ describe('scope extraction from the written scope of works', () => {
   });
 });
 
+describe('scope extraction from the tender', () => {
+  it('drafts from the tender’s requirements with where each is stated, for somebody who may read the tender only', async () => {
+    platform.ledger.commit({
+      tenantId: seed.tenantId,
+      projectId: project,
+      actor: { refType: 'User', refId: seed.users.qs!.id },
+      source: 'WEB',
+      correlationId: `itt-${Date.now()}`,
+      eventType: 'ITT_ANALYSED',
+      entity: { refType: 'ITTAnalysis', refId: 'ITT-WALK-1' },
+      nextState: {
+        id: 'ITT-WALK-1',
+        reference: 'ITT-1',
+        matrix: [
+          { reference: 'T.3', category: 'TECHNICAL', requirement: 'Provide earthing and bonding to the switchroom to BS 7430, earth resistance below 1 ohm', mandatory: true, owner: 'EPC', evidenceRequired: 'Test certificate', status: 'UNKNOWN', source: { document: 'Employer Requirements.pdf', page: 14, clause: '3.2', quote: 'earthing and bonding to the switchroom', located: true } },
+          { reference: 'C.1', category: 'COMMERCIAL', requirement: 'Price on the bill of quantities provided', mandatory: true, owner: 'QS', evidenceRequired: 'Priced bill', status: 'UNKNOWN' },
+        ],
+      },
+    });
+    await run('TENDER_SCOPE_EXTRACTION', { packageId: ELE }, 'constructionManager');
+    assert.deepEqual(lastPayload!.tender, [], 'somebody who may not read the tender never has it sent; the package’s own text still is');
+    const result = await run('TENDER_SCOPE_EXTRACTION', { packageId: ELE });
+    assert.deepEqual(lastPayload!.tender.map((line: { sourceId: string }) => line.sourceId), ['TENDER/ITT-1/T.3'], 'only the categories scope is made of — not the commercial line');
+    assert.equal(result.proposed, 1);
+    assert.equal(result.dropped, 1, 'a tender line it was not given');
+    const proposal = result.proposals[0]!;
+    assert.deepEqual((proposal.payload.tender as Array<{ citation: { document: string; page: number } }>)[0]!.citation, { document: 'Employer Requirements.pdf', page: 14, clause: '3.2', quote: 'earthing and bonding to the switchroom' });
+    accept(proposal.id);
+    const draft = packages.revisionsOf(as('pm'), ELE).at(-1)!;
+    assert.deepEqual(draft.units.map((unit) => unit.key), ['ELE-PULL', 'ELE-EARTH']);
+    assert.ok(draft.assumptions.some((line) => /ELE-EARTH rests on the tender requirement ITT-1 T\.3 — Employer Requirements\.pdf p\.14 3\.2/.test(line)), 'the provenance stays with the scope');
+    packages.issueScope(as('pm'), ELE);
+  });
+});
+
 describe('version comparison', () => {
   it('writes the change note only about keys the comparison found changed', async () => {
     await assert.rejects(() => run('VERSION_COMPARISON', { packageId: CIV }), (error: { code?: string }) => error.code === 'NOTHING_TO_PREPARE', 'no issued revision to compare with yet');
@@ -239,8 +285,8 @@ describe('closeout checks, and coverage', () => {
   it('counts every new task against work done by hand', () => {
     const tasks = new Map(assist.coverage(as('pm')).tasks.map((row) => [row.key, row]));
     assert.equal(assist.TASK_CATALOGUE.tasks.filter((task) => task.offered).length, 10);
-    assert.equal(tasks.get('TENDER_SCOPE_EXTRACTION')!.assisted, 1, 'CIV-DUCT is still in force; CIV-PIT was removed');
-    assert.equal(tasks.get('TENDER_SCOPE_EXTRACTION')!.eligible, 2, 'CIV-DUCT and ELE-PULL');
+    assert.equal(tasks.get('TENDER_SCOPE_EXTRACTION')!.assisted, 2, 'CIV-DUCT and ELE-EARTH are in force; CIV-PIT was removed');
+    assert.equal(tasks.get('TENDER_SCOPE_EXTRACTION')!.eligible, 3, 'CIV-DUCT, ELE-PULL and ELE-EARTH');
     assert.deepEqual([tasks.get('WBS_ASSET_MATCHING')!.assisted, tasks.get('WBS_ASSET_MATCHING')!.eligible], [1, 2]);
     assert.deepEqual([tasks.get('SCHEDULE_IMPACT_DRAFT')!.assisted, tasks.get('SCHEDULE_IMPACT_DRAFT')!.eligible], [1, 1]);
     assert.deepEqual([tasks.get('MINUTES_TO_ACTIONS')!.assisted, tasks.get('MINUTES_TO_ACTIONS')!.eligible], [1, 2]);

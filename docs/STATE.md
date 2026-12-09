@@ -39423,7 +39423,7 @@ as the person accepting, with their edits.
 
 - **Scope extraction** (the catalogue's tender scope extraction, from the
   package's own written scope of works, inclusions, exclusions and criteria —
-  tender documents are not carried into a package). Each unit goes through
+  and, since, the tender's requirements: see "Scope from the tender" below). Each unit goes through
   `normaliseUnit`, the rule a hand-drafted unit meets; a repeated or held key, a
   unit drawn only from an exclusion, or one citing text it was not given is
   dropped. Accepted, the unit is added to the draft revision by `draftScope`
@@ -39656,3 +39656,28 @@ the programme is — rather than a field of a scope revision.
   acceptance, offering nothing already claimed, and counted in coverage. Walked in
   Chromium on a project at handover: matched by the assistant and linked on
   acceptance, a second asset linked by hand, the card showing both.
+
+## 2026-12 Subcontractor coordination — scope from the tender
+
+The assistant's tender scope extraction now reads the tender as well as the
+package's own text (`assist.ts`, `tenderRequirements`).
+
+- **What it reads:** the requirements the tender reader took from the tender
+  documents — every compliance matrix read on the project (`ITTAnalysis`) —
+  in the categories scope is made of (technical, quality, programme, health and
+  safety, environmental; never commercial), each with where it is stated
+  (document, page, clause, quote) where the reader located it.
+- **Only for somebody who may read the tender.** It is commercial record
+  (`ESTIMATE_TENDER` read at COMMERCIAL_L3); for anybody else nothing of it is
+  sent to the model, and the package's own text is still used.
+- **Checked as before:** each unit by `normaliseUnit`, and a unit citing a
+  tender line it was not given is dropped. A proposal resting on the tender shows
+  the requirement and its citation, or says it was not located in the documents;
+  accepted, the revision records it as an assumption
+  (`ELE-EARTH rests on the tender requirement ITT-1 T.3 — Employer Requirements.pdf p.14 3.2.`),
+  so the provenance stays with the scope.
+- **Tests** (in `tests/subcoordassist2.test.ts`): a construction manager's run
+  sends no tender text; a project manager's sends the technical line and not the
+  commercial one, drops a unit citing a tender line it was not given, carries
+  the citation on the proposal and into the revision's assumptions. Walked in
+  Chromium: drafted from the tender with its citation shown, added to the draft.
