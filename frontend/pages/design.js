@@ -5,6 +5,7 @@ import { badge, date, drillable, html, humanise, money, notice, pct, positionRep
 import { lookupPanel, wireLookups } from '../lib/lookup.js';
 import { barChart, ganttChart, gauge, pieChart } from '../lib/charts.js';
 import { insightPanel } from '../lib/insight.js';
+import { mountSiteTwin } from '../lib/sitetwin.js';
 import { askTwinRead, photographsHeld, rejectReading, reviewTwinRead, twinReadPanel } from '../lib/twinread.js';
 import { blockedReason, can, draw, state } from '../app.js';
 
@@ -19,6 +20,8 @@ import { blockedReason, can, draw, state } from '../app.js';
 
 /** The date the 4D view is read as at, for this visit. Empty is today. */
 let fourDAsAt = '';
+/** The model the 4D view draws in three dimensions, for this visit. Empty is the first read one. */
+let fourDModelId = '';
 
 export async function design(root) {
   const projectId = state.session.projectId;
@@ -85,6 +88,13 @@ export async function design(root) {
   const openClashes = b.Clash.filter((c) => c.status === 'OPEN');
   // The models whose geometry can be read: IFCs already read onto their record.
   const readModels = b.Model.filter((m) => m.format === 'IFC' && m.read);
+  // The model in time: the chosen read model's elements as solids, coloured by
+  // what the site had shown of each by the 4D date. Asked only of a role that
+  // reads the twin, and only where a model has been read.
+  const sceneModel = readModels.find((m) => m._refId === fourDModelId) ?? readModels[0];
+  const scene = sceneModel && can('BIM_TWIN', 'R')
+    ? await api.get(`/v1/projects/${projectId}/bim/4d/scene?modelId=${encodeURIComponent(sceneModel._refId)}&asAt=${encodeURIComponent(fourDAsAt)}`).catch((error) => ({ error }))
+    : null;
   const modelLabel = (m) => `${humanise(m.discipline ?? 'Model')} · LOD ${m.lod ?? '—'} · ${Number(m.elementCount ?? 0).toLocaleString()} elements`;
   const criticalClashes = openClashes.filter((c) => c.severity === 'CRITICAL');
   const asBuilt = b.Model.filter((m) => m.status === 'AS_BUILT');
@@ -560,6 +570,8 @@ export async function design(root) {
       </div>
 
       ${fourDCard(fourD)}
+
+      ${sceneCard(scene, readModels, sceneModel)}
 
       ${twinReadPanel({ perception, photographs: sitePhotographs, usable: twinReadable })}
 
@@ -1260,6 +1272,21 @@ export async function design(root) {
       })}
     `,
   );
+
+  // The 3D view is a canvas drawn after the page: one renderer per visit,
+  // disposed before the next draw so a revisited screen does not leak one.
+  window.__fourDScene?.dispose?.();
+  window.__fourDScene = undefined;
+  const sceneCanvas = root.querySelector('#fourd-scene');
+  if (sceneCanvas && scene && !scene.error) {
+    const colours = Object.fromEntries(Object.entries(SCENE_TOKEN).map(([state, token]) => [state, tokenHex(token)]));
+    const result = mountSiteTwin(sceneCanvas, {
+      solids: scene.elements.flatMap((element) => element.solids.map((solid) => ({ ...solid, colour: colours[element.state] }))),
+    });
+    const note = root.querySelector('#fourd-scene-note');
+    if (note) note.textContent = result.ok ? 'Drag to turn, scroll to zoom.' : result.reason;
+    if (result.ok) window.__fourDScene = result;
+  }
 
   const COMMANDS = {
     deposit: {
@@ -2125,6 +2152,12 @@ export async function design(root) {
 
   root.addEventListener('change', async (event) => {
     // The 4D view re-read as at another date.
+    const model = event.target.closest('[data-fourd-model]');
+    if (model) {
+      fourDModelId = model.value;
+      await draw();
+      return;
+    }
     const asAt = event.target.closest('[data-fourd-asat]');
     if (asAt) {
       fourDAsAt = asAt.value;
@@ -2769,3 +2802,53 @@ function fourDCard(view) {
   </div>`;
 }
 
+/** The three states an element can be drawn in, in the design system's own colours. */
+const SCENE_TOKEN = { AS_MODEL: '--success', DEVIATING: '--critical', NOT_OBSERVED: '--text-3' };
+
+/** A colour token as the hex WebGL is given: resolved through a probe, because tokens chain through other tokens. */
+function tokenHex(token) {
+  const probe = document.createElement('span');
+  probe.style.color = `var(${token})`;
+  probe.style.display = 'none';
+  document.body.append(probe);
+  const [r, g, b] = (getComputedStyle(probe).color.match(/\d+(\.\d+)?/g) ?? ['128', '128', '128']).map(Number);
+  probe.remove();
+  return `#${[r, g, b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`;
+}
+
+/**
+ * The model in time: the read model's elements as solids, coloured by what the
+ * site had shown of each by the 4D date. Says what it is not: an element nobody
+ * photographed is not observed, not built, whatever the programme says.
+ */
+function sceneCard(scene, readModels, sceneModel) {
+  if (!scene) return '';
+  if (scene.error) {
+    return html`<div style="margin-bottom:14px">${notice(scene.error.status === 403 ? 'The model in time: your role does not read the twin.' : `The model in time could not be drawn: ${scene.error.message}`, scene.error.status === 403 ? 'warn' : 'bad')}</div>`;
+  }
+  const t = scene.totals;
+  return html`<div class="card pad0" style="margin-bottom:14px">
+    <div style="padding:15px 17px 0;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">
+      <div>
+        <h2>The model in time</h2>
+        <div class="metric-sub">
+          As at ${date(scene.asAt)}: ${t.asModel} element${t.asModel === 1 ? '' : 's'} seen as the model,
+          ${t.deviating} deviating, ${t.notObserved} not observed — from the latest site capture by then that names
+          each one.${t.notLocated ? ` ${t.notLocated} element${t.notLocated === 1 ? '' : 's'} could not be placed and ${t.notLocated === 1 ? 'is' : 'are'} not drawn.` : ''}${scene.truncated ? ` The first ${t.shown} of ${t.elements} are drawn.` : ''}
+        </div>
+      </div>
+      ${readModels.length > 1
+        ? html`<label class="field" style="min-width:220px"><span>Model</span><select data-fourd-model>
+            ${readModels.map((m) => html`<option value="${m._refId}" ${m._refId === sceneModel._refId ? 'selected' : ''}>${humanise(m.discipline ?? 'Model')} · LOD ${m.lod ?? '—'}</option>`)}
+          </select></label>`
+        : ''}
+    </div>
+    <div style="position:relative;padding:10px 17px 0">
+      <canvas id="fourd-scene" role="img" aria-label="Three-dimensional model coloured by site state as at ${scene.asAt}: ${t.asModel} as the model, ${t.deviating} deviating, ${t.notObserved} not observed" style="width:100%;height:340px;display:block;border:1px solid var(--line);border-radius:6px;touch-action:none;cursor:grab"></canvas>
+      <div id="fourd-scene-note" class="metric-sub" style="padding:6px 0"></div>
+    </div>
+    <div style="padding:0 17px 15px;display:flex;gap:14px;flex-wrap:wrap" class="metric-sub">
+      <span>${badge('as the model', 'ok')}</span><span>${badge('deviating', 'bad')}</span><span>${badge('not observed', 'neutral')}</span>
+    </div>
+  </div>`;
+}

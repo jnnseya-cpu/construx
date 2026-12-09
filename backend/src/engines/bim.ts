@@ -936,6 +936,67 @@ export async function updateTwinFromSite(
   return { twinStateId, deviations: deviations.length, acuConsumed: result.acuConsumed };
 }
 
+/** How many elements one 3D view carries: beyond this the browser is drawing, not the reader reading. */
+const FOUR_D_SCENE_ELEMENTS = 5000;
+
+export type FourDElementState = 'AS_MODEL' | 'DEVIATING' | 'NOT_OBSERVED';
+
+/**
+ * The model in time: every element of a held, read IFC model as the solids it
+ * is built from, coloured by what the site had shown of it by a date.
+ *
+ * An element's state is read from the latest twin capture up to that date that
+ * names it (by GlobalId): as the model where what was observed is what was
+ * expected, deviating where it is not, and not observed where no capture by
+ * then looked at it. Nothing is inferred from the programme: an element the
+ * programme says should be built and nobody photographed is *not observed*,
+ * not *built*. Read only — the model's file and the captures already held.
+ */
+export async function fourDScene(ctx: EngineContext, store: EvidenceStore, input: { modelId: string; asAt?: string }) {
+  authorise(ctx, 'BIM_TWIN', 'R');
+  const at = input.asAt ? Date.parse(input.asAt) : Date.now();
+  if (!Number.isFinite(at)) throw new DomainError('FIELD_INVALID', 'asAt is a date.', 422, [{ field: 'asAt', message: 'A date, as YYYY-MM-DD' }]);
+  const asAt = new Date(at).toISOString().slice(0, 10);
+  const cutoff = `${asAt}\uffff`;
+  const { bytes } = await heldIfcBytes(ctx, store, input.modelId);
+  const geometry = readingIfc(() => modelGeometry(bytes));
+
+  // The latest observation of each element up to the date.
+  const latest = new Map<string, { expectedStatus: string; observedStatus: string; capturedAt: string; zone: string }>();
+  const captures = ctx.ledger
+    .list(ctx.projectId, 'DigitalTwinState')
+    .map((record) => record.state as { capturedAt?: string; zone?: string; observedElements?: Array<{ elementId: string; expectedStatus: string; observedStatus: string }> })
+    .filter((state) => String(state.capturedAt ?? '') <= cutoff)
+    .sort((a, b) => String(a.capturedAt).localeCompare(String(b.capturedAt)));
+  for (const capture of captures) {
+    for (const element of capture.observedElements ?? []) {
+      latest.set(element.elementId, { expectedStatus: element.expectedStatus, observedStatus: element.observedStatus, capturedAt: String(capture.capturedAt), zone: String(capture.zone ?? '') });
+    }
+  }
+
+  const elements = geometry.boxes.slice(0, FOUR_D_SCENE_ELEMENTS).map((box) => {
+    const seen = latest.get(box.globalId);
+    const state: FourDElementState = !seen ? 'NOT_OBSERVED' : seen.observedStatus === seen.expectedStatus ? 'AS_MODEL' : 'DEVIATING';
+    return {
+      globalId: box.globalId,
+      type: box.type,
+      ...(box.name ? { name: box.name } : {}),
+      ...(box.storey ? { storey: box.storey } : {}),
+      state,
+      ...(seen ? { observed: seen } : {}),
+      solids: box.solids,
+    };
+  });
+  const count = (state: FourDElementState) => elements.filter((element) => element.state === state).length;
+  return {
+    modelId: input.modelId,
+    asAt,
+    elements,
+    totals: { elements: geometry.boxes.length, shown: elements.length, asModel: count('AS_MODEL'), deviating: count('DEVIATING'), notObserved: count('NOT_OBSERVED'), notLocated: geometry.notLocated.length },
+    truncated: geometry.boxes.length > elements.length,
+  };
+}
+
 /**
  * The twin over the programme — 4D.
  *

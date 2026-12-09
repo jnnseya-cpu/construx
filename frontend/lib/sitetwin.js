@@ -161,9 +161,31 @@ function inTriangle(p, a, b, c) {
  * One interleaved array of position and colour, because two buffers for a scene
  * this size is two allocations to save nothing.
  */
-function buildGeometry({ surface, zones, boundary }) {
+function buildGeometry({ surface, zones, boundary, solids }) {
   const data = [];
   const push = (x, y, z, rgb) => data.push(x, y, z, rgb[0], rgb[1], rgb[2]);
+
+  // Model elements as oriented boxes — centre, three axes, half-extents, as
+  // the server evaluates them — each face a shade of its colour so the box
+  // reads as a solid without a lighting model.
+  for (const solid of solids ?? []) {
+    const rgb = hexToRgb(solid.colour);
+    const corner = (sx, sy, sz) =>
+      [0, 1, 2].map((d) => solid.c[d] + sx * solid.h[0] * solid.u[0][d] + sy * solid.h[1] * solid.u[1][d] + sz * solid.h[2] * solid.u[2][d]);
+    const faces = [
+      [[-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1], 1.0],
+      [[-1, -1, -1], [-1, 1, -1], [1, 1, -1], [1, -1, -1], 0.6],
+      [[-1, -1, -1], [1, -1, -1], [1, -1, 1], [-1, -1, 1], 0.82],
+      [[-1, 1, -1], [-1, 1, 1], [1, 1, 1], [1, 1, -1], 0.74],
+      [[-1, -1, -1], [-1, -1, 1], [-1, 1, 1], [-1, 1, -1], 0.9],
+      [[1, -1, -1], [1, 1, -1], [1, 1, 1], [1, -1, 1], 0.68],
+    ];
+    for (const [a, b, c, d, shade] of faces) {
+      const tone = rgb.map((v) => v * shade);
+      const [pa, pb, pc, pd] = [a, b, c, d].map((s) => corner(...s));
+      for (const p of [pa, pb, pc, pa, pc, pd]) push(p[0], p[1], p[2], tone);
+    }
+  }
 
   // The ground, exactly as captured. Not drawn at all when absent.
   const ground = [0.82, 0.82, 0.8];
@@ -260,12 +282,26 @@ function groundAt(surface, x, y) {
   return nearest.z;
 }
 
+function framedSolids(solids) {
+  if (solids.length < 4) return solids;
+  const fences = [0, 1, 2].map((axis) => {
+    const values = solids.map((solid) => solid.c[axis]).sort((x, y) => x - y);
+    const q = (f) => values[Math.floor(f * (values.length - 1))];
+    const spread = q(0.75) - q(0.25);
+    return [q(0.25) - 1.5 * spread, q(0.75) + 1.5 * spread];
+  });
+  const kept = solids.filter((solid) => fences.every(([lo, hi], axis) => solid.c[axis] >= lo && solid.c[axis] <= hi));
+  return kept.length ? kept : solids;
+}
+
 /** Centre and radius of everything drawn, so the camera frames it. */
-function frameOf({ surface, zones, boundary }) {
+function frameOf({ surface, zones, boundary, solids }) {
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
   let maxY = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
   const consider = (p) => {
     minX = Math.min(minX, p.x);
     minY = Math.min(minY, p.y);
@@ -275,10 +311,25 @@ function frameOf({ surface, zones, boundary }) {
   for (const t of surface?.triangles ?? []) for (const p of t) consider(p);
   for (const zone of zones ?? []) for (const p of zone.ring ?? []) consider(p);
   for (const p of boundary ?? []) consider(p);
+  // A model is framed by its height too: a building framed on its plan alone
+  // is looked at from inside its ground floor. And on the bulk of it: a model
+  // often carries a coordination marker tens of metres off (buildingSMART's own
+  // exports do), and framing it leaves the building a speck. Every solid is
+  // still drawn; only the camera ignores the outliers, by the usual 1.5×IQR
+  // fence on their centres.
+  for (const solid of framedSolids(solids ?? [])) {
+    const reach = [0, 1, 2].map((d) => solid.h[0] * Math.abs(solid.u[0][d]) + solid.h[1] * Math.abs(solid.u[1][d]) + solid.h[2] * Math.abs(solid.u[2][d]));
+    consider({ x: solid.c[0] - reach[0], y: solid.c[1] - reach[1] });
+    consider({ x: solid.c[0] + reach[0], y: solid.c[1] + reach[1] });
+    minZ = Math.min(minZ, solid.c[2] - reach[2]);
+    maxZ = Math.max(maxZ, solid.c[2] + reach[2]);
+  }
   if (!Number.isFinite(minX)) return { centre: [0, 0, 0], radius: 50 };
+  const modelOnly = (solids ?? []).length > 0 && !(surface?.triangles ?? []).length && !(zones ?? []).length && !(boundary ?? []).length;
+  const height = Number.isFinite(minZ) ? maxZ - minZ : 0;
   return {
-    centre: [(minX + maxX) / 2, (minY + maxY) / 2, 0],
-    radius: Math.max(10, Math.hypot(maxX - minX, maxY - minY) / 2),
+    centre: [(minX + maxX) / 2, (minY + maxY) / 2, Number.isFinite(minZ) ? (minZ + maxZ) / 2 : 0],
+    radius: Math.max(modelOnly ? 2 : 10, Math.hypot(maxX - minX, maxY - minY, height) / 2),
   };
 }
 
@@ -294,7 +345,7 @@ export function mountSiteTwin(canvas, scene) {
 
   const vertices = buildGeometry(scene);
   if (vertices.length === 0) {
-    return { ok: false, reason: 'Nothing has been captured with geometry yet, so there is nothing to draw.' };
+    return { ok: false, reason: scene.solids ? 'No element of this model has geometry that could be placed, so there is nothing to draw.' : 'Nothing has been captured with geometry yet, so there is nothing to draw.' };
   }
 
   const compile = (type, source) => {

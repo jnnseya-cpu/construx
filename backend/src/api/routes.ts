@@ -26635,6 +26635,17 @@ export const ROUTES: Route[] = [
     handler: (platform, ctx) => bim.fourD(projectContext(platform, ctx), ctx.query.get('asAt') || undefined),
   },
   {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/bim/4d/scene',
+    readOnly: true,
+    description: 'The model in time: every element of a read IFC model as its solids, coloured by what the site had shown of it by a date — as the model, deviating, or not observed',
+    handler: async (platform, ctx) => {
+      const modelId = ctx.query.get('modelId');
+      if (!modelId) throw new DomainError('FIELD_REQUIRED', 'Name the model to draw', 422, [{ field: 'modelId', message: 'A read IFC model' }]);
+      return bim.fourDScene(projectContext(platform, ctx), platform.evidence, { modelId, asAt: ctx.query.get('asAt') || undefined });
+    },
+  },
+  {
     method: 'POST',
     pattern: '/v1/projects/:projectId/bim/twin',
     ai: { engine: 'BIM_TWIN', taskType: 'site_reality_comparison', capability: 'PERCEPTION' },
