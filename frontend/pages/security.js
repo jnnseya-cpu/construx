@@ -45,7 +45,7 @@ export async function security(root) {
   // client-side rule that had drifted from the server's. `can()` is the
   // server's own matrix, and cannot drift from it.
   const administers = can('ENTERPRISE_STRUCTURE', 'R');
-  const [mine, tenancy, protection, sso, provisioning] = await Promise.all([
+  const [mine, tenancy, protection, sso, provisioning, clients] = await Promise.all([
     api.get('/v1/me/security'),
     administers ? api.get('/v1/admin/credentials').catch((error) => ({ error })) : Promise.resolve({ error: 'not asked' }),
     administers
@@ -53,6 +53,7 @@ export async function security(root) {
       : Promise.resolve({ error: 'not asked' }),
     administers ? api.get('/v1/company/identity-providers').catch((error) => ({ error })) : Promise.resolve({ error: 'not asked' }),
     administers ? api.get('/v1/company/provisioning').catch((error) => ({ error })) : Promise.resolve({ error: 'not asked' }),
+    administers ? api.get('/v1/company/coordination/client-links').catch((error) => ({ error })) : Promise.resolve({ error: 'not asked' }),
   ]);
 
   const mayAdminister = !tenancy.error;
@@ -76,7 +77,7 @@ export async function security(root) {
         </div>
       </div>
 
-      ${chosenTab === 'mine' ? mineView(mine) : chosenTab === 'protection' ? protectionView(protection) : chosenTab === 'sso' && !sso.error ? html`${ssoView(sso)}${provisioningView(provisioning)}` : tenancyView(tenancy)}
+      ${chosenTab === 'mine' ? mineView(mine) : chosenTab === 'protection' ? protectionView(protection) : chosenTab === 'sso' && !sso.error ? html`${ssoView(sso)}${clientLinksView(clients)}${provisioningView(provisioning)}` : tenancyView(tenancy)}
     `,
   );
 
@@ -121,6 +122,23 @@ export async function security(root) {
       ],
       transform: (values) => ({ ...(provider ? { id: provider.id } : {}), displayName: values.displayName, issuer: values.issuer, clientId: values.clientId, ...(values.clientSecret ? { clientSecret: values.clientSecret } : {}), assertsMfa: values.assertsMfa === 'yes', enforce: values.enforce === 'yes' }),
     }).then((done) => done && security(root)),
+  );
+  root.querySelectorAll('[data-sso-reset-guest]').forEach((button) =>
+    button.addEventListener('click', () =>
+      command({ title: 'Reset their company sign-on', intent: 'Their next sign-in through your provider binds afresh — after their account there was replaced.', method: 'POST', path: `/v1/company/people/${button.dataset.ssoResetGuest}/sso-reset`, submitLabel: 'Reset', fields: [] }).then((done) => done && security(root)),
+    ),
+  );
+  root.querySelector('[data-client-link]')?.addEventListener('click', () =>
+    command({ title: 'Link to a client', intent: 'Enter the code your client gave you. It links your company to their supplier register entry for you; your people on their projects then sign in through your company’s sign-on.', method: 'POST', path: '/v1/company/coordination/client-links', submitLabel: 'Link', fields: [{ name: 'code', label: 'Code', required: true }] }).then((done) => {
+      if (!done) return;
+      toast('Linked', `Linked to ${done.hostName}.`, 'ok');
+      security(root);
+    }),
+  );
+  root.querySelectorAll('[data-client-unlink]').forEach((button) =>
+    button.addEventListener('click', () =>
+      command({ title: 'End the link', intent: 'Your people on that client’s projects go back to signing in with a code there. Seats your licence funded are not renewed.', method: 'POST', path: `/v1/company/coordination/links/${button.dataset.clientUnlink}/end`, submitLabel: 'End it', fields: [{ name: 'reason', label: 'Why', type: 'textarea', required: true }] }).then((done) => done && security(root)),
+    ),
   );
   // --- provisioning (SCIM) ---
   const connectProvisioning = () =>
@@ -585,6 +603,29 @@ function ssoView(sso) {
         </tbody></table>
         <div class="actions" style="margin-top:10px"><button class="btn" data-sso-copy>Copy the sign-in link</button><button class="btn quiet" data-sso-configure>Change</button><button class="btn quiet" data-sso-disable>Stop using it</button></div>`
       : html`${notice('No identity provider is set up. People sign in with a one-time code.', 'info')}<div class="actions" style="margin-top:10px"><button class="btn" data-sso-configure>Set up with OpenID Connect</button><button class="btn quiet" data-sso-saml>Set up with SAML</button></div>`}
+    ${provider && (sso.guests ?? []).length
+      ? html`<h3 style="margin-top:16px">Your people on clients’ projects</h3>
+          <p class="sub">Where a client has linked your company to its supplier register, your people on its projects sign in here too, through your provider, to their seat on the client’s project.</p>
+          ${table({
+            headers: ['Person', 'Client', 'Bound', ''],
+            rows: sso.guests.map((guest) => [html`${guest.name}<div class="sub">${guest.email}</div>`, guest.host, date(guest.boundAt), html`<button class="btn quiet sm" data-sso-reset-guest="${guest.userId}">Reset</button>`]),
+          })}`
+      : ''}
+  </div>`;
+}
+
+function clientLinksView(clients) {
+  if (clients.error) return '';
+  return html`<div class="card" style="margin-top:14px">
+    <h2>Clients linked to your company</h2>
+    <p class="sub">Where your company works for another company on the platform, it can link you to its supplier register entry for you. Through an active link, your people on that client’s projects sign in with your own company sign-on.</p>
+    ${table({
+      headers: ['Client', 'Since', 'State', ''],
+      rows: clients.links.map((entry) => [entry.hostName, date(entry.linkedAt), html`${badge(entry.status === 'ACTIVE' ? 'Active' : 'Ended', entry.status === 'ACTIVE' ? 'ok' : 'neutral')}${entry.endReason ? html`<div class="sub">${entry.endReason}</div>` : ''}`, entry.status === 'ACTIVE' ? html`<button class="btn quiet sm" data-client-unlink="${entry.id}">End</button>` : '']),
+      empty: 'No client has linked to your company',
+      emptyDetail: 'A client offers a one-time code; enter it here.',
+    })}
+    <div class="actions" style="margin-top:10px"><button class="btn quiet" data-client-link>Link to a client</button></div>
   </div>`;
 }
 

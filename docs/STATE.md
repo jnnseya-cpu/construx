@@ -39307,9 +39307,9 @@ The first of the phase-1 gaps listed above, closed.
   rotation while the previous secret is kept, and never returned.
 - ~~SAML~~ (built below, "Company sign-on through SAML 2.0"); ~~automatic
   provisioning or de-provisioning from the provider (SCIM)~~ (built below,
-  "Provisioning from the company's identity provider"). **Not built:** signing in
-  through a provider into a supplier's sponsored seat (supplier people use their
-  invitation and code).
+  "Provisioning from the company's identity provider"); ~~signing in through a
+  provider into a supplier's sponsored seat~~ (built below, "A supplier's people
+  signing in through their own company").
 - **Tests** (`tests/federation.test.ts`, 6, against an OpenID provider running in
   the test with real RSA keys, published configuration and keys, and a token
   endpoint that checks the PKCE verifier and client secret): registration refused
@@ -39592,3 +39592,34 @@ wired into `identity/federation.ts`), with no dependency.
 - A select whose options were plain strings rendered options with no value, so
   *Enrol this device* always failed validation. The form renderer now takes a
   string as its own value and label, and that form gives readable labels.
+
+## 2026-12 A supplier's people signing in through their own company
+
+- **Through the link.** A supplier's person on a host's project is a guest
+  identity of the host. Where the supplier's own company is on the platform,
+  linked to the host's register entry for it (*a supplier's own company*), and
+  has its own sign-on (OpenID Connect or SAML), that person signs in from their
+  company's sign-in link — to their seat on the host's project. Admission reads
+  the provider's company's own people first, then a guest whose seat's supplier
+  carries the same party and whose link to that company is active
+  (`linkedSupplierTenantFor`). A host's own person, another supplier's guest, or
+  anyone after the link ends is refused.
+- **Enforcement follows the person** (`enforcedFor`). A host that requires its
+  provider requires it of its own people only — before this, its guests were
+  e-mailed the host's link and could never sign in, so a host enforcing sign-on
+  locked out every supplier person. A guest follows their own company's rule
+  through their link, and falls back to a code when there is none.
+- **The supplier's administrator** sees, on *Company sign-on*, the clients the
+  company is linked to (with *Link to a client* and *End*, available without the
+  coordination module, which a supplier need not hold) and *Your people on
+  clients' projects* bound to its provider, each with *Reset*. Ending a link from
+  the supplier's side no longer needs the module either (it did, wrongly).
+- **Tests** (`tests/suppliersso.test.ts`, 6, through the gateway with a SAML
+  provider made in the test; the test provider is shared with `saml.test.ts`):
+  refused before the link; admitted to the host's identity once linked, its
+  session working; a host's person and another supplier's guest refused; the
+  administrator's list and reset; the host's enforcement binding its own people
+  and not its guests, the supplier's enforcing its guest and answering like an
+  unknown address; after the link ends, refused through the provider and back on
+  a code. Walked in Chromium: a supplier's administrator links to a client from
+  the Security screen.

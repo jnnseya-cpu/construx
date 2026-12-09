@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
-import { createHash, createSign, generateKeyPairSync, randomBytes } from 'node:crypto';
+import { generateKeyPairSync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { after, before, describe, it } from 'node:test';
-import { inflateRawSync } from 'node:zlib';
 import { createGateway } from '../src/api/gateway.ts';
 import { rateLimiter } from '../src/api/middleware.ts';
 import { issueTokens } from '../src/identity/auth.ts';
 import * as federation from '../src/identity/federation.ts';
-import { canonicalise, childElements, DSIG, parseXml, readIdpMetadata, signingKey, verifySamlResponse, type SamlExpectation } from '../src/identity/saml.ts';
+import { canonicalise, childElements, parseXml, readIdpMetadata, signingKey, verifySamlResponse, type SamlExpectation } from '../src/identity/saml.ts';
+import { samlProvider } from './samlprovider.ts';
 import { Platform } from '../src/platform.ts';
 import { seedDemoProject, type SeedResult } from '../src/seed.ts';
 
@@ -111,36 +111,14 @@ describe('responses signed by an independent implementation', () => {
 
 // --- a whole sign-in ---------------------------------------------------------------------
 
-const idpKeys = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const IDP = 'https://idp.meridian.example/saml';
+const provider = samlProvider(IDP);
 let platform: Platform;
 let seed: SeedResult;
 let server: Server;
 let base: string;
-
-/** The identity provider's side, made here: sign an assertion with exclusive canonicalisation, as a provider would. */
-function respond(request: { id: string }, person: string, options: { context?: string; key?: typeof idpKeys.privateKey; assertionId?: string; persistent?: string } = {}): string {
-  const now = Date.now();
-  const at = (offset: number) => new Date(now + offset).toISOString();
-  const id = options.assertionId ?? `_a${randomBytes(8).toString('hex')}`;
-  const assertion = `<saml:Assertion xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="${id}" IssueInstant="${at(0)}" Version="2.0"><saml:Issuer>${IDP}</saml:Issuer><saml:Subject>${options.persistent ? `<saml:NameID Format="urn:oasis:names:tc:SAML:2.0:nameid-format:persistent">${options.persistent}</saml:NameID>` : `<saml:NameID Format="urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress">${person}</saml:NameID>`}<saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer"><saml:SubjectConfirmationData InResponseTo="${request.id}" NotOnOrAfter="${at(300_000)}" Recipient="${federation.acsUrl()}"/></saml:SubjectConfirmation></saml:Subject><saml:Conditions NotBefore="${at(-60_000)}" NotOnOrAfter="${at(300_000)}"><saml:AudienceRestriction><saml:Audience>${federation.spEntityId()}</saml:Audience></saml:AudienceRestriction></saml:Conditions><saml:AuthnStatement AuthnInstant="${at(0)}"><saml:AuthnContext><saml:AuthnContextClassRef>${options.context ?? 'urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport'}</saml:AuthnContextClassRef></saml:AuthnContext></saml:AuthnStatement>${options.persistent ? `<saml:AttributeStatement><saml:Attribute Name="email"><saml:AttributeValue>${person}</saml:AttributeValue></saml:Attribute></saml:AttributeStatement>` : ''}</saml:Assertion>`;
-  const tree = parseXml(assertion);
-  const digest = (data: string) => createHash('sha256').update(data, 'utf8').digest('base64');
-  const signedInfo = `<ds:SignedInfo xmlns:ds="${DSIG}"><ds:CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/><ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/><ds:Reference URI="#${id}"><ds:Transforms><ds:Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/><ds:Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/></ds:Transforms><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><ds:DigestValue>${digest(canonicalise(tree))}</ds:DigestValue></ds:Reference></ds:SignedInfo>`;
-  const value = createSign('sha256').update(canonicalise(parseXml(signedInfo))).sign(options.key ?? idpKeys.privateKey).toString('base64');
-  const signed = assertion.replace('</saml:Issuer>', `</saml:Issuer><ds:Signature xmlns:ds="${DSIG}">${signedInfo.replace(` xmlns:ds="${DSIG}"`, '')}<ds:SignatureValue>${value}</ds:SignatureValue></ds:Signature>`);
-  return b64(`<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ID="_r${randomBytes(8).toString('hex')}" InResponseTo="${request.id}" Destination="${federation.acsUrl()}" IssueInstant="${at(0)}" Version="2.0"><samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status>${signed}</samlp:Response>`);
-}
-
-/** Start a sign-in as the browser would, and read the request the provider is sent. */
-function begin(providerId: string): { id: string; relay: string } {
-  const started = federation.startSignIn(platform.ledger, providerId);
-  const url = new URL(started.authorizationUrl);
-  const request = parseXml(inflateRawSync(Buffer.from(url.searchParams.get('SAMLRequest')!, 'base64')).toString('utf8'));
-  assert.equal(request.local, 'AuthnRequest');
-  assert.equal(childElements(request)[0]!.children.map((child) => (child.kind === 'text' ? child.value : '')).join(''), federation.spEntityId());
-  return { id: request.attrs.find((entry) => entry.local === 'ID')!.value, relay: url.searchParams.get('RelayState')! };
-}
+const respond = provider.respond;
+const begin = (providerId: string) => provider.begin(platform.ledger, providerId);
 
 async function post(path: string, form: Record<string, string>) {
   rateLimiter.reset();
@@ -175,7 +153,7 @@ describe('signing in through a SAML provider', () => {
     const text = await metadata.text();
     assert.ok(text.includes(federation.acsUrl()) && text.includes(`entityID="${federation.spEntityId()}"`));
     const pm = issueTokens({ actorId: seed.users.pm!.id, tenantId: seed.tenantId, roles: seed.users.pm!.auth.roles, mfaSatisfied: true }).accessToken;
-    const publicKeyPem = idpKeys.publicKey.export({ type: 'spki', format: 'pem' }).toString();
+    const publicKeyPem = provider.publicKeyPem;
     const config = { displayName: 'Meridian ADFS', entityId: IDP, ssoUrl: 'https://idp.meridian.example/sso', certificates: [publicKeyPem] };
     assert.equal((await send('POST', '/v1/company/identity-providers/saml', pm, config)).status, 403);
     assert.equal((await send('POST', '/v1/company/identity-providers/saml', owner(), { ...config, ssoUrl: 'http://idp.meridian.example/sso' })).json.title, 'FIELD_INVALID');

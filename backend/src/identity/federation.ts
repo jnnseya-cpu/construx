@@ -289,6 +289,29 @@ export function enforcedProvider(ledger: GoldenThreadLedger, tenantId: string): 
   return providers(ledger, tenantId).find((provider) => provider.status === 'ACTIVE' && provider.enforce);
 }
 
+/**
+ * The provider a person must sign in through, if any. A company's own people
+ * follow their company's rule; a guest from another organisation never follows
+ * the host's (their identity is not the host's provider's to vouch for) but
+ * follows their own company's, where their seat is linked to it.
+ */
+export function enforcedFor(ledger: GoldenThreadLedger, user: { tenantId: string; external?: boolean }, homeTenantId: string | undefined): IdentityProvider | undefined {
+  if (!user.external) return enforcedProvider(ledger, user.tenantId);
+  return homeTenantId ? enforcedProvider(ledger, homeTenantId) : undefined;
+}
+
+/** People of this company who are guests on clients' projects and bound to its provider: for an administrator to see and reset. */
+export function guestBindings(ledger: GoldenThreadLedger, tenantId: string, nameOf: (userId: string) => { name: string; email: string; tenantId: string } | undefined) {
+  return ledger
+    .listByTenant(tenantId, 'SsoBinding')
+    .map((record) => record.state as unknown as SsoBinding)
+    .filter((binding) => !binding.released)
+    .flatMap((binding) => {
+      const person = nameOf(binding.userId);
+      return person && person.tenantId !== tenantId ? [{ userId: binding.userId, name: person.name, email: person.email, hostTenantId: person.tenantId, boundAt: binding.boundAt }] : [];
+    });
+}
+
 // --- the flow -------------------------------------------------------------------
 
 type Pending = { providerId: string; tenantId: string; nonce: string; verifier: string; expires: number; samlRequestId?: string };
@@ -413,6 +436,12 @@ async function exchange(provider: IdentityProvider, code: string, verifier: stri
 export type SignInPeople = {
   usersOf: (tenantId: string) => Array<{ id: string; email: string; status: string; roles: Role[] }>;
   secondFactorRequiredFor: (userId: string) => boolean;
+  /**
+   * A guest on another company's project whose own company is this provider's:
+   * the identity with that address, where it is a guest whose seat is linked to
+   * the provider's company. Absent where the caller does not resolve guests.
+   */
+  guestOf?: (email: string, providerTenantId: string) => { id: string; email: string; status: string; tenantId: string } | undefined;
 };
 
 /**
@@ -467,7 +496,8 @@ export function completeSamlSignIn(ledger: GoldenThreadLedger, people: SignInPeo
  */
 function admit(ledger: GoldenThreadLedger, people: SignInPeople, provider: IdentityProvider, who: { subject: string; email: string; providerMfa: boolean }, now: number): { redeem: string } {
   const { subject, email } = who;
-  const person = people.usersOf(provider.tenantId).find((user) => user.email.toLowerCase() === email);
+  // The company's own person, or one of its people on a client's project through a linked seat.
+  const person: { id: string; status: string; tenantId?: string } | undefined = people.usersOf(provider.tenantId).find((user) => user.email.toLowerCase() === email) ?? people.guestOf?.(email, provider.tenantId);
   if (!person || person.status !== 'ACTIVE') throw new ForbiddenError('Your company’s sign-on worked, but there is no active account for that address here. Ask your administrator to add you.', 'SSO_NO_ACCOUNT');
   // A released binding no longer holds anybody to anything.
   const bindings = ledger.listByTenant(provider.tenantId, 'SsoBinding').map((record) => record.state as unknown as SsoBinding).filter((binding) => binding.providerId === provider.id && !binding.released);
@@ -480,7 +510,7 @@ function admit(ledger: GoldenThreadLedger, people: SignInPeople, provider: Ident
   }
   const providerMfa = provider.assertsMfa || who.providerMfa;
   const redeem = b64url(randomBytes(32));
-  ready.set(redeem, { userId: person.id, tenantId: provider.tenantId, mfaSatisfied: providerMfa || !people.secondFactorRequiredFor(person.id), expires: now + READY_MS });
+  ready.set(redeem, { userId: person.id, tenantId: person.tenantId ?? provider.tenantId, mfaSatisfied: providerMfa || !people.secondFactorRequiredFor(person.id), expires: now + READY_MS });
   return { redeem };
 }
 

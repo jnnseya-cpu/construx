@@ -73,6 +73,16 @@ export function activeSupplierLink(ledger: EngineContext['ledger'], hostTenantId
   return linksOfHost(ledger, hostTenantId).find((link) => link.supplierId === supplierId && link.status === 'ACTIVE');
 }
 
+/**
+ * The supplier company a host's guest belongs to, through an active link: the
+ * company whose register entry carries the guest's party. Where that company has
+ * its own sign-on, the guest signs in through it (`identity/federation.ts`).
+ */
+export function linkedSupplierTenantFor(ledger: EngineContext['ledger'], hostTenantId: string, partyId: string | undefined): string | undefined {
+  if (!partyId) return undefined;
+  return linksOfHost(ledger, hostTenantId).find((link) => link.status === 'ACTIVE' && ledger.get({ refType: 'Supplier', refId: link.supplierId })?.state.partyId === partyId)?.supplierTenantId;
+}
+
 /** The host offers a link to a supplier on its register: a one-time code, shown once. */
 export function offerLink(gov: EngineContext, input: { supplierId: string }): { offerId: string; code: string; expiresAt: string; supplier: string } {
   requireCoordination(gov);
@@ -124,8 +134,9 @@ export function acceptLink(platform: Platform, supplierGov: EngineContext, input
 
 /** Either side ends the link. The host's sponsored grants are not touched. */
 export function endLink(gov: EngineContext, id: string, input: { reason: string }): SupplierLink {
-  requireCoordination(gov);
   const asHost = linksOfHost(gov.ledger, gov.tenantId).find((link) => link.id === id);
+  // The host's side is coordination's; a supplier may end a link it accepted whether or not it holds the module.
+  if (asHost) requireCoordination(gov);
   const asSupplier = gov.ledger.list(governance(gov.tenantId), 'ClientLink').map((record) => record.state as unknown as SupplierLink).find((link) => link.id === id);
   const link = asHost ?? asSupplier;
   if (!link) throw new DomainError('LINK_NOT_FOUND', 'No such link.', 404);
@@ -137,6 +148,11 @@ export function endLink(gov: EngineContext, id: string, input: { reason: string 
   gov.ledger.commit({ ...on(link.hostTenantId), eventType: 'SUPPLIER_LINK_ENDED', entity: { refType: 'SupplierTenantLink', refId: id } });
   gov.ledger.commit({ ...on(link.supplierTenantId), eventType: 'CLIENT_LINK_ENDED', entity: { refType: 'ClientLink', refId: id } });
   return next;
+}
+
+/** A company's links to its clients, as a supplier — readable without the coordination module, which a supplier need not hold. */
+export function clientLinks(ledger: EngineContext['ledger'], tenantId: string): SupplierLink[] {
+  return ledger.list(governance(tenantId), 'ClientLink').map((record) => record.state as unknown as SupplierLink);
 }
 
 /** The host's view: its register's suppliers that are linked, and offers still usable (one to a supplier already linked cannot be used, so is not listed). */

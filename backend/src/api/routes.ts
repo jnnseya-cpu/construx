@@ -27,6 +27,19 @@ import * as saml from '../identity/saml.ts';
 import * as scim from '../identity/scim.ts';
 
 const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
+/**
+ * Who a company sign-in may admit: the provider's company's own people, and its
+ * people who are guests on a client's project through a linked seat.
+ */
+const signInPeople = (platform: Platform): federation.SignInPeople => ({
+  usersOf: (tenantId) => platform.users(tenantId),
+  secondFactorRequiredFor: (userId) => platform.secondFactorRequiredFor(userId),
+  guestOf: (email, providerTenantId) => {
+    const user = platform.userByEmail(email);
+    if (!user?.external) return undefined;
+    return subLink.linkedSupplierTenantFor(platform.ledger, user.tenantId, user.partyId) === providerTenantId ? user : undefined;
+  },
+});
 /** The small page a company sign-in lands on: it sends the browser on, or says why not. */
 const signInPage = (title: string, body: string, refresh?: string) =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">${refresh ? `<meta http-equiv="refresh" content="0;url=${escapeHtml(refresh)}">` : ''}<title>${escapeHtml(title)}</title></head><body style="font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;line-height:1.5"><h1 style="font-size:1.25rem">${escapeHtml(title)}</h1>${body}</body></html>`;
@@ -2148,7 +2161,8 @@ export const ROUTES: Route[] = [
       // A company that requires its own identity provider: no code is sent. The
       // sign-in link is e-mailed instead, and the answer is the same decoy any
       // address gets — so this still says nothing about who has an account.
-      const enforced = federation.enforcedProvider(platform.ledger, user.tenantId);
+      // A guest follows their own company's rule, through their linked seat — never the host's.
+      const enforced = federation.enforcedFor(platform.ledger, user, user.external ? subLink.linkedSupplierTenantFor(platform.ledger, user.tenantId, user.partyId) : undefined);
       if (enforced) {
         await notifyEngine
           .notify(platform, {
@@ -2622,7 +2636,7 @@ export const ROUTES: Route[] = [
     handler: (platform, ctx) => {
       const input = body<{ SAMLResponse?: string; RelayState?: string }>(ctx) ?? {};
       try {
-        const done = federation.completeSamlSignIn(platform.ledger, { usersOf: (tenantId) => platform.users(tenantId), secondFactorRequiredFor: (userId) => platform.secondFactorRequiredFor(userId) }, { ...(input.SAMLResponse ? { SAMLResponse: input.SAMLResponse } : {}), ...(input.RelayState ? { RelayState: input.RelayState } : {}) });
+        const done = federation.completeSamlSignIn(platform.ledger, signInPeople(platform), { ...(input.SAMLResponse ? { SAMLResponse: input.SAMLResponse } : {}), ...(input.RelayState ? { RelayState: input.RelayState } : {}) });
         const next = `/app#sso-done=${done.redeem}`;
         return signInPage('Signing you in…', `<p><a href="${escapeHtml(next)}">Continue</a></p>`, next);
       } catch (error) {
@@ -2642,7 +2656,7 @@ export const ROUTES: Route[] = [
       try {
         const done = await federation.completeSignIn(
           platform.ledger,
-          { usersOf: (tenantId) => platform.users(tenantId), secondFactorRequiredFor: (userId) => platform.secondFactorRequiredFor(userId) },
+          signInPeople(platform),
           { ...(ctx.query.get('code') ? { code: ctx.query.get('code')! } : {}), ...(ctx.query.get('state') ? { state: ctx.query.get('state')! } : {}), ...(ctx.query.get('error') ? { error: ctx.query.get('error')! } : {}) },
         );
         const next = `/app#sso-done=${done.redeem}`;
@@ -2673,7 +2687,20 @@ export const ROUTES: Route[] = [
     description: 'This company’s identity provider for single sign-on: OpenID Connect (issuer, client id, whether a secret is held — never the secret) or SAML (entity id, sign-on address, certificates), the sign-in link to share, and what to register with the provider',
     handler: (platform, ctx) => {
       const actor = requireTenantAdministrator(ctx, 'manage company sign-on');
-      return { providers: federation.providers(platform.ledger, actor.tenantId).map(federation.describe), redirectUri: federation.redirectUri(), serviceProvider: { entityId: federation.spEntityId(), acsUrl: federation.acsUrl(), metadataUrl: federation.spEntityId() } };
+      return {
+        providers: federation.providers(platform.ledger, actor.tenantId).map(federation.describe),
+        redirectUri: federation.redirectUri(),
+        serviceProvider: { entityId: federation.spEntityId(), acsUrl: federation.acsUrl(), metadataUrl: federation.spEntityId() },
+        // This company's people on clients' projects, signing in through its provider.
+        guests: federation.guestBindings(platform.ledger, actor.tenantId, (userId) => {
+          try {
+            const user = platform.user(userId);
+            return { name: user.name, email: user.email, tenantId: user.tenantId };
+          } catch {
+            return undefined;
+          }
+        }).map((entry) => ({ ...entry, host: platform.tenant(entry.hostTenantId).legalName })),
+      };
     },
   },
   {
@@ -12701,6 +12728,13 @@ export const ROUTES: Route[] = [
     description: 'Offer a supplier on the register a link to its own company on the platform: a one-time code, shown once, valid for a week, to hand to the supplier by your own means',
     schema: { type: 'object', required: ['supplierId'], properties: { supplierId: stringField }, additionalProperties: false },
     handler: (platform, ctx) => subLink.offerLink(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/company/coordination/client-links',
+    readOnly: true,
+    description: 'As a supplier’s company administrator, the clients your company is linked to: through each active link your people on that client’s projects sign in with your company’s own sign-on',
+    handler: (platform, ctx) => ({ links: subLink.clientLinks(platform.ledger, requireTenantAdministrator(ctx, 'see your company’s client links').tenantId) }),
   },
   {
     method: 'POST',
