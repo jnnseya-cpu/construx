@@ -2,9 +2,9 @@
  * Reading the CAD files that are neither IFC nor DXF: Revit and DWG. (DXF is
  * AutoCAD's own open text encoding and is read by `evidence/dxf.ts`.)
  *
- * None of this evaluates a Revit or DWG model's geometry — both are
- * proprietary binary encodings, and a reader that guessed at them would be
- * worse than none. What each file says openly about itself is read, from
+ * None of this evaluates a Revit model's elements or anybody's geometry: a
+ * Revit model's elements are in an encoding nobody has published, and a reader
+ * that guessed at them would be worse than none. What each file says openly about itself is read, from
  * structures that are published or stable across every release:
  *
  * - **Revit (`.rvt`, `.rfa`)** is a Microsoft Compound File ([MS-CFB]). Its
@@ -15,9 +15,8 @@
  *   `RevitPreview4.0` the thumbnail Revit drew, as a PNG.
  * - **DWG** begins with its release code (`AC1032` is 2018) and, at a fixed
  *   offset, the address of the preview AutoCAD stores in every release from
- *   R13: a bitmap before 2013, a PNG since. Its objects — the geometry and the
- *   text — are compressed and, from 2004, encrypted in sections, and are not
- *   read: export DXF or PDF for the drawing's words.
+ *   R13: a bitmap before 2013, a PNG since. Its objects — layers, blocks,
+ *   entities and the words on the drawing — are read by `dwg.ts`.
  *
  * Navisworks (`.nwd`, `.nwc`) is not read at all: it is a compressed
  * proprietary container with no published structure, and there is no sample

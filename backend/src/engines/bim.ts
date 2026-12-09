@@ -10,6 +10,7 @@ import { diffIfc, IfcParseError, parseIfc, type IfcDiff, type IfcSummary } from 
 import { boxClashes, modelGeometry, type ElementBox } from './ifcgeometry.ts';
 import { CadReadError, cadRelease, readDwg, readRevit, type CadPreview, type RevitReading } from './cadfiles.ts';
 import { looksLikeDxf, readDxf, type DxfText } from '../evidence/dxf.ts';
+import { DwgReadError, readDwgContents } from './dwg.ts';
 import { config } from '../config.ts';
 import { networkFloat } from './planning.ts';
 import { programmeView } from '../domain/programme.ts';
@@ -407,7 +408,22 @@ export type NativeModelReading = {
   /** What the file is, in a line. */
   summary: string;
   revit?: Omit<RevitReading, 'preview'>;
-  dwg?: { versionCode: string; release: string };
+  dwg?: {
+    versionCode: string;
+    release: string;
+    layers?: string[];
+    blocks?: string[];
+    entities?: Array<{ type: string; count: number }>;
+    /** The words on the drawing, by layer — at most 200 of them on the record. */
+    annotations?: DxfText[];
+    annotationCount?: number;
+    /** Block attributes, tag and value — at most 200 on the record. */
+    attributes?: Array<{ tag: string; value: string }>;
+    objects?: number;
+    unread?: number;
+    /** Why the objects were not read, where they were not. */
+    contentsNotRead?: string;
+  };
   dxf?: {
     version?: string;
     release?: string;
@@ -441,8 +457,33 @@ function readNative(format: 'RVT' | 'DWG' | 'DXF', bytes: Buffer): { reading: Om
       return { reading: { format, summary, revit }, ...(preview ? { preview } : {}) };
     }
     if (format === 'DWG') {
-      const { preview, ...dwg } = readDwg(bytes);
-      return { reading: { format, summary: `DWG drawing, ${dwg.release} format (${dwg.versionCode})`, dwg }, ...(preview ? { preview } : {}) };
+      const { preview, ...header } = readDwg(bytes);
+      let dwg: NonNullable<NativeModelReading['dwg']> = header;
+      let contents = '';
+      try {
+        const read = readDwgContents(bytes);
+        const total = read.entities.filter((entity) => entity.type !== 'BLOCK' && entity.type !== 'ENDBLK').reduce((sum, entity) => sum + entity.count, 0);
+        contents = ` · ${read.layers.length} layer(s) · ${total} entities · ${read.annotations.length} text item(s)`;
+        dwg = {
+          ...header,
+          layers: read.layers,
+          blocks: read.blocks,
+          entities: read.entities,
+          annotations: read.annotations.slice(0, NATIVE_ANNOTATIONS),
+          annotationCount: read.annotations.length,
+          attributes: read.attributes.slice(0, NATIVE_ANNOTATIONS),
+          objects: read.objects,
+          unread: read.unread,
+        };
+      } catch (error) {
+        // The release and the preview stand; why the objects were not read is said on the record.
+        if (!(error instanceof DwgReadError)) throw error;
+        dwg = { ...header, contentsNotRead: error.message };
+      }
+      return {
+        reading: { format, summary: `DWG drawing, ${header.release} format (${header.versionCode})${contents}`, dwg },
+        ...(preview ? { preview } : {}),
+      };
     }
     if (!looksLikeDxf(bytes)) {
       throw new DomainError('DXF_NOT_RECOGNISED', 'The file has no DXF section, so it is not a DXF drawing.', 422);

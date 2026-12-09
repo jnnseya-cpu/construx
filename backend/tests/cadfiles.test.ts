@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { rejectsCode, throwsCode } from './helpers.ts';
 import { compoundFileOf, dibOf, dwgOf, pngOf, revitFileOf } from './fixtures/cad.ts';
+import { dwgDrawingOf } from './fixtures/dwg.ts';
 import { createGateway } from '../src/api/gateway.ts';
 import { detectClashesFromModels, ingestModel, modelPreview, readModel, type NativeModelReading } from '../src/engines/bim.ts';
 import { cadRelease, cfbStreams, readDwg, readRevit } from '../src/engines/cadfiles.ts';
@@ -255,6 +256,31 @@ describe('reading a Revit, DWG or DXF model onto its record', () => {
     assert.equal(Buffer.from(await shown.arrayBuffer()).subarray(0, 2).toString('latin1'), 'BM');
     const refused = await get(`/v1/projects/${projectId}/bim/models/${modelId}/preview`, 'qs');
     assert.equal(refused.status, 403);
+  });
+
+  it('reads a DWG for its layers, entities and words, and says why where it cannot', async () => {
+    const drawing = dwgDrawingOf('AC1032', {
+      layers: ['0', 'A-TITLE'],
+      blocks: ['TITLEBLOCK'],
+      texts: [
+        { kind: 'TEXT', value: 'GA PLAN LEVEL 01', layer: 'A-TITLE' },
+        { kind: 'ATTRIB', value: 'C02', tag: 'REVISION', layer: 'A-TITLE' },
+      ],
+      lines: 4,
+    });
+    const result = await readModel(as('bim'), store, { modelId: await held(drawing, 'DWG') });
+    assert.equal(result.native?.summary, 'DWG drawing, AutoCAD 2018 format (AC1032) · 2 layer(s) · 6 entities · 2 text item(s)');
+    assert.deepEqual(result.native?.dwg?.layers, ['0', 'A-TITLE']);
+    assert.deepEqual(result.native?.dwg?.annotations?.[0], { layer: 'A-TITLE', value: 'GA PLAN LEVEL 01' });
+    assert.deepEqual(result.native?.dwg?.attributes, [{ tag: 'REVISION', value: 'C02' }]);
+
+    // A 2007 drawing: its release is read, and why its objects are not is on the record.
+    const as2007 = Buffer.from(drawing);
+    as2007.write('AC1021', 0, 'latin1');
+    const older = await readModel(as('bim'), store, { modelId: await held(as2007, 'DWG') });
+    assert.equal(older.native?.dwg?.release, 'AutoCAD 2007');
+    assert.match(older.native?.dwg?.contentsNotRead ?? '', /2007/);
+    assert.equal(older.native?.dwg?.layers, undefined);
   });
 
   it('reads a DXF with the drawing reader the documents use, and refuses binary DXF and Navisworks by name', async () => {

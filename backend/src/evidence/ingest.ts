@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { readOffice } from './office.ts';
 import { readPdfText, SENTENCE_END, type PdfTable } from './pdftext.ts';
-import { looksLikeDxf, readDxf } from './dxf.ts';
+import { describeDrawing, looksLikeDxf, readDxf } from './dxf.ts';
+import { DwgReadError, dwgRelease, readDwgContents } from '../engines/dwg.ts';
 import { zipEntries as readZipEntries } from './zip.ts';
 
 /**
@@ -177,6 +178,12 @@ export function sniffType(bytes: Buffer): string | undefined {
     if (entry.type === 'image/webp' && bytes.subarray(8, 12).toString('latin1') !== 'WEBP') continue;
     return entry.type;
   }
+  // A DWG opens with its release code and the zeros after it. Named `application/acad`
+  // rather than the registered `image/vnd.dwg`: nothing here should mistake a drawing
+  // for a photograph and offer it to a model that reads pictures.
+  if (bytes.length > 0x80 && dwgRelease(bytes.subarray(0, 6).toString('latin1')) !== undefined && bytes[6] === 0) {
+    return 'application/acad';
+  }
   // Text is not a magic number. A file that decodes as UTF-8 with no control
   // characters outside whitespace is text, which is the honest test.
   const sample = bytes.subarray(0, 4096).toString('utf8');
@@ -327,6 +334,7 @@ function typesAgree(declared: string, actual: string): boolean {
   }
   if (actual === 'text/plain') return base.startsWith('text/') || /json|xml|csv|svg|ifc|markdown/i.test(base);
   if (actual === 'image/jpeg') return base === 'image/jpg';
+  if (actual === 'application/acad') return /dwg|acad|autocad/i.test(base) || base === '' || base === 'application/octet-stream';
   // An unlabelled upload is a claim about nothing, so there is nothing to
   // disagree with. The classifier below works from the bytes regardless.
   return base === '' || base === 'application/octet-stream';
@@ -792,6 +800,25 @@ export function extractText(bytes: Buffer, actualType: string | undefined): Extr
       };
     }
     return { method: 'UNSUPPORTED', reason: read.reason };
+  }
+
+  // A DWG: its layers, blocks, entities and every word on it, read from its objects (`engines/dwg.ts`).
+  if (actualType === 'application/acad') {
+    try {
+      const drawing = readDwgContents(bytes);
+      const release = dwgRelease(bytes.subarray(0, 6).toString('latin1'));
+      const notes = ['geometry is counted, never transcribed — a coordinate list is not information'];
+      if (drawing.unread > 0) notes.push(`${drawing.unread} of ${drawing.objects} objects could not be decoded and were counted as unread`);
+      if (drawing.annotations.length === 0) notes.push('this drawing carries no text at all');
+      return {
+        text: describeDrawing({ format: 'DWG', ...(release ? { version: release } : {}), ...drawing }),
+        method: 'NATIVE',
+        note: `${notes.join('; ')}.`,
+      };
+    } catch (error) {
+      if (error instanceof DwgReadError) return { method: 'UNSUPPORTED', reason: error.message };
+      throw error;
+    }
   }
 
   if (actualType?.startsWith('image/')) {

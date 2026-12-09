@@ -231,21 +231,6 @@ export function readDxf(bytes: Buffer): DxfSummary | DxfUnreadable {
     notes.push('this drawing carries no text at all, so there is nothing in it for a reader that cannot see the lines');
   }
 
-  const lines: string[] = [];
-  lines.push(`CAD drawing (DXF${version ? `, ${version}` : ''}).`);
-  if (extMin && extMax) {
-    lines.push(`Extents ${extMin[0]} ${extMin[1]} to ${extMax[0]} ${extMax[1]}.`);
-  }
-  if (layers.size > 0) lines.push(`Layers: ${[...layers].join(', ')}.`);
-  if (blocks.size > 0) lines.push(`Blocks: ${[...blocks].join(', ')}.`);
-  if (entities.length > 0) {
-    lines.push(`Entities: ${entities.slice(0, 12).map((e) => `${e.type} ${e.count}`).join(', ')}.`);
-  }
-  if (annotations.length > 0) {
-    lines.push('', 'Text on the drawing, by layer:');
-    for (const annotation of annotations) lines.push(`[${annotation.layer}] ${annotation.value}`);
-  }
-
   return {
     kind: 'DXF',
     annotations,
@@ -254,7 +239,46 @@ export function readDxf(bytes: Buffer): DxfSummary | DxfUnreadable {
     entities,
     ...(extMin && extMax ? { extents: { min: extMin, max: extMax } } : {}),
     ...(version ? { version } : {}),
-    text: lines.join('\n'),
+    text: describeDrawing({
+      format: 'DXF',
+      ...(version ? { version } : {}),
+      ...(extMin && extMax ? { extents: { min: extMin, max: extMax } } : {}),
+      layers: [...layers],
+      blocks: [...blocks],
+      entities,
+      annotations,
+    }),
     note: `${notes.join('; ')}.`,
   };
+}
+
+/**
+ * A drawing as a reader that cannot see it is shown it: what it is, its
+ * extents, layers, blocks and entities, then its words by layer. One rendering
+ * for a DXF and a DWG, so a drawing reads the same whichever was supplied.
+ */
+export function describeDrawing(drawing: {
+  format: 'DXF' | 'DWG';
+  version?: string;
+  extents?: { min: [number, number]; max: [number, number] };
+  layers: string[];
+  blocks: string[];
+  entities: Array<{ type: string; count: number }>;
+  annotations: DxfText[];
+}): string {
+  const lines: string[] = [];
+  lines.push(`CAD drawing (${drawing.format}${drawing.version ? `, ${drawing.version}` : ''}).`);
+  if (drawing.extents) {
+    lines.push(`Extents ${drawing.extents.min[0]} ${drawing.extents.min[1]} to ${drawing.extents.max[0]} ${drawing.extents.max[1]}.`);
+  }
+  if (drawing.layers.length > 0) lines.push(`Layers: ${drawing.layers.join(', ')}.`);
+  if (drawing.blocks.length > 0) lines.push(`Blocks: ${drawing.blocks.join(', ')}.`);
+  if (drawing.entities.length > 0) {
+    lines.push(`Entities: ${drawing.entities.slice(0, 12).map((e) => `${e.type} ${e.count}`).join(', ')}.`);
+  }
+  if (drawing.annotations.length > 0) {
+    lines.push('', 'Text on the drawing, by layer:');
+    for (const annotation of drawing.annotations) lines.push(`[${annotation.layer}] ${annotation.value}`);
+  }
+  return lines.join('\n');
 }

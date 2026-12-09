@@ -101,7 +101,8 @@ export async function design(root) {
   const nativeReading = (m) => {
     const native = m.nativeRead;
     const revit = native.revit;
-    const dxf = native.dxf;
+    // A DXF and a DWG carry the same things once read: layers and the words on the drawing.
+    const dxf = native.dxf ?? native.dwg;
     const details = [
       revit?.build,
       revit?.centralModelPath ? `central model ${revit.centralModelPath}` : undefined,
@@ -109,6 +110,8 @@ export async function design(root) {
       ...(revit?.externalReferences ?? []).slice(0, 5).map((reference) => `${reference.type}: ${reference.path || '(no path)'}${reference.loadState ? ` (${reference.loadState.toLowerCase()})` : ''}`),
       dxf?.layers?.length ? `layers ${dxf.layers.slice(0, 8).join(', ')}${dxf.layers.length > 8 ? ', …' : ''}` : undefined,
       ...(dxf?.annotations ?? []).slice(0, 3).map((annotation) => `“${annotation.value}”`),
+      ...(native.dwg?.attributes ?? []).slice(0, 4).map((attribute) => `${attribute.tag}: ${attribute.value}`),
+      native.dwg?.contentsNotRead,
     ].filter(Boolean);
     return html`${native.summary}${details.length > 0 ? html`<br /><span class="metric-sub">${details.join(' · ')}</span>` : ''}${
       native.preview
