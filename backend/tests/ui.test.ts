@@ -258,3 +258,11 @@ describe('the escaper closes every attribute context', () => {
     assert.deepEqual(weak, [], `\n${weak.join('\n')}\n`);
   });
 });
+
+describe('a table a screen reader can read', () => {
+  it('an empty heading cell is a plain cell, not a header with no name spoken over its column', () => {
+    const markup = resolveHtml(table({ headers: ['Document', 'Status', ''], rows: [['Scope', 'Open', 'Open it']] }));
+    assert.match(markup, /<th class="">Document<\/th><th class="">Status<\/th><td><\/td><\/tr><\/thead>/);
+    assert.doesNotMatch(markup, /<th[^>]*><\/th>/);
+  });
+});

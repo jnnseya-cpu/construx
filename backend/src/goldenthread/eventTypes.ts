@@ -2081,6 +2081,12 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   // and a geometry hash per element. Deterministic, no model in the loop —
   // what the file says, against what was declared at ingestion.
   def('MODEL_READ', 'Model', 'UPDATE', 'BIM_TWIN', { requiresEvidence: true }),
+  // A Revit or Navisworks file sent to Autodesk's Model Derivative service at a
+  // person's request — the file leaves the deployment, so the request is on the
+  // record — and what came back: the IFC it was converted to and the element
+  // tree, or the reason it failed.
+  def('MODEL_CONVERSION_REQUESTED', 'Model', 'UPDATE', 'BIM_TWIN'),
+  def('MODEL_CONVERTED', 'Model', 'UPDATE', 'BIM_TWIN'),
   def('CLASH_DETECTED', 'Clash', 'AI_EXECUTE', 'BIM_TWIN', { aiAllowed: true, requiresEvidence: true }),
   def('CLASH_RESOLVED', 'Clash', 'APPROVE', 'BIM_TWIN', { requiresEvidence: true }),
   // D-WF-04. An immutable set of exact model revisions. Never updated: a set

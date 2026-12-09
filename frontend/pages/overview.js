@@ -243,10 +243,11 @@ export async function overview(root) {
 
       <div class="card" style="margin-bottom:14px">
         <h2>Lifecycle</h2>
-        <div class="rail">
+        <div class="rail" role="list" aria-label="Lifecycle phases">
           ${PHASES.map(
             (phase, i) =>
-              html`<div class="${raw(i < currentIndex ? 'done' : i === currentIndex ? 'current' : '')}">${humanise(phase)}</div>`,
+              // The state is the colour on screen; said in words for whoever cannot see it.
+              html`<div role="listitem" class="${raw(i < currentIndex ? 'done' : i === currentIndex ? 'current' : '')}"${raw(i === currentIndex ? ' aria-current="step"' : '')}>${humanise(phase)}<span class="sr-only">${i < currentIndex ? ', passed' : i === currentIndex ? ', current phase' : ', not reached'}</span></div>`,
           )}
         </div>
         ${ribaRibbon(riba)}
@@ -569,12 +570,13 @@ function ribaRibbon(riba) {
   if (!riba) return '';
   const tone = { COMPLETE: 'done', CURRENT: 'current', NOT_STARTED: '' };
   return html`<div class="metric-sub" style="margin:12px 0 6px">RIBA Plan of Work 2020</div>
-    <div class="rail">
+    <div class="rail" role="list" aria-label="RIBA Plan of Work stages">
       ${riba.stages.map(
         (stage) => html`<div
-          class="${raw(tone[stage.state] ?? '')}"
+          role="listitem"
+          class="${raw(tone[stage.state] ?? '')}"${raw(stage.state === 'CURRENT' ? ' aria-current="step"' : '')}
           title="${`Stage ${stage.stage} · ${stage.name} — ${stage.goal} ${stage.because}${stage.evidence.length > 0 ? ` (${stage.evidence.join('; ')})` : ''}`}"
-        >${stage.stage} ${stage.name}</div>`,
+        >${stage.stage} ${stage.name}<span class="sr-only">${stage.state === 'COMPLETE' ? ', complete' : stage.state === 'CURRENT' ? ', current stage' : ', not started'}</span></div>`,
       )}
     </div>
     ${riba.assessedAt

@@ -171,7 +171,7 @@ export async function copilot(root) {
           const cite = f.refId
             ? `<span class="src cite" tabindex="0" data-drill='${escapeHtml(JSON.stringify([{ refType: f.source, refId: f.refId }]))}' data-drill-label="${escapeHtml(f.label)}">[${escapeHtml(f.source)} ↗]</span>`
             : `<span class="src">[${escapeHtml(f.source)}]</span>`;
-          return `<div>• <b>${escapeHtml(f.label)}:</b> ${escapeHtml(f.value)} ${cite}</div>`;
+          return `<div><span aria-hidden="true">• </span><b>${escapeHtml(f.label)}:</b> ${escapeHtml(f.value)} ${cite}</div>`;
         })
         .join('');
 

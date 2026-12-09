@@ -102,7 +102,7 @@ function plainMtext(raw: string): string {
 }
 
 /** Group code / value pairs, which is all a DXF is. */
-function* pairs(text: string): Generator<{ code: number; value: string }> {
+export function* pairs(text: string): Generator<{ code: number; value: string }> {
   const lines = text.split(/\r?\n/);
   for (let i = 0; i + 1 < lines.length; i += 2) {
     const code = Number(lines[i]!.trim());

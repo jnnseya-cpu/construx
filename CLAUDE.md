@@ -204,8 +204,10 @@ Stated so it is not mistaken for compliance. These follow from
   still extends the chain at a time, and failover is a promotion somebody starts.
 - **Deployment reproducibility** — the host is reproducible: compose files for
   the gateway, edge, telemetry and database, and `deploy/provision.sh` stands a
-  Debian or Ubuntu host up from nothing. No Terraform for managed cloud
-  services exists, because none is used.
+  Debian or Ubuntu host up from nothing. The one thing deliberately off the
+  host — the bucket the record is copied to — is Terraform (`deploy/terraform`,
+  AWS S3, tested against a mocked provider in CI); no other managed cloud
+  service is used.
 - **Caching and performance tuning** — no measured bottleneck exists to tune
   against, and rule 7 says not to build for one.
 - **Accessibility and responsive behaviour** — the **colour-contrast** half of
@@ -214,9 +216,12 @@ Stated so it is not mistaken for compliance. These follow from
   reflow at 320 CSS px, names, focus visible and unobscured, no keyboard trap,
   focus order, target size, status messages announced, titles, headings,
   reduced motion, text spacing, every overlay a modal dialog that keeps and
-  returns the focus, and the sign-in fields. What no automated check can judge
-  has *not* been done: a person with a screen reader voicing the pages, and the
-  judgement criteria (is a label clear, does an error suggestion help).
+  returns the focus, and the sign-in fields. Every screen is also **voiced** by
+  a virtual screen reader for every identity (`tools/screenreader.mjs`, CI,
+  `browser`) and the transcript checked for what a listener would hear wrong.
+  What no tool can judge has *not* been done: a person using NVDA, JAWS,
+  VoiceOver or TalkBack on the real pages, and the judgement criteria (is a
+  label clear, does an error suggestion help).
   **"WCAG 2.2 AA compliant" is still not a claim this platform may make**; "every
   failure an automated check can find has been found and fixed" is.
 

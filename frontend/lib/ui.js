@@ -96,10 +96,55 @@ export function html(strings, ...values) {
 
 export function render(target, content) {
   target.innerHTML = resolve(content);
+  voiceable(target);
   // Announce it. The chart tools need to know when a screen has been drawn so a
   // deep link can find the chart it names, and a page that had to remember to
   // announce itself is a page somebody forgets to change.
   document.dispatchEvent(new CustomEvent('construx:rendered', { detail: { target } }));
+}
+
+/**
+ * What a screen reader would otherwise not say, said — applied to everything
+ * `render` draws, so no screen has to remember it.
+ *
+ * Found by voicing every screen for every identity with a virtual screen reader
+ * (`tools/screenreader.mjs`), not by inspection:
+ *
+ * - **A table with no name** is announced as "table" and nothing else; a person
+ *   moving by tables cannot tell the register from the one beside it. Every
+ *   table here sits under its card's heading, so it is named by that heading.
+ * - **A tooltip on something that is not a control** (`title` on a span or a
+ *   div) is spoken by no screen reader in reading mode, and cannot be hovered on
+ *   a phone. A feed's reason for being unconfigured, a clause's note, why a
+ *   transition is held — all of it was there for a mouse and nobody else. It is
+ *   now also present as text only assistive technology reads.
+ */
+const ANNOUNCES_TITLE =
+  'a[href], button, input, select, textarea, summary, [tabindex], iframe, svg, [role="img"], [role="button"], [role="link"], [role="tab"], [role="option"]';
+export function voiceable(root) {
+  for (const table of root.querySelectorAll('table')) {
+    if (table.hasAttribute('aria-label') || table.hasAttribute('aria-labelledby') || table.querySelector(':scope > caption')) continue;
+    // The title written just above it — a heading, a summary, a bold lead-in —
+    // and failing that, the heading of the card it sits in.
+    let heading = null;
+    let node = (table.closest('.table-scroll') ?? table).previousElementSibling;
+    for (let step = 0; node && step < 3 && !heading; step += 1, node = node.previousElementSibling) {
+      if (node.matches('h1, h2, h3, h4, h5, h6, summary, b, strong')) heading = node;
+    }
+    heading ??= table.closest('.card, .modal, .reading, section, article, details')?.querySelector('h1, h2, h3, h4, summary') ?? null;
+    if (!heading || !heading.textContent.trim()) continue;
+    if (!heading.id) heading.id = `heading-${Math.random().toString(36).slice(2, 10)}`;
+    table.setAttribute('aria-labelledby', heading.id);
+  }
+  for (const element of root.querySelectorAll('[title]')) {
+    if (element.matches(ANNOUNCES_TITLE) || element.closest('svg')) continue;
+    const note = element.getAttribute('title')?.trim();
+    if (!note || element.textContent.includes(note) || element.querySelector(':scope > .sr-only')) continue;
+    const said = document.createElement('span');
+    said.className = 'sr-only';
+    said.textContent = ` (${note})`;
+    element.append(said);
+  }
 }
 
 /**
@@ -447,7 +492,11 @@ export function table({ headers, rows, empty = 'Nothing recorded yet', emptyDeta
     return html`<div class="empty"><b>${empty}</b>${emptyDetail ?? 'This becomes populated as the project progresses.'}</div>`;
   }
   return html`<div class="table-scroll"><table>
-    <thead><tr>${headers.map((h, i) => html`<th class="${raw(align[i] === 'num' ? 'num' : '')}">${h}</th>`)}</tr></thead>
+    <thead><tr>${headers.map((h, i) =>
+      // A header cell with nothing in it is announced as a header with no name
+      // over every cell below it; a column of actions has no header to give.
+      h === '' || h === undefined || h === null ? html`<td></td>` : html`<th class="${raw(align[i] === 'num' ? 'num' : '')}">${h}</th>`,
+    )}</tr></thead>
     <tbody>${rows.map(
       (row) => html`<tr>${row.map((cell, i) => html`<td class="${raw(align[i] === 'num' ? 'num' : align[i] === 'mono' ? 'mono' : '')}">${cell}</td>`)}</tr>`,
     )}</tbody>

@@ -162,6 +162,8 @@ const SPACING_CHECK = () => {
       const s = getComputedStyle(el);
       if (!(s.overflow === 'hidden' || s.overflowX === 'hidden' || s.overflowY === 'hidden') || !el.textContent.trim()) return false;
       if (s.textOverflow === 'ellipsis' && el.title) return false;
+      // Text for assistive technology only is clipped by design; nobody reads it on screen.
+      if (el.closest('.sr-only')) return false;
       return el.scrollHeight > el.clientHeight + 2 || el.scrollWidth > el.clientWidth + 2;
     })
     .filter((el) => el.children.length === 0 || [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim()))

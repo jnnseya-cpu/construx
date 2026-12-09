@@ -25849,6 +25849,31 @@ export const ROUTES: Route[] = [
   },
   {
     method: 'GET',
+    pattern: '/v1/projects/:projectId/bim/conversion',
+    readOnly: true,
+    description: 'Whether this deployment converts Revit and Navisworks models through Autodesk Model Derivative, and in which region',
+    handler: (platform, ctx) => bim.conversionService(projectContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/bim/models/:modelId/convert',
+    description:
+      'Send a held Revit or Navisworks model to Autodesk Model Derivative: a Revit model to IFC and its element tree, a ' +
+      'Navisworks file to its element tree. The file leaves this deployment; refused unless APS credentials are configured',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => bim.convertModel(projectContext(platform, ctx), platform.evidence, { modelId: ctx.params.modelId as string }),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/bim/models/:modelId/convert/collect',
+    description:
+      'Collect a conversion: still running, failed and why, or done — a Revit model’s IFC registered and read as a new model, ' +
+      'and the element tree by category, source file or layer on the record',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => bim.collectConversion(projectContext(platform, ctx), platform.evidence, { modelId: ctx.params.modelId as string }),
+  },
+  {
+    method: 'GET',
     pattern: '/v1/projects/:projectId/bim/models/:modelId/elements',
     readOnly: true,
     description: 'The elements of a read IFC model, optionally on one storey (?storey=), to pick from',
@@ -26637,7 +26662,7 @@ export const ROUTES: Route[] = [
     method: 'POST',
     pattern: '/v1/projects/:projectId/bim/clashes/from-models',
     ai: { engine: 'BIM_TWIN', taskType: 'clash_triage_from_models', capability: 'REASONING' },
-    description: 'Detect clashes from the geometry of two held, read IFC models — every element pair whose boxes overlap beyond the tolerance — and triage them by rework cost',
+    description: 'Detect clashes from the geometry of two held models, IFC or 3D DXF in any mix — every element pair whose boxes overlap beyond the tolerance — and triage them by rework cost',
     schema: {
       type: 'object',
       required: ['modelAId', 'modelBId'],

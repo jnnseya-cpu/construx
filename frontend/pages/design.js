@@ -88,6 +88,9 @@ export async function design(root) {
   const openClashes = b.Clash.filter((c) => c.status === 'OPEN');
   // The models whose geometry can be read: IFCs already read onto their record.
   const readModels = b.Model.filter((m) => m.format === 'IFC' && m.read);
+  // The models clash detection can place elements from: those IFCs, and DXFs
+  // whose file is held and has been read — a 3D DXF carries its geometry too.
+  const clashModels = b.Model.filter((m) => (m.format === 'IFC' && m.read) || (m.format === 'DXF' && m.nativeRead));
   // The formats the platform reads: an IFC for its elements; Revit, DWG and DXF for what they say about themselves.
   const READABLE = new Set(['IFC', 'RVT', 'DWG', 'DXF']);
   // The model in time: the chosen read model's elements as solids, coloured by
@@ -161,7 +164,7 @@ export async function design(root) {
     ? await api.get(`/v1/projects/${projectId}/bim/4d?asAt=${encodeURIComponent(fourDAsAt)}`).catch((error) => ({ error }))
     : null;
 
-  const [perception, evidence, packages, constructability, coordination, changes, baselines, gate, infoControl, currentInfo, cde] =
+  const [perception, evidence, packages, constructability, coordination, changes, baselines, gate, infoControl, currentInfo, cde, conversion] =
     await Promise.all([
       api.get(`/v1/projects/${projectId}/perception`).catch(() => null),
       api.get(`/v1/projects/${projectId}/evidence`).catch(() => null),
@@ -182,6 +185,8 @@ export async function design(root) {
       // screens on this page and neither could answer "which revision is
       // current", because neither holds a revision of a file.
       api.read(`/v1/projects/${projectId}/cde`, 'DESIGN_INFORMATION').catch((error) => ({ error })),
+      // Whether Revit and Navisworks models can be converted through Autodesk here.
+      api.read(`/v1/projects/${projectId}/bim/conversion`, 'BIM_TWIN').catch(() => null),
     ]);
 
   // A photograph read into the twin. Offered where the deployment publishes the
@@ -358,10 +363,10 @@ export async function design(root) {
             {
               id: 'detect-clashes',
               label: 'Detect clashes from the models',
-              permitted: can('BIM_TWIN', 'X') && readModels.length >= 2,
+              permitted: can('BIM_TWIN', 'X') && clashModels.length >= 2,
               reason: !can('BIM_TWIN', 'X')
                 ? blockedReason('BIM_TWIN', 'X')
-                : 'Clash detection reads two IFC models’ geometry. Fewer than two models on this project have been read.',
+                : 'Clash detection reads two models’ geometry — IFC, or 3D DXF. Fewer than two such models on this project have been read.',
             },
             { id: 'resolve-clash', label: 'Close a clash', permitted: can('BIM_TWIN', 'A'), reason: blockedReason('BIM_TWIN', 'A') },
             { id: 'specification', label: 'Read a specification', permitted: can('DESIGN_INFORMATION', 'I'), reason: blockedReason('DESIGN_INFORMATION', 'I') },
@@ -910,8 +915,9 @@ export async function design(root) {
                     IFC is read from its own bytes — schema, storeys, unit, elements by class and a geometry hash per element —
                     with no model in the loop. Two read revisions can be compared element by element, by GlobalId. A Revit,
                     DWG or DXF file is read for what it says about itself — its release, worksharing, family, links, layers
-                    and text, and the thumbnail it carries — not for its elements, so its count stays as declared. A
-                    Navisworks file is not read.
+                    and text, and the thumbnail it carries — and its count stays as declared. A 3D DXF is also read for
+                    where its blocks and meshes are, so clash detection runs on it as on an IFC. A Navisworks file is not
+                    read.
                   </p>
                 </div>
                 ${table({
@@ -942,16 +948,30 @@ export async function design(root) {
                             .slice(0, 4)
                             .map(([type, count]) => `${count} ${type.replace(/^IFC/, '').toLowerCase()}`)
                             .join(', ')}${(read.warnings ?? []).length > 0 ? ` · ${read.warnings.join(' ')}` : ''}</span>`
-                        : m.nativeRead
+                        : m.conversion
+                          ? html`${m.nativeRead ? html`${nativeReading(m)}<br />` : ''}${conversionNote(m, b.Model)}`
+                          : m.nativeRead
                           ? nativeReading(m)
                           : m.format === 'NWD'
-                            ? html`<span class="metric-sub">A Navisworks file is a proprietary container nothing here reads. Register the IFC the federated models were exported as.</span>`
+                            ? html`<span class="metric-sub">A Navisworks file's structure is not published, so it is read through Autodesk's conversion${
+                                conversion?.configured ? '' : ', which is not configured on this deployment — register the IFC the federated models were exported as'
+                              }.</span>`
                             : held
                             ? html`<span class="metric-sub">The file is held and has not been read yet.</span>`
                             : html`<span class="metric-sub">The platform holds the hash and not the file. Supply the file to have it read.</span>`,
                       html`${
                         READABLE.has(m.format) && held && !read && !m.nativeRead && can('BIM_TWIN', 'I')
                           ? html`<button class="btn sm" data-read-model="${m._refId}">Read the model</button>`
+                          : ''
+                      }
+                      ${
+                        // Revit and Navisworks through Autodesk: sent at a person's request, because the file leaves the deployment.
+                        (m.format === 'RVT' || m.format === 'NWD') && held && conversion?.configured && can('BIM_TWIN', 'I')
+                          ? !m.conversion || m.conversion.status === 'FAILED'
+                            ? html`<button class="btn sm" data-convert-model="${m._refId}">Convert with Autodesk</button>`
+                            : m.conversion.status === 'REQUESTED'
+                              ? html`<button class="btn sm" data-collect-model="${m._refId}">Collect the conversion</button>`
+                              : ''
                           : ''
                       }
                       ${
@@ -2123,15 +2143,16 @@ export async function design(root) {
     'detect-clashes': {
       title: 'Detect clashes from the models',
       intent:
-        'Both files are read for where every element is, and every pair of elements whose solids interpenetrate by more ' +
+        'Both files — IFC, or a 3D DXF, in any mix — are read for where every element is (in a DXF, each block placed and ' +
+        'each mesh), and every pair of elements whose solids interpenetrate by more ' +
         'than the tolerance is recorded and triaged by rework cost. A duct through an opening the wall provides is not a ' +
         'clash. The solids are boxes in each element’s own frame — a round duct is its square section — so check each ' +
         'before anybody moves anything.',
       path: `/v1/projects/${projectId}/bim/clashes/from-models`,
       submitLabel: 'Detect',
       fields: [
-        { name: 'modelAId', label: 'Model', type: 'select', options: readModels.map((m) => ({ value: m._refId, label: modelLabel(m) })) },
-        { name: 'modelBId', label: 'Against', type: 'select', value: readModels[1]?._refId, options: readModels.map((m) => ({ value: m._refId, label: modelLabel(m) })) },
+        { name: 'modelAId', label: 'Model', type: 'select', options: clashModels.map((m) => ({ value: m._refId, label: `${modelLabel(m)} · ${m.format}` })) },
+        { name: 'modelBId', label: 'Against', type: 'select', value: clashModels[1]?._refId, options: clashModels.map((m) => ({ value: m._refId, label: `${modelLabel(m)} · ${m.format}` })) },
       ],
       report: (result) => {
         const unread = [...new Set((result.notLocated ?? []).map((entry) => entry.item))];
@@ -2264,6 +2285,38 @@ export async function design(root) {
     const twinReject = event.target.closest('[data-twin-reject]');
     if (twinReject) {
       if (await rejectReading({ projectId, draftId: twinReject.dataset.twinReject })) await draw();
+      return;
+    }
+    const convertButton = event.target.closest('[data-convert-model]');
+    if (convertButton) {
+      convertButton.disabled = true;
+      convertButton.textContent = 'Sending…';
+      try {
+        const result = await api.post(`/v1/projects/${projectId}/bim/models/${convertButton.dataset.convertModel}/convert`, {});
+        toast('Sent to Autodesk', `Converting to ${result.outputs.includes('ifc') ? 'IFC and its element list' : 'its element list'}. Collect it in a few minutes.`, 'ok');
+        await draw();
+      } catch (error) {
+        toast('Not sent', error.message, 'err');
+        convertButton.disabled = false;
+        convertButton.textContent = 'Convert with Autodesk';
+      }
+      return;
+    }
+    const collectButton = event.target.closest('[data-collect-model]');
+    if (collectButton) {
+      collectButton.disabled = true;
+      collectButton.textContent = 'Collecting…';
+      try {
+        const result = await api.post(`/v1/projects/${projectId}/bim/models/${collectButton.dataset.collectModel}/convert/collect`, {});
+        if (result.status === 'IN_PROGRESS') toast('Still converting', `Autodesk says: ${result.progress ?? 'in progress'}. Try again shortly.`, 'info');
+        else if (result.status === 'FAILED') toast('Conversion failed', result.failure ?? 'Autodesk gave no reason.', 'err');
+        else toast('Converted', `${result.elements.total.toLocaleString()} elements${result.ifcModelId ? '; the IFC is registered and read as a model of its own' : ''}.`, 'ok');
+        await draw();
+      } catch (error) {
+        toast('Not collected', error.message, 'err');
+        collectButton.disabled = false;
+        collectButton.textContent = 'Collect the conversion';
+      }
       return;
     }
     const readModel = event.target.closest('[data-read-model]');
@@ -2866,6 +2919,22 @@ function tokenHex(token) {
  * site had shown of each by the 4D date. Says what it is not: an element nobody
  * photographed is not observed, not built, whatever the programme says.
  */
+/** Where a Revit or Navisworks model's conversion through Autodesk stands, and what it found. */
+function conversionNote(m, models) {
+  const c = m.conversion;
+  if (c.status === 'REQUESTED') return html`<span class="metric-sub">Sent to Autodesk for conversion ${date(c.requestedAt)}; not collected yet.</span>`;
+  if (c.status === 'FAILED') return html`<span class="metric-sub">Autodesk could not convert it: ${c.failure ?? 'no reason given'}.</span>`;
+  const groups = Object.entries(c.elements?.byGroup ?? {})
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 5)
+    .map(([group, count]) => `${count} ${group}`)
+    .join(', ');
+  const ifc = c.ifcModelId ? models.find((other) => other._refId === c.ifcModelId) : undefined;
+  return html`<span class="metric-sub">Converted by Autodesk ${date(c.completedAt)}: ${Number(c.elements?.total ?? 0).toLocaleString()} elements — ${groups || 'none listed'}.${
+    ifc ? ` Its IFC is a model of its own below (${Number(ifc.elementCount ?? 0).toLocaleString()} elements read).` : ''
+  }</span>`;
+}
+
 function sceneCard(scene, readModels, sceneModel) {
   if (!scene) return '';
   if (scene.error) {

@@ -1549,3 +1549,11 @@ describe('a forecast is drawn as a forecast', () => {
     assert.equal((range as RegExpExecArray)[2], '900', 'the band\u2019s high edge is outside the plotted range');
   });
 });
+
+describe('a chart is named to a screen reader', () => {
+  it('names the figure as well as the picture inside it, so moving by figures says which chart this is', () => {
+    const markup = resolveHtml(barChart({ data: [{ label: 'Civils', value: 10 }], title: 'Package value' }));
+    assert.match(markup, /<figure class="chart[^"]*"[^>]*aria-label="Package value"/);
+    assert.match(markup, /<svg[^>]*role="img"[^>]*aria-label="Package value"/);
+  });
+});

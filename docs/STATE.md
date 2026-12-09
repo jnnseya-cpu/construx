@@ -39889,8 +39889,8 @@ repository, the right proxy variable).
 
 **Not done here, and why:** the live host is not switched to the database —
 that is `CONSTRUX_POSTGRES=on` and two passwords in its `.env`, which only the
-person holding that host can add. And Terraform for managed cloud services
-remains unbuilt, as above.
+person holding that host can add. (Terraform for the off-host bucket was built
+later — "The off-host bucket as code", 2026-12.)
 
 ## 2026-12 Accessibility beyond contrast
 
@@ -40462,3 +40462,192 @@ plumbing.
 elected, fenced writer, and is the right design rather than a gap. A follower
 also still shows an empty ACU wallet (the wallets are not in Postgres); an AI
 action forwarded through it runs on, and is charged by, the primary.
+
+## 2026-12 Every screen voiced by a screen reader
+
+"Screen-reader test: needs a person" was half true. Hearing how NVDA, JAWS or
+VoiceOver *in particular* voice a page does need the product and a person; what
+a screen reader says, item by item, is determined by the accessibility tree and
+the ARIA and HTML-AAM rules, and that can be listened to by a machine.
+`tools/screenreader.mjs` does it: `@guidepup/virtual-screen-reader` (installed
+`--no-save` beside `playwright-core`, zero runtime dependencies kept) is served
+into the real app in a real Chromium and walks every screen, for every one of
+the 14 demonstration identities, from the top of the document to "end of
+document" — 305 screens, about 410,000 things said — and the transcript is
+checked for what a person listening would hear wrong. In CI's `browser` job.
+
+**What the first full listen found, all fixed:**
+
+- **Tables with no name** on 278 of 331 screens — announced as "table" and
+  nothing else, so moving by tables could not tell one register from the next.
+  `render()` in `frontend/lib/ui.js` now names each table by the heading, summary
+  or bold lead-in written just above it, or its card's heading (`voiceable`).
+- **Charts announced as "figure"** with no name on 247 screens: the `<figure>`
+  now carries the chart's title (`lib/charts.js`), as the picture inside it did.
+- **Empty column headers** on 50 screens (the actions column), spoken over every
+  cell beneath: `table()` renders an empty heading as a plain cell.
+- **Words that lived only in a tooltip** — why a market feed is unconfigured, a
+  clause's note, why a transition is held, each RIBA stage's goal and reason: a
+  `title` on a span or div is spoken by no screen reader in reading mode and
+  cannot be hovered on a phone. `voiceable` adds the same words as text only
+  assistive technology reads (`.sr-only`, in `app.css`).
+- **The lifecycle and RIBA rails said which phase was current by colour alone.**
+  Each is now a list, the current item `aria-current="step"`, and every item says
+  passed / current / not reached (complete / current / not started) in words.
+- **Separators spoken on their own** — the breadcrumb's "›" on every screen, the
+  copilot's "•" — are hidden from assistive technology.
+- A toast the platform raises is checked as *heard*, not merely as sitting in a
+  live region (`a11y.mjs` checks the latter).
+
+`tools/a11y.mjs` was taught that visually hidden text is clipped by design, and
+`.sr-only` stays in the flow rather than being absolutely positioned — an
+absolute box inside a horizontal scroller escaped it and widened the page at
+320px, which the reflow check caught on the first run. In-suite:
+`tests/ui.test.ts` (an empty heading is a plain cell) and `tests/charts.test.ts`
+(the figure is named).
+
+**Still not done:** a person using NVDA, JAWS, VoiceOver or TalkBack. Each adds
+its own habits on top of the tree — verbosity, punctuation levels, how a live
+region interrupts — and whether a label is *clear* is a judgement. "WCAG 2.2 AA
+compliant" remains a claim this platform does not make.
+
+## 2026-12 The off-host bucket as code
+
+"Terraform: the provider registry is blocked here and no cloud is used" was
+true of the registry and not of the cloud. The deployment uses exactly one
+thing that must not be on the host: the bucket the record is copied to, which
+`deploy/env-check.sh` lists as critical until it exists and the runbook told a
+person to make by hand. `releases.hashicorp.com` *is* reachable here, so
+Terraform 1.17.1 and the AWS provider 6.73.0 were fetched from it, checked
+against HashiCorp's published SHA-256 sums, and installed through a filesystem
+mirror — the blocked registry was never needed.
+
+`deploy/terraform` makes the bucket on AWS S3, the way the runbook describes it
+and nothing more: every public-access switch on, ACLs disabled, a bucket policy
+refusing anything not over TLS, versioning with a lifecycle that keeps a
+replaced or deleted copy for `noncurrent_version_days` (30; under 7 refused),
+abandoned uploads cleared after 7 days, encryption at rest, `force_destroy`
+off; and one IAM user whose key may list the bucket and put, get and delete its
+objects — the five requests `backend/src/store/s3.ts` makes, delete included
+because the rotation prunes. Its outputs are the six `OBJECT_STORE_*` lines
+(`terraform output -raw env_lines`). The lock file pins the provider. The state
+holds the key's secret, so `.gitignore` refuses `*.tfstate*`, `.terraform/` and
+`*.tfvars`. Runbook: "Turning the off-host backup on".
+
+**Tested:** `terraform fmt -check`, `validate`, and `terraform test`
+(`tests/record.tftest.hcl`, 8 runs, mocked AWS provider — no account touched):
+private, versioned, encrypted, TLS-only, the key's actions exactly the four,
+every grant on this bucket alone, the six output lines, and three inputs AWS
+would refuse refused first. Made over-broad (`s3:*`) or public, the tests fail.
+In CI as the `terraform` job. In `npm test`, `tests/terraform.test.ts` keeps
+the grant and the client in step: a new kind of request in `s3.ts` (a copy, a
+multipart upload) fails it before production answers AccessDenied, and so does
+a grant wider than what the client sends.
+
+**Not done:** an `apply` against a real AWS account — that needs an
+administrator's credentials, which this environment does not hold and should
+not. Cloudflare R2 and Backblaze B2 stay the runbook's hand-made path: their
+providers are not HashiCorp's and are not reachable here, and pointing the S3
+resources at another vendor's endpoint fails on apply in ways a plan does not
+show. The host itself is still `deploy/provision.sh`, not Terraform: Hostinger's
+provider is likewise not reachable, and the script is already proved end to end.
+
+## 2026-12 Clash detection without an IFC
+
+"Clash detection: still needs an IFC model" — it now also runs on a 3D DXF,
+against another DXF or against an IFC, in either order. A DXF is the open
+format every CAD tool exports to, and a 3D one carries the geometry:
+`backend/src/engines/dxfgeometry.ts` reads it into the same `ModelGeometry` the
+IFC reader produces, so the sweep, the oriented-solid test, the triage, the
+severity scale and the `Clash` record are the ones that already existed
+(`boxClashes`, `detectClashes`).
+
+- **Elements** are the drawing's own structure: every block instance in model
+  space (`INSERT`, nested blocks resolved, base point, per-axis scale,
+  rotation, `MINSERT` arrays, and the extrusion direction by the DXF
+  reference's arbitrary-axis rule) and every standalone mesh (`MESH`, polyface
+  and polygon-mesh `POLYLINE`). A Revit 3D view exported as DXF writes each
+  element as a block, so it arrives element by element.
+- **Solids**: one oriented box per primitive — each mesh, and a block's
+  `3DFACE`s together — in the tightest of the drawing's axes, the block's
+  placed axes, or the primitive's principal axes. A duct inserted at 45° is a
+  thin box along its run (tested: half-extents 1.5 × 0.1 × 0.1, axis at 45°).
+- **Units** from `$INSUNITS`, converted to metres, so a millimetre drawing and
+  a metre drawing clash correctly against each other. A drawing that does not
+  state its units is refused (`DXF_UNITS_NOT_STATED`) rather than guessed.
+- **Ids** are the DXF handle prefixed with the file's hash, because a handle is
+  unique only inside its drawing; the clash record names the element by block,
+  layer and handle — what a CAD user searches for.
+- **Listed, not dropped**: ACIS bodies (`3DSOLID`, `BODY`, `REGION`, the
+  surfaces — an encoded SAT stream not interpreted here), `3DFACE`s alone in
+  model space (a lone face bounds no volume), a binary DXF. Paper space is the
+  sheet and is ignored.
+
+The route (`POST …/bim/clashes/from-models`) and the Design screen's *Detect
+clashes from the models* now offer held, read DXF models beside read IFCs.
+Revit, Navisworks and DWG are still refused by name, with the exports that work.
+
+**Tests** (`tests/dxfclash.test.ts`, 9): placement through point, rotation,
+nesting and an array; the tight frame at 45°; what is listed and that paper
+space is ignored; the arbitrary-axis rule on an extrusion of (0,0,−1); units
+absent or "unitless", and binary, refused; and two clashes found and measured
+across a millimetre and a metre model, with the 45° duct and a 5 mm graze
+cleared — every figure worked by hand. Through the engine with held files: two
+DXF models, and an IFC wall against a DXF duct.
+
+**Not done:** ACIS solids are not evaluated — a model exported with "solids as
+ACIS" rather than as polymeshes has those elements listed as not located. DWG
+geometry is not read (the DWG reader reads its objects' text, layers and
+blocks, not coordinates); a DWG is exported as DXF for this.
+
+## 2026-12 Revit and Navisworks through Autodesk Model Derivative
+
+"Revit model elements: no published format" and "Navisworks: no published
+format and no sample file" are both still true of the formats, and guessing at
+either would be inventing a model. The route the industry uses is Autodesk's
+own service, and that is what is built: `backend/src/engines/aps.ts` is a client
+for Autodesk Platform Services written against its published reference —
+two-legged token, OSS bucket, direct-to-S3 signed upload in parts, the
+derivative job, the manifest, the views and object tree, and the derivative
+download by signed cookies — with `US` and `EMEA` regions.
+
+- **Convert** (`POST …/bim/models/:modelId/convert`): a held Revit model is
+  translated to IFC and to its viewable form; a Navisworks file to its viewable
+  form. The file leaves the deployment, so it is a person's request, recorded
+  as `MODEL_CONVERSION_REQUESTED` with who asked, and refused unless
+  `APS_CLIENT_ID` and `APS_CLIENT_SECRET` are set (`APS_NOT_CONFIGURED`).
+- **Collect** (`POST …/convert/collect`): in progress (nothing written), failed
+  (Autodesk's own reason recorded; it can be sent again), or done. Done, a
+  Revit model's IFC is downloaded, parsed to prove it is one, held as evidence,
+  registered as a new model (`derivedFrom` naming the Revit model and the
+  conversion) and read — so its elements, storeys and geometry are on the
+  record and every IFC feature, clash detection included, works on it. The
+  element tree goes on the source model: the count by Revit category, or by
+  Navisworks source file and layer, and the first 200 elements with their Revit
+  element ids.
+- **Console**: the Design screen's model rows offer *Convert with Autodesk* and
+  *Collect the conversion* for a held Revit or Navisworks model, where the
+  deployment has credentials and the role may take models in
+  (`GET …/bim/conversion` says which), and show what came back.
+- Two event types (`MODEL_CONVERSION_REQUESTED`, `MODEL_CONVERTED`); config
+  `APS_*` in `.env.example` with an advisory when only one credential is set;
+  runbook "Converting Revit and Navisworks models".
+
+**Tested** (`tests/aps.test.ts`, 9) against a stand-in for APS that insists on
+what the reference says the service insists on: the Basic-authenticated grant,
+a bearer token on every API call and on no signed-URL call, the upload
+completed with its key, `x-ads-force` on the job, a manifest in progress before
+it succeeds, an object tree answering 202 while extracted, and the converted
+file opened only with its three signed cookies. The Revit path end to end
+(the bytes held are the bytes sent; the IFC registered, read and listed; a
+finished conversion answered from the record with no further call), the
+Navisworks path, a failed translation and a resend, refused credentials, the
+EMEA region, the role gate, and "not configured".
+
+**Not done — and not claimable from here:** a conversion against Autodesk
+itself. `developer.api.autodesk.com` is refused by this environment's network,
+and there are no APS credentials in it. The stand-in proves the platform does
+what the published reference describes; that Autodesk's live answers match it
+is proved the first time a deployment with credentials converts a model.
+Without credentials, Revit files are still read natively for their details,
+links and thumbnail, and Navisworks files are not read.

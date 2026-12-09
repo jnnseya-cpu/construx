@@ -175,6 +175,26 @@ jobs:
   # but its code is type-checked under React Native's own types and its rules
   # tested, so it cannot drift from compiling unnoticed. Its HTTP client is
   # proved against the gateway in the server suite (`mobileclient.test.ts`).
+  # The off-host bucket as code (deploy/terraform): formatted, valid, and its
+  # tests run against a mocked AWS provider — no account is touched. The
+  # provider is the one the lock file pins.
+  terraform:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: deploy/terraform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.1
+          terraform_wrapper: false
+      - run: terraform init -backend=false -input=false -lockfile=readonly
+      - run: terraform fmt -check -recursive
+      - run: terraform validate
+      - run: terraform test
+
   mobile:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -209,7 +229,7 @@ jobs:
       # Not project dependencies, by the settled decision; fetched for this job only.
       - name: Browser driver
         run: |
-          npm install --no-save playwright-core
+          npm install --no-save playwright-core @guidepup/virtual-screen-reader@0.33.0
           npx playwright-core install --with-deps chromium
       - name: Start the demonstration
         run: |
@@ -224,4 +244,10 @@ jobs:
       # every overlay a modal dialog that keeps and returns the focus.
       - name: Accessibility beyond contrast
         run: node tools/a11y.mjs
+      # Every screen for every identity voiced by a virtual screen reader, top
+      # to bottom, and the transcript checked for what a listener would hear
+      # wrong: a control with no name, a table or chart with no name, an empty
+      # header, words left in a tooltip, a separator spoken, a toast not heard.
+      - name: Every screen voiced by a screen reader
+        run: node tools/screenreader.mjs
 

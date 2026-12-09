@@ -301,6 +301,24 @@ access key scoped to that one bucket with read, write, list and **delete** —
 delete is not optional, because the rotation prunes sets beyond `BACKUP_KEEP`
 and a key without it fills the bucket until somebody gets a bill.
 
+**On AWS, the bucket and the key as code instead.** `deploy/terraform` makes
+exactly what this step describes — private (every public-access switch on, ACLs
+off, anything not over TLS refused), versioned with a 30-day window to recover
+a deleted copy, encrypted, and one key scoped to that bucket with list, put,
+get and delete only — and prints step 2's lines. From a machine holding an AWS
+administrator's credentials (never the host):
+
+```
+cd deploy/terraform
+terraform init
+terraform apply -var bucket_name=<globally-unique-name> -var region=<a region the host is not in>
+terraform output -raw env_lines     # the six lines for step 2
+```
+
+The state holds the key's secret: keep it where the host's `.env` is kept, never
+in the repository (`.gitignore` refuses `*.tfstate*`). Then carry on from
+step 3. R2 and B2 stay the hand-made path above.
+
 **2. Put the values in `.env`.** Append, never rewrite: the file already holds
 secrets that cannot be regenerated without consequences.
 
@@ -720,6 +738,33 @@ mirror, which ships the journal forward). Do not edit either file.
 on into the journal, the queue grows, the screen shows it, and shipping resumes
 with backoff when the database answers. `[ledger-store] shipping failed and will
 be retried` is logged once per distinct failure.
+
+### Converting Revit and Navisworks models
+
+Neither format is published, so the platform converts them through Autodesk's
+own service (APS Model Derivative) rather than guessing at them. A Revit model
+comes back as an IFC, registered beside it as a model of its own and read like
+any IFC — elements, storeys, geometry, clash detection — and as an element tree
+by category; a Navisworks file comes back as its element tree, by source file
+and layer.
+
+**Turning it on.** Create an app at aps.autodesk.com with the Data Management
+and Model Derivative APIs, then add to `.env` and restart:
+
+```
+APS_CLIENT_ID=<the app's client id>
+APS_CLIENT_SECRET=<its secret>
+APS_REGION=EMEA          # or US: where Autodesk keeps the file and what it derives
+```
+
+The file leaves this deployment for Autodesk's, and Autodesk bills the app's
+account per translation, so nothing is sent on its own: a person presses
+*Convert with Autodesk* on the model's row on the Design screen, which is
+recorded (`MODEL_CONVERSION_REQUESTED`, naming them), then *Collect the
+conversion* a few minutes later (`MODEL_CONVERTED`). A refused key reads
+`APS_REFUSED`; an unreachable service `APS_UNREACHABLE`; a translation Autodesk
+could not do is recorded as failed with Autodesk's own message, and can be sent
+again. Only one of the two credentials set is an advisory at boot.
 
 ### Secrets
 

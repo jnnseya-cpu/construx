@@ -406,7 +406,7 @@ function frame({ title, desc, body, box = BOX, legend, footnote, className = '',
   const rows = table?.rows ?? [];
   const columns = table?.columns ?? [];
 
-  return html`<figure class="chart ${raw(className)}" id="${raw(id)}" data-chart="${title}">
+  return html`<figure class="chart ${raw(className)}" id="${raw(id)}" data-chart="${title}" aria-label="${title}">
     <div class="chart-tools">
       ${rows.length > 0
         ? html`<button type="button" class="chart-tool" data-chart-data="${raw(id)}" aria-expanded="false" aria-controls="${raw(id)}-data">

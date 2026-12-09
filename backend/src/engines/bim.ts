@@ -7,7 +7,9 @@ import { authorise, currentPhase, registerEvidence, runAI, write, type EngineCon
 import { findByHash } from '../evidence/registry.ts';
 import type { EvidenceStore } from '../evidence/store.ts';
 import { diffIfc, IfcParseError, parseIfc, type IfcDiff, type IfcSummary } from './ifc.ts';
-import { boxClashes, modelGeometry, type ElementBox } from './ifcgeometry.ts';
+import { boxClashes, modelGeometry, type ElementBox, type ModelGeometry } from './ifcgeometry.ts';
+import { DxfGeometryError, dxfGeometry } from './dxfgeometry.ts';
+import { ApsClient, ApsError, treeElements, urnOf, type ApsManifest } from './aps.ts';
 import { CadReadError, cadRelease, readDwg, readRevit, type CadPreview, type RevitReading } from './cadfiles.ts';
 import { looksLikeDxf, readDxf, type DxfText } from '../evidence/dxf.ts';
 import { DwgReadError, readDwgContents } from './dwg.ts';
@@ -383,6 +385,43 @@ async function heldModelFile(ctx: EngineContext, store: EvidenceStore, record: R
   return (await store.fetch(ctx.tenantId, hash)).bytes;
 }
 
+/**
+ * A held model's element geometry, from an IFC or a 3D DXF, in metres.
+ *
+ * The two formats that carry geometry in a form that can be read without a
+ * licence. Revit, Navisworks and DWG files are refused by name with what to
+ * export instead.
+ */
+async function heldGeometry(
+  ctx: EngineContext,
+  store: EvidenceStore,
+  modelId: string,
+): Promise<{ record: ReturnType<EngineContext['ledger']['require']>; geometry: ModelGeometry }> {
+  const record = modelRecord(ctx, modelId);
+  const format = String(record.state.format);
+  if (format === 'IFC') {
+    const bytes = await heldModelFile(ctx, store, record);
+    return { record, geometry: readingIfc(() => modelGeometry(bytes)) };
+  }
+  if (format === 'DXF') {
+    const bytes = await heldModelFile(ctx, store, record);
+    try {
+      // A handle is unique only within its drawing; the file's hash makes the id unique to this file.
+      return { record, geometry: dxfGeometry(bytes, String(record.state.fileHash).replace(/^sha256:/, '').slice(0, 8)) };
+    } catch (error) {
+      if (error instanceof DxfGeometryError) throw new DomainError(error.code, error.message, 422);
+      throw error;
+    }
+  }
+  throw new DomainError(
+    'MODEL_FORMAT_NOT_IFC',
+    `This needs element geometry, which only an IFC or a 3D DXF carries in a form that can be read. ${format} files are read ` +
+      'for what they say about themselves, not their elements. Export the model as IFC, or its 3D view as DXF with solids as ' +
+      'meshes (polymesh) — every authoring tool can — and register that.',
+    415,
+  );
+}
+
 /** The model's IFC file as held, refused by name where it is not an IFC or not held. */
 async function heldIfcBytes(
   ctx: EngineContext,
@@ -622,6 +661,217 @@ async function readNativeModel(
   return { modelId, native };
 }
 
+// --- Revit and Navisworks through Autodesk's Model Derivative service ---------
+
+/** How many of a converted model's elements are kept on its record; the rest are counted by group. */
+export const CONVERTED_ELEMENTS_KEPT = 200;
+
+type Conversion = {
+  service: 'APS Model Derivative';
+  urn: string;
+  outputs: Array<'ifc' | 'svf2'>;
+  region: string;
+  status: 'REQUESTED' | 'COMPLETE' | 'FAILED';
+  requestedAt: string;
+  requestedBy: string;
+  completedAt?: string;
+  failure?: string;
+  ifcModelId?: string;
+  elements?: { total: number; byGroup: Record<string, number>; kept: ReturnType<typeof treeElements>['elements'] };
+};
+
+function aps<T>(call: () => Promise<T>): Promise<T> {
+  return call().catch((error: unknown) => {
+    if (error instanceof ApsError) throw new DomainError(error.code, error.message, error.status);
+    throw error;
+  });
+}
+
+/** Whether this deployment converts Revit and Navisworks models, and where Autodesk keeps them while it does. */
+export function conversionService(ctx: EngineContext, client: ApsClient = new ApsClient()): { configured: boolean; service: 'APS Model Derivative'; region: string } {
+  authorise(ctx, 'BIM_TWIN', 'R');
+  return { configured: client.configured, service: 'APS Model Derivative', region: config.aps.region.toUpperCase() === 'EMEA' ? 'EMEA' : 'US' };
+}
+
+/**
+ * Send a Revit or Navisworks model to Autodesk to be converted.
+ *
+ * The file is put in the deployment's APS bucket and a translation is asked
+ * for: a Revit model to IFC (read here afterwards like any IFC — every element,
+ * storeys, geometry, clash detection) and to its viewable form, whose object
+ * tree lists every element by category; a Navisworks file to its viewable
+ * form, whose tree lists every element under its source file and layer. The
+ * file leaves this deployment, so this is a person's explicit request, recorded
+ * as one, and refused unless APS credentials are configured. Translation takes
+ * minutes; `collectConversion` picks the result up.
+ */
+export async function convertModel(
+  ctx: EngineContext,
+  store: EvidenceStore,
+  input: { modelId: string },
+  client: ApsClient = new ApsClient(),
+): Promise<{ modelId: string; urn: string; outputs: Array<'ifc' | 'svf2'>; status: 'REQUESTED' }> {
+  authorise(ctx, 'BIM_TWIN', 'I', { lifecyclePhase: currentPhase(ctx) });
+  const record = modelRecord(ctx, input.modelId);
+  const format = String(record.state.format);
+  if (format !== 'RVT' && format !== 'NWD') {
+    throw new DomainError(
+      'MODEL_CONVERSION_NOT_NEEDED',
+      `A ${format} model is read here directly${format === 'DWG' ? '; for its geometry, export it as DXF' : ''}. Conversion is for Revit and Navisworks, whose formats are not published.`,
+      422,
+    );
+  }
+  const existing = record.state.conversion as Conversion | undefined;
+  if (existing && existing.status !== 'FAILED') {
+    throw new DomainError('MODEL_CONVERSION_EXISTS', `This model was sent for conversion on ${existing.requestedAt} and is ${existing.status.toLowerCase()}. Collect it rather than sending it again.`, 409);
+  }
+  if (!client.configured) {
+    throw new DomainError('APS_NOT_CONFIGURED', 'Converting Revit and Navisworks models uses Autodesk Platform Services, which is not configured on this deployment: set APS_CLIENT_ID and APS_CLIENT_SECRET.', 503);
+  }
+  const bytes = await heldModelFile(ctx, store, record);
+  const outputs: Array<'ifc' | 'svf2'> = format === 'RVT' ? ['ifc', 'svf2'] : ['svf2'];
+  // The extension is how Model Derivative knows what it has been given.
+  const objectKey = `${ctx.tenantId}-${input.modelId}.${format === 'RVT' ? 'rvt' : 'nwd'}`;
+  const urn = await aps(async () => {
+    const objectId = await client.upload(objectKey, bytes);
+    const minted = urnOf(objectId);
+    await client.translate(minted, outputs);
+    return minted;
+  });
+  const conversion: Conversion = {
+    service: 'APS Model Derivative',
+    urn,
+    outputs,
+    region: config.aps.region,
+    status: 'REQUESTED',
+    requestedAt: new Date().toISOString(),
+    requestedBy: ctx.auth.actorId,
+  };
+  write(ctx, {
+    eventType: 'MODEL_CONVERSION_REQUESTED',
+    entity: { refType: 'Model', refId: input.modelId },
+    nextState: { ...record.state, conversion },
+    evidenceRefs: [],
+  });
+  return { modelId: input.modelId, urn, outputs, status: 'REQUESTED' };
+}
+
+/** Why a translation failed, in Autodesk's words. */
+function failureOf(manifest: ApsManifest): string {
+  const said = manifest.derivatives
+    .flatMap((derivative) => derivative.messages ?? [])
+    .filter((message) => message.type === 'error' || message.type === undefined)
+    .map((message) => [message.code, Array.isArray(message.message) ? message.message.join(' ') : message.message].filter(Boolean).join(': '))
+    .filter((text) => text !== '');
+  return said.length > 0 ? said.join('; ') : `the translation ended ${manifest.status}`;
+}
+
+/**
+ * Pick up a conversion: still running, failed (and why), or done.
+ *
+ * Done means every output asked for is ready. A Revit model's IFC is fetched,
+ * read to prove it is an IFC, held as evidence, registered as a new model
+ * beside the Revit one (`derivedFrom` naming it and the conversion) and read —
+ * so its elements, storeys and geometry are on the record and clash detection
+ * runs on it. The element tree goes on the source model: the count by category
+ * (Revit) or by source file and layer (Navisworks), and the first
+ * `CONVERTED_ELEMENTS_KEPT` elements with their Revit element ids. A run that
+ * is still going writes nothing.
+ */
+export async function collectConversion(
+  ctx: EngineContext,
+  store: EvidenceStore,
+  input: { modelId: string },
+  client: ApsClient = new ApsClient(),
+): Promise<{ modelId: string; status: 'IN_PROGRESS' | 'COMPLETE' | 'FAILED'; progress?: string; failure?: string; ifcModelId?: string; elements?: { total: number; byGroup: Record<string, number> } }> {
+  authorise(ctx, 'BIM_TWIN', 'I', { lifecyclePhase: currentPhase(ctx) });
+  const record = modelRecord(ctx, input.modelId);
+  const conversion = record.state.conversion as Conversion | undefined;
+  if (!conversion) throw new DomainError('MODEL_NOT_CONVERTING', 'This model has not been sent for conversion.', 409);
+  const recorded = (c: Conversion) => ({
+    modelId: input.modelId,
+    status: c.status === 'REQUESTED' ? ('IN_PROGRESS' as const) : c.status,
+    ...(c.failure ? { failure: c.failure } : {}),
+    ...(c.ifcModelId ? { ifcModelId: c.ifcModelId } : {}),
+    ...(c.elements ? { elements: { total: c.elements.total, byGroup: c.elements.byGroup } } : {}),
+  });
+  if (conversion.status !== 'REQUESTED') return recorded(conversion);
+  if (!client.configured) {
+    throw new DomainError('APS_NOT_CONFIGURED', 'Autodesk Platform Services is not configured on this deployment any more: set APS_CLIENT_ID and APS_CLIENT_SECRET to collect this conversion.', 503);
+  }
+
+  const manifest = await aps(() => client.manifest(conversion.urn));
+  const settle = (next: Conversion) => {
+    write(ctx, {
+      eventType: 'MODEL_CONVERTED',
+      entity: { refType: 'Model', refId: input.modelId },
+      nextState: { ...modelRecord(ctx, input.modelId).state, conversion: next },
+      evidenceRefs: [],
+    });
+    return recorded(next);
+  };
+  if (manifest.status === 'failed' || manifest.status === 'timeout') {
+    return settle({ ...conversion, status: 'FAILED', completedAt: new Date().toISOString(), failure: failureOf(manifest) });
+  }
+  const ready = (type: string) => manifest.derivatives.find((derivative) => derivative.outputType === type)?.status === 'success';
+  if (manifest.status !== 'success' || !conversion.outputs.every(ready)) {
+    const failedOutput = manifest.derivatives.find((derivative) => conversion.outputs.includes(derivative.outputType as 'ifc') && (derivative.status === 'failed' || derivative.status === 'timeout'));
+    if (failedOutput) return settle({ ...conversion, status: 'FAILED', completedAt: new Date().toISOString(), failure: failureOf({ ...manifest, derivatives: [failedOutput] }) });
+    return { modelId: input.modelId, status: 'IN_PROGRESS', progress: manifest.progress };
+  }
+
+  const tree = await aps(() => client.objectTree(conversion.urn));
+  if (tree === undefined) return { modelId: input.modelId, status: 'IN_PROGRESS', progress: 'translated; Autodesk is still extracting the element tree' };
+  const listed = treeElements(tree);
+
+  let ifcModelId: string | undefined;
+  if (conversion.outputs.includes('ifc')) {
+    const derivative = manifest.derivatives.find((entry) => entry.outputType === 'ifc')!;
+    const file = (derivative.children ?? []).find((child) => child.role === 'ifc' || /\.ifc$/i.test(child.urn ?? '') || /\.ifc$/i.test(child.name ?? ''));
+    if (!file?.urn) return settle({ ...conversion, status: 'FAILED', completedAt: new Date().toISOString(), failure: 'the IFC translation reported success and named no IFC file' });
+    const bytes = await aps(() => client.download(conversion.urn, file.urn!, config.evidence.maxBytes));
+    const parsed = readingIfc(() => parseIfc(bytes));
+    const hash = hashEvidence(bytes);
+    await store.store(ctx.tenantId, hash, bytes, 'application/x-step');
+    const evidence = findByHash(ctx.ledger, ctx.tenantId, hash)
+      ? { refType: 'EvidenceItem' as const, refId: findByHash(ctx.ledger, ctx.tenantId, hash)!.refId }
+      : registerEvidence(ctx, {
+          type: 'MODEL_FILE',
+          hash,
+          description: `IFC converted by Autodesk Model Derivative from ${record.state.format} model ${input.modelId}`,
+          linkedEntities: [{ refType: 'Model', refId: input.modelId }],
+        });
+    ifcModelId = ulid();
+    write(ctx, {
+      eventType: 'MODEL_INGESTED',
+      entity: { refType: 'Model', refId: ifcModelId },
+      nextState: {
+        id: ifcModelId,
+        projectId: ctx.projectId,
+        format: 'IFC',
+        discipline: record.state.discipline,
+        lod: record.state.lod,
+        elementCount: parsed.elementCount,
+        fileHash: hash,
+        classification: record.state.classification ?? 'MEDIUM',
+        status: 'INGESTED',
+        ingestedAt: new Date().toISOString(),
+        derivedFrom: { modelId: input.modelId, service: conversion.service, urn: conversion.urn },
+      },
+      evidenceRefs: [evidence],
+    });
+    await readModel(ctx, store, { modelId: ifcModelId });
+  }
+
+  return settle({
+    ...conversion,
+    status: 'COMPLETE',
+    completedAt: new Date().toISOString(),
+    ...(ifcModelId ? { ifcModelId } : {}),
+    elements: { total: listed.total, byGroup: listed.byGroup, kept: listed.elements.slice(0, CONVERTED_ELEMENTS_KEPT) },
+  });
+}
+
 /** At most this many elements are listed at once; a storey of a large model is the unit a person picks from. */
 export const MODEL_ELEMENTS_LISTED = 1000;
 
@@ -832,7 +1082,8 @@ export async function detectClashes(
  * Clash detection from the geometry in two held models.
  *
  * `detectClashes` takes clashes somebody else computed. This computes them:
- * both files are read for every element's solids (`ifcgeometry.ts`), the
+ * both files are read for every element's solids (`ifcgeometry.ts` for an IFC,
+ * `dxfgeometry.ts` for a 3D DXF — the two may be mixed), the
  * boxes of one model are swept against the other's, each candidate's oriented
  * solids are tested against each other, and every pair that interpenetrates by
  * more than the tolerance — outside any opening one of them provides — is
@@ -870,9 +1121,8 @@ export async function detectClashesFromModels(
   if (input.modelAId === input.modelBId) {
     throw new DomainError('CLASH_SAME_MODEL', 'Clash detection runs one model against another. Name two different models — the federated disciplines whose coordination is in question.', 422);
   }
-  const [a, b] = [await heldIfcBytes(ctx, store, input.modelAId), await heldIfcBytes(ctx, store, input.modelBId)];
-  const geometryA = readingIfc(() => modelGeometry(a.bytes));
-  const geometryB = readingIfc(() => modelGeometry(b.bytes));
+  const [a, b] = [await heldGeometry(ctx, store, input.modelAId), await heldGeometry(ctx, store, input.modelBId)];
+  const [geometryA, geometryB] = [a.geometry, b.geometry];
   const toleranceMm = config.ops.clashToleranceMm;
   const idsB = new Set(geometryB.boxes.map((box) => box.globalId));
   const sweep = boxClashes(geometryA.boxes, geometryB.boxes, toleranceMm / 1000);

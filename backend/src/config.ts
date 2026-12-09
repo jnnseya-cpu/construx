@@ -437,6 +437,26 @@ export const config = {
     timeoutMs: num('FEED_TIMEOUT_MS', 15_000),
   },
 
+  /**
+   * Autodesk Platform Services — Model Derivative, for the two model formats
+   * with no published structure. A Revit model is converted to IFC there and
+   * read here like any IFC; a Navisworks file's element tree is read from it.
+   * The file leaves this deployment for Autodesk's, so it is off unless both
+   * credentials are set, and a person asks for each model's conversion.
+   * Autodesk charges the account that owns the credentials for each conversion.
+   */
+  aps: {
+    clientId: str('APS_CLIENT_ID', ''),
+    clientSecret: str('APS_CLIENT_SECRET', ''),
+    /** Where the API is. Changed only to point a test at a stand-in. */
+    baseUrl: str('APS_BASE_URL', 'https://developer.api.autodesk.com'),
+    /** `US` or `EMEA` — where Autodesk keeps the file and its derivatives. */
+    region: str('APS_REGION', 'US'),
+    /** The OSS bucket the files are put in; made on first use. Globally unique, lower case. */
+    bucket: str('APS_BUCKET', ''),
+    timeoutMs: num('APS_TIMEOUT_MS', 120_000),
+  },
+
   objectStore: {
     endpoint: str('OBJECT_STORE_ENDPOINT', ''),
     region: str('OBJECT_STORE_REGION', 'us-east-1'),
@@ -2245,6 +2265,9 @@ export function productionSafetyWarnings(): ProductionWarning[] {
     {
       if ((config.ledger.primaryUrl === '') !== (config.ledger.forwardSecret === '')) {
         advise('LEDGER_PRIMARY_URL and LEDGER_FORWARD_SECRET are set one without the other — a follower forwards commands only with both');
+      }
+      if ((config.aps.clientId === '') !== (config.aps.clientSecret === '')) {
+        advise('APS_CLIENT_ID and APS_CLIENT_SECRET are set one without the other — Revit and Navisworks conversion is off until both are');
       }
       const raw = (process.env.LEDGER_POSTGRES_MODE ?? '').trim().toLowerCase();
       if (raw !== '' && raw !== 'off' && raw !== 'mirror' && raw !== 'primary' && raw !== 'follower') {

@@ -19,3 +19,8 @@ deploy/conf.d/*.caddy
 # The sandbox's own environment, which holds its own signing secret.
 .env.demo
 .env.backup.*
+
+# Terraform: the state holds the object-store key's secret (deploy/terraform).
+*.tfstate*
+.terraform/
+*.tfvars
