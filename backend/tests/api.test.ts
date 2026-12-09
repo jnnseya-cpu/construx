@@ -217,6 +217,8 @@ describe('the routing table itself', () => {
       'POST /v1/booking',
       'POST /v1/console/identities',
       'POST /v1/console/session',
+      // A mail relay posting a signed bounce report; refuses everything unsigned.
+      'POST /v1/newsletter/bounces/inbound',
       'POST /v1/requests',
       'POST /v1/signup',
       'POST /v1/signup/verify',

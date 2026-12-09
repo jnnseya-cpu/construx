@@ -351,6 +351,7 @@ describe('a credential set from the console', () => {
         'GEMINI_API_KEY',
         'KODA_SECRET_KEY',
         'KODA_WEBHOOK_SECRET',
+        'NEWSLETTER_BOUNCE_SECRET',
         'OPENAI_API_KEY',
         'SMTP_PASS',
         'STRIPE_SECRET_KEY',

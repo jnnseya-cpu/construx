@@ -249,6 +249,7 @@ import * as imsReview from '../domain/ims/review.ts';
 import * as imsAgents from '../domain/ims/agents.ts';
 import * as imsEngagement from '../domain/ims/engagement.ts';
 import * as contractStudio from '../domain/contracts/drafts.ts';
+import { crossOrganisationChecks } from '../domain/crossorgchecks.ts';
 import * as contractOverview from '../domain/contracts/overview.ts';
 import * as contractPrefill from '../domain/contracts/prefill.ts';
 import * as contractApprovals from '../domain/contracts/approvals.ts';
@@ -394,6 +395,8 @@ import {
   previewFor,
   clearSuppression,
   recordBounce,
+  recordBounceReport,
+  verifyBounceSignature,
   latestPosts,
   sendTestIssue,
   type BounceInput,
@@ -4766,6 +4769,26 @@ export const ROUTES: Route[] = [
       return recordBounce(platform, { ...input, actorId: auth(ctx).actorId });
     },
   },
+  {
+    method: 'POST',
+    pattern: '/v1/newsletter/bounces/inbound',
+    public: true,
+    // Raw bytes: the signature is over exactly what the relay sent, and the
+    // body is a mail message, not JSON.
+    upload: true,
+    // A bounce with the original headers is a few kilobytes; one that returns
+    // the whole original message is the newsletter's size. A megabyte holds
+    // either and keeps anybody from making this buffer the evidence ceiling.
+    maxBytes: 1024 * 1024,
+    description: 'A mail relay posts a bounce here: the raw RFC 3464 delivery status report, signed with NEWSLETTER_BOUNCE_SECRET. Each failed recipient is recorded against its delivery and a permanent failure suppresses the address',
+    handler: (platform, ctx) => {
+      // Public because a relay holds no session, so the signature is the whole
+      // defence of a route that can take an address off the list.
+      const raw = ctx.rawBody ?? Buffer.alloc(0);
+      verifyBounceSignature(raw, ctx.bounceSignature);
+      return recordBounceReport(platform, raw);
+    },
+  },
 
   // ------------------------------------------------ business development
   {
@@ -7643,6 +7666,19 @@ export const ROUTES: Route[] = [
       const actor = authoriseTenant(ctx, 'BILLING_ACU', 'R');
       externalsRefused(platform, actor, 'who this organisation funds and who it has asked to pay');
       return sponsorshipPosition(platform, actor.tenantId);
+    },
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/cross-organisation/checks',
+    readOnly: true,
+    description: 'Patterns across this organisation’s external memberships and sponsorships that no single command can see: one sign-in used by several people, one person claimed by two organisations, external access nobody uses, and firms funding each other’s people',
+    handler: (platform, ctx) => {
+      // The administrator's view of who is let in. A guest is one of the
+      // people it is about.
+      const actor = authoriseTenant(ctx, 'ENTERPRISE_STRUCTURE', 'R');
+      externalsRefused(platform, actor, 'the checks over who this organisation lets in');
+      return crossOrganisationChecks(platform, actor.tenantId);
     },
   },
   {

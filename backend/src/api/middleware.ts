@@ -98,6 +98,8 @@ export type RequestContext = {
   webhookSignature?: string;
   /** The `x-koda-signature` header, on the mobile-money webhook. Same job. */
   kodaSignature?: string;
+  /** The `x-construx-bounce-signature` header, on the relay's bounce intake. Same job. */
+  bounceSignature?: string;
   /** The route pattern this matched, so metrics group by route not by path. */
   routeId?: string;
   /** Truncated source, for the audit stream. Never the full address. */

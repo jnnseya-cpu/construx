@@ -197,6 +197,10 @@ describe('what an anonymous caller can obtain', () => {
       'POST /v1/booking',
       'POST /v1/console/identities',
       'POST /v1/console/session',
+      // A mail relay posting a bounce. It holds no session; the HMAC over the
+      // timestamp and raw body under NEWSLETTER_BOUNCE_SECRET is the whole
+      // defence, and with no secret set it refuses everything (503).
+      'POST /v1/newsletter/bounces/inbound',
       'POST /v1/requests',
       'POST /v1/signup',
       'POST /v1/signup/verify',

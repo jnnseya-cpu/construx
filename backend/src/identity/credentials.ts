@@ -115,6 +115,13 @@ export const CREDENTIALS = [
       'Trusting a KODA callback. Without it the endpoint that credits a wallet refuses every message rather than crediting one on an unsigned callback — the only safe unconfigured state for a rail that moves money.',
   },
   {
+    name: 'NEWSLETTER_BOUNCE_SECRET',
+    label: 'Email — bounce report signing secret',
+    group: 'Email',
+    unlocks:
+      'Taking bounce reports from the mail relay. Without it the endpoint a relay posts a delivery status report to refuses every one, and a bounce reaches the record only when an operator types it in — an unsigned report could otherwise suppress anybody’s address.',
+  },
+  {
     name: 'SMTP_PASS',
     label: 'Email — SMTP password',
     group: 'Email',
@@ -506,6 +513,8 @@ function environmentValue(name: CredentialName): string {
       return config.koda.webhookSecret;
     case 'SMTP_PASS':
       return config.smtp.pass;
+    case 'NEWSLETTER_BOUNCE_SECRET':
+      return config.newsletter.bounceSecret;
     default:
       return '';
   }

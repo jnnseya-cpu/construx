@@ -614,6 +614,19 @@ export const config = {
     coordinationAlertIntervalMinutes: num('COORDINATION_ALERT_INTERVAL_MINUTES', 60),
     coordinationEscalateAfterDays: num('COORDINATION_ESCALATE_AFTER_DAYS', 2),
     /**
+     * An external membership in force whose person has recorded nothing on the
+     * project for this many days is raised as dormant
+     * (`domain/crossorgchecks.ts`). Access nobody uses is access nobody watches.
+     */
+    externalDormantAfterDays: num('EXTERNAL_DORMANT_AFTER_DAYS', 60),
+    /**
+     * An external identity signed in from more than this many machines within
+     * the window is raised as a possibly shared sign-in. A phone, a laptop and
+     * a site tablet is one person; more is worth asking about.
+     */
+    externalSharedDeviceLimit: num('EXTERNAL_SHARED_DEVICE_LIMIT', 3),
+    externalSharedDeviceWindowDays: num('EXTERNAL_SHARED_DEVICE_WINDOW_DAYS', 14),
+    /**
      * How long each class of coordination record is kept after its trigger
      * (`domain/subcoord/retention.ts`), in years. Defaults: twelve for the
      * record of who owned, released and accepted what, and its evidence — the
@@ -1921,6 +1934,12 @@ export const config = {
     fromName: str('NEWSLETTER_FROM_NAME', 'CONSTRUX'),
     fromAddress: str('NEWSLETTER_FROM_ADDRESS', 'no-reply@construxvg.com'),
     replyTo: str('NEWSLETTER_REPLY_TO', ''),
+    /**
+     * The secret a mail relay signs bounce reports with
+     * (`POST /v1/newsletter/bounces/inbound`). Unset, that endpoint refuses
+     * every report and bounces are recorded by an operator only.
+     */
+    bounceSecret: str('NEWSLETTER_BOUNCE_SECRET', ''),
     /**
      * Whether a registered user is in the audience before they have expressed a
      * preference. True treats product mail to an existing business customer as

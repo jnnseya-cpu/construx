@@ -7,6 +7,9 @@ import { MARKETING_PROJECT_ID, resolveAudience, suppressedAddresses, unsubscribe
 import { FEATURES, featuresFor } from './content.ts';
 import { buildMime, renderCampaign, type CampaignCopy } from './render.ts';
 import { sendMail } from './smtp.ts';
+import { NotADeliveryReport, parseDeliveryReport } from './dsn.ts';
+import { secretFor } from '../identity/credentials.ts';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { postUrl } from '../site/article.ts';
 import { publishedPosts } from '../site/blog.ts';
 import { POSTS } from '../site/posts.ts';
@@ -370,8 +373,9 @@ export function recordBounce(platform: Platform, input: BounceInput): { delivery
   platform.ledger.commit({
     tenantId: PLATFORM_TENANT_ID,
     projectId: MARKETING_PROJECT_ID,
-    actor: { refType: 'User', refId: input.actorId },
-    source: 'WEB',
+    // A report the relay posted is the relay's act, not a person's.
+    actor: input.actorId === BOUNCE_RELAY_ACTOR ? { refType: 'System', refId: BOUNCE_RELAY_ACTOR } : { refType: 'User', refId: input.actorId },
+    source: input.actorId === BOUNCE_RELAY_ACTOR ? 'SYSTEM' : 'WEB',
     correlationId: bounced.campaignId,
     eventType: 'NEWSLETTER_DELIVERY_BOUNCED',
     entity: { refType: 'NewsletterDelivery', refId: bounced.id },
@@ -384,6 +388,90 @@ export function recordBounce(platform: Platform, input: BounceInput): { delivery
     suppressAddress(platform, { userId: bounced.userId, email }, bounced.campaignId, `Bounced after acceptance: ${diagnostic}`);
   }
   return { delivery: bounced, suppressed };
+}
+
+export const BOUNCE_RELAY_ACTOR = 'system:bounce-relay';
+/** How far a signed report's timestamp may stand from now: a captured report cannot be replayed later. */
+const BOUNCE_SIGNATURE_TOLERANCE_S = 300;
+
+/**
+ * Check a bounce report's signature: `t=<unix seconds>,v1=<hex>`, the HMAC-SHA256
+ * of `<t>.<raw body>` under `NEWSLETTER_BOUNCE_SECRET`. The secret is the whole
+ * defence of a public endpoint that can suppress an address, so with no secret
+ * set the endpoint refuses everything rather than accepting anything.
+ */
+export function verifyBounceSignature(raw: Buffer, header: string | undefined, now = new Date()): void {
+  const secret = secretFor('NEWSLETTER_BOUNCE_SECRET');
+  if (!secret) throw new DomainError('BOUNCE_INTAKE_UNCONFIGURED', 'No bounce signing secret is set on this deployment, so no relay report is accepted. Record the bounce by hand, or set NEWSLETTER_BOUNCE_SECRET.', 503);
+  const parts = new Map((header ?? '').split(',').map((piece) => piece.trim().split('=', 2) as [string, string]));
+  const t = Number(parts.get('t'));
+  const v1 = parts.get('v1') ?? '';
+  if (!header || !Number.isInteger(t) || !/^[0-9a-f]{64}$/i.test(v1)) {
+    throw new DomainError('BOUNCE_SIGNATURE_MISSING', 'A bounce report needs x-construx-bounce-signature: t=<unix seconds>,v1=<hex HMAC-SHA256>.', 401);
+  }
+  if (Math.abs(now.getTime() / 1000 - t) > BOUNCE_SIGNATURE_TOLERANCE_S) {
+    throw new DomainError('BOUNCE_SIGNATURE_STALE', `The signature is dated more than ${BOUNCE_SIGNATURE_TOLERANCE_S} seconds from now.`, 401);
+  }
+  const expected = Buffer.from(createHmac('sha256', secret).update(`${t}.`).update(raw).digest('hex'), 'utf8');
+  const supplied = Buffer.from(v1.toLowerCase(), 'utf8');
+  if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+    throw new DomainError('BOUNCE_SIGNATURE_INVALID', 'The signature does not match. This report did not come from the relay.', 401);
+  }
+}
+
+export type BounceReportOutcome = {
+  email: string;
+  kind: 'PERMANENT' | 'TRANSIENT';
+  status: string;
+  outcome: 'RECORDED' | 'ALREADY_RECORDED' | 'NOT_OURS' | 'NOT_SENT';
+  detail: string;
+  suppressed?: boolean;
+};
+
+/**
+ * A bounce the relay posted, read and recorded.
+ *
+ * Each failed recipient is recorded through `recordBounce` exactly as an
+ * operator's report would be — same refusals, same suppression. Where the
+ * report returned the original Message-ID, which is the delivery's id, the
+ * bounce is pinned to that delivery's issue. A recipient the platform never
+ * mailed, or a report sent twice, is answered rather than failed: a relay that
+ * retries on an error would otherwise post the same report forever.
+ */
+export function recordBounceReport(platform: Platform, raw: Buffer): { messageId?: string; outcomes: BounceReportOutcome[]; ignored: Array<{ email: string; action: string }> } {
+  let parsed;
+  try {
+    parsed = parseDeliveryReport(raw.toString('utf8'));
+  } catch (error) {
+    if (error instanceof NotADeliveryReport) throw new DomainError('BOUNCE_NOT_A_REPORT', error.message, 422);
+    throw error;
+  }
+  const original = parsed.messageId ? platform.ledger.get({ refType: 'NewsletterDelivery', refId: parsed.messageId }) : undefined;
+  const pinned = original ? (original.state as unknown as Delivery) : undefined;
+
+  const outcomes: BounceReportOutcome[] = parsed.failed.map((recipient) => {
+    const campaignId = pinned && pinned.email.trim().toLowerCase() === recipient.email ? pinned.campaignId : undefined;
+    const base = { email: recipient.email, kind: recipient.kind, status: recipient.status };
+    try {
+      const { suppressed } = recordBounce(platform, {
+        actorId: BOUNCE_RELAY_ACTOR,
+        email: recipient.email,
+        ...(campaignId ? { campaignId } : {}),
+        kind: recipient.kind,
+        diagnostic: `${recipient.status ? `${recipient.status} ` : ''}${recipient.diagnostic}`,
+        reportedBy: 'the mail relay',
+      });
+      return { ...base, outcome: 'RECORDED', detail: 'Recorded against the delivery.', suppressed };
+    } catch (error) {
+      const code = (error as { code?: string }).code ?? '';
+      const message = (error as Error).message;
+      if (code === 'BOUNCE_ALREADY_RECORDED') return { ...base, outcome: 'ALREADY_RECORDED', detail: message };
+      if (code === 'BOUNCE_ADDRESS_UNKNOWN' || code === 'BOUNCE_NO_DELIVERY') return { ...base, outcome: 'NOT_OURS', detail: message };
+      if (code === 'BOUNCE_NOT_SENT') return { ...base, outcome: 'NOT_SENT', detail: message };
+      throw error;
+    }
+  });
+  return { ...(parsed.messageId ? { messageId: parsed.messageId } : {}), outcomes, ignored: parsed.notFailed };
 }
 
 /**

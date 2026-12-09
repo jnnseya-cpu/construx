@@ -1164,6 +1164,23 @@ reply; nothing is sent to it again until an operator presses "Try this
 address again" on that row. A 4xx refusal is not suppression — the next issue
 tries it again.
 
+**Bounces that arrive later can come in from the relay.** Set
+`NEWSLETTER_BOUNCE_SECRET` (`openssl rand -hex 32`, or on the credentials
+screen), and have the relay — or a pipe on the bounce mailbox — post each raw
+bounce message to `POST /v1/newsletter/bounces/inbound` with
+`x-construx-bounce-signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>`.
+Only standard delivery status reports (`multipart/report;
+report-type=delivery-status`) are read; an auto-reply is refused with 422. A
+5.x.x failure suppresses the address, a 4.x.x one does not, a delay is ignored.
+Without the secret the endpoint answers 503 to everything and bounces are
+recorded by hand from the Newsletter screen, as before. Check from the host:
+
+```sh
+body="$(cat bounce.eml)"; t=$(date +%s)
+sig=$(printf '%s.%s' "$t" "$body" | openssl dgst -sha256 -hmac "$NEWSLETTER_BOUNCE_SECRET" -hex | sed 's/.* //')
+curl -sS -X POST --data-binary "$body" -H "x-construx-bounce-signature: t=$t,v1=$sig" https://<host>/v1/newsletter/bounces/inbound
+```
+
 ## Health and observability
 
 | Endpoint | Purpose |

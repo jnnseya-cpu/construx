@@ -12353,8 +12353,7 @@ was refused at the door (409), and a second report of the same bounce (409).
 "Record a bounce" in the command bar and as a "Bounced" button on every sent
 recipient row, which pre-fills the address and the issue. Bounced deliveries
 show as failed with a bounce badge, the diagnostic and who reported it when.
-What is still not done is the reading of the mailbox itself: no relay is
-integrated to post bounces, and `smtp.ts` still parses none. `newsletter.test.ts`
+A relay now posts the bounce itself: see *2026-12 Bounces from the relay*. `newsletter.test.ts`
 ("a message accepted by the relay and bounced later"), `api.test.ts` (the
 route refuses a project user).
 
@@ -12727,8 +12726,8 @@ named so it is not mistaken for finished.
 | Commitment extraction | Reads a held letter for what it promises and what it demands, drops anything not quoted verbatim from the letter, and registers a confirmed one in the obligation calendar that already exists | Needs a provider that reads prose; a local deployment is refused rather than given an invented undertaking. The wire contract is proven against real vendor response shapes; the reading is not |
 | Clause extraction | From supplied text, or in one step from an ingested file: "Read as specification" on the Documents screen runs the same reading over the text ingestion read out of the file, with the file's own hash as the document and `INGESTED_FILE` as the source on the record. A table recovered from an ingested bill goes onto an open measurement schedule as measured items in one step too ("Into a measurement schedule"), each sourced to the document, page and table | A scan still has to be transcribed by a model and confirmed before either step; the clause reading needs a provider that reads prose, as before |
 | 4D scheduling | Twin states link to task ids, and **are now drawn** (2026-12): *Design & BIM* → *4D: the programme as the site shows it* (`GET /v1/projects/:id/bim/4d`, `bim.fourD`) puts each activity's scheduled bar with every site capture linked to it at its date — a circle where the site matched the model, an outlined triangle where it did not — and, as at a chosen date, what the programme expected (not due, under way, complete) against what the latest capture by then saw (not observed, as the model, deviating), counting work due and never looked at; captures linked to no activity on the programme are listed. Needs both twin and programme read; a role with one is not asked. Tested (`tests/fourd.test.ts`) and walked in Chromium | A 3D view of the model in time — elements coloured by state — is not built: the platform reads IFC structure and fingerprints geometry but evaluates none (see *Model ingestion*) |
-| Cross-organisation access | Memberships, portable home and group Controller seats, the Project Controller Pass, ACU sponsorship with home consent and limits, the billing dashboard, and the console for both sides (see *One person, one home organisation, one Controller seat*) | Permission scope below the project — package, workstream, data room, record — is not modelled, so an external member's roles apply across the one project they hold; a project-level shared wallet does not exist, so `PROJECT_WALLET` and `CLIENT_FUNDED_ALLOWANCE` are not offered as sponsors; the anti-abuse detections the requirement lists are not built |
-| Newsletter delivery | SMTP submission verified against a socket, per-recipient outcomes recorded, a permanent refusal (5xx) suppressing the address until an operator lifts it from the Newsletter screen, a transient one retried on the next issue. A bounce that arrives after the relay accepted the message is recorded against the delivery it concerns (`POST /v1/newsletter/bounces`, the "Record a bounce" door and a per-recipient button on the Newsletter screen): the delivery becomes `FAILED` with the diagnostic verbatim, a permanent bounce suppresses the address exactly as a synchronous refusal does, a transient one is retried by a forced re-issue | The platform still reads no mailbox: the bounce reaches the record when an operator reads the bounce message and records it, or a relay posts it to the endpoint with an operator credential. No relay is integrated for that; DKIM belongs at the relay, where the key should live |
+| Cross-organisation access | Memberships, portable home and group Controller seats, the Project Controller Pass, ACU sponsorship with home consent and limits, the billing dashboard, and the console for both sides (see *One person, one home organisation, one Controller seat*) | Permission scope below the project — package, workstream, data room, record — is not modelled, so an external member's roles apply across the one project they hold; a project-level shared wallet does not exist, so `PROJECT_WALLET` and `CLIENT_FUNDED_ALLOWANCE` are not offered as sponsors; the anti-abuse detections are **now built** (2026-12, `domain/crossorgchecks.ts`, `GET /v1/cross-organisation/checks`, *Team & Access* → *Cross-organisation checks*): a possibly shared sign-in (an external identity used from more machines in a window than one person uses, from the device register), one address brought on as belonging to two organisations, external access in force that has recorded nothing for the configured days, and two organisations funding each other's people. Read only, raised for a person; tested (`tests/crossorgchecks.test.ts`) and seen in Chromium. Scope below the project and the project wallet remain unbuilt by choice, not oversight: each changes a settled structure (the permission matrix's project scope; every wallet belonging to a tenancy) and needs the owner's decision — see *2026-12 Cross-organisation checks* |
+| Newsletter delivery | SMTP submission verified against a socket, per-recipient outcomes recorded, a permanent refusal (5xx) suppressing the address until an operator lifts it from the Newsletter screen, a transient one retried on the next issue. A bounce that arrives after the relay accepted the message is recorded against the delivery it concerns (`POST /v1/newsletter/bounces`, the "Record a bounce" door and a per-recipient button on the Newsletter screen): the delivery becomes `FAILED` with the diagnostic verbatim, a permanent bounce suppresses the address exactly as a synchronous refusal does, a transient one is retried by a forced re-issue . **A relay can now post the bounce itself** (2026-12): `POST /v1/newsletter/bounces/inbound` takes the raw RFC 3464 delivery status report, signed `t=…,v1=HMAC-SHA256(NEWSLETTER_BOUNCE_SECRET, "<t>.<body>")` within five minutes; `messaging/dsn.ts` reads each recipient's action, status and diagnostic and the returned Message-ID (the delivery's own id), and each failure is recorded through the same `recordBounce` under the relay as a system actor — 5.x.x suppresses, 4.x.x does not, a delay is ignored, a repeat is answered as already recorded, a non-report is refused (422), and with no secret everything is refused (503). Tested over HTTP (`tests/bouncerelay.test.ts`) | Free-text bounces a server sends without a delivery status report are not read, deliberately — guessing from prose suppresses live addresses. No specific relay vendor's JSON webhook format is parsed; any relay that can forward the bounce message (or a mailbox pipe) can use the endpoint. Exercised here against generated reports, not a live relay. DKIM belongs at the relay, where the key should live |
 
 ---
 
@@ -17135,8 +17134,7 @@ identity's across it, as the existing permission matrix works; tenant-level
 reads an external Controller role permits are not membership-filtered beyond
 what the matrix already refuses. A pass suspended on payment failure is the
 tenancy's own suspension, which already stops everything. The anti-abuse
-detections (shared identities, dormant external memberships, circular
-sponsorship) are not built.
+detections are built since (see *2026-12 Cross-organisation checks*).
 
 ### Taking the subscription, and stopping when it does not arrive
 
@@ -39977,3 +39975,81 @@ so an endpoint called from a shared flow cannot go dead unnoticed.
   twin had recorded a capture from it, because the twin files the same file as a
   reality capture. The list is one row per file, showing the entry a person
   filed.
+
+## 2026-12 Cross-organisation checks
+
+The anti-abuse detections the cross-organisation requirement lists were the one
+part of it with no decision standing in the way. `crossOrganisationChecks`
+(`backend/src/domain/crossorgchecks.ts`) reads a tenancy's external memberships
+and the sponsorships on either side of it and raises, for a person to look at:
+
+- **Possibly shared sign-in** (HIGH). An address cannot change once an identity
+  holds it (`sameAddress` refuses a SCIM change; erasure is the only rewrite),
+  so "one identity, several addresses" cannot happen and is not checked. What a
+  shared login does leave is machines: an external identity bound to more than
+  `EXTERNAL_SHARED_DEVICE_LIMIT` (3) devices used within
+  `EXTERNAL_SHARED_DEVICE_WINDOW_DAYS` (14), from the device register.
+- **One person, two organisations** (HIGH). One address brought on under two
+  different home organisations — the rule the licence and the sponsorship rest on.
+- **External access unused** (WARN). An external membership in force whose
+  identity has written nothing on the project's chain for
+  `EXTERNAL_DORMANT_AFTER_DAYS` (60), counted from its last event or from the
+  start of the access.
+- **Funding each other's people** (WARN). This organisation sponsors, as host,
+  AI for another's people while that organisation sponsors this one's. Only the
+  two-party loop is traced: both halves are already visible to this organisation
+  (one it raised, one raised for its own person); a longer chain would tell it
+  whom a third firm sponsors, so it is deliberately not followed.
+
+Nothing is suspended or charged by a finding. The route is the administrator's
+(`ENTERPRISE_STRUCTURE` read), refused to a guest. Tested through the real
+invitation, acceptance, device-binding and sponsorship commands, from both sides
+of the reciprocal case, and the card seen in Chromium.
+
+**Still not built, and why it needs a decision rather than code.**
+- *Permission scope below the project* (package, workstream, data room,
+  record). Every route authorises against the project and the role matrix; a
+  scope below that means classifying every record type by package or room and
+  enforcing it on every read, the generic entity route and the audit feed
+  included — a change to `identity/` and to the read path of the whole
+  platform, which this file's rules reserve for an agreed design. Supplier
+  people already have package-scoped grants inside subcontractor coordination.
+- *A project wallet* (`PROJECT_WALLET`, `CLIENT_FUNDED_ALLOWANCE` sponsors).
+  Every wallet belongs to a tenancy, and the ledger, the reserve-and-settle and
+  the profit floor are written on that. A wallet owned by a project — and
+  funded by a client who may not be a tenancy at all — is a money structure, and
+  money structures are not added without the owner agreeing how they are funded,
+  refunded and reported.
+
+## 2026-12 Bounces from the relay
+
+A bounce that arrives after the relay's `250` reached the record only when an
+operator read the bounce message and typed it in. Now the relay, or a pipe on
+the bounce mailbox, posts the raw message to `POST /v1/newsletter/bounces/inbound`.
+
+- **What is read.** Only a standard delivery status report (RFC 3464 inside
+  `multipart/report; report-type=delivery-status`): per recipient the
+  `Final-Recipient`, `Action`, `Status` and `Diagnostic-Code`, and from the
+  returned headers the original `Message-ID`, which is the delivery's own id —
+  so the bounce lands on the exact message, not on whatever was last sent to
+  the address. `failed` with 5.x.x is permanent (suppresses), with 4.x.x
+  transient (tried next issue); `delayed`, `delivered`, `relayed` and
+  `expanded` are not bounces and change nothing. Anything else — an
+  out-of-office, a person replying — is refused with 422 rather than guessed at.
+- **Who may post.** Nobody holds a session, so the signature is the defence:
+  `x-construx-bounce-signature: t=<unix seconds>,v1=<hex>`, HMAC-SHA256 over
+  `<t>.<raw body>` under `NEWSLETTER_BOUNCE_SECRET` (a credential, settable on
+  the credentials screen like the payment webhook secrets), compared in
+  constant time, refused when more than five minutes from now. With no secret
+  every report is refused (503). The route is on both pinned public-route lists.
+- **What is written.** Each failure goes through the same `recordBounce` an
+  operator's report does, under `system:bounce-relay` as a system actor, with
+  "the mail relay" as the reporter. A report posted twice is answered
+  `ALREADY_RECORDED`, an address never mailed `NOT_OURS`, so a relay retrying
+  on error does not loop.
+
+`tests/bouncerelay.test.ts` posts generated reports over HTTP: the parse, the
+refusals (unsigned, wrong secret, stale, tampered body, not a report, no
+secret), a permanent bounce pinned by Message-ID and suppressing, a transient
+one not suppressing, a delay ignored, an unknown address answered, a retry
+answered. Not exercised against a live relay from here.

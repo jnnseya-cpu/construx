@@ -51,7 +51,7 @@ function administers() {
 
 export async function team(root) {
   let position;
-  const [support, transfers, reporting, away, licensing, ownRoles] = await Promise.all([
+  const [support, transfers, reporting, away, licensing, ownRoles, crossOrg] = await Promise.all([
     api.get('/v1/team/support-access').catch(() => null),
     api.get('/v1/team/transfer-cases').catch(() => null),
     api.get('/v1/company/reporting-grants').catch(() => null),
@@ -64,6 +64,10 @@ export async function team(root) {
     // The roles this company wrote for itself, and the capabilities the person
     // reading this may put into one. Null where they may not see governance.
     api.get('/v1/custom-roles').catch(() => null),
+    // The patterns across this organisation's external memberships and
+    // sponsorships no single command can see. Not asked by a reader who does
+    // not administer the structure; the card then stays shut.
+    api.read('/v1/cross-organisation/checks', 'ENTERPRISE_STRUCTURE').catch((error) => ({ error })),
   ]);
   try {
     position = await api.get('/v1/team');
@@ -342,6 +346,8 @@ export async function team(root) {
           empty: 'No invitations have been sent.',
         })}
       </div>
+
+      ${crossOrgCard(crossOrg)}
 
       ${away
         ? html`<div class="card" style="margin-bottom:14px" data-away>
@@ -1317,4 +1323,46 @@ function teamCharts(summary, seats, people, roles, units) {
         : ''
     }
   `;
+}
+
+/**
+ * Checks over who this organisation lets in, and who it pays for: a sign-in
+ * used from more machines than one person uses, one person claimed by two
+ * organisations, external access nobody uses, and firms funding each other's
+ * people. Raised for a person to look at — nothing here suspends anything.
+ */
+const CROSS_ORG_LABEL = {
+  SHARED_IDENTITY: 'Possibly shared sign-in',
+  PERSON_TWO_ORGANISATIONS: 'One person, two organisations',
+  DORMANT_EXTERNAL_MEMBERSHIP: 'External access unused',
+  RECIPROCAL_SPONSORSHIP: 'Funding each other’s people',
+};
+function crossOrgCard(checks) {
+  // A reader who does not administer the structure is not shown the card at
+  // all; anything else that stops the read is said, not shown as "nothing raised".
+  if (!checks || checks.error?.status === 403) return '';
+  if (checks.error) {
+    return html`<div class="notice bad" style="margin-bottom:14px">
+      <div>The cross-organisation checks could not be read: ${checks.error.message ?? 'unknown error'}</div>
+    </div>`;
+  }
+  return html`<div class="card pad0" style="margin-bottom:14px">
+    <div style="padding:15px 17px 0">
+      <h2>Cross-organisation checks</h2>
+      <p class="metric-sub" style="margin-bottom:12px">
+        ${checks.checked.memberships} external membership${checks.checked.memberships === 1 ? '' : 's'} and
+        ${checks.checked.sponsorships} sponsorship${checks.checked.sponsorships === 1 ? '' : 's'} checked. Access unused for
+        ${checks.dormantAfterDays} days is raised. Nothing here is acted on by itself.
+      </p>
+    </div>
+    ${table({
+      headers: ['Check', 'What was found', 'What to do'],
+      rows: checks.findings.map((finding) => [
+        badge(CROSS_ORG_LABEL[finding.code] ?? humanise(finding.code), finding.severity === 'HIGH' ? 'bad' : 'warn'),
+        finding.detail,
+        finding.remedy,
+      ]),
+      empty: 'Nothing raised: no shared sign-in, nobody claimed by two organisations, no unused external access and no reciprocal funding.',
+    })}
+  </div>`;
 }
