@@ -39927,6 +39927,10 @@ focus moved in, kept in, returned), and the sign-in fields (1.3.5 autocomplete,
   (squeezed to 16px wide by a long title).
 - **The calendar button inside a date field** is a Tab stop of its own, and
   while it held the focus nothing showed where the focus was. It has the ring.
+- **The chart tools faded in for somebody who had asked for reduced motion** —
+  found by the first CI run on GitHub's runner, not locally (it depends on
+  timing). Each reduced-motion rule covered one component; there is now one
+  floor under all of them, every animation and transition near zero.
 
 **What it found clean:** accessible names, the focus indicator elsewhere,
 reduced motion, text spacing, the sign-in fields.

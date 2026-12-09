@@ -74,6 +74,10 @@ describe('the rest of what the audit found', () => {
     assert.match(css, /\.modal header button \{[^}]*flex: none;/);
   });
 
+  it('stops every animation and transition for somebody who asked for reduced motion', () => {
+    assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\n {2}\*, \*::before, \*::after \{\n {4}animation-duration: 0\.01ms !important;\n {4}animation-iteration-count: 1 !important;\n {4}transition-duration: 0\.01ms !important;/);
+  });
+
   it('shows the focus on the calendar button inside a date field', () => {
     assert.match(css, /input::-webkit-calendar-picker-indicator:focus-visible \{ outline: 2px solid var\(--orange\)/);
   });

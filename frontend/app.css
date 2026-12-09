@@ -321,6 +321,20 @@ button { font: inherit; }
 /* Fading out, then gone. `hidden` alone would skip the transition. */
 .splash.done { opacity: 0; pointer-events: none; }
 
+/* Reduced motion, for everything. The rules beside each component below came
+   one at a time, and the chart tools' fade had none — the browser audit caught
+   it animating for somebody who had asked it not to. This is the floor under
+   all of them: nothing moves, and anything listening for a transition to end
+   still hears it, because the duration is near zero rather than removed. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .splash { transition: none; }
   .splash-bar i { animation: none; width: 100%; opacity: .5; }
