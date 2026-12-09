@@ -4,7 +4,7 @@
 mock_provider "aws" {
   mock_resource "aws_iam_access_key" {
     defaults = {
-      id     = "AKIAMOCKMOCKMOCKMOCK"
+      id     = "mock-access-key-id"
       secret = "mock-secret-not-a-real-credential"
     }
   }
@@ -108,7 +108,7 @@ run "the_outputs_are_the_six_lines_the_runbook_asks_for" {
         "OBJECT_STORE_ENDPOINT=https://s3.eu-west-2.amazonaws.com",
         "OBJECT_STORE_REGION=eu-west-2",
         "OBJECT_STORE_BUCKET=construx-record-test",
-        "OBJECT_STORE_ACCESS_KEY_ID=AKIAMOCKMOCKMOCKMOCK",
+        "OBJECT_STORE_ACCESS_KEY_ID=mock-access-key-id",
         "OBJECT_STORE_SECRET_ACCESS_KEY=mock-secret-not-a-real-credential",
         "OBJECT_STORE_PATH_STYLE=false",
       ] : contains(split("\n", output.env_lines), line)
