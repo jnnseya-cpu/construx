@@ -100,7 +100,8 @@ function start(name: 'primary' | 'follower', port: number, extra: Record<string,
 async function ready(url: string, name: string, child: ChildProcess): Promise<void> {
   const deadline = Date.now() + 90_000;
   while (Date.now() < deadline) {
-    if (child.exitCode !== null) throw new Error(`the ${name} exited (${child.exitCode}):\n${logs[name]}`);
+    // A process ended by a signal has no exit code, only a signal code.
+    if (child.exitCode !== null || child.signalCode !== null) throw new Error(`the ${name} exited (${child.exitCode ?? child.signalCode}):\n${logs[name]}`);
     try {
       const answer = await fetch(`${url}/healthz`);
       if (answer.status === 200) return;
@@ -113,7 +114,7 @@ async function ready(url: string, name: string, child: ChildProcess): Promise<vo
 }
 
 async function stop(child: ChildProcess | undefined): Promise<void> {
-  if (!child || child.exitCode !== null) return;
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
   const exited = new Promise((done) => child.once('exit', done));
   child.kill('SIGTERM');
   const timer = setTimeout(() => child.kill('SIGKILL'), 10_000);
@@ -170,6 +171,21 @@ before(async () => {
   token = opened.accessToken;
   projectId = opened.projectId;
 
+  // The follower comes up while the primary is still writing: commands
+  // sent to the primary the whole time it replays the database. A follower read the record
+  // one tenancy at a time and took a primary committing in between for an
+  // edited database (or, following, for a gap); its reads are bounded by the
+  // position it read first, and this is what proves it.
+  const fired: Array<Promise<Response>> = [];
+  let writing = true;
+  const writer = (async () => {
+    // One after another, each answered before the next: a steady load, not a flood.
+    while (writing) {
+      const answer = registerRisk(primaryUrl);
+      fired.push(answer);
+      await answer.catch(() => undefined);
+    }
+  })();
   const followerPort = await freePort();
   followerUrl = `http://127.0.0.1:${followerPort}`;
   follower = start('follower', followerPort, {
@@ -177,7 +193,15 @@ before(async () => {
     LEDGER_PRIMARY_URL: primaryUrl,
     LEDGER_FOLLOW_INTERVAL_MS: '60000',
   });
-  await ready(followerUrl, 'follower', follower);
+  try {
+    await ready(followerUrl, 'follower', follower);
+  } finally {
+    // Stopped whether or not the follower came up, or the loop holds the run open.
+    writing = false;
+    await writer;
+  }
+  assert.ok(fired.length > 5, `${fired.length} commands were in flight while the follower came up`);
+  for (const answer of await Promise.all(fired)) assert.equal(answer.status, 201, await answer.clone().text());
 });
 
 after(async () => {

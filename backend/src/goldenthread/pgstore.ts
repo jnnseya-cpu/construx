@@ -271,13 +271,25 @@ export class PostgresLedgerStore {
    * a row written without a body (by hand, or by a build before this store)
    * cannot be replayed, and skipping it would leave a chain that verifies
    * against nothing.
+   *
+   * **Bounded by the position read first.** The tenancies are read in separate
+   * transactions, and a primary may be committing while they are: read
+   * unbounded, tenancy A could be read before event 701 and tenancy B after
+   * 702, which looks exactly like a gap, and the position read earlier would
+   * disagree with a count read later. The primary ships one event per
+   * transaction, in order, with the position in the same transaction — so once
+   * the position says P, every event up to P is committed, and reading each
+   * tenancy up to P reads one consistent record. Anything beyond P is the
+   * next poll's.
    */
   async load(): Promise<GoldenThreadEvent[]> {
+    const position = await this.#client.query<{ sequence: unknown }>('SELECT sequence FROM ledger_position WHERE id = 1');
+    const upTo = Number(position.rows[0]?.sequence ?? 0);
     const tenancies = await this.#client.query<{ tenant_id: string }>('SELECT tenant_id FROM tenancy ORDER BY first_sequence');
     const loaded: Array<{ sequence: number; event: GoldenThreadEvent }> = [];
     for (const { tenant_id } of tenancies.rows) {
       const rows = await this.#client.asTenant(tenant_id, (connection) =>
-        connection.query<{ sequence: unknown; body: string | null }>('SELECT sequence, body FROM event WHERE sequence IS NOT NULL ORDER BY sequence'),
+        connection.query<{ sequence: unknown; body: string | null }>('SELECT sequence, body FROM event WHERE sequence IS NOT NULL AND sequence <= $1 ORDER BY sequence', [upTo]),
       );
       for (const row of rows.rows) {
         if (row.body === null) {
@@ -300,13 +312,14 @@ export class PostgresLedgerStore {
         );
       }
     }
-    if (loaded.length !== this.#stored) {
+    if (loaded.length !== upTo) {
       throw new DomainError(
         'LEDGER_STORE_POSITION_DISAGREES',
-        `ledger_position says ${this.#stored} events are stored and ${loaded.length} were read. The record and its position ` +
+        `ledger_position says ${upTo} events are stored and ${loaded.length} were read. The record and its position ` +
           'were written in the same transaction, so this is a database somebody has edited.',
       );
     }
+    this.#stored = upTo;
     this.#restoredFrom = loaded.length > 0 ? 'POSTGRES' : 'NOTHING';
     return loaded.map((entry) => entry.event);
   }
@@ -315,14 +328,20 @@ export class PostgresLedgerStore {
    * Every event beyond `sequence`, in commit order: what a follower applies
    * on each poll. Refused where the run is not contiguous from `sequence + 1`,
    * for the reason `load` refuses a gap — a chain applied around a missing
-   * event verifies against nothing.
+   * event verifies against nothing. Bounded by `upTo`, the position the poll
+   * read first, for the reason `load` is: tenancies read one after another
+   * while the primary commits would otherwise show a gap that is not there,
+   * and a follower halts for good on a gap.
    */
-  async loadAfter(sequence: number): Promise<GoldenThreadEvent[]> {
+  async loadAfter(sequence: number, upTo: number): Promise<GoldenThreadEvent[]> {
     const tenancies = await this.#client.query<{ tenant_id: string }>('SELECT tenant_id FROM tenancy ORDER BY first_sequence');
     const loaded: Array<{ sequence: number; event: GoldenThreadEvent }> = [];
     for (const { tenant_id } of tenancies.rows) {
       const rows = await this.#client.asTenant(tenant_id, (connection) =>
-        connection.query<{ sequence: unknown; body: string | null }>('SELECT sequence, body FROM event WHERE sequence > $1 ORDER BY sequence', [sequence]),
+        connection.query<{ sequence: unknown; body: string | null }>('SELECT sequence, body FROM event WHERE sequence > $1 AND sequence <= $2 ORDER BY sequence', [
+          sequence,
+          upTo,
+        ]),
       );
       for (const row of rows.rows) {
         if (row.body === null) {
@@ -393,7 +412,7 @@ export class PostgresLedgerStore {
           state.lastError = undefined;
           return 0;
         }
-        const events = await this.loadAfter(state.applied);
+        const events = await this.loadAfter(state.applied, stored);
         if (events.length === 0) return 0;
         ledger.restore(events);
         state.applied += events.length;

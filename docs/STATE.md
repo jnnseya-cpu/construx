@@ -40458,6 +40458,30 @@ the follower refuses with 502 and still answers reads. With the catch-up
 disabled, three of the five fail — the test measures the property, not the
 plumbing.
 
+**Two defects CI found in the follower, both older than this work and both
+fixed.** They show only when a follower starts while the primary is writing —
+which is when a second server is most likely to be started:
+
+- **The follower read the record one tenancy at a time, unbounded.** A primary
+  committing in between made the count read disagree with the position read
+  first (`LEDGER_STORE_POSITION_DISAGREES`: "a database somebody has edited",
+  refused at boot), and on a running follower could show a gap that was not
+  there — `LEDGER_STORE_GAP` halts a follower for good. `load()` and
+  `loadAfter()` (`goldenthread/pgstore.ts`) now read the position first and
+  every tenancy only up to it: the primary ships one event per transaction, in
+  order, with the position, so everything up to it is committed and the read is
+  one consistent record. `tests/pgstore.test.ts` stages the database caught
+  mid-write (and fails, with the CI message, without the fix).
+- **A follower with the demonstration tenancy switched on seeded at boot.**
+  Its replica, read before the primary had finished seeding, looked as if
+  records were missing, so it tried to add them; the ledger refused the write
+  and the follower died with an uncaught exception. A follower now never seeds
+  (`main.ts`): it holds what the primary has written and the rest arrives on
+  the next poll.
+
+`twoservers.live.test.ts` now starts the follower under a steady stream of
+writes to the primary, every time; with either fix removed it fails.
+
 **What this is not:** two processes extending one chain. That stays a single,
 elected, fenced writer, and is the right design rather than a gap. A follower
 also still shows an empty ACU wallet (the wallets are not in Postgres); an AI

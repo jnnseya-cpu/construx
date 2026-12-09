@@ -542,7 +542,13 @@ if (config.rateLimit.redisUrl !== '') {
  * see what it cost, not discover it on an invoice.
  */
 let demonstration = 'off (set DEMO_TENANCY_ENABLED=true to seed one)';
-if (config.demo.enabled) {
+if (config.demo.enabled && follower) {
+  // A follower extends nothing, the demonstration included: it holds whatever
+  // of the demonstration the primary has shipped, and the rest arrives on the
+  // next poll. Seeding here was a write the ledger refused — fatal at boot for
+  // a follower that started while the primary was still seeding.
+  demonstration = `${platform.demonstrationUsers().length} identities as the primary has written them (a follower does not seed)`;
+} else if (config.demo.enabled) {
   const before = platform.demonstrationUsers().length;
   const { getOrCreateConsoleSession } = await import('./api/routes.ts');
   const session = await getOrCreateConsoleSession(platform);

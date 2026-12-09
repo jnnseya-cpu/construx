@@ -81,14 +81,14 @@ class FakePostgres implements StoreClient {
     if (text.startsWith('SELECT sequence, body FROM event WHERE sequence > $1')) {
       const after = Number(params[0]);
       const rows = [...this.events.values()]
-        .filter((entry) => entry.tenantId === tenantId && Number(entry.row[23]) > after)
+        .filter((entry) => entry.tenantId === tenantId && Number(entry.row[23]) > after && (params[1] === undefined || Number(entry.row[23]) <= Number(params[1])))
         .map((entry) => ({ sequence: String(entry.row[23]), body: entry.row[24] as string }))
         .sort((a, b) => Number(a.sequence) - Number(b.sequence));
       return { rows: rows as R[], rowCount: rows.length };
     }
     if (text.startsWith('SELECT sequence, body FROM event WHERE sequence IS NOT NULL')) {
       const rows = [...this.events.values()]
-        .filter((entry) => entry.tenantId === tenantId)
+        .filter((entry) => entry.tenantId === tenantId && (params[0] === undefined || Number(entry.row[23]) <= Number(params[0])))
         .map((entry) => ({ sequence: String(entry.row[23]), body: entry.row[24] as string }))
         .sort((a, b) => Number(a.sequence) - Number(b.sequence));
       return { rows: rows as R[], rowCount: rows.length };
@@ -445,12 +445,47 @@ describe('a process coming up from the store', () => {
     await disagreeing.probe();
     await rejectsCode(() => disagreeing.load(), 'LEDGER_STORE_POSITION_DISAGREES');
 
-    db.position = 1;
+    // The position says two; the first of them is missing.
+    db.position = 2;
     const [first] = [...db.events.keys()];
     db.events.delete(first!);
     const gapped = new PostgresLedgerStore(db, 'primary', { log: quiet });
     await gapped.probe();
     await rejectsCode(() => gapped.load(), 'LEDGER_STORE_GAP');
+  });
+
+  it('loads and follows a database caught mid-write: what lies beyond the position read first is the next poll’s, not a gap', async () => {
+    const db = new FakePostgres();
+    const writer = new GoldenThreadLedger();
+    const store = new PostgresLedgerStore(db, 'primary', { log: quiet, retryMs: 5 });
+    await store.probe();
+    store.attach(writer, writer.events(), 'NOTHING');
+    commitProject(writer, 'tenant-a', 'project-a', 'Ashworth');
+    commitProject(writer, 'tenant-b', 'project-b', 'Calderdale');
+    renameProject(writer, 'tenant-a', 'project-a', 'Ashworth WTW');
+    renameProject(writer, 'tenant-b', 'project-b', 'Calderdale Reservoir');
+    await store.flush(2_000);
+    assert.equal(db.position, 4);
+
+    // A follower reads the position as 2, and by the time it reads the
+    // tenancies events 3 and 4 are committed: once in each tenancy, which read
+    // unbounded is a record that looks like it skips.
+    db.position = 2;
+    const follower = new PostgresLedgerStore(db, 'follower', { log: quiet });
+    await follower.probe();
+    const replica = new GoldenThreadLedger();
+    replica.restore(await follower.load());
+    assert.equal(replica.size, 2, 'exactly the record up to the position it read');
+
+    db.position = 3;
+    const handle = follower.follow(replica, { intervalMs: 60_000 });
+    assert.equal(await handle.poll(), 1, 'event 3 applied; event 4, in the other tenancy, waits for the position to say so');
+    assert.equal(follower.position().halted, undefined);
+    db.position = 4;
+    assert.equal(await handle.poll(), 1);
+    assert.equal(replica.size, writer.size);
+    for (const project of ['project-a', 'project-b']) assert.equal(replica.chainHead(project), writer.chainHead(project));
+    handle.stop();
   });
 
   it('refuses to follow a database that holds more than the process does', async () => {
