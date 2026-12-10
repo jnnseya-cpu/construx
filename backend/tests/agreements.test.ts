@@ -28,7 +28,7 @@ import { encodeGreyPng } from '../src/signing/handwritten.ts';
 import { AgreementSeal, verifySeal } from '../src/signing/pades.ts';
 import { beginRegistration, checkBoundEvidence, completeRegistration } from '../src/identity/passkeys.ts';
 import { authenticator, qualifiedTrustService, sealIdentity } from './helpers.ts';
-import { QualifiedTrust } from '../src/signing/cades.ts';
+import { parseDetached, QualifiedTrust, signatureTimestamps } from '../src/signing/cades.ts';
 import { zipEntries, zipEntryBytes } from '../src/evidence/zip.ts';
 import { spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
@@ -884,6 +884,79 @@ describe('qualified electronic signatures, made with each signatory’s own trus
     const mail = received.filter((entry) => entry.data.includes(executed.final!.container!.filename));
     assert.equal(mail.length, 2, 'both organisations are sent the container');
   });
+
+  it('is time-stamped as it arrives, keeps the OCSP answers it relied on, and is validated again later from those alone', async () => {
+    const second = qualifiedTrustService({ ocspUrl: 'http://ocsp.second-qtsp.example/', commonName: 'Second Qualified CA' });
+    let online = true;
+    const asked: string[] = [];
+    const transport = {
+      get: async (url: string) => {
+        throw new Error(`no list at ${url}`);
+      },
+      post: async (url: string, payload: Buffer) => {
+        asked.push(url);
+        if (!online) throw new Error('connection refused');
+        if (url === 'http://ocsp.second-qtsp.example/') return second.ocsp(payload);
+        if (url === 'http://tsa.second-qtsp.example/') return second.timestampResponse(payload);
+        throw new Error(`nothing at ${url}`);
+      },
+    };
+    const trusted = platform.qualifiedTrust;
+    Object.assign(platform, { qualifiedTrust: new QualifiedTrust(second.anchorPem, transport, { tsaUrl: 'http://tsa.second-qtsp.example/', tsaAnchorsPem: second.anchorPem }) });
+    try {
+      const pkg = awardedPackage('AGJ', voltline);
+      const drafted = await draft([pkg], voltline, [voltSigner.signatoryId], { signatureLevel: 'QUALIFIED', jurisdiction: 'SCOTLAND' });
+      const id = drafted.agreementId;
+      await submitAndIssue(id, 1);
+      const issued = (await signing.agreementPdf(platform, ctxOf(voltSigner.auth), id, 1, 'issued')).bytes;
+      const sign = async (auth: AuthContext, name: string) => {
+        const session = signing.openSigningSession(platform, ctxOf(auth), id, 1).sessionId;
+        return signing.signQualified(platform, ctxOf(auth), id, 1, { signingSessionId: session, bytes: second.sign(issued, second.issue(name)) }, key());
+      };
+      await sign(voltSigner.auth, 'Kim Lowe');
+      const evidence = revision(id, 1).signatures[0]!.qualified!;
+      assert.equal(evidence.revocation[0]!.kind, 'OCSP');
+      assert.equal(evidence.revocation[0]!.status, 'GOOD');
+      assert.ok(evidence.stampedOnReceipt, 'time-stamped as it arrived');
+      assert.match(evidence.stampedOnReceipt!.tsa, /Test Qualified TSA/);
+      assert.equal(evidence.kept!.chainHashes.length, 1);
+      assert.equal(evidence.kept!.revocation[0]!.kind, 'OCSP');
+      const stored = (await platform.evidence.fetch(seed.tenantId, evidence.cmsHash)).bytes;
+      assert.equal(signatureTimestamps(parseDetached(stored)).length, 1, 'the stored signature carries its time-stamp');
+      await sign(hostSigner, platform.user(hostSigner.actorId).name);
+      assert.deepEqual([...new Set(asked)].sort(), ['http://ocsp.second-qtsp.example/', 'http://tsa.second-qtsp.example/']);
+
+      // Every service stops answering; the record still validates, as at each signature's time-stamp.
+      online = false;
+      const { reports } = await signing.signatureValidation(platform, ctxOf(voltSigner.auth), id, 1);
+      assert.equal(reports.length, 2);
+      for (const entry of reports) {
+        assert.equal(entry.report.valid, true, JSON.stringify(entry.report.checks));
+        assert.equal(entry.report.proofOfTime, 'SIGNATURE_TIMESTAMP');
+        assert.ok(entry.report.checks.some((check) => /OCSP good/.test(check.detail)));
+      }
+      assert.equal((await signing.signatureValidation(platform, ctxOf(hostSigner), id, 1)).reports.length, 2, 'the host’s signatory reads it too');
+      await assert.rejects(() => signing.signatureValidation(platform, ctxOf(civilsSigner.auth), id, 1), (error: { status?: number }) => error.status === 404);
+
+      // Executed: the container carries every OCSP answer relied on, in the CMS revocation field.
+      assert.equal((await signing.finaliseAgreement(platform, { tenantId: seed.tenantId, projectId: project, id: `${id}-v1` })).executed, true);
+      const asics = await signing.agreementPdf(platform, ctxOf(voltSigner.auth), id, 1, 'container');
+      const p7s = zipEntryBytes(asics.bytes, zipEntries(asics.bytes)[2]!, 1_000_000);
+      for (const entry of revision(id, 1).signatures) {
+        const answer = (await platform.evidence.fetch(seed.tenantId, entry.qualified!.kept!.revocation[0]!.hash)).bytes;
+        assert.ok(p7s.includes(answer), `${entry.name}’s OCSP answer is in the container`);
+      }
+      if (spawnSync('openssl', ['version']).status === 0) {
+        const dir = mkdtempSync(join(tmpdir(), 'construx-asics-lt-'));
+        writeFileSync(join(dir, 'signature.p7s'), p7s);
+        writeFileSync(join(dir, 'issued.pdf'), issued);
+        const check = spawnSync('openssl', ['cms', '-verify', '-binary', '-inform', 'DER', '-in', join(dir, 'signature.p7s'), '-content', join(dir, 'issued.pdf'), '-noverify', '-out', join(dir, 'out.bin')]);
+        assert.equal(check.status, 0, `openssl reads the container's signatures with their OCSP answers: ${check.stderr.toString()}`);
+      }
+    } finally {
+      Object.assign(platform, { qualifiedTrust: trusted });
+    }
+  });
 });
 
 describe('the scanned signature itself', () => {
@@ -1029,6 +1102,17 @@ describe('on the wire', () => {
     const type = response.headers.get('content-type') ?? '';
     return { status: response.status, headers: response.headers, json: type.includes('json') ? ((await response.json()) as Record<string, any>) : {}, bytes: type.includes('json') ? Buffer.alloc(0) : Buffer.from(await response.arrayBuffer()) };
   };
+
+  it('serves the signature validation report to a party, and nobody else', async () => {
+    const pkg = awardedPackage('AGL', voltline);
+    const drafted = await draft([pkg], voltline, [voltSigner.signatoryId]);
+    await submitAndIssue(drafted.agreementId, 1);
+    const path = `/v1/subcontract-agreements/${drafted.agreementId}/revisions/1/signature-validation`;
+    const party = await call(voltSigner.auth, 'GET', path);
+    assert.equal(party.status, 200, JSON.stringify(party.json));
+    assert.deepEqual(party.json.reports, [], 'no qualified signature on a simple agreement');
+    assert.equal((await call(civilsSigner.auth, 'GET', path)).status, 404);
+  });
 
   it('signs through the routes: session, upload with a crop, sign — and serves the PDF only to a party', async () => {
     const pkg = awardedPackage('AGW', voltline);

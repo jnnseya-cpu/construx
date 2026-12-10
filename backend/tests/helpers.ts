@@ -418,7 +418,9 @@ const algorithmOf = (key: KeyObject) => (key.asymmetricKeyType === 'rsa' ? rsaSh
  * certificates — all built with the platform's DER writer, each certificate
  * checked by `node:crypto` on the way out.
  */
-export function qualifiedTrustService(options: { crlUrl?: string; commonName?: string } = {}) {
+const generalized = (at: Date) => der.tlv(0x18, Buffer.from(`${at.toISOString().slice(0, 19).replace(/[-:T]/g, '')}Z`, 'ascii'));
+
+export function qualifiedTrustService(options: { crlUrl?: string; ocspUrl?: string; commonName?: string } = {}) {
   const rootPair = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   const rootName = der.sequence(der.setOf(der.sequence(der.objectId('2.5.4.6'), der.printable('GB'))), der.setOf(der.sequence(der.objectId('2.5.4.3'), der.utf8(options.commonName ?? 'Test Qualified CA'))));
   const now = Date.now();
@@ -430,7 +432,7 @@ export function qualifiedTrustService(options: { crlUrl?: string; commonName?: s
       der.unsignedInteger(serial),
       algorithmOf(input.issuerKey),
       input.issuer,
-      der.sequence(der.time(input.from ?? new Date(now - 86_400_000)), der.time(input.to ?? new Date(now + 365 * 86_400_000))),
+      der.sequence(der.time(input.from ?? new Date(now - 3650 * 86_400_000)), der.time(input.to ?? new Date(now + 365 * 86_400_000))),
       input.subject,
       input.publicKey.export({ type: 'spki', format: 'der' }) as Buffer,
       der.context(3, der.sequence(...input.extensions)),
@@ -448,7 +450,7 @@ export function qualifiedTrustService(options: { crlUrl?: string; commonName?: s
   const rootX509 = new X509Certificate(root.certificate);
   assert.ok(rootX509.ca && rootX509.verify(rootX509.publicKey));
 
-  function issue(person: string, opts: { qualified?: boolean; sscd?: boolean; seal?: boolean; nonRepudiation?: boolean; crl?: boolean; keyType?: 'ec' | 'rsa'; from?: Date; to?: Date } = {}): Issued {
+  function issue(person: string, opts: { qualified?: boolean; sscd?: boolean; seal?: boolean; nonRepudiation?: boolean; crl?: boolean; ocsp?: boolean; keyType?: 'ec' | 'rsa'; from?: Date; to?: Date } = {}): Issued {
     const pair = opts.keyType === 'rsa' ? generateKeyPairSync('rsa', { modulusLength: 2048 }) : generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
     const statements = [
       ...((opts.qualified ?? true) ? [der.sequence(der.objectId('0.4.0.1862.1.1'))] : []),
@@ -467,6 +469,7 @@ export function qualifiedTrustService(options: { crlUrl?: string; commonName?: s
         extension('2.5.29.15', Buffer.from([0x03, 0x02, 0x06, (opts.nonRepudiation ?? true) ? 0x40 : 0x80]), true),
         extension('1.3.6.1.5.5.7.1.3', der.sequence(...statements)),
         ...((opts.crl ?? true) && options.crlUrl ? [extension('2.5.29.31', der.sequence(der.sequence(der.context(0, der.context(0, der.tlv(0x86, Buffer.from(options.crlUrl, 'ascii')))))))] : []),
+        ...((opts.ocsp ?? true) && options.ocspUrl ? [extension('1.3.6.1.5.5.7.1.1', der.sequence(der.sequence(der.objectId('1.3.6.1.5.5.7.48.1'), der.tlv(0x86, Buffer.from(options.ocspUrl, 'ascii')))))] : []),
       ],
     });
     const parsed = new X509Certificate(made.certificate);
@@ -474,8 +477,24 @@ export function qualifiedTrustService(options: { crlUrl?: string; commonName?: s
     return { der: made.certificate, certPem: pemOf('CERTIFICATE', made.certificate), keyPem: pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(), key: pair.privateKey, serial: made.serial, name };
   }
 
+  /** A certificate for one of the service's own units: an OCSP responder or a time-stamping unit (critical EKU). */
+  function unit(commonName: string, eku: string, opts: { from?: Date; to?: Date; issuerKey?: KeyObject } = {}): Issued {
+    const pair = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    const name = der.sequence(der.setOf(der.sequence(der.objectId('2.5.4.6'), der.printable('GB'))), der.setOf(der.sequence(der.objectId('2.5.4.3'), der.utf8(commonName))));
+    const made = certificate({
+      subject: name,
+      issuer: rootName,
+      issuerKey: opts.issuerKey ?? rootPair.privateKey,
+      publicKey: pair.publicKey,
+      ...(opts.from ? { from: opts.from } : {}),
+      ...(opts.to ? { to: opts.to } : {}),
+      extensions: [extension('2.5.29.15', Buffer.from([0x03, 0x02, 0x07, 0x80]), true), extension('2.5.29.37', der.sequence(der.objectId(eku)), true)],
+    });
+    return { der: made.certificate, certPem: pemOf('CERTIFICATE', made.certificate), keyPem: pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(), key: pair.privateKey, serial: made.serial, name };
+  }
+
   /** The CA's revocation list, signed by it (or by `signer`, to forge one). */
-  function crl(revoked: Buffer[] = [], opts: { signer?: KeyObject; thisUpdate?: Date; nextUpdate?: Date } = {}): Buffer {
+  function crl(revoked: Buffer[] = [], opts: { signer?: KeyObject; thisUpdate?: Date; nextUpdate?: Date; revokedAt?: Date; expiredCertsFrom?: Date } = {}): Buffer {
     const signer = opts.signer ?? rootPair.privateKey;
     const tbs = der.sequence(
       der.integer(1),
@@ -483,7 +502,8 @@ export function qualifiedTrustService(options: { crlUrl?: string; commonName?: s
       rootName,
       der.time(opts.thisUpdate ?? new Date(now - 3_600_000)),
       der.time(opts.nextUpdate ?? new Date(now + 7 * 86_400_000)),
-      ...(revoked.length ? [der.sequence(...revoked.map((serial) => der.sequence(der.unsignedInteger(serial), der.time(new Date(now - 60_000)))))] : []),
+      ...(revoked.length ? [der.sequence(...revoked.map((serial) => der.sequence(der.unsignedInteger(serial), der.time(opts.revokedAt ?? new Date(now - 60_000)))))] : []),
+      ...(opts.expiredCertsFrom ? [der.context(0, der.sequence(extension('2.5.29.60', generalized(opts.expiredCertsFrom))))] : []),
     );
     return der.sequence(tbs, algorithmOf(signer), der.bitString(signBy(signer, tbs)));
   }
@@ -514,5 +534,89 @@ export function qualifiedTrustService(options: { crlUrl?: string; commonName?: s
     return der.sequence(der.objectId('1.2.840.113549.1.7.2'), der.context(0, signed));
   }
 
-  return { anchorPem: pemOf('CERTIFICATE', root.certificate), rootDer: root.certificate, issue, crl, sign };
+  /**
+   * The CA's OCSP responder answering one request (RFC 6960): for the serial
+   * asked about, good unless `revoked` names it, signed by the CA itself, by a
+   * delegated responder it certified, or — to forge — by a stranger's key.
+   */
+  const responder = unit('Test Qualified CA OCSP Responder', '1.3.6.1.5.5.7.3.9');
+  function ocsp(request: Buffer, opts: { revoked?: Map<string, Date>; unknown?: boolean; signer?: 'ca' | 'responder' | 'stranger'; nonce?: 'echo' | 'other' | 'none'; thisUpdate?: Date; nextUpdate?: Date | null; archiveCutoff?: Date; responseStatus?: number } = {}): Buffer {
+    if (opts.responseStatus) return der.sequence(der.tlv(0x0a, Buffer.from([opts.responseStatus])));
+    const top = der.children(request, der.element(request));
+    const tbsRequest = der.children(request, top[0]!);
+    const list = tbsRequest.find((node) => node.tag === 0x30)!;
+    const certId = der.children(request, der.children(request, list)[0]!)[0]!;
+    const certIdRaw = Buffer.from(der.raw(request, certId));
+    const serialHex = der.body(request, der.children(request, certId)[3]!).toString('hex').replace(/^(00)+(?=.)/, '');
+    const extensions = tbsRequest.find((node) => node.tag === 0xa2);
+    const nonceExtension = extensions ? Buffer.from(der.raw(request, der.children(request, der.children(request, extensions)[0]!)[0]!)) : undefined;
+    const revokedAt = [...(opts.revoked ?? new Map()).entries()].find(([serial]) => serial.replace(/^(00)+(?=.)/, '') === serialHex)?.[1];
+    const status = opts.unknown ? Buffer.from([0x82, 0x00]) : revokedAt ? der.tlv(0xa1, generalized(revokedAt)) : Buffer.from([0x80, 0x00]);
+    const single = der.sequence(
+      certIdRaw,
+      status,
+      generalized(opts.thisUpdate ?? new Date(Date.now() - 60_000)),
+      ...(opts.nextUpdate === null ? [] : [der.context(0, generalized(opts.nextUpdate ?? new Date(Date.now() + 86_400_000)))]),
+      ...(opts.archiveCutoff ? [der.context(1, der.sequence(extension('1.3.6.1.5.5.7.48.1.6', generalized(opts.archiveCutoff))))] : []),
+    );
+    const responseExtensions = opts.nonce === 'none' || !nonceExtension ? [] : opts.nonce === 'other' ? [extension('1.3.6.1.5.5.7.48.1.2', der.octets(randomBytes(16)))] : [nonceExtension];
+    const signer = opts.signer ?? 'ca';
+    const signerKey = signer === 'ca' ? rootPair.privateKey : signer === 'responder' ? responder.key : generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey;
+    const responderName = signer === 'responder' ? responder.name : rootName;
+    const tbs = der.sequence(der.context(1, responderName), generalized(new Date()), der.sequence(single), ...(responseExtensions.length ? [der.context(1, der.sequence(...responseExtensions))] : []));
+    const basic = der.sequence(tbs, algorithmOf(signerKey), der.bitString(signBy(signerKey, tbs)), ...(signer === 'responder' ? [der.context(0, der.sequence(responder.der))] : []));
+    return der.sequence(der.tlv(0x0a, Buffer.from([0])), der.context(0, der.sequence(der.objectId('1.3.6.1.5.5.7.48.1.1'), der.octets(basic))));
+  }
+
+  /**
+   * The service's time-stamping unit (RFC 3161): a token over a SHA-256 hash,
+   * signed by a unit the CA certified for time-stamping, at `genTime`.
+   */
+  const timestampingUnit = unit('Test Qualified TSA', '1.3.6.1.5.5.7.3.8');
+  let tstSerial = 1;
+  function timestampToken(hash: Buffer, opts: { genTime?: Date; nonce?: Buffer; unitIssued?: Issued } = {}): Buffer {
+    const tsu = opts.unitIssued ?? timestampingUnit;
+    const tst = der.sequence(
+      der.integer(1),
+      der.objectId('0.4.0.2023.1.1'),
+      der.sequence(der.sequence(der.objectId('2.16.840.1.101.3.4.2.1')), der.octets(hash)),
+      der.integer(tstSerial++),
+      generalized(opts.genTime ?? new Date()),
+      ...(opts.nonce ? [der.tlv(0x02, opts.nonce)] : []),
+    );
+    const attributes = der.setOf(
+      der.sequence(der.objectId('1.2.840.113549.1.9.3'), der.setOf(der.objectId('1.2.840.113549.1.9.16.1.4'))),
+      der.sequence(der.objectId('1.2.840.113549.1.9.4'), der.setOf(der.octets(createHash('sha256').update(tst).digest()))),
+      der.sequence(der.objectId('1.2.840.113549.1.9.16.2.47'), der.setOf(der.sequence(der.sequence(der.sequence(der.octets(createHash('sha256').update(tsu.der).digest())))))),
+    );
+    const signerInfo = der.sequence(
+      der.integer(1),
+      der.sequence(rootName, der.unsignedInteger(tsu.serial)),
+      der.sequence(der.objectId('2.16.840.1.101.3.4.2.1')),
+      Buffer.concat([Buffer.from([0xa0]), attributes.subarray(1)]),
+      algorithmOf(tsu.key),
+      der.octets(signBy(tsu.key, attributes)),
+    );
+    const signed = der.sequence(
+      der.integer(3),
+      der.setOf(der.sequence(der.objectId('2.16.840.1.101.3.4.2.1'))),
+      der.sequence(der.objectId('1.2.840.113549.1.9.16.1.4'), der.context(0, der.octets(tst))),
+      der.context(0, tsu.der),
+      der.setOf(signerInfo),
+    );
+    return der.sequence(der.objectId('1.2.840.113549.1.7.2'), der.context(0, signed));
+  }
+  /** The unit answering a TimeStampReq as a TimeStampResp, echoing the nonce. */
+  function timestampResponse(request: Buffer, opts: { genTime?: Date; status?: number; nonce?: 'echo' | 'other' } = {}): Buffer {
+    if (opts.status) return der.sequence(der.sequence(der.integer(opts.status)));
+    const fields = der.children(request, der.element(request));
+    const hash = der.body(request, der.children(request, fields[1]!)[1]!);
+    const nonce = fields.find((node, index) => index > 1 && node.tag === 0x02);
+    const echoed = opts.nonce === 'other' ? Buffer.from([0x01, 0x02, 0x03]) : nonce ? Buffer.from(der.body(request, nonce)) : undefined;
+    return der.sequence(der.sequence(der.integer(0)), timestampToken(Buffer.from(hash), { ...(opts.genTime ? { genTime: opts.genTime } : {}), ...(echoed ? { nonce: echoed } : {}) }));
+  }
+  /** A token over `covered` (a signature value). */
+  const timestamp = (covered: Buffer, opts: { genTime?: Date; unitIssued?: Issued } = {}) => timestampToken(createHash('sha256').update(covered).digest(), opts);
+
+  return { anchorPem: pemOf('CERTIFICATE', root.certificate), rootDer: root.certificate, rootKey: rootPair.privateKey, issue, unit, crl, sign, ocsp, responder, timestamp, timestampResponse, timestampingUnit };
 }

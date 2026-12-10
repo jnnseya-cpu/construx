@@ -1,8 +1,12 @@
-import { constants, createHash, verify as verifyWith, X509Certificate, type KeyObject } from 'node:crypto';
-import { DomainError } from '../core/errors.ts';
+import { createHash, X509Certificate } from 'node:crypto';
 import { config } from '../config.ts';
 import { zip } from '../export/docx.ts';
 import { body, children, context, element, integer, objectId, pemBlocks, raw, readObjectId, sequence, setOf, type Element } from './der.ts';
+import { current, defaultTransport, reread, RevocationChecker, revocationInfoChoice, type RevocationAnswer, type RevocationEvidence, type Transport } from './revocation.ts';
+import { checkTimestampToken, requestTimestamp, type TimestampCheck } from './timestamp.ts';
+import { certificateParts, chainTo, commonNameOf, crlUrls, HASHES, nonRepudiation, OID, ocspUrls, qcStatements, readTime, refuse, signerName, unsigned, validAt, verifySignature, type CertificateParts } from './x509.ts';
+
+export { comparableName, certificateParts } from './x509.ts';
 
 /**
  * Qualified electronic signatures, made elsewhere and checked here.
@@ -10,388 +14,61 @@ import { body, children, context, element, integer, objectId, pemBlocks, raw, re
  * A qualified electronic signature needs a qualified certificate issued to the
  * signatory by a qualified trust service provider, and a key held in a
  * qualified signature creation device. The platform is neither, so it never
- * makes one. What it can do — and what this file does — is accept one the
- * signatory made with their own trust service over the exact PDF issued for
- * signature, and check it the way a validator does:
+ * makes one. It accepts one the signatory made with their own trust service
+ * over the exact PDF issued for signature — as a detached CAdES signature, or
+ * embedded in the PDF (`signing/pdfsignature.ts`) — and checks it the way a
+ * validator does:
  *
- * - **the signature**: a detached CMS (CAdES) SignedData with one signer, its
- *   message digest equal to the issued PDF's, a signed content type and a
+ * - **the signature**: CMS SignedData with one signer, its message digest equal
+ *   to the digest of what it signs, a signed content type and a
  *   signing-certificate attribute naming the signer's certificate, and a
- *   signature over the signed attributes that verifies under that
- *   certificate's key (RSA PKCS#1 v1.5, RSA-PSS or ECDSA; SHA-256/384/512);
- * - **the certificate is qualified**: its QC statements declare EU/UK qualified
- *   status (QcCompliance) and a key in a qualified device (QcSSCD), and where a
- *   QC type is given it is one for signatures, not seals; its key usage
- *   includes non-repudiation;
- * - **the trust service is one the operator trusts**: the chain verifies,
- *   certificate by certificate, to an anchor in `QUALIFIED_TRUST_ANCHORS_PEM` —
- *   the CA certificates of qualified services the operator took from the UK or
- *   EU trusted lists — and every certificate is within its validity now;
- * - **nothing is revoked**: every certificate below the anchor that names a CRL
- *   is checked against a CRL signed by its issuer and current now; the
- *   signer's must name one and it must be reachable, or the signature is not
- *   accepted ("unknown" is not "good").
+ *   signature over the signed attributes verifying under that certificate's
+ *   key (RSA PKCS#1 v1.5, RSA-PSS or ECDSA; SHA-256/384/512);
+ * - **the certificate is qualified**: QcCompliance and QcSSCD, a QC type (if
+ *   given) for signatures not seals, and non-repudiation;
+ * - **the trust service is trusted**: the chain verifies to an anchor — those
+ *   the operator configures and those read from the trusted lists
+ *   (`signing/trustedlist.ts`);
+ * - **the time it is validated at**: a signature time-stamp in the signature
+ *   (CAdES-T) proves when it existed, and then every certificate must have
+ *   been valid at that time and a revocation dated after it does not undo it;
+ *   without one, the time is the moment of receipt and everything must hold
+ *   now;
+ * - **nothing is revoked**: every certificate below the anchor is asked of its
+ *   OCSP responder, else its CRL (`signing/revocation.ts`); the signer's must
+ *   give a definite answer — "unknown" is not "good".
  *
- * What it does not do, said plainly: read the trusted lists themselves (the
- * operator supplies the anchors), check OCSP, or check status at a past time —
- * it validates at the moment of upload, which the ledger records. Those are
- * the remaining differences from a full ETSI EN 319 102-1 validation.
+ * What was relied on — the revocation answers as received, the anchor, the
+ * chain — is returned to be kept, so the same signature can be validated
+ * again later, offline, at the time it was validated (`revalidate`), long
+ * after the certificate has expired and its services stopped answering.
  */
 
-const OID = {
-  data: '1.2.840.113549.1.7.1',
-  signedData: '1.2.840.113549.1.7.2',
-  contentType: '1.2.840.113549.1.9.3',
-  messageDigest: '1.2.840.113549.1.9.4',
-  signingTime: '1.2.840.113549.1.9.5',
-  signingCertificate: '1.2.840.113549.1.9.16.2.12',
-  signingCertificateV2: '1.2.840.113549.1.9.16.2.47',
-  rsaEncryption: '1.2.840.113549.1.1.1',
-  rsaPss: '1.2.840.113549.1.1.10',
-  mgf1: '1.2.840.113549.1.1.8',
-  keyUsage: '2.5.29.15',
-  subjectKeyIdentifier: '2.5.29.14',
-  crlDistributionPoints: '2.5.29.31',
-  qcStatements: '1.3.6.1.5.5.7.1.3',
-  qcCompliance: '0.4.0.1862.1.1',
-  qcSSCD: '0.4.0.1862.1.4',
-  qcType: '0.4.0.1862.1.6',
-  qcTypeEsign: '0.4.0.1862.1.6.1',
-  commonName: '2.5.4.3',
-  surname: '2.5.4.4',
-  givenName: '2.5.4.42',
-} as const;
+const SKEW_MS = 5 * 60_000;
 
-const HASHES: Record<string, 'sha1' | 'sha256' | 'sha384' | 'sha512'> = {
-  '1.3.14.3.2.26': 'sha1',
-  '2.16.840.1.101.3.4.2.1': 'sha256',
-  '2.16.840.1.101.3.4.2.2': 'sha384',
-  '2.16.840.1.101.3.4.2.3': 'sha512',
-};
-const RSA_WITH: Record<string, 'sha256' | 'sha384' | 'sha512'> = {
-  '1.2.840.113549.1.1.11': 'sha256',
-  '1.2.840.113549.1.1.12': 'sha384',
-  '1.2.840.113549.1.1.13': 'sha512',
-};
-const ECDSA_WITH: Record<string, 'sha256' | 'sha384' | 'sha512'> = {
-  '1.2.840.10045.4.3.2': 'sha256',
-  '1.2.840.10045.4.3.3': 'sha384',
-  '1.2.840.10045.4.3.4': 'sha512',
-};
+// --- One signature ---------------------------------------------------------------------
 
-const refuse = (code: string, message: string, status = 422): never => {
-  throw new DomainError(code, message, status);
-};
+type SignedData = { cms: Buffer; signed: Element[]; certificates: Buffer[]; signerInfos: Element[] };
 
-// --- Certificates ----------------------------------------------------------------------
-
-export type CertificateParts = {
-  der: Buffer;
-  x509: X509Certificate;
-  issuerRaw: Buffer;
-  serialRaw: Buffer;
-  subjectRaw: Buffer;
-  extensions: Map<string, Buffer>;
-};
-
-export function certificateParts(der: Buffer): CertificateParts {
-  const x509 = new X509Certificate(der);
-  const tbs = children(der, children(der, element(der))[0]!);
-  const fields = tbs[0]!.tag === 0xa0 ? tbs.slice(1) : tbs;
-  const extensions = new Map<string, Buffer>();
-  const wrapper = fields.find((node) => node.tag === 0xa3);
-  if (wrapper) {
-    for (const extension of children(der, children(der, wrapper)[0]!)) {
-      const parts = children(der, extension);
-      extensions.set(readObjectId(der, parts[0]!), body(der, parts.at(-1)!));
-    }
-  }
-  return { der, x509, issuerRaw: raw(der, fields[2]!), serialRaw: body(der, fields[0]!), subjectRaw: raw(der, fields[4]!), extensions };
-}
-
-const unsigned = (bytes: Buffer): string => bytes.toString('hex').replace(/^(00)+(?=.)/, '');
-
-/** The attribute values of a Name, by OID. */
-function nameValues(name: Buffer): Map<string, string[]> {
-  const values = new Map<string, string[]>();
-  for (const rdn of children(name, element(name))) {
-    for (const pair of children(name, rdn)) {
-      const [id, value] = children(name, pair);
-      const key = readObjectId(name, id!);
-      // BMPString is big-endian UTF-16; the rest a person's name arrives in reads as UTF-8.
-      const text = value!.tag === 0x1e ? Buffer.from(body(name, value!)).swap16().toString('utf16le') : body(name, value!).toString('utf8');
-      values.set(key, [...(values.get(key) ?? []), text]);
-    }
-  }
-  return values;
-}
-
-/** The name a person signs under: the certificate's common name, else given name and surname. */
-export function signerName(parts: CertificateParts): string {
-  const values = nameValues(parts.subjectRaw);
-  const common = values.get(OID.commonName)?.[0];
-  if (common) return common;
-  return [values.get(OID.givenName)?.[0], values.get(OID.surname)?.[0]].filter(Boolean).join(' ');
-}
-
-/** A comparable form of a person's name: accents, case, punctuation and spacing aside. */
-export const comparableName = (name: string): string =>
-  name.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-
-function qcStatements(parts: CertificateParts): { compliance: boolean; sscd: boolean; types: string[] } {
-  const value = parts.extensions.get(OID.qcStatements);
-  const out = { compliance: false, sscd: false, types: [] as string[] };
-  if (!value) return out;
-  for (const statement of children(value, element(value))) {
-    const [id, info] = children(value, statement);
-    const oid = readObjectId(value, id!);
-    if (oid === OID.qcCompliance) out.compliance = true;
-    if (oid === OID.qcSSCD) out.sscd = true;
-    if (oid === OID.qcType && info) out.types = children(value, info).map((node) => readObjectId(value, node));
-  }
-  return out;
-}
-
-function nonRepudiation(parts: CertificateParts): boolean {
-  const value = parts.extensions.get(OID.keyUsage);
-  if (!value) return false;
-  const bits = body(value, element(value));
-  return bits.length >= 2 && (bits[1]! & 0x40) !== 0;
-}
-
-/** Every URI a CRL distribution points extension names (GeneralName [6]). */
-function crlUrls(parts: CertificateParts): string[] {
-  const value = parts.extensions.get(OID.crlDistributionPoints);
-  if (!value) return [];
-  const urls: string[] = [];
-  const walk = (node: Element) => {
-    if (node.tag === 0x86) urls.push(body(value, node).toString('ascii'));
-    else if (node.tag & 0x20) for (const child of children(value, node)) walk(child);
-  };
-  walk(element(value));
-  return urls.filter((url) => /^https?:\/\//i.test(url));
-}
-
-// --- Signature algorithms --------------------------------------------------------------
-
-function verifySignature(algorithm: Buffer, digestHash: string, key: KeyObject, data: Buffer, signature: Buffer): boolean {
-  const parts = children(algorithm, element(algorithm));
-  const oid = readObjectId(algorithm, parts[0]!);
-  if (oid === OID.rsaEncryption) return verifyWith(digestHash, data, key, signature);
-  if (RSA_WITH[oid]) return verifyWith(RSA_WITH[oid]!, data, key, signature);
-  if (ECDSA_WITH[oid]) return verifyWith(ECDSA_WITH[oid]!, data, { key, dsaEncoding: 'der' }, signature);
-  if (oid === OID.rsaPss) {
-    let hash = 'sha1';
-    let saltLength = 20;
-    const params = parts[1];
-    if (params && params.tag === 0x30) {
-      for (const field of children(algorithm, params)) {
-        const inner = children(algorithm, field)[0]!;
-        if (field.tag === 0xa0) hash = HASHES[readObjectId(algorithm, children(algorithm, inner)[0]!)] ?? refuse('QUALIFIED_SIGNATURE_MALFORMED', 'An RSA-PSS hash this platform does not check.');
-        if (field.tag === 0xa2) saltLength = body(algorithm, inner).readUIntBE(0, body(algorithm, inner).length);
-      }
-    }
-    return verifyWith(hash, data, { key, padding: constants.RSA_PKCS1_PSS_PADDING, saltLength }, signature);
-  }
-  return refuse('QUALIFIED_SIGNATURE_MALFORMED', `A signature algorithm this platform does not check (${oid}).`);
-}
-
-// --- Revocation ------------------------------------------------------------------------
-
-type Crl = { issuerRaw: Buffer; thisUpdate: Date; nextUpdate?: Date; revoked: Map<string, Date>; tbs: Buffer; algorithm: Buffer; signature: Buffer };
-
-function readTime(der: Buffer, node: Element): Date {
-  const text = body(der, node).toString('ascii');
-  if (node.tag === 0x17) {
-    const year = Number(text.slice(0, 2));
-    return new Date(`${year < 50 ? 2000 + year : 1900 + year}-${text.slice(2, 4)}-${text.slice(4, 6)}T${text.slice(6, 8)}:${text.slice(8, 10)}:${text.slice(10, 12)}Z`);
-  }
-  return new Date(`${text.slice(0, 4)}-${text.slice(4, 6)}-${text.slice(6, 8)}T${text.slice(8, 10)}:${text.slice(10, 12)}:${text.slice(12, 14)}Z`);
-}
-
-function parseCrl(input: Buffer): Crl {
-  const der = input.subarray(0, 10).toString('latin1').startsWith('-----') ? (pemBlocks(input.toString('latin1'), 'X509 CRL')[0] ?? Buffer.alloc(0)) : input;
-  const [tbsNode, algorithmNode, signatureNode] = children(der, element(der));
-  const fields = children(der, tbsNode!);
-  let at = fields[0]!.tag === 0x02 ? 1 : 0;
-  at += 1; // signature algorithm
-  const issuerRaw = raw(der, fields[at++]!);
-  const thisUpdate = readTime(der, fields[at++]!);
-  let nextUpdate: Date | undefined;
-  if (fields[at] && (fields[at]!.tag === 0x17 || fields[at]!.tag === 0x18)) nextUpdate = readTime(der, fields[at++]!);
-  const revoked = new Map<string, Date>();
-  if (fields[at] && fields[at]!.tag === 0x30) {
-    for (const entry of children(der, fields[at]!)) {
-      const [serial, date] = children(der, entry);
-      revoked.set(unsigned(body(der, serial!)), readTime(der, date!));
-    }
-  }
-  return { issuerRaw, thisUpdate, nextUpdate, revoked, tbs: raw(der, tbsNode!), algorithm: raw(der, algorithmNode!), signature: body(der, signatureNode!).subarray(1) };
-}
-
-export type CrlFetcher = (url: string) => Promise<Buffer>;
-
-const defaultFetcher: CrlFetcher = async (url) => {
-  const response = await fetch(url, { signal: AbortSignal.timeout(10_000), redirect: 'follow' });
-  if (!response.ok) throw new Error(`${url} answered ${response.status}`);
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (bytes.length > 20 * 1024 * 1024) throw new Error(`${url} is larger than a CRL this platform reads`);
-  return bytes;
-};
-
-// --- The trust configuration -----------------------------------------------------------
-
-export type RevocationCheck = { subject: string; url: string; thisUpdate: string; nextUpdate?: string };
-
-export type QualifiedVerification = {
-  signer: { name: string; subject: string; issuer: string; serialNumber: string; fingerprint256: string; validFrom: string; validTo: string };
-  qualified: { compliance: true; sscd: true; types: string[] };
-  chain: Array<{ subject: string; fingerprint256: string }>;
-  anchor: { subject: string; fingerprint256: string };
-  revocation: RevocationCheck[];
-  digestAlgorithm: string;
-  signingTime?: string;
-  verifiedAt: string;
-};
-
-/**
- * The qualified trust services this deployment accepts, and how it reaches
- * their revocation lists. Configured or not used: an agreement cannot be
- * issued for qualified signatures without anchors.
- */
-export class QualifiedTrust {
-  readonly #anchors: X509Certificate[];
-  readonly #fetch: CrlFetcher;
-  readonly #crls = new Map<string, Crl & { fetchedAt: number }>();
-
-  constructor(anchorsPem: string = config.agreements.qualifiedTrustPem, fetcher: CrlFetcher = defaultFetcher) {
-    this.#anchors = pemBlocks(anchorsPem, 'CERTIFICATE').flatMap((der) => {
-      try {
-        const certificate = new X509Certificate(der);
-        return certificate.ca ? [certificate] : [];
-      } catch {
-        return [];
-      }
-    });
-    this.#fetch = fetcher;
-  }
-
-  get configured(): boolean {
-    return this.#anchors.length > 0;
-  }
-
-  anchors(): Array<{ subject: string; fingerprint256: string; validTo: string }> {
-    return this.#anchors.map((anchor) => ({ subject: anchor.subject.replace(/\n/g, ', '), fingerprint256: anchor.fingerprint256, validTo: new Date(anchor.validTo).toISOString() }));
-  }
-
-  /**
-   * A revocation list, read again once it is an hour old or past its next
-   * update, whichever is sooner: a service publishes between its scheduled
-   * updates when it revokes, and an hour bounds how long one goes unseen here.
-   */
-  async #crl(url: string, now: Date): Promise<Crl> {
-    const cached = this.#crls.get(url);
-    if (cached && cached.fetchedAt > now.getTime() - 3_600_000 && (!cached.nextUpdate || cached.nextUpdate > now)) return cached;
-    const parsed = { ...parseCrl(await this.#fetch(url)), fetchedAt: now.getTime() };
-    this.#crls.set(url, parsed);
-    return parsed;
-  }
-
-  /**
-   * Check a detached CAdES signature over `content`. Throws a refusal naming
-   * exactly what failed; returns what was established.
-   */
-  async verify(input: Buffer, content: Buffer, now = new Date()): Promise<QualifiedVerification> {
-    if (!this.configured) refuse('QUALIFIED_TRUST_UNCONFIGURED', 'This deployment trusts no qualified trust service, so it cannot accept a qualified signature.', 503);
-    const parsed = parseDetached(input);
-    const { signer, signingTime, digestHash } = checkSignature(parsed, content);
-    const parts = parsed.certificates.map(certificateParts);
-
-    // Qualified: QC statements and key usage.
-    const qc = qcStatements(signer);
-    if (!qc.compliance || !qc.sscd) refuse('QUALIFIED_CERTIFICATE_NOT_QUALIFIED', 'The certificate does not declare itself a qualified certificate with its key in a qualified signature creation device, so the signature is not qualified.');
-    if (qc.types.length && !qc.types.includes(OID.qcTypeEsign)) refuse('QUALIFIED_CERTIFICATE_NOT_QUALIFIED', 'The certificate is for electronic seals, not a person’s signature.');
-    if (!nonRepudiation(signer)) refuse('QUALIFIED_CERTIFICATE_NOT_QUALIFIED', 'The certificate is not for non-repudiation (content commitment).');
-
-    // The chain, to an anchor, each certificate within its validity now.
-    const pool = [...parts];
-    const chain: CertificateParts[] = [signer];
-    const isAnchor = (certificate: X509Certificate) => this.#anchors.find((anchor) => anchor.fingerprint256 === certificate.fingerprint256);
-    let anchor: X509Certificate | undefined;
-    for (let depth = 0; depth < 8 && !anchor; depth += 1) {
-      const current = chain.at(-1)!.x509;
-      const issuerAnchor = this.#anchors.find((candidate) => current.checkIssued(candidate) && current.verify(candidate.publicKey));
-      if (issuerAnchor) {
-        anchor = issuerAnchor;
-        break;
-      }
-      const next = pool.find((candidate) => candidate !== chain.at(-1) && candidate.x509.ca && current.checkIssued(candidate.x509) && current.verify(candidate.x509.publicKey));
-      if (!next || chain.includes(next)) break;
-      chain.push(next);
-      if (isAnchor(next.x509)) anchor = isAnchor(next.x509);
-    }
-    if (!anchor) refuse('QUALIFIED_UNTRUSTED', 'The certificate does not chain to a qualified trust service this deployment trusts.');
-    const iso = now.toISOString();
-    for (const certificate of [...chain.map((entry) => entry.x509), anchor!]) {
-      if (new Date(certificate.validFrom) > now || new Date(certificate.validTo) < now) refuse('QUALIFIED_CERTIFICATE_EXPIRED', `${certificate.subject.split('\n').find((line) => line.startsWith('CN=')) ?? 'A certificate'} is not valid at ${iso}.`);
-    }
-    if (signingTime && signingTime.getTime() > now.getTime() + 5 * 60_000) refuse('QUALIFIED_SIGNATURE_MALFORMED', 'The signature says it was made in the future.');
-
-    // Revocation, by CRL, for every certificate below the anchor; the signer's must be checkable.
-    const revocation: RevocationCheck[] = [];
-    const issuers = [...chain.slice(1).map((entry) => entry.x509), anchor!];
-    for (const [index, entry] of chain.entries()) {
-      const issuer = issuers[index]!;
-      const urls = crlUrls(entry);
-      if (!urls.length) {
-        if (index === 0) refuse('QUALIFIED_REVOCATION_UNKNOWN', 'The signer’s certificate names no revocation list, so whether it is revoked cannot be checked.', 503);
-        continue;
-      }
-      let checked: RevocationCheck | undefined;
-      let lastError = '';
-      for (const url of urls) {
-        try {
-          const crl = await this.#crl(url, now);
-          if (!crl.issuerRaw.equals(entry.issuerRaw)) throw new Error('the list is not its issuer’s');
-          if (!verifySignature(crl.algorithm, 'sha256', issuer.publicKey, crl.tbs, crl.signature)) throw new Error('the list’s signature does not verify');
-          if (crl.thisUpdate > new Date(now.getTime() + 5 * 60_000) || (crl.nextUpdate ? crl.nextUpdate < now : now.getTime() - crl.thisUpdate.getTime() > 7 * 86_400_000)) throw new Error('the list is out of date');
-          const revokedAt = crl.revoked.get(unsigned(entry.serialRaw));
-          if (revokedAt) refuse('QUALIFIED_CERTIFICATE_REVOKED', `${index === 0 ? 'The signer’s certificate' : 'A certificate above it'} was revoked on ${revokedAt.toISOString().slice(0, 10)}.`);
-          checked = { subject: entry.x509.subject.replace(/\n/g, ', '), url, thisUpdate: crl.thisUpdate.toISOString(), ...(crl.nextUpdate ? { nextUpdate: crl.nextUpdate.toISOString() } : {}) };
-          break;
-        } catch (error) {
-          if (error instanceof DomainError) throw error;
-          lastError = error instanceof Error ? error.message : String(error);
-        }
-      }
-      if (!checked) refuse('QUALIFIED_REVOCATION_UNKNOWN', `Whether ${index === 0 ? 'the signer’s certificate' : 'a certificate above it'} is revoked could not be checked: ${lastError}. Try again shortly.`, 503);
-      revocation.push(checked!);
-    }
-
-    return {
-      signer: {
-        name: signerName(signer),
-        subject: signer.x509.subject.replace(/\n/g, ', '),
-        issuer: signer.x509.issuer.replace(/\n/g, ', '),
-        serialNumber: signer.x509.serialNumber,
-        fingerprint256: signer.x509.fingerprint256,
-        validFrom: new Date(signer.x509.validFrom).toISOString(),
-        validTo: new Date(signer.x509.validTo).toISOString(),
-      },
-      qualified: { compliance: true, sscd: true, types: qc.types },
-      chain: chain.map((entry) => ({ subject: entry.x509.subject.replace(/\n/g, ', '), fingerprint256: entry.x509.fingerprint256 })),
-      anchor: { subject: anchor!.subject.replace(/\n/g, ', '), fingerprint256: anchor!.fingerprint256 },
-      revocation,
-      digestAlgorithm: digestHash,
-      ...(signingTime ? { signingTime: signingTime.toISOString() } : {}),
-      verifiedAt: iso,
-    };
+function readSignedData(input: Buffer, what: string): SignedData {
+  const head = input.subarray(0, 10).toString('latin1');
+  const cms = head.startsWith('-----') ? (pemBlocks(input.toString('latin1'), 'CMS')[0] ?? pemBlocks(input.toString('latin1'), 'PKCS7')[0] ?? Buffer.alloc(0)) : input;
+  try {
+    const top = element(cms);
+    const [type, wrapped] = children(cms, top);
+    if (readObjectId(cms, type!) !== OID.signedData) throw new Error('not SignedData');
+    const exact = Buffer.from(raw(cms, top));
+    const signed = children(exact, children(exact, children(exact, element(exact))[1]!)[0]!);
+    void wrapped;
+    const certificateNodes = signed.find((node) => node.tag === 0xa0);
+    const certificates = certificateNodes ? children(exact, certificateNodes).filter((node) => node.tag === 0x30).map((node) => Buffer.from(raw(exact, node))) : [];
+    return { cms: exact, signed, certificates, signerInfos: children(exact, signed.at(-1)!) };
+  } catch {
+    return refuse('QUALIFIED_SIGNATURE_MALFORMED', `That is not a CMS (CAdES) signature. ${what}`);
   }
 }
 
-// --- One detached signature, read and checked ------------------------------------------
-
-type Detached = {
+export type Detached = {
   cms: Buffer;
   certificates: Buffer[];
   signerInfo: Buffer;
@@ -403,22 +80,10 @@ type Detached = {
 
 /** Read a detached CAdES signature with one signer, PEM or DER. Refuses anything else. */
 export function parseDetached(input: Buffer): Detached {
-  const head = input.subarray(0, 10).toString('latin1');
-  const cms = head.startsWith('-----') ? (pemBlocks(input.toString('latin1'), 'CMS')[0] ?? pemBlocks(input.toString('latin1'), 'PKCS7')[0] ?? Buffer.alloc(0)) : input;
-  let signed: Element[];
-  try {
-    const [type, wrapped] = children(cms, element(cms));
-    if (readObjectId(cms, type!) !== OID.signedData) throw new Error('not SignedData');
-    signed = children(cms, children(cms, wrapped!)[0]!);
-  } catch {
-    return refuse('QUALIFIED_SIGNATURE_MALFORMED', 'That file is not a CMS (CAdES) signature. Upload the detached .p7s your signing service made over the PDF.');
-  }
+  const { cms, signed, certificates, signerInfos } = readSignedData(input, 'Upload the detached .p7s your signing service made over the PDF.');
   const encapsulated = children(cms, signed[2]!);
   if (readObjectId(cms, encapsulated[0]!) !== OID.data) refuse('QUALIFIED_SIGNATURE_MALFORMED', 'The signature is not over plain data.');
   if (encapsulated[1]) refuse('QUALIFIED_SIGNATURE_MALFORMED', 'That signature carries its own copy of the document. Sign the PDF as a detached signature, so it is over the issued file itself.');
-  const certificateNodes = signed.find((node) => node.tag === 0xa0);
-  const certificates = certificateNodes ? children(cms, certificateNodes).filter((node) => node.tag === 0x30).map((node) => Buffer.from(raw(cms, node))) : [];
-  const signerInfos = children(cms, signed.at(-1)!);
   if (signerInfos.length !== 1) refuse('QUALIFIED_SIGNATURE_MALFORMED', `The signature file holds ${signerInfos.length} signatures; upload the one you made.`);
   const info = children(cms, signerInfos[0]!);
   const attributesNode = info.find((node) => node.tag === 0xa0) ?? refuse('QUALIFIED_SIGNATURE_MALFORMED', 'The signature has no signed attributes, so it is not a CAdES signature.');
@@ -430,12 +95,12 @@ export function parseDetached(input: Buffer): Detached {
  * attributes name the content type, this content's digest and that
  * certificate, and the signature over them verifies under its key.
  */
-export function checkSignature(parsed: Detached, content: Buffer): { signer: CertificateParts; signingTime?: Date; digestHash: string } {
+export function checkSignature(parsed: Detached, content: Buffer): { signer: CertificateParts; signingTime?: Date; digestHash: string; signatureValue: Buffer } {
   const { cms, info, sid, attributesNode } = parsed;
   const digestHash = HASHES[readObjectId(cms, children(cms, info[2]!)[0]!)];
   if (!digestHash || digestHash === 'sha1') refuse('QUALIFIED_SIGNATURE_MALFORMED', 'The signature uses a digest this platform does not accept (SHA-256, SHA-384 or SHA-512).');
   const signatureAlgorithm = Buffer.from(raw(cms, info[info.indexOf(attributesNode) + 1]!));
-  const signature = body(cms, info[info.indexOf(attributesNode) + 2]!);
+  const signatureValue = Buffer.from(body(cms, info[info.indexOf(attributesNode) + 2]!));
   const parts = parsed.certificates.map(certificateParts);
   const signer = parts.find((candidate) => {
     if (sid.tag === 0x30) {
@@ -471,28 +136,62 @@ export function checkSignature(parsed: Detached, content: Buffer): { signer: Cer
     refuse('QUALIFIED_SIGNATURE_WRONG_DOCUMENT', 'That signature is not over the PDF issued for signature. Download it again from the platform and sign that exact file.');
   }
   const attributes = Buffer.concat([Buffer.from([0x31]), raw(cms, attributesNode).subarray(1)]);
-  if (!verifySignature(signatureAlgorithm, digestHash!, signer.x509.publicKey, attributes, signature)) {
+  if (!verifySignature(signatureAlgorithm, digestHash!, signer.x509.publicKey, attributes, signatureValue)) {
     refuse('QUALIFIED_SIGNATURE_INVALID', 'The signature does not verify under the signer’s certificate.');
   }
-  return { signer, ...(signingTime ? { signingTime } : {}), digestHash: digestHash! };
+  return { signer, ...(signingTime ? { signingTime } : {}), digestHash: digestHash!, signatureValue };
+}
+
+/** The signature time-stamp tokens a signer carries as unsigned attributes (CAdES-T). */
+export function signatureTimestamps(parsed: Detached): Buffer[] {
+  const unsignedNode = parsed.info.find((node) => node.tag === 0xa1);
+  if (!unsignedNode) return [];
+  const tokens: Buffer[] = [];
+  for (const attribute of children(parsed.cms, unsignedNode)) {
+    const [id, values] = children(parsed.cms, attribute);
+    if (readObjectId(parsed.cms, id!) !== OID.signatureTimeStampToken) continue;
+    for (const value of children(parsed.cms, values!)) tokens.push(Buffer.from(raw(parsed.cms, value)));
+  }
+  return tokens;
+}
+
+/**
+ * The same signature with a signature time-stamp added as an unsigned
+ * attribute: unsigned attributes are outside what the signer signed, so the
+ * signature still verifies, and it now proves when it existed.
+ */
+export function withSignatureTimestamp(input: Buffer, token: Buffer): Buffer {
+  const parsed = parseDetached(input);
+  const { cms, signed } = readSignedData(parsed.cms, '');
+  const attribute = sequence(objectId(OID.signatureTimeStampToken), setOf(token));
+  const existing = parsed.info.find((node) => node.tag === 0xa1);
+  const unsignedAttributes = context(1, Buffer.concat([...(existing ? children(cms, existing).map((node) => raw(cms, node)) : []), attribute]));
+  const signerInfo = sequence(...parsed.info.filter((node) => node.tag !== 0xa1).map((node) => raw(cms, node)), unsignedAttributes);
+  const fields = signed.slice(0, -1).map((node) => raw(cms, node));
+  return sequence(objectId(OID.signedData), context(0, sequence(...fields, setOf(signerInfo))));
 }
 
 /**
  * Every signatory's detached signature over the same document, as one CMS
- * SignedData with a SignerInfo each — parallel CAdES signatures — wrapped
- * with the document in an ASiC-S container (ETSI EN 319 162-1): the form a
- * qualified-signature validator opens as it is.
+ * SignedData with a SignerInfo each — parallel CAdES signatures — with the
+ * revocation answers relied on in its `crls` field, wrapped with the document
+ * in an ASiC-S container (ETSI EN 319 162-1): the form a qualified-signature
+ * validator opens as it is, and can validate later from what it carries.
  */
-export function signatureContainer(signatures: Buffer[], document: Buffer, documentName: string): Buffer {
-  const parsed = signatures.map(parseDetached);
+export function signatureContainer(signatures: Array<{ cms: Buffer; revocation?: Array<{ kind: 'OCSP' | 'CRL'; bytes: Buffer }> }>, document: Buffer, documentName: string): Buffer {
+  const parsed = signatures.map((entry) => parseDetached(entry.cms));
   const unique = (list: Buffer[]) => list.filter((entry, index) => list.findIndex((other) => other.equals(entry)) === index);
+  const answers = signatures.flatMap((entry) => entry.revocation ?? []);
+  const revocation = unique(answers.map(revocationInfoChoice));
   const combined = sequence(
     objectId(OID.signedData),
     context(0, sequence(
-      integer(1),
+      // RFC 5652: version 5 when other revocation information (OCSP) is present.
+      integer(answers.some((entry) => entry.kind === 'OCSP') ? 5 : 1),
       setOf(...unique(parsed.map((entry) => entry.digestAlgorithmDer))),
       sequence(objectId(OID.data)),
       context(0, Buffer.concat(unique(parsed.flatMap((entry) => entry.certificates)))),
+      ...(revocation.length ? [context(1, Buffer.concat(revocation))] : []),
       setOf(...parsed.map((entry) => entry.signerInfo)),
     )),
   );
@@ -501,4 +200,291 @@ export function signatureContainer(signatures: Buffer[], document: Buffer, docum
     { path: documentName, bytes: document },
     { path: 'META-INF/signature.p7s', bytes: combined },
   ]);
+}
+
+// --- Trust -----------------------------------------------------------------------------
+
+export type QualifiedVerification = {
+  signer: { name: string; subject: string; issuer: string; serialNumber: string; fingerprint256: string; validFrom: string; validTo: string };
+  qualified: { compliance: true; sscd: true; types: string[] };
+  chain: Array<{ subject: string; fingerprint256: string }>;
+  anchor: { subject: string; fingerprint256: string; source: string };
+  revocation: RevocationEvidence[];
+  digestAlgorithm: string;
+  signingTime?: string;
+  /** The signature's own time-stamp, when it carries one. */
+  timestamp?: TimestampCheck;
+  /** The time everything was checked as at: the time-stamp's, else receipt. */
+  validationTime: string;
+  proofOfTime: 'SIGNATURE_TIMESTAMP' | 'RECEIPT';
+  verifiedAt: string;
+};
+
+/** What a verification relied on, kept so it can be checked again offline. */
+export type KeptValidationData = {
+  revocation: RevocationAnswer[];
+  anchorDer: Buffer;
+  chainDer: Buffer[];
+};
+
+export type RevalidationReport = {
+  valid: boolean;
+  at: string;
+  proofOfTime: 'SIGNATURE_TIMESTAMP' | 'ARCHIVE_TIMESTAMP' | 'RECEIPT';
+  checks: Array<{ check: string; ok: boolean; detail: string }>;
+};
+
+export type AnchorEntry = { certificate: X509Certificate; source: string };
+
+type TimestampAuthority = { url: string; authorization?: string; anchors: X509Certificate[] };
+
+/**
+ * The qualified trust services this deployment accepts: anchors the operator
+ * configures, and anchors read from the trusted lists. Without any, no
+ * agreement can be issued for qualified signatures.
+ */
+export class QualifiedTrust {
+  readonly #configured: AnchorEntry[];
+  #listed: AnchorEntry[] = [];
+  #listedTimestamping: AnchorEntry[] = [];
+  readonly #transport: Transport;
+  readonly #revocation: RevocationChecker;
+  readonly #tsa?: TimestampAuthority;
+
+  constructor(
+    anchorsPem: string = config.agreements.qualifiedTrustPem,
+    transport: Transport | ((url: string) => Promise<Buffer>) = defaultTransport,
+    options: { tsaUrl?: string; tsaAuthorization?: string; tsaAnchorsPem?: string } = {
+      tsaUrl: config.agreements.tsaUrl,
+      tsaAuthorization: config.agreements.tsaAuthorization,
+      tsaAnchorsPem: config.agreements.tsaTrustPem,
+    },
+  ) {
+    this.#configured = readAnchors(anchorsPem).map((certificate) => ({ certificate, source: 'QUALIFIED_TRUST_ANCHORS_PEM' }));
+    this.#transport = typeof transport === 'function'
+      ? {
+          get: transport,
+          post: async () => {
+            throw new Error('no OCSP transport');
+          },
+        }
+      : transport;
+    this.#revocation = new RevocationChecker(this.#transport);
+    if (options.tsaUrl) this.#tsa = { url: options.tsaUrl, ...(options.tsaAuthorization ? { authorization: options.tsaAuthorization } : {}), anchors: readAnchors(options.tsaAnchorsPem ?? '', false) };
+  }
+
+  get configured(): boolean {
+    return this.#configured.length + this.#listed.length > 0;
+  }
+
+  /** Replace the anchors read from the trusted lists (signature CAs, and time-stamping units). */
+  useListedAnchors(signing: AnchorEntry[], timestamping: AnchorEntry[] = []): void {
+    this.#listed = signing;
+    this.#listedTimestamping = timestamping;
+  }
+
+  #anchorEntries(): AnchorEntry[] {
+    return [...this.#configured, ...this.#listed];
+  }
+
+  anchors(): Array<{ subject: string; fingerprint256: string; validTo: string; source: string }> {
+    return this.#anchorEntries().map((entry) => ({ subject: entry.certificate.subject.replace(/\n/g, ', '), fingerprint256: entry.certificate.fingerprint256, validTo: new Date(entry.certificate.validTo).toISOString(), source: entry.source }));
+  }
+
+  /** Who a signature time-stamp may come from: the qualified anchors, listed time-stamping units, and the configured authority's. */
+  #timestampAnchors(): X509Certificate[] {
+    return [...this.#anchorEntries(), ...this.#listedTimestamping].map((entry) => entry.certificate).concat(this.#tsa?.anchors ?? []);
+  }
+
+  /** Whether this deployment time-stamps signatures as it receives them. */
+  get stamps(): boolean {
+    return Boolean(this.#tsa && this.#tsa.anchors.length);
+  }
+
+  /** A time-stamp over `covered` from the configured authority, checked. */
+  async stamp(covered: Buffer): Promise<{ token: Buffer; check: TimestampCheck }> {
+    const tsa = this.#tsa ?? refuse('TIMESTAMP_UNCONFIGURED', 'No time-stamping authority is configured.', 503);
+    return requestTimestamp(tsa, covered, (url, payload, contentType, headers) => this.#transport.post(url, payload, contentType, headers));
+  }
+
+  /**
+   * Check a CAdES signature over `content`. Throws a refusal naming exactly
+   * what failed; returns what was established and what it relied on.
+   */
+  async verify(input: Buffer, content: Buffer, now = new Date()): Promise<QualifiedVerification & { kept: KeptValidationData }> {
+    if (!this.configured) refuse('QUALIFIED_TRUST_UNCONFIGURED', 'This deployment trusts no qualified trust service, so it cannot accept a qualified signature.', 503);
+    const parsed = parseDetached(input);
+    const { signer, signingTime, digestHash, signatureValue } = checkSignature(parsed, content);
+    const parts = parsed.certificates.map(certificateParts);
+    checkQualified(signer);
+
+    const entries = this.#anchorEntries();
+    const found = chainTo(signer, parts, entries.map((entry) => entry.certificate)) ?? refuse('QUALIFIED_UNTRUSTED', 'The certificate does not chain to a qualified trust service this deployment trusts.');
+    const anchorEntry = entries.find((entry) => entry.certificate.fingerprint256 === found.anchor.fingerprint256)!;
+
+    // The time it is checked as at.
+    const tokens = signatureTimestamps(parsed);
+    const timestamp = tokens.length ? checkTimestampToken(tokens[0]!, signatureValue, this.#timestampAnchors(), 'QUALIFIED_TIMESTAMP_INVALID') : undefined;
+    const at = timestamp ? new Date(timestamp.genTime) : now;
+    if (at.getTime() > now.getTime() + SKEW_MS) refuse('QUALIFIED_TIMESTAMP_INVALID', 'The time-stamp is in the future.');
+    if (signingTime && signingTime.getTime() > now.getTime() + SKEW_MS) refuse('QUALIFIED_SIGNATURE_MALFORMED', 'The signature says it was made in the future.');
+    if (signingTime && timestamp && signingTime.getTime() > at.getTime() + SKEW_MS) refuse('QUALIFIED_SIGNATURE_MALFORMED', 'The signature says it was made after its own time-stamp.');
+    for (const certificate of [...found.chain.map((entry) => entry.x509), found.anchor]) {
+      if (!validAt(certificate, at)) refuse('QUALIFIED_CERTIFICATE_EXPIRED', `${commonNameOf(certificate)} was not valid at ${at.toISOString()}${timestamp ? ', the time the signature is time-stamped' : ''}.`);
+    }
+
+    // Revocation: OCSP, else CRL, for every certificate below the anchor.
+    const anchorParts = certificateParts(Buffer.from(found.anchor.raw));
+    const issuers = [...found.chain.slice(1), anchorParts];
+    const answers: RevocationAnswer[] = [];
+    for (const [index, entry] of found.chain.entries()) {
+      const answer = await this.#revocation.check(entry, issuers[index]!, now);
+      if ('unknown' in answer) {
+        if (index > 0 && !ocspUrls(entry).length && !crlUrls(entry).length) continue;
+        refuse('QUALIFIED_REVOCATION_UNKNOWN', `Whether ${index === 0 ? 'the signer’s certificate' : 'a certificate above it'} is revoked could not be established: ${answer.unknown}. Try again shortly.`, 503);
+      }
+      const known = answer as RevocationAnswer;
+      // A certificate that has expired since the time-stamp: a "good" from its
+      // service counts only if the service says it still answers for expired
+      // certificates, from before this one expired.
+      if (known.evidence.status === 'GOOD' && new Date(entry.x509.validTo) < now) {
+        const from = known.evidence.expiredCertificatesFrom;
+        if (!from || new Date(from) > new Date(entry.x509.validTo)) {
+          refuse('QUALIFIED_REVOCATION_UNKNOWN', `${index === 0 ? 'The signer’s certificate' : 'A certificate above it'} has expired since the signature was time-stamped, and its service does not say it still answers for expired certificates, so whether it was revoked before the time-stamp cannot be established now.`, 422);
+        }
+      }
+      if (known.evidence.status === 'REVOKED' && new Date(known.evidence.revokedAt!) <= at) {
+        refuse('QUALIFIED_CERTIFICATE_REVOKED', `${index === 0 ? 'The signer’s certificate' : 'A certificate above it'} was revoked on ${known.evidence.revokedAt!.slice(0, 10)}${timestamp ? ', before the signature’s time-stamp' : ''}.`);
+      }
+      answers.push(known);
+    }
+
+    return {
+      signer: {
+        name: signerName(signer),
+        subject: signer.x509.subject.replace(/\n/g, ', '),
+        issuer: signer.x509.issuer.replace(/\n/g, ', '),
+        serialNumber: signer.x509.serialNumber,
+        fingerprint256: signer.x509.fingerprint256,
+        validFrom: new Date(signer.x509.validFrom).toISOString(),
+        validTo: new Date(signer.x509.validTo).toISOString(),
+      },
+      qualified: { compliance: true, sscd: true, types: qcStatements(signer).types },
+      chain: found.chain.map((entry) => ({ subject: entry.x509.subject.replace(/\n/g, ', '), fingerprint256: entry.x509.fingerprint256 })),
+      anchor: { subject: found.anchor.subject.replace(/\n/g, ', '), fingerprint256: found.anchor.fingerprint256, source: anchorEntry.source },
+      revocation: answers.map((answer) => answer.evidence),
+      digestAlgorithm: digestHash,
+      ...(signingTime ? { signingTime: signingTime.toISOString() } : {}),
+      ...(timestamp ? { timestamp } : {}),
+      validationTime: at.toISOString(),
+      proofOfTime: timestamp ? 'SIGNATURE_TIMESTAMP' : 'RECEIPT',
+      verifiedAt: now.toISOString(),
+      kept: { revocation: answers, anchorDer: Buffer.from(found.anchor.raw), chainDer: found.chain.map((entry) => entry.der) },
+    };
+  }
+
+  /**
+   * Validate a recorded signature again, offline, as at the time it was
+   * validated: from the signature, the document, and the data kept when it was
+   * accepted — the anchor, the chain and the revocation answers as received.
+   * Nothing is fetched, so this works after the certificate has expired and
+   * its services stopped answering. The time is the signature's time-stamp,
+   * else an archive time-stamp the platform obtained at receipt, else the
+   * receipt time the ledger records.
+   */
+  revalidate(input: Buffer, content: Buffer, kept: { revocation: Array<{ kind: 'OCSP' | 'CRL'; url: string; bytes: Buffer }>; anchorDer: Buffer; chainDer: Buffer[]; archiveTimestamp?: Buffer }, receivedAt: Date): RevalidationReport {
+    const checks: RevalidationReport['checks'] = [];
+    const step = (check: string, run: () => string): boolean => {
+      try {
+        checks.push({ check, ok: true, detail: run() });
+        return true;
+      } catch (error) {
+        checks.push({ check, ok: false, detail: error instanceof Error ? error.message : String(error) });
+        return false;
+      }
+    };
+    let at = receivedAt;
+    let proofOfTime: RevalidationReport['proofOfTime'] = 'RECEIPT';
+    const anchor = new X509Certificate(kept.anchorDer);
+    const chain = kept.chainDer.map(certificateParts);
+    let parsed: Detached | undefined;
+    let result: ReturnType<typeof checkSignature> | undefined;
+    step('The signature is over the document and verifies', () => {
+      parsed = parseDetached(input);
+      result = checkSignature(parsed, content);
+      return `${signerName(result.signer)}, ${result.digestHash}`;
+    });
+    if (!parsed || !result) return { valid: false, at: at.toISOString(), proofOfTime, checks };
+    const { signer, signatureValue } = result;
+    const tokens = signatureTimestamps(parsed);
+    if (tokens.length) {
+      step('The signature’s own time-stamp', () => {
+        const check = checkTimestampToken(tokens[0]!, signatureValue, [anchor, ...this.#timestampAnchors()], 'QUALIFIED_TIMESTAMP_INVALID');
+        at = new Date(check.genTime);
+        proofOfTime = 'SIGNATURE_TIMESTAMP';
+        return `${check.genTime} by ${check.tsa}`;
+      });
+    } else if (kept.archiveTimestamp) {
+      step('The time-stamp obtained when it was received', () => {
+        const check = checkTimestampToken(kept.archiveTimestamp!, signatureValue, this.#timestampAnchors(), 'QUALIFIED_TIMESTAMP_INVALID');
+        at = new Date(check.genTime);
+        proofOfTime = 'ARCHIVE_TIMESTAMP';
+        return `${check.genTime} by ${check.tsa}`;
+      });
+    }
+    step('The certificate is qualified, for a signature', () => {
+      checkQualified(signer);
+      return 'QcCompliance, QcSSCD, non-repudiation';
+    });
+    const pool = [...chain, ...parsed.certificates.map(certificateParts)];
+    step('The chain reaches the trust service it reached then', () => {
+      if (!chainTo(signer, pool, [anchor])) throw new Error('the kept chain does not reach the kept anchor');
+      return commonNameOf(anchor);
+    });
+    step(`Every certificate was valid at ${at.toISOString()}`, () => {
+      for (const certificate of [...chain.map((entry) => entry.x509), anchor]) if (!validAt(certificate, at)) throw new Error(`${commonNameOf(certificate)} was not`);
+      return 'yes';
+    });
+    const issuers = [...chain.slice(1), certificateParts(kept.anchorDer)];
+    for (const [index, entry] of chain.entries()) {
+      const label = `${index === 0 ? 'The signer’s certificate' : commonNameOf(entry.x509)} was not revoked then`;
+      const answer = kept.revocation.find((candidate) => {
+        try {
+          reread(candidate.kind, candidate.bytes, candidate.url, entry, issuers[index]!);
+          return true;
+        } catch {
+          return false;
+        }
+      });
+      if (!answer) {
+        if (index === 0) checks.push({ check: label, ok: false, detail: 'no kept answer reads for it' });
+        continue;
+      }
+      step(label, () => {
+        const { evidence } = reread(answer.kind, answer.bytes, answer.url, entry, issuers[index]!);
+        if (evidence.status === 'REVOKED' && new Date(evidence.revokedAt!) <= at) throw new Error(`revoked on ${evidence.revokedAt}`);
+        if (!current(evidence, at) && new Date(evidence.issuedAt) < at) throw new Error(`the ${evidence.kind} answer kept was not current at ${at.toISOString()}`);
+        return `${evidence.kind} ${evidence.status.toLowerCase()}${evidence.revokedAt ? ` (revoked later, on ${evidence.revokedAt})` : ''}, issued ${evidence.issuedAt}`;
+      });
+    }
+    return { valid: checks.every((entry) => entry.ok), at: at.toISOString(), proofOfTime, checks };
+  }
+}
+
+function checkQualified(signer: CertificateParts): void {
+  const qc = qcStatements(signer);
+  if (!qc.compliance || !qc.sscd) refuse('QUALIFIED_CERTIFICATE_NOT_QUALIFIED', 'The certificate does not declare itself a qualified certificate with its key in a qualified signature creation device, so the signature is not qualified.');
+  if (qc.types.length && !qc.types.includes(OID.qcTypeEsign)) refuse('QUALIFIED_CERTIFICATE_NOT_QUALIFIED', 'The certificate is for electronic seals, not a person’s signature.');
+  if (!nonRepudiation(signer)) refuse('QUALIFIED_CERTIFICATE_NOT_QUALIFIED', 'The certificate is not for non-repudiation (content commitment).');
+}
+
+export function readAnchors(pem: string, caOnly = true): X509Certificate[] {
+  return pemBlocks(pem, 'CERTIFICATE').flatMap((der) => {
+    try {
+      const certificate = new X509Certificate(der);
+      return !caOnly || certificate.ca ? [certificate] : [];
+    } catch {
+      return [];
+    }
+  });
 }

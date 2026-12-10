@@ -2087,6 +2087,17 @@ export const config = {
      * can be issued for qualified signatures.
      */
     qualifiedTrustPem: str('QUALIFIED_TRUST_ANCHORS_PEM', '').replace(/\\n/g, '\n'),
+    /**
+     * An RFC 3161 time-stamping authority (`signing/timestamp.ts`): every
+     * qualified signature accepted is time-stamped as it is received, and the
+     * seal carries a signature time-stamp, so each can be validated later as
+     * at that time. `tsaTrustPem` is the authority's CA (PEM): a token from
+     * any other is refused. `tsaAuthorization` is sent as the Authorization
+     * header where the authority needs one. Empty URL: nothing is stamped.
+     */
+    tsaUrl: str('AGREEMENT_TSA_URL', ''),
+    tsaTrustPem: str('AGREEMENT_TSA_TRUST_PEM', '').replace(/\\n/g, '\n'),
+    tsaAuthorization: str('AGREEMENT_TSA_CREDENTIAL', ''),
   },
 
   /**

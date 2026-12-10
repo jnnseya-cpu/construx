@@ -141,6 +141,14 @@ export type QualifiedEvidence = {
   revocation: QualifiedVerification['revocation'];
   digestAlgorithm: string;
   signingTime?: string;
+  timestamp?: QualifiedVerification['timestamp'];
+  /** The time it was validated as at, and what proves that time. */
+  validationTime?: string;
+  proofOfTime?: QualifiedVerification['proofOfTime'];
+  /** A time-stamp the platform obtained over the signature as it was received, added to it (CAdES-T). */
+  stampedOnReceipt?: { genTime: string; tsa: string };
+  /** What the validation relied on, held by hash, so it can be checked again offline (`signatureValidation`). */
+  kept?: { anchorHash: string; chainHashes: string[]; revocation: Array<{ kind: 'OCSP' | 'CRL'; url: string; hash: string }> };
   verifiedAt: string;
 };
 

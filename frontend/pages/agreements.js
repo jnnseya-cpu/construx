@@ -145,6 +145,28 @@ export function wireContractsArea(root, register) {
   });
 }
 
+/**
+ * Every qualified signature on a revision validated again, offline, from what
+ * the platform kept when it accepted it — shown check by check, as at the time
+ * each was validated.
+ */
+async function signatureValidation(agreementId, version, label) {
+  const found = await api.get(`/v1/subcontract-agreements/${agreementId}/revisions/${version}/signature-validation`).catch((error) => ({ error }));
+  if (found.error) return toast('Could not validate the signatures', found.error.message, 'err');
+  const at = (iso) => `${iso.slice(0, 10)} ${iso.slice(11, 19)} UTC`;
+  const BASIS = { SIGNATURE_TIMESTAMP: 'its time-stamp', ARCHIVE_TIMESTAMP: 'the time-stamp taken when it was received', RECEIPT: 'the time it was received' };
+  return reading({
+    title: `Signatures on ${label}`,
+    intent: 'Checked again from what was kept when each was accepted: the trust service’s certificate, the chain, and the revocation answers as received. Nothing is asked of the trust services, so this still works after the certificates expire.',
+    content: found.reports.length
+      ? html`${found.reports.map((entry) => html`<div style="margin-bottom:12px">
+          <div>${badge(entry.report.valid ? 'Valid' : 'Not valid', entry.report.valid ? 'ok' : 'bad')} <b>${entry.name}</b> — as at ${at(entry.report.at)}, ${BASIS[entry.report.proofOfTime] ?? humanise(entry.report.proofOfTime)}</div>
+          ${table({ headers: ['Check', 'Result', 'Detail'], rows: entry.report.checks.map((check) => [check.check, badge(check.ok ? 'Passed' : 'Failed', check.ok ? 'ok' : 'bad'), check.detail]) })}
+        </div>`)}`
+      : notice('No qualified signature has been recorded on this revision yet.'),
+  });
+}
+
 /** What the revision says, for a person deciding on it. */
 function summaryBlock(view) {
   return html`
@@ -565,7 +587,7 @@ export async function supplierAgreements(container, projectId, refresh) {
           html`${statusBadge(view.status)}${view.mySlot?.signed ? html`<div class="sub">You signed ${date(view.mySlot.signed.signedAt)}</div>` : ''}${filedLine(view)}`,
           view.coverage.map((entry) => `${entry.packageCode}: ${entry.units.map((unit) => unit.key).join(', ')}`).join('; ') || '—',
           html`<button class="btn quiet sm" data-a-pdf="${index}" data-which="issued">Agreement PDF</button>${view.final ? html` <button class="btn quiet sm" data-a-pdf="${index}" data-which="executed">Executed PDF</button>` : ''}${view.final?.container ? html` <button class="btn quiet sm" data-a-pdf="${index}" data-which="container">Signature container</button>` : ''}`,
-          html`<button class="btn quiet sm" data-a-read="${index}">Read</button>${view.mySlot?.canSign ? html` <button class="btn sm" data-a-sign="${index}">Sign</button>` : ''}${view.supplierActions.includes('query') ? html` <button class="btn quiet sm" data-a-query="${index}">Ask</button>` : ''}${view.supplierActions.includes('decline') ? html` <button class="btn quiet sm" data-a-decline="${index}">Decline</button>` : ''}`,
+          html`<button class="btn quiet sm" data-a-read="${index}">Read</button>${view.signatureLevel === 'QUALIFIED' && view.slots.some((slot) => slot.signed) ? html` <button class="btn quiet sm" data-a-validate="${index}">Validate signatures</button>` : ''}${view.mySlot?.canSign ? html` <button class="btn sm" data-a-sign="${index}">Sign</button>` : ''}${view.supplierActions.includes('query') ? html` <button class="btn quiet sm" data-a-query="${index}">Ask</button>` : ''}${view.supplierActions.includes('decline') ? html` <button class="btn quiet sm" data-a-decline="${index}">Decline</button>` : ''}`,
         ]),
       })}
     </div>`,
@@ -602,6 +624,12 @@ export async function supplierAgreements(container, projectId, refresh) {
         await refresh();
       }
     });
+  container.querySelectorAll('[data-a-validate]').forEach((button) =>
+    button.addEventListener('click', () => {
+      const view = at('aValidate', button);
+      return signatureValidation(view.agreementId, view.version, `${view.reference} revision ${view.version}`);
+    }),
+  );
   container.querySelectorAll('[data-a-query]').forEach((button) => button.addEventListener('click', () => ask(at('aQuery', button), 'query')));
   container.querySelectorAll('[data-a-decline]').forEach((button) => button.addEventListener('click', () => ask(at('aDecline', button), 'decline')));
 }
@@ -616,6 +644,7 @@ function hostActions(row, mayAward, mayDraft, mayUpdate) {
   if (row.issued) add('pdf-issued', 'PDF');
   if (row.final || row.instrument?.verifiedBy) add('pdf-executed', 'Executed PDF');
   if (row.final?.container) add('pdf-container', 'Signature container');
+  if (row.signatureLevel === 'QUALIFIED' && ['PARTIALLY_SIGNED', 'FINALISING', 'EXECUTED'].includes(row.status)) add('validate', 'Validate signatures');
   if (row.status === 'DRAFT' && mayUpdate && row.route === 'ELECTRONIC') add('edit', 'Change');
   if (row.status === 'DRAFT' && mayUpdate) add('submit', 'Put up for review');
   if ((row.status === 'DRAFT' || row.status === 'REVIEW') && row.route !== 'HISTORIC') add('findings', 'Check');
@@ -903,6 +932,8 @@ export async function hostAgreements(container, projectId, register, refresh) {
           return download(projectId, row, 'executed');
         case 'pdf-container':
           return download(projectId, row, 'container');
+        case 'validate':
+          return signatureValidation(row.agreementId, row.version, label);
         case 'findings': {
           const found = await api.get(`/v1/subcontract-agreements/${row.agreementId}/revisions/${row.version}/findings`).catch((error) => ({ error }));
           if (found.error) return toast('Could not check it', found.error.message, 'err');

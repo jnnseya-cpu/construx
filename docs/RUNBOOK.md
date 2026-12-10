@@ -815,11 +815,18 @@ released. What the operator looks after:
   certificates of the qualified trust services your signatories use, taken
   from the UK trusted list (or the EU's, through the EU List of Trusted Lists)
   — the CA that issues their qualified certificates. Readiness lists them and
-  goes DEGRADED when one expires. The platform fetches each certificate's CRL
-  (http/https) when a signature is uploaded, so the host must reach those
-  addresses; an unreachable list refuses the upload as "revocation unknown"
-  (503) rather than accepting it. Nothing is sent to the service but a GET for
-  its published list.
+  goes DEGRADED when one expires. When a signature is uploaded the platform
+  asks each certificate's OCSP responder (a POST of the RFC 6960 request) and
+  falls back to its CRL (a GET), both http/https, so the host must reach those
+  addresses; with neither answering the upload is refused as "revocation
+  unknown" (503) rather than accepted. The answers are kept with the signature,
+  and *Validate signatures* re-checks from them without any network.
+- **Time-stamping** (`AGREEMENT_TSA_URL`, `AGREEMENT_TSA_TRUST_PEM`, optional
+  `AGREEMENT_TSA_CREDENTIAL`). Use a qualified time-stamping service from the
+  trusted list. While it is configured, a signature that arrives unstamped is
+  stamped before it is recorded; if the authority does not answer the upload
+  is refused (503, try again) rather than recorded unstamped. Readiness says
+  which applies.
 - **The seal's public pages.** `/v1/agreement-seal/verify` is the address
   recipients are given; it serves the certificate to trust and a check of any
   PDF they hold. A new seal certificate (renewal) changes the fingerprint shown

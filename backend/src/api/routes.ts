@@ -13504,6 +13504,16 @@ export const ROUTES: Route[] = [
     },
   },
   {
+    method: 'GET',
+    pattern: '/v1/subcontract-agreements/:agreementId/revisions/:version/signature-validation',
+    // The specification's own path (§13.4). The project is the agreement's; the
+    // membership gate and every project check run on it as on any project route.
+    guest: 'SCOPED',
+    readOnly: true,
+    description: 'Every qualified signature on the revision validated again, offline, from what was kept when it was accepted — the anchor, the chain, the revocation answers as received — as at the time it was validated (its time-stamp, else its receipt). For a party, or a reader of awards',
+    handler: (platform, ctx) => subSigning.signatureValidation(platform, agreementContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version)),
+  },
+  {
     method: 'POST',
     pattern: '/v1/subcontract-agreements/:agreementId/revisions/:version/verify-instrument',
     // The specification's own path (§13.4). The project is the agreement's; the

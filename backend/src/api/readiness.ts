@@ -124,11 +124,16 @@ function agreementSeal(now: Date) {
 /** The qualified trust services whose signatures agreements accept. */
 function qualifiedServices(now: Date) {
   const anchors = new QualifiedTrust().anchors();
-  const base = { key: 'agreements.qualifiedTrust', label: 'Qualified signature services trusted', critical: false, env: ['QUALIFIED_TRUST_ANCHORS_PEM'] };
+  const base = { key: 'agreements.qualifiedTrust', label: 'Qualified signature services trusted', critical: false, env: ['QUALIFIED_TRUST_ANCHORS_PEM', 'AGREEMENT_TSA_URL', 'AGREEMENT_TSA_TRUST_PEM'] };
   if (!anchors.length) return { ...base, state: 'NOT_SET' as const, detail: 'No qualified trust service is trusted, so no agreement can be issued for qualified signatures (and a Scottish contract that must be self-proving is executed outside the platform).' };
   const lapsed = anchors.filter((anchor) => anchor.validTo < now.toISOString());
   if (lapsed.length) return { ...base, state: 'DEGRADED' as const, detail: `${lapsed.length} of the ${anchors.length} trusted certificates has expired: ${lapsed.map((anchor) => anchor.subject).join('; ')}. Replace it from the current trusted list.` };
-  return { ...base, state: 'CONFIGURED' as const, detail: `Qualified signatures are accepted from ${anchors.length} service certificate${anchors.length === 1 ? '' : 's'}: ${anchors.map((anchor) => anchor.subject).join('; ')}. Revocation is checked by CRL at upload.` };
+  const stamping = config.agreements.tsaUrl
+    ? new QualifiedTrust().stamps
+      ? ` A signature that arrives without a time-stamp is stamped by ${config.agreements.tsaUrl}.`
+      : ` AGREEMENT_TSA_URL is set but AGREEMENT_TSA_TRUST_PEM names no certificate to check its tokens against, so nothing is stamped.`
+    : ' No time-stamping authority is configured: a signature without its own time-stamp is validated as at its receipt.';
+  return { ...base, state: 'CONFIGURED' as const, detail: `Qualified signatures are accepted from ${anchors.length} service certificate${anchors.length === 1 ? '' : 's'}: ${anchors.map((anchor) => anchor.subject).join('; ')}. Revocation is asked of each certificate’s OCSP responder, then its revocation list, and the answers are kept with the signature.${stamping}` };
 }
 
 export function readiness(now = new Date()): Readiness {

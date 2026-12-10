@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { readiness } from '../src/api/readiness.ts';
 import { config } from '../src/config.ts';
-import { comparableName, QualifiedTrust } from '../src/signing/cades.ts';
+import { certificateParts, checkSignature, comparableName, parseDetached, QualifiedTrust, withSignatureTimestamp } from '../src/signing/cades.ts';
 import { qualifiedTrustService, rejectsCode } from './helpers.ts';
 
 /**
@@ -137,5 +138,251 @@ describe('a qualified signature made elsewhere, over the issued PDF', () => {
   it('compares names as a person would write them', () => {
     assert.equal(comparableName('DAN  Hále'), comparableName('dan hale'));
     assert.notEqual(comparableName('Dan Hale'), comparableName('Dan Hales'));
+  });
+});
+
+// --- OCSP, time-stamps, and validation as at a past date ------------------------------
+
+const OCSP_URL = 'http://ocsp.test-qtsp.example/';
+const TSA_URL = 'http://tsa.test-qtsp.example/';
+const DAY = 86_400_000;
+
+type Service = ReturnType<typeof qualifiedTrustService>;
+
+/** A transport standing in for the network: the service's OCSP responder, its CRL and its TSA, each recorded. */
+function network(service: Service, answers: { ocsp?: (request: Buffer) => Buffer; crl?: () => Buffer; tsa?: (request: Buffer) => Buffer } = {}) {
+  const calls: string[] = [];
+  return {
+    calls,
+    transport: {
+      get: async (url: string) => {
+        calls.push(`GET ${url}`);
+        if (url !== CRL_URL || !answers.crl) throw new Error('connection refused');
+        return answers.crl();
+      },
+      post: async (url: string, payload: Buffer, contentType: string) => {
+        calls.push(`POST ${url} ${contentType}`);
+        if (url === OCSP_URL && answers.ocsp) return answers.ocsp(payload);
+        if (url === TSA_URL && answers.tsa) return answers.tsa(payload);
+        throw new Error('connection refused');
+      },
+    },
+  };
+}
+
+const signatureValueOf = (cms: Buffer) => checkSignature(parseDetached(cms), document).signatureValue;
+
+describe('revocation asked of the service by OCSP, with the revocation list as the fallback', () => {
+  it('accepts a good OCSP answer from the CA itself, and from a responder the CA certified, without reading the list', async () => {
+    const service = qualifiedTrustService({ crlUrl: CRL_URL, ocspUrl: OCSP_URL });
+    const dan = service.issue('Dan Hale');
+    for (const signer of ['ca', 'responder'] as const) {
+      const net = network(service, { ocsp: (request) => service.ocsp(request, { signer }), crl: () => service.crl() });
+      const result = await new QualifiedTrust(service.anchorPem, net.transport).verify(service.sign(document, dan), document);
+      assert.equal(result.revocation.length, 1);
+      assert.equal(result.revocation[0]!.kind, 'OCSP', signer);
+      assert.equal(result.revocation[0]!.status, 'GOOD');
+      assert.equal(result.revocation[0]!.url, OCSP_URL);
+      assert.deepEqual(net.calls, [`POST ${OCSP_URL} application/ocsp-request`], 'the list is not read when OCSP answers');
+      assert.equal(result.kept.revocation[0]!.evidence.hash, `sha256:${createHash('sha256').update(result.kept.revocation[0]!.bytes).digest('hex')}`);
+    }
+  });
+
+  it('refuses a certificate OCSP says is revoked', async () => {
+    const service = qualifiedTrustService({ crlUrl: CRL_URL, ocspUrl: OCSP_URL });
+    const dan = service.issue('Dan Hale');
+    const net = network(service, { ocsp: (request) => service.ocsp(request, { revoked: new Map([[dan.serial.toString('hex'), new Date(Date.now() - 3_600_000)]]) }), crl: () => service.crl() });
+    await rejectsCode(() => new QualifiedTrust(service.anchorPem, net.transport).verify(service.sign(document, dan), document), 'QUALIFIED_CERTIFICATE_REVOKED');
+  });
+
+  it('does not take a forged, replayed, "unknown", failed or stale OCSP answer: it falls back to the list, and with no list it refuses', async () => {
+    const service = qualifiedTrustService({ crlUrl: CRL_URL, ocspUrl: OCSP_URL });
+    const dan = service.issue('Dan Hale');
+    const otherResponder = qualifiedTrustService().unit('Somebody Else OCSP', '1.3.6.1.5.5.7.3.9');
+    const bad: Array<[string, (request: Buffer) => Buffer]> = [
+      ['signed by a stranger', (request) => service.ocsp(request, { signer: 'stranger' })],
+      ['another request’s nonce', (request) => service.ocsp(request, { nonce: 'other' })],
+      ['unknown', (request) => service.ocsp(request, { unknown: true })],
+      ['tryLater', (request) => service.ocsp(request, { responseStatus: 3 })],
+      ['out of date', (request) => service.ocsp(request, { thisUpdate: new Date(Date.now() - 3 * DAY), nextUpdate: new Date(Date.now() - 2 * DAY) })],
+      ['no next update and over a day old', (request) => service.ocsp(request, { thisUpdate: new Date(Date.now() - 2 * DAY), nextUpdate: null })],
+      ['not bytes of a response', () => Buffer.from('<html>proxy error</html>')],
+      ['a responder the CA did not certify', () => otherResponder.der],
+    ];
+    for (const [label, answer] of bad) {
+      const withList = network(service, { ocsp: answer, crl: () => service.crl() });
+      const result = await new QualifiedTrust(service.anchorPem, withList.transport).verify(service.sign(document, dan), document);
+      assert.equal(result.revocation[0]!.kind, 'CRL', label);
+      assert.deepEqual(withList.calls, [`POST ${OCSP_URL} application/ocsp-request`, `GET ${CRL_URL}`], label);
+      const noList = network(service, { ocsp: answer });
+      await rejectsCode(() => new QualifiedTrust(service.anchorPem, noList.transport).verify(service.sign(document, dan), document), 'QUALIFIED_REVOCATION_UNKNOWN', label);
+    }
+  });
+
+  it('reads an answer from openssl’s own OCSP responder, an independent implementation', async (t) => {
+    if (spawnSync('openssl', ['version']).status !== 0) {
+      t.skip('openssl is not on this machine');
+      return;
+    }
+    const service = qualifiedTrustService({ ocspUrl: OCSP_URL });
+    const dan = service.issue('Dan Hale');
+    const revokedPerson = service.issue('Rhona Revoked');
+    const dir = mkdtempSync(join(tmpdir(), 'construx-ocsp-'));
+    writeFileSync(join(dir, 'ca.pem'), service.anchorPem);
+    writeFileSync(join(dir, 'responder.pem'), service.responder.certPem);
+    writeFileSync(join(dir, 'responder.key'), service.responder.keyPem);
+    const expiry = '301231000000Z';
+    const revokedAt = `${new Date(Date.now() - 3_600_000).toISOString().slice(2, 19).replace(/[-:T]/g, '')}Z`;
+    writeFileSync(join(dir, 'index.txt'), `V\t${expiry}\t\t${dan.serial.toString('hex').toUpperCase()}\tunknown\t/CN=Dan Hale\nR\t${expiry}\t${revokedAt}\t${revokedPerson.serial.toString('hex').toUpperCase()}\tunknown\t/CN=Rhona Revoked\n`);
+    const respond = (request: Buffer) => {
+      writeFileSync(join(dir, 'request.der'), request);
+      const run = spawnSync('openssl', ['ocsp', '-index', join(dir, 'index.txt'), '-CA', join(dir, 'ca.pem'), '-rsigner', join(dir, 'responder.pem'), '-rkey', join(dir, 'responder.key'), '-reqin', join(dir, 'request.der'), '-respout', join(dir, 'response.der'), '-ndays', '1']);
+      assert.equal(run.status, 0, run.stderr.toString());
+      return readFileSync(join(dir, 'response.der'));
+    };
+    const trust = new QualifiedTrust(service.anchorPem, network(service, { ocsp: respond }).transport);
+    const result = await trust.verify(service.sign(document, dan), document);
+    assert.equal(result.revocation[0]!.kind, 'OCSP');
+    assert.equal(result.revocation[0]!.status, 'GOOD');
+    await rejectsCode(() => trust.verify(service.sign(document, revokedPerson), document), 'QUALIFIED_CERTIFICATE_REVOKED');
+  });
+});
+
+describe('a signature validated as at its time-stamp, not as at upload', () => {
+  it('carries its own time-stamp (CAdES-T): validated as at the stamped time, the stamp checked over the signature value', async () => {
+    const service = qualifiedTrustService({ crlUrl: CRL_URL, ocspUrl: OCSP_URL });
+    const dan = service.issue('Dan Hale');
+    const cms = service.sign(document, dan, { signingTime: new Date(Date.now() - 2 * 3_600_000) });
+    const stampedAt = new Date(Date.now() - 3_600_000);
+    const stamped = withSignatureTimestamp(cms, service.timestamp(signatureValueOf(cms), { genTime: stampedAt }));
+    const trust = new QualifiedTrust(service.anchorPem, network(service, { ocsp: (request) => service.ocsp(request) }).transport);
+    const result = await trust.verify(stamped, document);
+    assert.equal(result.proofOfTime, 'SIGNATURE_TIMESTAMP');
+    assert.equal(result.validationTime, new Date(Math.floor(stampedAt.getTime() / 1000) * 1000).toISOString());
+    assert.match(result.timestamp!.tsa, /Test Qualified TSA/);
+    // Without one, it is validated as at receipt.
+    const plain = await trust.verify(cms, document);
+    assert.equal(plain.proofOfTime, 'RECEIPT');
+    assert.equal(plain.validationTime, plain.verifiedAt);
+  });
+
+  it('refuses a time-stamp over another signature, from an authority nobody trusts, from a unit not for time-stamping, or one stamped before the signature says it was made', async () => {
+    const service = qualifiedTrustService({ ocspUrl: OCSP_URL });
+    const dan = service.issue('Dan Hale');
+    const cms = service.sign(document, dan);
+    const trust = new QualifiedTrust(service.anchorPem, network(service, { ocsp: (request) => service.ocsp(request) }).transport);
+    await rejectsCode(() => trust.verify(withSignatureTimestamp(cms, service.timestamp(Buffer.from('another signature'))), document), 'QUALIFIED_TIMESTAMP_INVALID');
+    const stranger = qualifiedTrustService();
+    await rejectsCode(() => trust.verify(withSignatureTimestamp(cms, stranger.timestamp(signatureValueOf(cms))), document), 'QUALIFIED_TIMESTAMP_INVALID');
+    const notTsa = service.unit('Not A TSA', '1.3.6.1.5.5.7.3.9');
+    await rejectsCode(() => trust.verify(withSignatureTimestamp(cms, service.timestamp(signatureValueOf(cms), { unitIssued: notTsa })), document), 'QUALIFIED_TIMESTAMP_INVALID');
+    await rejectsCode(() => trust.verify(withSignatureTimestamp(cms, service.timestamp(signatureValueOf(cms), { genTime: new Date(Date.now() - 2 * DAY) })), document), 'QUALIFIED_SIGNATURE_MALFORMED');
+    await rejectsCode(() => trust.verify(withSignatureTimestamp(cms, service.timestamp(signatureValueOf(cms), { genTime: new Date(Date.now() + DAY) })), document), 'QUALIFIED_TIMESTAMP_INVALID');
+  });
+
+  it('accepts a certificate revoked after the time-stamp, and refuses one revoked before it', async () => {
+    const service = qualifiedTrustService({ ocspUrl: OCSP_URL });
+    const dan = service.issue('Dan Hale');
+    const cms = service.sign(document, dan, { signingTime: new Date(Date.now() - 3 * DAY) });
+    const stamped = withSignatureTimestamp(cms, service.timestamp(signatureValueOf(cms), { genTime: new Date(Date.now() - 2 * DAY) }));
+    const revokedOn = (at: Date) => new QualifiedTrust(service.anchorPem, network(service, { ocsp: (request) => service.ocsp(request, { revoked: new Map([[dan.serial.toString('hex'), at]]) }) }).transport);
+    const later = await revokedOn(new Date(Date.now() - DAY)).verify(stamped, document);
+    assert.equal(later.revocation[0]!.status, 'REVOKED');
+    assert.equal(later.proofOfTime, 'SIGNATURE_TIMESTAMP');
+    await rejectsCode(() => revokedOn(new Date(Date.now() - 2.5 * DAY)).verify(stamped, document), 'QUALIFIED_CERTIFICATE_REVOKED');
+    // Without a time-stamp there is no earlier time to validate as at.
+    await rejectsCode(() => revokedOn(new Date(Date.now() - DAY)).verify(cms, document), 'QUALIFIED_CERTIFICATE_REVOKED');
+  });
+
+  it('accepts a certificate that expired after its time-stamp only when the service still answers for expired certificates', async () => {
+    const service = qualifiedTrustService({ crlUrl: CRL_URL, ocspUrl: OCSP_URL });
+    const expired = service.issue('Dan Hale', { from: new Date(Date.now() - 400 * DAY), to: new Date(Date.now() - 10 * DAY) });
+    const cms = service.sign(document, expired, { signingTime: new Date(Date.now() - 20 * DAY) });
+    const stamped = withSignatureTimestamp(cms, service.timestamp(signatureValueOf(cms), { genTime: new Date(Date.now() - 20 * DAY) }));
+    const archive = await new QualifiedTrust(service.anchorPem, network(service, { ocsp: (request) => service.ocsp(request, { archiveCutoff: new Date(Date.now() - 365 * DAY) }) }).transport).verify(stamped, document);
+    assert.equal(archive.validationTime.slice(0, 10), new Date(Date.now() - 20 * DAY).toISOString().slice(0, 10));
+    const listed = await new QualifiedTrust(service.anchorPem, network(service, { crl: () => service.crl([], { expiredCertsFrom: new Date(Date.now() - 500 * DAY) }) }).transport).verify(stamped, document);
+    assert.equal(listed.revocation[0]!.kind, 'CRL');
+    await rejectsCode(() => new QualifiedTrust(service.anchorPem, network(service, { ocsp: (request) => service.ocsp(request) }).transport).verify(stamped, document), 'QUALIFIED_REVOCATION_UNKNOWN');
+    await rejectsCode(() => new QualifiedTrust(service.anchorPem, network(service, { ocsp: (request) => service.ocsp(request, { archiveCutoff: new Date(Date.now() - 5 * DAY) }) }).transport).verify(stamped, document), 'QUALIFIED_REVOCATION_UNKNOWN');
+    // Unstamped, an expired certificate is expired.
+    await rejectsCode(() => new QualifiedTrust(service.anchorPem, network(service, { ocsp: (request) => service.ocsp(request) }).transport).verify(cms, document), 'QUALIFIED_CERTIFICATE_EXPIRED');
+  });
+
+  it('time-stamps a signature that arrives without one, from the configured authority, and refuses an answer to another request', async () => {
+    const service = qualifiedTrustService({ ocspUrl: OCSP_URL });
+    const dan = service.issue('Dan Hale');
+    const cms = service.sign(document, dan);
+    const options = { tsaUrl: TSA_URL, tsaAnchorsPem: service.anchorPem };
+    const trust = new QualifiedTrust(service.anchorPem, network(service, { ocsp: (request) => service.ocsp(request), tsa: (request) => service.timestampResponse(request) }).transport, options);
+    assert.equal(trust.stamps, true);
+    const { token, check } = await trust.stamp(signatureValueOf(cms));
+    const result = await trust.verify(withSignatureTimestamp(cms, token), document);
+    assert.equal(result.proofOfTime, 'SIGNATURE_TIMESTAMP');
+    assert.equal(result.timestamp!.serialNumber, check.serialNumber);
+    const replayed = new QualifiedTrust(service.anchorPem, network(service, { tsa: (request) => service.timestampResponse(request, { nonce: 'other' }) }).transport, options);
+    await rejectsCode(() => replayed.stamp(signatureValueOf(cms)), 'TIMESTAMP_REFUSED');
+    const refused = new QualifiedTrust(service.anchorPem, network(service, { tsa: (request) => service.timestampResponse(request, { status: 2 }) }).transport, options);
+    await rejectsCode(() => refused.stamp(signatureValueOf(cms)), 'TIMESTAMP_REFUSED');
+    assert.equal(new QualifiedTrust(service.anchorPem, async () => Buffer.alloc(0), {}).stamps, false);
+  });
+
+  it('reads a time-stamp made by openssl ts, an independent authority', async (t) => {
+    if (spawnSync('openssl', ['version']).status !== 0) {
+      t.skip('openssl is not on this machine');
+      return;
+    }
+    const service = qualifiedTrustService({ ocspUrl: OCSP_URL });
+    const dan = service.issue('Dan Hale');
+    const cms = service.sign(document, dan);
+    const dir = mkdtempSync(join(tmpdir(), 'construx-tsa-'));
+    writeFileSync(join(dir, 'tsa.pem'), service.timestampingUnit.certPem);
+    writeFileSync(join(dir, 'tsa.key'), service.timestampingUnit.keyPem);
+    writeFileSync(join(dir, 'value.bin'), signatureValueOf(cms));
+    writeFileSync(join(dir, 'serial'), '01\n');
+    writeFileSync(join(dir, 'tsa.cnf'), `[ tsa ]\ndefault_tsa = tsa_config\n[ tsa_config ]\ndir = ${dir}\nserial = $dir/serial\nsigner_cert = $dir/tsa.pem\nsigner_key = $dir/tsa.key\nsigner_digest = sha256\ndefault_policy = 1.2.3.4.1\ndigests = sha256\ness_cert_id_alg = sha256\naccuracy = secs:1\nordering = no\ntsa_name = no\ness_cert_id_chain = no\n`);
+    const query = spawnSync('openssl', ['ts', '-query', '-data', join(dir, 'value.bin'), '-sha256', '-cert', '-out', join(dir, 'request.tsq')]);
+    assert.equal(query.status, 0, query.stderr.toString());
+    const reply = spawnSync('openssl', ['ts', '-reply', '-config', join(dir, 'tsa.cnf'), '-queryfile', join(dir, 'request.tsq'), '-token_out', '-out', join(dir, 'token.der')]);
+    assert.equal(reply.status, 0, reply.stderr.toString());
+    const trust = new QualifiedTrust(service.anchorPem, network(service, { ocsp: (request) => service.ocsp(request) }).transport);
+    const result = await trust.verify(withSignatureTimestamp(cms, readFileSync(join(dir, 'token.der'))), document);
+    assert.equal(result.proofOfTime, 'SIGNATURE_TIMESTAMP');
+    assert.equal(result.timestamp!.policy, '1.2.3.4.1');
+    // And openssl reads the token this platform embedded, over the same value.
+    writeFileSync(join(dir, 'ca.pem'), service.anchorPem);
+    const verify = spawnSync('openssl', ['ts', '-verify', '-in', join(dir, 'token.der'), '-token_in', '-data', join(dir, 'value.bin'), '-CAfile', join(dir, 'ca.pem'), '-untrusted', join(dir, 'tsa.pem')]);
+    assert.equal(verify.status, 0, verify.stderr.toString());
+    // Its own helper's tokens read the same way to openssl.
+    writeFileSync(join(dir, 'ours.der'), service.timestamp(signatureValueOf(cms)));
+    const ours = spawnSync('openssl', ['ts', '-verify', '-in', join(dir, 'ours.der'), '-token_in', '-data', join(dir, 'value.bin'), '-CAfile', join(dir, 'ca.pem'), '-untrusted', join(dir, 'tsa.pem')]);
+    assert.equal(ours.status, 0, ours.stderr.toString());
+  });
+
+  it('is validated again later, offline, from what was kept — after every service has stopped answering', async () => {
+    const service = qualifiedTrustService({ crlUrl: CRL_URL, ocspUrl: OCSP_URL });
+    const dan = service.issue('Dan Hale');
+    const cms = service.sign(document, dan);
+    const stamped = withSignatureTimestamp(cms, service.timestamp(signatureValueOf(cms), { genTime: new Date(Date.now() - 60_000) }));
+    const online = new QualifiedTrust(service.anchorPem, network(service, { ocsp: (request) => service.ocsp(request) }).transport);
+    const offline = new QualifiedTrust(service.anchorPem, network(service).transport);
+    for (const [label, input] of [['time-stamped', stamped], ['as at receipt', cms]] as const) {
+      const accepted = await online.verify(input, document);
+      const kept = { revocation: accepted.kept.revocation.map((answer) => ({ kind: answer.evidence.kind, url: answer.evidence.url, bytes: answer.bytes })), anchorDer: accepted.kept.anchorDer, chainDer: accepted.kept.chainDer };
+      const report = offline.revalidate(input, document, kept, new Date(accepted.verifiedAt));
+      assert.equal(report.valid, true, `${label}: ${JSON.stringify(report.checks)}`);
+      assert.equal(report.proofOfTime, label === 'time-stamped' ? 'SIGNATURE_TIMESTAMP' : 'RECEIPT');
+      assert.ok(report.checks.some((entry) => /not revoked then/.test(entry.check) && /OCSP good/.test(entry.detail)));
+      // Another document, a kept answer altered, or a kept answer that says revoked before: not valid.
+      assert.equal(offline.revalidate(input, Buffer.from('another document'), kept, new Date(accepted.verifiedAt)).valid, false);
+      const altered = Buffer.from(kept.revocation[0]!.bytes);
+      altered[altered.length - 5] = altered[altered.length - 5]! ^ 0xff;
+      assert.equal(offline.revalidate(input, document, { ...kept, revocation: [{ ...kept.revocation[0]!, bytes: altered }] }, new Date(accepted.verifiedAt)).valid, false);
+    }
+    const revokedEarly = network(service, { ocsp: (request) => service.ocsp(request, { revoked: new Map([[dan.serial.toString('hex'), new Date(Date.now() - 2 * DAY)]]) }) });
+    const request = { kind: 'OCSP' as const, url: OCSP_URL, bytes: await revokedEarly.transport.post(OCSP_URL, (await import('../src/signing/revocation.ts')).ocspRequest(certificateParts(dan.der), certificateParts(service.rootDer), randomBytes(16)), 'application/ocsp-request') };
+    const report = offline.revalidate(stamped, document, { revocation: [request], anchorDer: service.rootDer, chainDer: [dan.der] }, new Date());
+    assert.equal(report.valid, false);
+    assert.ok(report.checks.some((entry) => !entry.ok && /revoked on/.test(entry.detail)));
   });
 });

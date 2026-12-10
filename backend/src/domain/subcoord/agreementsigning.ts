@@ -17,7 +17,7 @@ import { buildTransactionalMime } from '../../messaging/render.ts';
 import { sendMail } from '../../messaging/smtp.ts';
 import type { Platform } from '../../platform.ts';
 import { normaliseSignature, SIGNATURE_IMAGE, SignatureImageError, type Crop } from '../../signing/handwritten.ts';
-import { checkSignature, comparableName, parseDetached, signatureContainer } from '../../signing/cades.ts';
+import { checkSignature, comparableName, parseDetached, signatureContainer, withSignatureTimestamp, type RevalidationReport } from '../../signing/cades.ts';
 import { verifySeal } from '../../signing/pades.ts';
 import { inviteToProject } from '../invitation.ts';
 import { verifiedAddress } from '../orgemail.ts';
@@ -43,6 +43,7 @@ import {
   expireLapsed,
   fileContract,
   levelOf,
+  type QualifiedEvidence,
 } from './agreements.ts';
 import { isSupplierCaller, requireCoordination, states, text } from './shared.ts';
 
@@ -620,9 +621,17 @@ export async function signQualified(platform: Platform, ctx: EngineContext, agre
   if (comparableName(verified.signer.name) !== comparableName(slot.name)) {
     throw new DomainError('QUALIFIED_NAME_MISMATCH', `The qualified certificate is ${verified.signer.name}’s, and this field is for ${slot.name}. The signatory signs with their own certificate; if that is their name, the host appoints them under it.`, 422);
   }
-  const cms = parseDetached(input.bytes).cms;
+  // Time-stamped as it is received, where an authority is configured and the signature carries none.
+  let cms = parseDetached(input.bytes).cms;
+  let stampedOnReceipt: QualifiedEvidence['stampedOnReceipt'];
+  if (platform.qualifiedTrust.stamps && !verified.timestamp) {
+    const stamped = await platform.qualifiedTrust.stamp(checkSignature(parseDetached(cms), issued.bytes).signatureValue);
+    cms = withSignatureTimestamp(cms, stamped.token);
+    stampedOnReceipt = { genTime: stamped.check.genTime, tsa: stamped.check.tsa };
+  }
   const cmsHash = hashBytes(cms);
   await platform.evidence.store(ctx.tenantId, cmsHash, cms, 'application/pkcs7-signature');
+  const kept = await keepValidationData(platform, ctx.tenantId, verified.kept);
 
   // Read again after the awaits: recorded only against the revision as it stands now.
   const current = revisionOf(ctx, agreementId, version);
@@ -657,6 +666,11 @@ export async function signQualified(platform: Platform, ctx: EngineContext, agre
       revocation: verified.revocation,
       digestAlgorithm: verified.digestAlgorithm,
       ...(verified.signingTime ? { signingTime: verified.signingTime } : {}),
+      ...(verified.timestamp ? { timestamp: verified.timestamp } : {}),
+      validationTime: verified.validationTime,
+      proofOfTime: verified.proofOfTime,
+      ...(stampedOnReceipt ? { stampedOnReceipt } : {}),
+      kept,
       verifiedAt: verified.verifiedAt,
     },
   };
@@ -715,6 +729,58 @@ export function signatureChallenge(platform: Platform, ctx: EngineContext, agree
   return { binding, publicKey: beginBoundAssertion(ctx.auth.actorId, binding) };
 }
 
+/**
+ * Keep what a qualified signature's validation relied on — the anchor, the
+ * chain, every revocation answer as received — in the tenancy's store by
+ * hash, so it can be validated again later without asking anybody.
+ */
+async function keepValidationData(platform: Platform, tenantId: string, kept: { anchorDer: Buffer; chainDer: Buffer[]; revocation: Array<{ evidence: { kind: 'OCSP' | 'CRL'; url: string }; bytes: Buffer }> }): Promise<NonNullable<QualifiedEvidence['kept']>> {
+  const store = async (bytes: Buffer, type: string) => {
+    const hash = hashBytes(bytes);
+    if (!(await platform.evidence.holds(tenantId, hash))) await platform.evidence.store(tenantId, hash, bytes, type);
+    return hash;
+  };
+  return {
+    anchorHash: await store(kept.anchorDer, 'application/pkix-cert'),
+    chainHashes: await Promise.all(kept.chainDer.map((der) => store(der, 'application/pkix-cert'))),
+    revocation: await Promise.all(kept.revocation.map(async (answer) => ({ kind: answer.evidence.kind, url: answer.evidence.url, hash: await store(answer.bytes, answer.evidence.kind === 'OCSP' ? 'application/ocsp-response' : 'application/pkix-crl') }))),
+  };
+}
+
+/** The kept revocation answers of a qualified signature, as bytes. */
+async function keptRevocation(platform: Platform, tenantId: string, entry: QualifiedEvidence): Promise<Array<{ kind: 'OCSP' | 'CRL'; url: string; bytes: Buffer }>> {
+  return Promise.all((entry.kept?.revocation ?? []).map(async (answer) => ({ kind: answer.kind, url: answer.url, bytes: (await platform.evidence.fetch(tenantId, answer.hash)).bytes })));
+}
+
+/**
+ * Every qualified signature on a revision, validated again from what was kept
+ * when it was accepted, as at the time it was validated — offline. For a
+ * party to the agreement, or a reader of awards.
+ */
+export async function signatureValidation(platform: Platform, ctx: EngineContext, agreementId: string, version: number): Promise<{ reports: Array<{ slotId: string; name: string; report: RevalidationReport }> }> {
+  requireCoordination(ctx);
+  const agreement = revisionOf(ctx, agreementId, version);
+  if (isSupplierCaller(ctx)) {
+    if (!supplierMaySee(ctx, agreement)) throw new DomainError('AGREEMENT_NOT_FOUND', 'No such agreement revision on this project.', 404);
+  } else if (!agreement.slots.some((slot) => slot.userId === ctx.auth.actorId && slot.party === 'HOST')) {
+    authorise(ctx, 'PROCUREMENT_AWARD', 'R', { dataSensitivity: 'COMMERCIAL_L3' });
+  }
+  const issued = agreement.issued ? (await platform.evidence.fetch(ctx.tenantId, agreement.issued.pdfHash)).bytes : Buffer.alloc(0);
+  const reports: Array<{ slotId: string; name: string; report: RevalidationReport }> = [];
+  for (const entry of agreement.signatures) {
+    const qualified = entry.qualified;
+    if (!qualified?.kept) continue;
+    const cms = (await platform.evidence.fetch(ctx.tenantId, qualified.cmsHash)).bytes;
+    const report = platform.qualifiedTrust.revalidate(cms, issued, {
+      revocation: await keptRevocation(platform, ctx.tenantId, qualified),
+      anchorDer: (await platform.evidence.fetch(ctx.tenantId, qualified.kept.anchorHash)).bytes,
+      chainDer: await Promise.all(qualified.kept.chainHashes.map(async (hash) => (await platform.evidence.fetch(ctx.tenantId, hash)).bytes)),
+    }, new Date(qualified.verifiedAt));
+    reports.push({ slotId: entry.slotId, name: entry.name, report });
+  }
+  return { reports };
+}
+
 // --- Finalisation ---------------------------------------------------------------------
 
 const inFlight = new Set<string>();
@@ -751,7 +817,7 @@ export async function finaliseAgreement(platform: Platform, where: { tenantId: s
       const snapshot = JSON.parse(snapshotHeld.bytes.toString('utf8')) as ExportDocument;
       const level = levelOf(agreement);
       const fills = new Map<string, SignatureFill>();
-      const qualified: Buffer[] = [];
+      const qualified: Array<{ cms: Buffer; revocation: Array<{ kind: 'OCSP' | 'CRL'; bytes: Buffer }> }> = [];
       let issuedPdf: Buffer | undefined;
       for (const entry of agreement.signatures) {
         // An advanced signature is checked again from its own evidence before it is placed.
@@ -765,7 +831,7 @@ export async function finaliseAgreement(platform: Platform, where: { tenantId: s
           } catch {
             throw new Error(`${entry.name}’s qualified signature no longer verifies over the issued PDF.`);
           }
-          qualified.push(cms);
+          qualified.push({ cms, revocation: await keptRevocation(platform, where.tenantId, entry.qualified) });
           const service = /CN=([^,]+)/.exec(entry.qualified.signer.issuer)?.[1] ?? entry.qualified.signer.issuer;
           fills.set(entry.slotId, { mark: 'Qualified electronic signature', lines: [`Signed by ${entry.name}, ${entry.capacity}`, `${entry.signedAt.slice(0, 19).replace('T', ' ')} UTC · certificate from ${service}`] });
           continue;

@@ -40972,22 +40972,57 @@ live signing session). It is accepted only when:
   for signatures not seals, and its key usage includes non-repudiation;
 - the chain verifies to an anchor in `QUALIFIED_TRUST_ANCHORS_PEM` (the CA
   certificates of qualified services, from the UK or EU trusted list), every
-  certificate valid now;
-- no certificate below the anchor is revoked: its CRL is fetched (re-read
-  hourly at most), must be signed by its issuer and current, and the signer's
-  must be checkable — unknown is refused, not passed. The addresses fetched are
-  read from certificates only after their chain has verified to a trusted
-  anchor, and only http/https: an uploaded file cannot make the server fetch a
-  URL of its choosing;
+  certificate valid **at the validation time** (below);
+- no certificate below the anchor is revoked (`signing/revocation.ts`): its
+  **OCSP responder** (RFC 6960, from the authority-information-access
+  extension) is asked first — a request with a nonce, an answer accepted only
+  when signed by the issuing CA or by a responder the CA certified for OCSP
+  signing, naming exactly this certificate, echoing the nonce if it echoes one,
+  and current (within its next update, or under a day old without one). A
+  forged, replayed, "unknown", failed or stale OCSP answer falls back to the
+  **CRL** (re-read hourly at most, signed by its issuer and current), and with
+  neither giving a definite answer the status is unknown, which is refused, not
+  passed. The addresses asked are read from certificates only after their chain
+  has verified to a trusted anchor, and only http/https: an uploaded file
+  cannot make the server fetch a URL of its choosing;
 - the certificate is the slot's signatory's (names compared ignoring case,
   accents and spacing; `QUALIFIED_NAME_MISMATCH`).
 
+**Validated as at a time, not just at upload.** A signature carrying its own
+**signature time-stamp** (CAdES-T: an RFC 3161 token over the signature value,
+an unsigned attribute) is validated *as at the time-stamp* (`signing/timestamp.ts`):
+the token's imprint must be the hash of exactly that signature value, its
+content a TSTInfo, its signed attributes matching it, its signer a
+time-stamping unit (extended key usage timeStamping) valid at the stated time
+and chaining to a trusted anchor or the configured authority's certificate; a
+signing time after the stamp, or a stamp in the future, is refused. Then a
+certificate **revoked after the time-stamp is accepted** and one revoked before
+it refused, and a certificate that has **expired since** is accepted only when
+its service says it still answers for expired certificates (the CRL's
+ExpiredCertsOnCRL, or the OCSP archive cutoff, at or before the expiry) —
+otherwise whether it was revoked in time cannot be established and it is
+refused. A signature without a time-stamp is validated as at receipt; where
+`AGREEMENT_TSA_URL` (with `AGREEMENT_TSA_TRUST_PEM` to check its tokens, and an
+optional `AGREEMENT_TSA_CREDENTIAL` header) is configured, it is **time-stamped
+as it is received** — the token checked, its nonce matched to the request — and
+the stamped signature is what is kept.
+
 The `.p7s` is kept as restricted evidence (`AGREEMENT_QUALIFIED_SIGNATURE`)
-with what was established (signer, chain, anchor, the CRL read). A scan and a
+with what was established (signer, chain, anchor, revocation, the time-stamp,
+the validation time and its basis), and **what it relied on is kept beside it
+by hash**: the anchor certificate, the chain, and every OCSP response or CRL
+exactly as received. `GET /v1/subcontract-agreements/:agreementId/revisions/:version/signature-validation`
+(a party, or a reader of awards; *Validate signatures* on both Agreements
+cards) validates every qualified signature **again, offline**, from those
+alone — nothing is asked of any service, so it still works after the
+certificates expire and the services stop answering — as at the signature's
+time-stamp, else its receipt, and reports each check. A scan and a
 tick cannot sign a qualified agreement. At finalisation each signature is
 checked again over the issued PDF; the executed PDF's fields say *Qualified
 electronic signature* with the certificate's service, and every signature is
-combined into one CMS (parallel CAdES signatures) in an **ASiC-S container**
+combined into one CMS (parallel CAdES signatures, with every OCSP response
+and CRL relied on in its revocation field — version 5 when OCSP is present) in
+an **ASiC-S container**
 with the issued PDF byte for byte (`mimetype` first and stored), kept as
 `AGREEMENT_SIGNATURE_CONTAINER`, filed in the CDE contracts area beside the
 executed PDF, attached to both copies sent, and downloadable by a party.
@@ -40997,7 +41032,7 @@ alternative route at every level (a witness is a formality the platform does
 not perform). Issue needs a trusted service (`QUALIFIED_TRUST_UNCONFIGURED`);
 readiness lists the services trusted.
 
-**Tested:** `tests/cades.test.ts` (8) against a trust service built in the test
+**Tested:** `tests/cades.test.ts` (19) against a trust service built in the test
 (root CA, qualified certificates with QC statements and a CRL address, CRLs,
 CAdES signatures — `qualifiedTrustService` in `tests/helpers.ts`): accepted;
 PEM read; another document, a broken signature, an attached signature, no
@@ -41007,13 +41042,35 @@ untrusted service, a lapsed certificate and no trust configured refused; a
 revoked certificate refused, and an unreachable, forged, stale or absent CRL
 refused as unknown; **a CAdES signature made by `openssl cms -cades` with an
 RSA key accepted** (where openssl is present, as on the CI runners); readiness.
-`tests/agreements.test.ts` (37): a Scottish agreement issued electronically
+OCSP: a good answer from the CA and from a delegated responder accepted without
+reading the list; a revoked answer refused; an answer signed by a stranger,
+another request's nonce, "unknown", tryLater, out of date, over a day old
+without a next update, not a response, and a stranger's certificate each
+falling back to the CRL, and refused with no CRL; **answers from `openssl
+ocsp` acting as the responder read, good and revoked**. Time-stamps: a CAdES-T
+signature validated as at its stamp; a stamp over another signature, from an
+untrusted authority, from a unit not for time-stamping, before the signing
+time or in the future refused; revoked after the stamp accepted and before it
+refused; expired since the stamp accepted with an OCSP archive cutoff or a CRL
+ExpiredCertsOnCRL, refused without or with one after the expiry; stamping on
+receipt, an answer to another request and a refusal; **a token made by
+`openssl ts -reply` read, and the test authority's tokens verified by `openssl
+ts -verify`**; offline re-validation from the kept data valid with every
+service unreachable, and not valid for another document, an altered kept
+answer, or a kept answer saying revoked before the stamp.
+`tests/agreements.test.ts` (39): a Scottish agreement issued electronically
 with qualified signatures; every refusal recording nothing; two qualified
 signatures executing it; the executed PDF; the container's entries, its PDF
 equal to the issued one, both certificates, **`openssl cms -verify` verifying
 every signature in it against the issued PDF**; filed in the CDE; sent to both
 organisations; the upload route refusing an anonymous caller and a wrong
-document and signing; and the public seal routes. `tools/agreementwalk.mjs`:
+document and signing; and the public seal routes. A second service answering
+by OCSP with a time-stamping authority: each signature stamped as it arrives,
+the stored signature carrying the stamp, the OCSP answers kept; with every
+service then unreachable both signatures re-validate as at their stamps, for
+either party and not for another supplier; the executed container carries both
+OCSP answers and `openssl cms -verify` reads it; the validation route over
+HTTP. `tools/agreementwalk.mjs`:
 the supplier's signatory refused in the panel for somebody else's certificate,
 then signs with their own `.p7s`, the host signs, the Scottish agreement is
 executed and its container downloads.
@@ -41021,8 +41078,7 @@ executed and its container downloads.
 **Not done:** the platform does not *make* qualified signatures (each
 signatory's own trust service does), and is not a full EN 319 102-1 validator:
 it does not read the trusted lists itself (the operator supplies the
-anchors), does not check OCSP (CRL only), and validates at upload rather than
-at a past time with a timestamp. A PAdES-signed PDF (the signature inside the
+anchors). A PAdES-signed PDF (the signature inside the
 file) is not accepted — only a detached `.p7s`, which every qualified signing
 tool can make. The seal itself is never a qualified seal: its key is a file on
 the server. Deeds still go the alternative route. Whether a qualified signature
