@@ -3138,6 +3138,11 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('AGREEMENT_DELIVERY_RECONCILED', 'SubcontractAgreement', 'UPDATE', 'COMMERCIAL'),
   def('AGREEMENT_COVERAGE_DISPUTED', 'SubcontractAgreement', 'UPDATE', 'COMMERCIAL'),
   def('AGREEMENT_COVERAGE_RESTORED', 'SubcontractAgreement', 'UPDATE', 'COMMERCIAL'),
+  // The CDE's contracts area: an executed agreement filed as a published
+  // container, the earlier revision superseded in the same act. Readable by the
+  // host's award readers and the supplier it binds — never the trades at large.
+  def('CONTRACT_CONTAINER_FILED', 'ContractContainer', 'CREATE', 'COMMERCIAL', { creates: true, requiresEvidence: true }),
+  def('CONTRACT_CONTAINER_SUPERSEDED', 'ContractContainer', 'UPDATE', 'COMMERCIAL'),
   // The verified main address of an organisation — the host company or a
   // supplier — which executed agreements are sent to. Verified by a one-time
   // link sent to that exact address; a changed address is unverified again.

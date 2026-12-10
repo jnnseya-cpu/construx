@@ -36,6 +36,7 @@ import {
   type SigningEvidence,
   type SubcontractAgreement,
   expireLapsed,
+  fileContract,
 } from './agreements.ts';
 import { isSupplierCaller, requireCoordination, states, text } from './shared.ts';
 
@@ -606,7 +607,9 @@ export async function finaliseAgreement(platform: Platform, where: { tenantId: s
         const recipient = party === 'HOST' ? current.recipients!.host : current.recipients!.supplier;
         return { deliveryId: `${current.id}-${party}`, party, entityId: recipient.entityId, legalName: recipient.legalName, address: recipient.address, verificationId: recipient.verificationId, status: 'PENDING', attempts: [] };
       });
+      const filed = fileContract(ctx, current, { fileHash: pdfHash, executedVia: 'PLATFORM', evidence });
       commit(ctx, current, { eventType: 'AGREEMENT_EXECUTED' }, {
+        filed,
         final: {
           pdfHash,
           bytes: rendition.pdf.length,

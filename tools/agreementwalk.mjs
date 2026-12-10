@@ -264,8 +264,39 @@ try {
   } catch (error) {
     bad('the commercial manager sees the Agreements card', error instanceof Error ? error.message.split('\n')[0] : error);
   }
+  try {
+    await c.page.waitForSelector('text=Filed in the CDE', { timeout: 20000 });
+    ok('the executed agreement says it is filed in the CDE');
+  } catch (error) {
+    bad('filed in the CDE on the Agreements card', error instanceof Error ? error.message.split('\n')[0] : error);
+  }
+  // The CDE screen: the contracts area to the commercial manager, with the executed PDF.
+  await c.page.goto(`${base}/app/design`, { waitUntil: 'domcontentloaded' });
+  try {
+    await c.page.waitForSelector('[data-cde-contracts] h2:has-text("Contracts in the CDE")', { timeout: 40000 });
+    const row = c.page.locator(`[data-cde-contracts] tr:has-text("${executed.reference}")`);
+    if ((await row.count()) !== 1) throw new Error(`expected one container row for ${executed.reference}, found ${await row.count()}`);
+    const [file] = await Promise.all([c.page.waitForEvent('download', { timeout: 20000 }), row.locator('[data-cde-contract]').click()]);
+    if (!/executed\.pdf$/.test(file.suggestedFilename())) throw new Error(`downloaded ${file.suggestedFilename()}`);
+    ok('the commercial manager finds the executed agreement in the CDE’s contracts area and downloads it');
+    if (SHOTS) await c.page.locator('[data-cde-contracts]').screenshot({ path: join(SHOTS, 'walk-cde-contracts.png') });
+  } catch (error) {
+    bad('the CDE’s contracts area', error instanceof Error ? error.message.split('\n')[0] : error);
+  }
   await c.context.close();
-  if (p2.errors.length || o.errors.length || c.errors.length) bad('host page errors', [...o.errors, ...p2.errors, ...c.errors].join(' | ')); else ok('no script errors on the host side');
+  // A designer reads the same CDE screen and is not shown the contracts area at all.
+  const d = await asUser(seed.users.designer.id);
+  await d.page.goto(`${base}/app/design`, { waitUntil: 'domcontentloaded' });
+  try {
+    await d.page.waitForSelector('h2:has-text("The common data environment")', { timeout: 40000 });
+    await d.page.waitForTimeout(800);
+    if (await d.page.locator('[data-cde-contracts]').count()) throw new Error('the contracts area is drawn for a designer');
+    ok('a designer’s CDE screen has no contracts area');
+  } catch (error) {
+    bad('a designer does not see contracts', error instanceof Error ? error.message.split('\n')[0] : error);
+  }
+  await d.context.close();
+  if (p2.errors.length || o.errors.length || c.errors.length || d.errors.length) bad('host page errors', [...o.errors, ...p2.errors, ...c.errors, ...d.errors].join(' | ')); else ok('no script errors on the host side');
 
   // Narrow viewport: the panel reflows.
   const m = await asUser(accepted.userId);

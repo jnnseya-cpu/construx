@@ -40789,20 +40789,43 @@ the sign command, finalisation, delivery, bounces and the sweep), with
   (read, PDF, annexes, ask, decline, sign). One signing panel for both: file or
   camera, crop on a canvas, the platform's rebuilt image shown back, the
   unticked statement whose ticking signs.
-- **Events:** 27 (`SUBCONTRACT_AGREEMENT_*`, `AGREEMENT_*`,
-  `ORGANISATION_EMAIL_*`, `SUPPLIER_CONTACT_UPDATED`); webhooks publish
+- **Events:** 29 (`SUBCONTRACT_AGREEMENT_*`, `AGREEMENT_*`,
+  `CONTRACT_CONTAINER_*`, `ORGANISATION_EMAIL_*`, `SUPPLIER_CONTACT_UPDATED`); webhooks publish
   issued, signature recorded, executed and delivery failed.
-- **API paths** are project-scoped (`/v1/projects/:projectId/subcontract-agreements/…`)
-  like every other route here, rather than the specification's proposed
-  `/v1/subcontract-agreements/…` (§13 calls its paths proposed defaults).
+- **API paths** follow §13's: everything about one revision sits at
+  `/v1/subcontract-agreements/:agreementId/revisions/:version/…` (review,
+  issue, revise, void, query, answer, decline, dispute, restore, the signing
+  session, the scan upload, sign, retry finalisation, the deliveries, the
+  executed instrument, the PDFs and the view). The path names no project, so
+  `agreementContext` looks the agreement up, refuses one of another tenant as
+  not found, and then runs the same `projectContext` every project route runs
+  — live project, tenant, and an external member's project membership — so
+  nothing is looser for the shorter path; the routes are `guest: 'SCOPED'`.
+  The register and the instruments, which are lists of a project, stay at
+  `/v1/projects/:projectId/subcontract-agreements` and `…/instruments`.
 
-**Decided:** executed agreements are kept in the encrypted evidence store,
-linked to the agreement and served by its routes, **not** filed in the CDE.
-The CDE is the design-information register every trade reads, so filing a
-contract there would put one supplier's commercial terms in front of the
-others.
+- **Filed in the CDE's contracts area.** Every executed revision is filed as a
+  `ContractContainer` (`CONTRACT_CONTAINER_FILED`, evidence-backed): kind
+  CONTRACT, the agreement's reference and revision, state PUBLISHED, the file
+  by its hash (the executed PDF, or the instrument executed outside the
+  platform), every annex by hash, and the agreement it records. It is written
+  *before* the revision is recorded as executed — at finalisation (a failure
+  to file is a finalisation failure, retried) and at instrument verification —
+  so an executed revision is always filed. A later revision, once executed,
+  supersedes the filed one in the same act (`CONTRACT_CONTAINER_SUPERSEDED`).
+  The area is the CDE's discipline under an agreement's access, not the
+  design register's: the design register (`InformationContainer`) is read by
+  every trade and travels into the field pack, so a contract filed there would
+  put one supplier's price in front of the others. `GET
+  /v1/projects/:projectId/cde/contracts` serves every container to award
+  readers (PROCUREMENT_AWARD R at COMMERCIAL_L3) and a supplier only its own;
+  the design roles are refused, and the generic entity read refuses the type
+  (classified PROCUREMENT_AWARD, COMMERCIAL_L3). The bytes stay in the
+  encrypted evidence store, as every CDE file's do. On screen: Design & BIM →
+  the CDE shows *Contracts in the CDE* to an award reader, with the executed
+  PDF; each agreement row says when it was filed.
 
-**Tested** (`tests/agreements.test.ts`, 26, plus the coordination suite's
+**Tested** (`tests/agreements.test.ts`, 29, plus the coordination suite's
 fixtures moved onto verified historic agreements): every §13.5 scenario —
 start without signing refused while collaboration works; one signature placed
 in the right field with name, capacity and time; a replay returning the same
@@ -40821,7 +40844,11 @@ crop, sign, PDF and annex to a party only, restricted evidence refused to a
 supplier and to a role without award read, the verification page, and an
 executed procurement subcontract refused to another supplier; signatories told
 at issue; and a copy held for an unverified changed address, then sent to it
-once verified, or sent straight to one verified during signing. The SMTP relay is
+once verified, or sent straight to one verified during signing; each executed
+revision filed in the CDE's contracts area (a deed with the deed itself), a
+variation superseding it once executed, the area shown to award readers and to
+each supplier only its own and refused to the designer, BIM and safety roles,
+over the wire and through the generic read. The SMTP relay is
 a socket that speaks SMTP; the PDFs are the real renderer's.
 
 **In a browser** (`tools/agreementwalk.mjs`, CI `browser`): the demonstration
@@ -40831,7 +40858,9 @@ signatory read, photograph, crop, see the rebuilt signature and tick the
 statement (nothing of the scan left in storage); the host sign last, with the
 executed PDF made and both copies sent; every host action open without a
 script error; a draft changed from its filled-in form; the commercial manager
-see the card; and My Work reflow at 360px. It found two defects the unit tests
+see the card, then find the executed agreement in *Contracts in the CDE* and
+download it, while a designer's CDE screen has no such area; and My Work
+reflow at 360px. It found two defects the unit tests
 could not (a stale variable that stopped the card drawing, and the clearance
 that hid it from the commercial manager).
 

@@ -235,6 +235,7 @@ async function signAs(auth: AuthContext, agreementId: string, version: number, s
 }
 
 const revision = (agreementId: string, version: number) => agreements.revisionOf(as('pm'), agreementId, version);
+const container = (containerId: string) => platform.ledger.get({ refType: 'ContractContainer', refId: containerId })!.state as unknown as agreements.ContractContainer;
 const blockedFor = (packageId: string, keys: string[]) => board.releaseCheck(as('pm'), packageId, keys).findings.filter((finding) => finding.code === 'AGREEMENT_NOT_EXECUTED');
 
 let civilsSigner: Awaited<ReturnType<typeof supplierSignatory>>;
@@ -613,6 +614,66 @@ describe('§13.5 deed or another form with unsupported formalities', () => {
     assert.equal((await agreements.verifyExecutedInstrument(platform, ctxOf(commercial), drafted.agreementId, 1, { note: 'Read the deed: attested and dated' })).status, 'EXECUTED');
     assert.equal(revision(drafted.agreementId, 1).route, 'ALTERNATIVE');
     assert.deepEqual(blockedFor(pkg, ['AGF-PULL', 'AGF-JOINT']), []);
+    // Filed in the CDE's contracts area as it is verified, holding the deed itself.
+    const filed = container(revision(drafted.agreementId, 1).filed!.containerId);
+    assert.equal(filed.state, 'PUBLISHED');
+    assert.equal(filed.executedVia, 'OUTSIDE_PLATFORM');
+    assert.equal(filed.fileHash, evidenceHash);
+  });
+});
+
+describe('the CDE’s contracts area', () => {
+  it('files each executed revision as a published container, and a new executed revision supersedes it', async () => {
+    const pkg = awardedPackage('AGK', voltline);
+    const drafted = await draft([pkg], voltline, [voltSigner.signatoryId]);
+    const id = drafted.agreementId;
+    await submitAndIssue(id, 1);
+    await signAs(voltSigner.auth, id, 1, 31);
+    await signAs(hostSigner, id, 1, 32);
+    assert.equal((await signing.finaliseAgreement(platform, { tenantId: seed.tenantId, projectId: project, id: `${id}-v1` })).executed, true);
+    const first = revision(id, 1);
+    assert.equal(first.status, 'EXECUTED');
+    const one = container(first.filed!.containerId);
+    assert.equal(one.state, 'PUBLISHED');
+    assert.equal(one.kind, 'CONTRACT');
+    assert.equal(one.reference, first.reference);
+    assert.equal(one.revision, 1);
+    assert.equal(one.executedVia, 'PLATFORM');
+    assert.equal(one.fileHash, first.final!.pdfHash, 'the container holds the executed PDF itself');
+    assert.deepEqual(one.contents.map((entry) => entry.hash), [first.final!.pdfHash, ...first.annexes.map((annex) => annex.evidenceHash)]);
+    assert.ok(await platform.evidence.holds(seed.tenantId, one.fileHash));
+
+    // Varied after execution: the new revision, once executed, supersedes the filed one in the same act.
+    agreements.reviseAgreement(as('pm', v('SubcontractAgreement', `${id}-v1`)), id, 1, { reason: 'Programme dates moved by agreement' }, key());
+    assert.equal(container(one.containerId).state, 'PUBLISHED', 'still the current contract while the variation is unsigned');
+    await submitAndIssue(id, 2);
+    await signAs(voltSigner.auth, id, 2, 33);
+    await signAs(hostSigner, id, 2, 34);
+    assert.equal((await signing.finaliseAgreement(platform, { tenantId: seed.tenantId, projectId: project, id: `${id}-v2` })).executed, true);
+    const superseded = container(one.containerId);
+    assert.equal(superseded.state, 'SUPERSEDED');
+    assert.equal(superseded.supersededByRevision, 2);
+    const two = container(revision(id, 2).filed!.containerId);
+    assert.equal(two.state, 'PUBLISHED');
+    assert.equal(two.revision, 2);
+    assert.equal(revision(id, 1).status, 'SUPERSEDED');
+  });
+
+  it('shows the area to award readers and each supplier only its own, and refuses the design roles', async () => {
+    const host = agreements.contractRegister(ctxOf(commercial));
+    assert.equal(host.viewer, 'HOST');
+    assert.ok(host.contracts.some((entry) => entry.supplierId === voltline) && host.contracts.some((entry) => entry.supplierId === civils));
+    const volt = agreements.contractRegister(ctxOf(voltSigner.auth));
+    assert.equal(volt.viewer, 'SUPPLIER');
+    assert.ok(volt.contracts.length > 0);
+    assert.ok(volt.contracts.every((entry) => entry.supplierId === voltline), 'only its own');
+    const north = agreements.contractRegister(ctxOf(civilsSigner.auth));
+    assert.ok(north.contracts.length > 0 && north.contracts.every((entry) => entry.supplierId === civils));
+    for (const who of ['designer', 'bim', 'safety']) {
+      await assert.rejects(async () => agreements.contractRegister(as(who)), (error: { status?: number }) => error.status === 403, who);
+    }
+    // And the design register every trade reads still holds no contract.
+    assert.ok(!JSON.stringify(platform.ledger.list(project, 'InformationContainer').map((record) => record.state)).includes('AGR-'));
   });
 });
 
@@ -764,7 +825,7 @@ describe('on the wire', () => {
     const pkg = awardedPackage('AGW', voltline);
     const drafted = await draft([pkg], voltline, [voltSigner.signatoryId]);
     await submitAndIssue(drafted.agreementId, 1);
-    const path = `/v1/projects/:projectId/subcontract-agreements/${drafted.agreementId}/revisions/1`;
+    const path = `/v1/subcontract-agreements/${drafted.agreementId}/revisions/1`;
     const mine = await call(voltSigner.auth, 'GET', '/v1/projects/:projectId/my-agreements');
     assert.equal(mine.status, 200);
     const listed = (mine.json.agreements as Array<{ agreementId: string; mySlot: { canSign: boolean }; consentText: string }>).find((entry) => entry.agreementId === drafted.agreementId)!;
@@ -790,6 +851,9 @@ describe('on the wire', () => {
     assert.equal(annex.status, 200, 'the supplier reads the annexes it is signing');
     assert.equal(hashBytes(annex.bytes), revision(drafted.agreementId, 1).annexes[0]!.evidenceHash);
     assert.equal((await call(civilsSigner.auth, 'GET', path)).status, 404);
+    // The specification's paths: an agreement that does not exist, or is another tenancy's, is not there.
+    assert.equal((await call(voltSigner.auth, 'GET', '/v1/subcontract-agreements/AGR-NOPE/revisions/1')).status, 404);
+    assert.equal((await call(seed.users.pm!.auth, 'GET', path)).status, 200, 'the host reads it at the same path');
   });
 
   it('never serves an agreement through the generic evidence routes to a supplier or a person who may not read awards', async () => {
@@ -816,6 +880,19 @@ describe('on the wire', () => {
     assert.equal((await call(civilsSigner.auth, 'GET', `/v1/evidence/${encodeURIComponent(hash)}`)).status, 404);
     assert.equal((await call(seed.users.safety!.auth, 'GET', `/v1/evidence/${encodeURIComponent(hash)}`)).status, 403);
     assert.equal((await call(commercial, 'GET', `/v1/evidence/${encodeURIComponent(hash)}`)).status, 200);
+  });
+
+  it('serves the CDE’s contracts area to award readers and a supplier its own, never to the design roles or the generic read', async () => {
+    const host = await call(commercial, 'GET', '/v1/projects/:projectId/cde/contracts');
+    assert.equal(host.status, 200);
+    assert.ok((host.json.contracts as unknown[]).length > 0);
+    const north = await call(civilsSigner.auth, 'GET', '/v1/projects/:projectId/cde/contracts');
+    assert.equal(north.status, 200);
+    assert.ok((north.json.contracts as Array<{ supplierId: string }>).every((entry) => entry.supplierId === civils));
+    assert.equal((await call(seed.users.designer!.auth, 'GET', '/v1/projects/:projectId/cde/contracts')).status, 403);
+    assert.equal((await call(seed.users.designer!.auth, 'GET', '/v1/projects/:projectId/cde')).status, 200, 'the design register is still theirs');
+    assert.ok((await call(seed.users.designer!.auth, 'GET', '/v1/projects/:projectId/entities/ContractContainer')).status >= 400, 'not through the generic read');
+    assert.ok((await call(civilsSigner.auth, 'GET', '/v1/projects/:projectId/entities/ContractContainer')).status >= 400);
   });
 
   it('asks for a deliberate press on the verification page, and confirms on the post', async () => {

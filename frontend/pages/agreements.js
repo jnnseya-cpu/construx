@@ -53,10 +53,54 @@ const short = (hash) => String(hash ?? '').replace(/^sha256:/, '').slice(0, 12);
 /** A PDF of this revision, or one of its annexes, to the downloads folder. */
 async function download(projectId, row, which, annexId) {
   try {
-    await api.download(`/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/document.pdf`, { which, ...(annexId ? { annexId } : {}) });
+    await api.download(`/v1/subcontract-agreements/${row.agreementId}/revisions/${row.version}/document.pdf`, { which, ...(annexId ? { annexId } : {}) });
   } catch (error) {
     toast('Could not download', error.message, 'err');
   }
+}
+
+/** Where an executed revision is filed in the CDE's contracts area. */
+const filedLine = (row) => (row.filed ? html`<div class="sub">Filed in the CDE ${date(row.filed.filedAt)}</div>` : '');
+
+/**
+ * The CDE's contracts area, drawn on the CDE screen: every executed agreement
+ * as a published container, earlier revisions superseded. The server returns
+ * it only to the host's award readers (and a supplier only its own), so the
+ * trades reading the drawings beside it never see it.
+ */
+export function contractsArea(register) {
+  const contracts = register?.contracts ?? [];
+  return html`<div class="card pad0" style="margin-top:14px" data-cde-contracts>
+    <h2 style="padding:15px 17px 0">Contracts in the CDE</h2>
+    <p style="padding:4px 17px 0;font-size:12.5px;color:var(--text-3);margin:0">
+      Executed subcontract agreements, filed here as they are executed, with every annex by its hash. A new executed
+      revision supersedes the one before it in the same act. Only the people who award work and the subcontractor
+      each one binds can see this area; the trades reading the drawings above cannot.
+    </p>
+    ${table({
+      headers: ['Reference', 'Rev', 'Title', 'State', 'Executed', 'Filed', 'Holds', ''],
+      rows: contracts.map((c, index) => [
+        c.reference,
+        c.revision,
+        c.title,
+        badge(humanise(c.state), c.state === 'PUBLISHED' ? 'ok' : ''),
+        c.executedVia === 'PLATFORM' ? 'Signed in the platform' : 'Outside the platform',
+        date(c.filedAt),
+        `${c.contents.length} file${c.contents.length === 1 ? '' : 's'}`,
+        html`<button class="btn quiet sm" data-cde-contract="${index}" aria-label="Executed PDF, ${c.reference} revision ${c.revision}">Executed PDF</button>`,
+      ]),
+      empty: 'No subcontract agreement has been executed on this project yet.',
+    })}
+  </div>`;
+}
+
+/** The download buttons of `contractsArea`. */
+export function wireContractsArea(root, register) {
+  const contracts = register?.contracts ?? [];
+  root.querySelectorAll('[data-cde-contract]').forEach((button) => {
+    const container = contracts[Number(button.dataset.cdeContract)];
+    if (container) button.addEventListener('click', () => download(null, container.agreement, 'executed'));
+  });
 }
 
 /** What the revision says, for a person deciding on it. */
@@ -123,7 +167,7 @@ async function withStepUp(action) {
 export async function signAgreement(projectId, view) {
   let session;
   try {
-    session = await withStepUp(() => api.post(`/v1/projects/${projectId}/subcontract-agreements/${view.agreementId}/revisions/${view.version}/signing-sessions`, {}));
+    session = await withStepUp(() => api.post(`/v1/subcontract-agreements/${view.agreementId}/revisions/${view.version}/signing-sessions`, {}));
   } catch (error) {
     toast('Signing could not start', error.message, 'err');
     return false;
@@ -254,12 +298,12 @@ export async function signAgreement(projectId, view) {
       const blob = await new Promise((done) => out.toBlob(done, 'image/png'));
       out.width = 0;
       try {
-        const result = await api.upload(`/v1/projects/${projectId}/subcontract-agreements/${view.agreementId}/revisions/${view.version}/signature-uploads?sessionId=${encodeURIComponent(session.sessionId)}`, blob);
+        const result = await api.upload(`/v1/subcontract-agreements/${view.agreementId}/revisions/${view.version}/signature-uploads?sessionId=${encodeURIComponent(session.sessionId)}`, blob);
         artifactId = result.artifactId;
         if (result.scanState === 'PENDING_SCAN') {
           render($('[data-sig-preview]'), html`${notice('The malware scanner is not answering. Your upload is held, unused, until it has been scanned.', 'warn')}<button class="btn quiet sm" data-sig-recheck>Check again</button>`);
           $('[data-sig-recheck]').addEventListener('click', async () => {
-            const status = await api.get(`/v1/projects/${projectId}/subcontract-agreements/${view.agreementId}/revisions/${view.version}/signature-uploads/${encodeURIComponent(artifactId)}`).catch((error) => ({ error }));
+            const status = await api.get(`/v1/subcontract-agreements/${view.agreementId}/revisions/${view.version}/signature-uploads/${encodeURIComponent(artifactId)}`).catch((error) => ({ error }));
             if (status.error) return say(status.error.message, 'bad');
             if (status.preview) showPreview(status.preview, status.scanState);
             else say(status.scanState === 'INFECTED' ? 'The scanner refused that file. Photograph your signature again.' : 'Not scanned yet.', status.scanState === 'INFECTED' ? 'bad' : 'warn');
@@ -290,7 +334,7 @@ export async function signAgreement(projectId, view) {
       box.disabled = true;
       say('Signing…');
       const key = crypto.randomUUID();
-      const send = () => api.post(`/v1/projects/${projectId}/subcontract-agreements/${view.agreementId}/revisions/${view.version}/sign`, { signingSessionId: session.sessionId, artifactId, issuedPdfHash: session.pdfHash, consentTextVersion: session.consentTextVersion, consent: true }, { idempotencyKey: key });
+      const send = () => api.post(`/v1/subcontract-agreements/${view.agreementId}/revisions/${view.version}/sign`, { signingSessionId: session.sessionId, artifactId, issuedPdfHash: session.pdfHash, consentTextVersion: session.consentTextVersion, consent: true }, { idempotencyKey: key });
       try {
         const receipt = await withStepUp(send);
         signed = true;
@@ -336,7 +380,7 @@ export async function supplierAgreements(container, projectId, refresh) {
         headers: ['Agreement', 'Status', 'Covers', 'Documents', ''],
         rows: mine.agreements.map((view, index) => [
           html`${view.reference} revision ${view.version}<div class="sub">${view.form.name} · ${view.contractSum}</div>`,
-          html`${statusBadge(view.status)}${view.mySlot?.signed ? html`<div class="sub">You signed ${date(view.mySlot.signed.signedAt)}</div>` : ''}`,
+          html`${statusBadge(view.status)}${view.mySlot?.signed ? html`<div class="sub">You signed ${date(view.mySlot.signed.signedAt)}</div>` : ''}${filedLine(view)}`,
           view.coverage.map((entry) => `${entry.packageCode}: ${entry.units.map((unit) => unit.key).join(', ')}`).join('; ') || '—',
           html`<button class="btn quiet sm" data-a-pdf="${index}" data-which="issued">Agreement PDF</button>${view.final ? html` <button class="btn quiet sm" data-a-pdf="${index}" data-which="executed">Executed PDF</button>` : ''}`,
           html`<button class="btn quiet sm" data-a-read="${index}">Read</button>${view.mySlot?.canSign ? html` <button class="btn sm" data-a-sign="${index}">Sign</button>` : ''}${view.supplierActions.includes('query') ? html` <button class="btn quiet sm" data-a-query="${index}">Ask</button>` : ''}${view.supplierActions.includes('decline') ? html` <button class="btn quiet sm" data-a-decline="${index}">Decline</button>` : ''}`,
@@ -366,7 +410,7 @@ export async function supplierAgreements(container, projectId, refresh) {
     command({
       title: kind === 'query' ? `Ask about ${view.reference}` : `Decline ${view.reference} revision ${view.version}`,
       intent: kind === 'query' ? 'The host answers. A change to the terms comes back as a new revision for signature.' : 'The host is told your reasons and revises the agreement or withdraws it. Nothing is signed.',
-      path: kind === 'query' ? `/v1/projects/${projectId}/subcontract-agreements/${view.agreementId}/revisions/${view.version}/query` : `/v1/projects/${projectId}/subcontract-agreements/${view.agreementId}/revisions/${view.version}/decline`,
+      path: kind === 'query' ? `/v1/subcontract-agreements/${view.agreementId}/revisions/${view.version}/query` : `/v1/subcontract-agreements/${view.agreementId}/revisions/${view.version}/decline`,
       submitLabel: kind === 'query' ? 'Send' : 'Decline',
       fields: [{ name: kind === 'query' ? 'text' : 'reason', label: kind === 'query' ? 'Your question' : 'Why', type: 'textarea', required: true }],
     }).then(async (result) => {
@@ -428,7 +472,7 @@ export async function hostAgreements(container, projectId, register, refresh) {
   const codeOf = (id) => register.packages.find((pkg) => pkg.id === id)?.code ?? id;
   // Whether the person looking holds the host's slot on a revision, so they can sign here.
   const me = await Promise.all(
-    agreements.agreements.filter((row) => ['ISSUED_FOR_SIGNATURE', 'PARTIALLY_SIGNED'].includes(row.status)).map((row) => api.get(`/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}`).catch(() => null)),
+    agreements.agreements.filter((row) => ['ISSUED_FOR_SIGNATURE', 'PARTIALLY_SIGNED'].includes(row.status)).map((row) => api.get(`/v1/subcontract-agreements/${row.agreementId}/revisions/${row.version}`).catch(() => null)),
   );
   for (const view of me) {
     const row = view && agreements.agreements.find((entry) => entry.id === view.id);
@@ -453,7 +497,7 @@ export async function hostAgreements(container, projectId, register, refresh) {
           html`${row.reference} rev ${row.version}<div class="sub">${row.route === 'ELECTRONIC' ? 'Signed in the platform' : row.route === 'ALTERNATIVE' ? 'Executed outside the platform' : 'Signed before the platform'}</div>`,
           supplierName(row.supplierId),
           row.coverage.length ? row.coverage.map((entry) => `${entry.packageCode} (${entry.units.length})`).join(', ') : row.packageIds.map(codeOf).join(', '),
-          html`${statusBadge(row.status)}${row.finalisation?.lastError && row.status === 'FINALISING' ? html`<div class="sub">${badge('Not executed', 'bad')} ${row.finalisation.lastError}</div>` : ''}${row.dispute && !row.dispute.restored ? html`<div class="sub">${badge('Disputed', 'bad')} ${row.dispute.reason}</div>` : ''}${row.declined ? html`<div class="sub">${row.declined.reason}</div>` : ''}${row.instrument && !row.instrument.verifiedBy ? html`<div class="sub">${badge('Instrument awaits verification', 'warn')}</div>` : ''}`,
+          html`${statusBadge(row.status)}${row.finalisation?.lastError && row.status === 'FINALISING' ? html`<div class="sub">${badge('Not executed', 'bad')} ${row.finalisation.lastError}</div>` : ''}${row.dispute && !row.dispute.restored ? html`<div class="sub">${badge('Disputed', 'bad')} ${row.dispute.reason}</div>` : ''}${row.declined ? html`<div class="sub">${row.declined.reason}</div>` : ''}${row.instrument && !row.instrument.verifiedBy ? html`<div class="sub">${badge('Instrument awaits verification', 'warn')}</div>` : ''}${filedLine(row)}`,
           row.slots.length ? `${row.slots.filter((slot) => slot.signed).length} of ${row.slots.length}` : '—',
           html`${hostActions(row, mayAward, mayDraft, mayUpdate)}`,
         ]),
@@ -661,7 +705,7 @@ export async function hostAgreements(container, projectId, register, refresh) {
       const reason = (title, intent, target, submitLabel, done, ifMatch) => run({ title, intent, path: target, submitLabel, fields: [{ name: 'reason', label: 'Why', type: 'textarea', required: true }], ...(ifMatch ? { ifMatch: row.recordVersion } : {}) }, done);
       switch (button.dataset.ag) {
         case 'read': {
-          const view = await api.get(`/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}`).catch((error) => ({ error }));
+          const view = await api.get(`/v1/subcontract-agreements/${row.agreementId}/revisions/${row.version}`).catch((error) => ({ error }));
           if (view.error) return toast('Could not read it', view.error.message, 'err');
           return reading({ title: label, intent: STATUS_LABEL[view.status] ?? humanise(view.status), content: summaryBlock(view) });
         }
@@ -670,7 +714,7 @@ export async function hostAgreements(container, projectId, register, refresh) {
         case 'pdf-executed':
           return download(projectId, row, 'executed');
         case 'findings': {
-          const found = await api.get(`/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/findings`).catch((error) => ({ error }));
+          const found = await api.get(`/v1/subcontract-agreements/${row.agreementId}/revisions/${row.version}/findings`).catch((error) => ({ error }));
           if (found.error) return toast('Could not check it', found.error.message, 'err');
           return reading({
             title: `Before ${label} is issued`,
@@ -683,7 +727,7 @@ export async function hostAgreements(container, projectId, register, refresh) {
             {
               title: `Change ${label}`,
               intent: 'Only a draft changes. Anything already issued is changed by a new revision.',
-              path: `/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}`,
+              path: `/v1/subcontract-agreements/${row.agreementId}/revisions/${row.version}`,
               method: 'PUT',
               ifMatch: row.recordVersion,
               submitLabel: 'Save',
@@ -693,11 +737,11 @@ export async function hostAgreements(container, projectId, register, refresh) {
             'Draft changed',
           );
         case 'submit':
-          return run({ title: `Put ${label} up for review`, intent: 'Somebody else with award approval issues it.', path: `/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/commands/submit`, submitLabel: 'Put up for review', fields: [], ifMatch: row.recordVersion }, 'In review');
+          return run({ title: `Put ${label} up for review`, intent: 'Somebody else with award approval issues it.', path: `/v1/subcontract-agreements/${row.agreementId}/revisions/${row.version}/commands/submit`, submitLabel: 'Put up for review', fields: [], ifMatch: row.recordVersion }, 'In review');
         case 'return':
-          return reason(`Return ${label} to draft`, 'The drafter changes it and puts it up again.', `/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/commands/return`, 'Return', 'Returned to draft', true);
+          return reason(`Return ${label} to draft`, 'The drafter changes it and puts it up again.', `/v1/subcontract-agreements/${row.agreementId}/revisions/${row.version}/commands/return`, 'Return', 'Returned to draft', true);
         case 'issue':
-          return run({ title: `Issue ${label} for signature`, intent: 'Everything is checked again; the agreement is frozen into one PDF with a field for each signatory, and each signatory can sign.', path: `/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/issue`, submitLabel: 'Issue', fields: [], ifMatch: row.recordVersion }, 'Issued for signature');
+          return run({ title: `Issue ${label} for signature`, intent: 'Everything is checked again; the agreement is frozen into one PDF with a field for each signatory, and each signatory can sign.', path: `/v1/subcontract-agreements/${row.agreementId}/revisions/${row.version}/issue`, submitLabel: 'Issue', fields: [], ifMatch: row.recordVersion }, 'Issued for signature');
         case 'instrument':
           return run(
             {
@@ -715,9 +759,9 @@ export async function hostAgreements(container, projectId, register, refresh) {
             'Recorded — it counts once verified',
           );
         case 'verify':
-          return run({ title: `Verify the instrument for ${label}`, intent: 'Read the file first (Executed PDF). Verifying says it is the executed instrument for exactly this scope; from then its work can be released.', path: `/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/verify-instrument`, submitLabel: 'Verify', fields: [{ name: 'note', label: 'What you checked', type: 'textarea', required: true }] }, 'Verified — executed');
+          return run({ title: `Verify the instrument for ${label}`, intent: 'Read the file first (Executed PDF). Verifying says it is the executed instrument for exactly this scope; from then its work can be released.', path: `/v1/subcontract-agreements/${row.agreementId}/revisions/${row.version}/verify-instrument`, submitLabel: 'Verify', fields: [{ name: 'note', label: 'What you checked', type: 'textarea', required: true }] }, 'Verified — executed');
         case 'sign': {
-          const view = await api.get(`/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}`).catch((error) => ({ error }));
+          const view = await api.get(`/v1/subcontract-agreements/${row.agreementId}/revisions/${row.version}`).catch((error) => ({ error }));
           if (view.error) return toast('Could not open it', view.error.message, 'err');
           if (await signAgreement(projectId, view)) await refresh();
           return undefined;
@@ -726,7 +770,7 @@ export async function hostAgreements(container, projectId, register, refresh) {
           return run({
             title: `Answer a query on ${label}`,
             intent: 'A change to the terms is made by revising, not in the answer.',
-            path: (values) => `/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/queries/${values.queryId}/answer`,
+            path: (values) => `/v1/subcontract-agreements/${row.agreementId}/revisions/${row.version}/queries/${values.queryId}/answer`,
             submitLabel: 'Answer',
             fields: [
               { name: 'queryId', label: 'Query', type: 'select', required: true, options: row.queries.filter((query) => !query.answer).map((query) => ({ value: query.queryId, label: query.text.slice(0, 90) })) },
@@ -735,15 +779,15 @@ export async function hostAgreements(container, projectId, register, refresh) {
             transform: (values) => ({ answer: values.answer }),
           }, 'Answered');
         case 'revise':
-          return reason(`Revise ${label}`, row.status === 'EXECUTED' ? 'A new revision, signed again. This one keeps covering its scope until the new one is executed.' : 'A new revision. This one is withdrawn now, and its signatures are kept on the record.', `/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/revise`, 'Start a new revision', 'New revision started', true);
+          return reason(`Revise ${label}`, row.status === 'EXECUTED' ? 'A new revision, signed again. This one keeps covering its scope until the new one is executed.' : 'A new revision. This one is withdrawn now, and its signatures are kept on the record.', `/v1/subcontract-agreements/${row.agreementId}/revisions/${row.version}/revise`, 'Start a new revision', 'New revision started', true);
         case 'void':
-          return reason(`Void ${label}`, 'It is withdrawn. Its record and any signatures stay.', `/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/void`, 'Void', 'Voided', true);
+          return reason(`Void ${label}`, 'It is withdrawn. Its record and any signatures stay.', `/v1/subcontract-agreements/${row.agreementId}/revisions/${row.version}/void`, 'Void', 'Voided', true);
         case 'finalise':
-          return run({ title: `Make the executed PDF for ${label} again`, intent: 'Every party has signed. The executed PDF is made from the issued snapshot with the signatures, checked, stored, and sent.', path: `/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/finalise`, submitLabel: 'Finalise', fields: [] }, 'Finalisation ran');
+          return run({ title: `Make the executed PDF for ${label} again`, intent: 'Every party has signed. The executed PDF is made from the issued snapshot with the signatures, checked, stored, and sent.', path: `/v1/subcontract-agreements/${row.agreementId}/revisions/${row.version}/finalise`, submitLabel: 'Finalise', fields: [] }, 'Finalisation ran');
         case 'dispute':
-          return reason(`Dispute the coverage of ${label}`, 'No work it covers starts until somebody else restores it. The agreement itself is unchanged.', `/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/dispute`, 'Dispute', 'Coverage disputed');
+          return reason(`Dispute the coverage of ${label}`, 'No work it covers starts until somebody else restores it. The agreement itself is unchanged.', `/v1/subcontract-agreements/${row.agreementId}/revisions/${row.version}/dispute`, 'Dispute', 'Coverage disputed');
         case 'restore':
-          return reason(`Restore the coverage of ${label}`, 'Its work can be released again.', `/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/restore`, 'Restore', 'Coverage restored');
+          return reason(`Restore the coverage of ${label}`, 'Its work can be released again.', `/v1/subcontract-agreements/${row.agreementId}/revisions/${row.version}/restore`, 'Restore', 'Coverage restored');
         default:
           return undefined;
       }
@@ -752,13 +796,13 @@ export async function hostAgreements(container, projectId, register, refresh) {
   container.querySelectorAll('[data-ag-resend]').forEach((button) =>
     button.addEventListener('click', () => {
       const row = rowOf(button.dataset.agResend);
-      run({ title: 'Send this copy again', intent: 'Only this recipient, to the main address verified now. A bounced address is sent again only once it has been corrected or verified again.', path: `/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/deliveries/${button.dataset.delivery}/retry`, submitLabel: 'Send', fields: [{ name: 'reason', label: 'Why', type: 'text', required: true }] }, 'Sent again');
+      run({ title: 'Send this copy again', intent: 'Only this recipient, to the main address verified now. A bounced address is sent again only once it has been corrected or verified again.', path: `/v1/subcontract-agreements/${row.agreementId}/revisions/${row.version}/deliveries/${button.dataset.delivery}/retry`, submitLabel: 'Send', fields: [{ name: 'reason', label: 'Why', type: 'text', required: true }] }, 'Sent again');
     }),
   );
   container.querySelectorAll('[data-ag-reconcile]').forEach((button) =>
     button.addEventListener('click', () => {
       const row = rowOf(button.dataset.agReconcile);
-      run({ title: 'Did it arrive?', intent: 'The relay took the message and never confirmed it. Ask the recipient, then record the answer before anything is sent again.', path: `/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/deliveries/${button.dataset.delivery}/reconcile`, submitLabel: 'Record', fields: [{ name: 'decision', label: 'It', type: 'select', required: true, options: [{ value: 'DELIVERED', label: 'Arrived' }, { value: 'NOT_DELIVERED', label: 'Did not arrive' }] }, { name: 'reason', label: 'How you know', type: 'textarea', required: true }] }, 'Recorded');
+      run({ title: 'Did it arrive?', intent: 'The relay took the message and never confirmed it. Ask the recipient, then record the answer before anything is sent again.', path: `/v1/subcontract-agreements/${row.agreementId}/revisions/${row.version}/deliveries/${button.dataset.delivery}/reconcile`, submitLabel: 'Record', fields: [{ name: 'decision', label: 'It', type: 'select', required: true, options: [{ value: 'DELIVERED', label: 'Arrived' }, { value: 'NOT_DELIVERED', label: 'Did not arrive' }] }, { name: 'reason', label: 'How you know', type: 'textarea', required: true }] }, 'Recorded');
     }),
   );
   container.querySelectorAll('[data-ag-revoke]').forEach((button) =>

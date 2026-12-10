@@ -7,7 +7,8 @@ import { barChart, ganttChart, gauge, pieChart } from '../lib/charts.js';
 import { insightPanel } from '../lib/insight.js';
 import { mountSiteTwin } from '../lib/sitetwin.js';
 import { askTwinRead, elementsInScope, photographsHeld, rejectReading, reviewTwinRead, twinReadPanel } from '../lib/twinread.js';
-import { blockedReason, can, draw, state } from '../app.js';
+import { blockedReason, can, draw, hasModule, state } from '../app.js';
+import { contractsArea, wireContractsArea } from './agreements.js';
 
 /**
  * Design & BIM.
@@ -164,7 +165,7 @@ export async function design(root) {
     ? await api.get(`/v1/projects/${projectId}/bim/4d?asAt=${encodeURIComponent(fourDAsAt)}`).catch((error) => ({ error }))
     : null;
 
-  const [perception, evidence, packages, constructability, coordination, changes, baselines, gate, infoControl, currentInfo, cde, conversion] =
+  const [perception, evidence, packages, constructability, coordination, changes, baselines, gate, infoControl, currentInfo, cde, conversion, cdeContracts] =
     await Promise.all([
       api.get(`/v1/projects/${projectId}/perception`).catch(() => null),
       api.get(`/v1/projects/${projectId}/evidence`).catch(() => null),
@@ -187,6 +188,10 @@ export async function design(root) {
       api.read(`/v1/projects/${projectId}/cde`, 'DESIGN_INFORMATION').catch((error) => ({ error })),
       // Whether Revit and Navisworks models can be converted through Autodesk here.
       api.read(`/v1/projects/${projectId}/bim/conversion`, 'BIM_TWIN').catch(() => null),
+      // The CDE's contracts area: executed subcontract agreements. Asked for only
+      // by a role that awards work, where subcontractor coordination (which
+      // executes agreements) is held — the trades reading the drawings never see it.
+      hasModule('SUBCONTRACTOR_COORDINATION') && can('PROCUREMENT_AWARD', 'R') ? api.read(`/v1/projects/${projectId}/cde/contracts`, 'PROCUREMENT_AWARD', 'COMMERCIAL_L3').catch((error) => (error.status === 403 ? null : { error })) : Promise.resolve(null),
     ]);
 
   // A photograph read into the twin. Offered where the deployment publishes the
@@ -1285,6 +1290,14 @@ export async function design(root) {
             `
       }
 
+      ${
+        cdeContracts?.error
+          ? positionReport({ title: 'Contracts in the CDE', data: {}, error: cdeContracts.error, sections: [] })
+          : cdeContracts
+            ? contractsArea(cdeContracts)
+            : ''
+      }
+
       ${positionReport({
         title: 'Information control',
         intent:
@@ -1326,6 +1339,7 @@ export async function design(root) {
 
   // The thumbnails a Revit or DWG file carried are behind the gateway, so they are fetched with the session.
   void api.hydrateImages(root);
+  if (cdeContracts && !cdeContracts.error) wireContractsArea(root, cdeContracts);
 
   // The 3D view is a canvas drawn after the page: one renderer per visit,
   // disposed before the next draw so a revisited screen does not leak one.

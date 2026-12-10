@@ -180,6 +180,8 @@ export type SubcontractAgreement = {
     renditionVersion: number;
     manifest: { issuedPdfHash: string; snapshotHash: string; annexes: Array<{ title: string; kind: AnnexKind; hash: string }>; signatures: Array<{ slotId: string; imageHash: string; signedAt: string }> };
   };
+  /** Where the executed revision is filed in the CDE's contracts area. */
+  filed?: { containerId: string; filedAt: string };
   /** An instrument executed outside the platform: a deed, an unsupported formality, or a historic contract. */
   instrument?: { evidenceHash: string; evidenceId: string; executedOn: string; recordedBy: string; recordedAt: string; note: string; verifiedBy?: string; verifiedAt?: string; verificationNote?: string };
   deliveries: AgreementDelivery[];
@@ -1165,9 +1167,102 @@ export async function verifyExecutedInstrument(platform: Platform, ctx: EngineCo
   }
   const current = revisionOf(ctx, agreementId, version);
   if (current.version_ !== agreement.version_) throw new DomainError('AGREEMENT_REVISION_STALE', 'The revision changed while it was being verified. Read it again.', 412);
-  move(ctx, current, { eventType: 'AGREEMENT_EXECUTED' }, { coverage, instrument: { ...instrument, verifiedBy: ctx.auth.actorId, verifiedAt: at, verificationNote: note } }, 'EXECUTED', 'verify-instrument', undefined, note, [{ refType: 'EvidenceItem', refId: instrument.evidenceId }]);
+  const filed = fileContract(ctx, current, { fileHash: instrument.evidenceHash, executedVia: 'OUTSIDE_PLATFORM', evidence: { refType: 'EvidenceItem', refId: instrument.evidenceId } });
+  move(ctx, current, { eventType: 'AGREEMENT_EXECUTED' }, { coverage, filed, instrument: { ...instrument, verifiedBy: ctx.auth.actorId, verifiedAt: at, verificationNote: note } }, 'EXECUTED', 'verify-instrument', undefined, note, [{ refType: 'EvidenceItem', refId: instrument.evidenceId }]);
   supersedePrevious(ctx, current);
   return { status: 'EXECUTED' };
+}
+
+// --- The CDE's contracts area ------------------------------------------------------
+
+/**
+ * An executed agreement as filed in the common data environment.
+ *
+ * The CDE's design-information register (`domain/cde.ts`) is read by every
+ * trade on the project, so an executed subcontract cannot go there without one
+ * supplier reading another's price. It is filed instead in the CDE's contracts
+ * area: the same discipline — one reference, numbered revisions, a published
+ * container holding the file by its hash, the previous revision superseded in
+ * the same act — under the access an agreement already has: the host's award
+ * readers (PROCUREMENT_AWARD R at COMMERCIAL_L3) and the supplier it binds.
+ * Nobody else sees that a container exists.
+ *
+ * Filing is part of execution, not a step after it: the container is written
+ * before the revision is recorded as executed, so a revision that is executed
+ * is always filed.
+ */
+export type ContractContainer = {
+  containerId: string;
+  projectId: string;
+  kind: 'CONTRACT';
+  reference: string;
+  revision: number;
+  title: string;
+  state: 'PUBLISHED' | 'SUPERSEDED';
+  /** The executed PDF, or the instrument executed outside the platform. */
+  fileHash: string;
+  executedVia: 'PLATFORM' | 'OUTSIDE_PLATFORM';
+  /** What the container holds: the executed document and every annex, each by hash. */
+  contents: Array<{ role: 'EXECUTED' | 'ANNEX'; title: string; hash: string }>;
+  agreement: { agreementId: string; version: number; recordId: string };
+  supplierId: string;
+  parties: { host: string; supplier: string };
+  filedAt: string;
+  filedBy: string;
+  supersededAt?: string;
+  supersededByRevision?: number;
+};
+
+export const CONTRACT_CONTAINER = (containerId: string): EntityRef => ({ refType: 'ContractContainer', refId: containerId });
+
+/** Called by the two acts that execute a revision; each has already authorised its caller. */
+export function fileContract(ctx: EngineContext, agreement: SubcontractAgreement, file: { fileHash: string; executedVia: ContractContainer['executedVia']; evidence: EntityRef }): { containerId: string; filedAt: string } {
+  const containerId = `CTR-${agreement.id}`;
+  const filedAt = new Date().toISOString();
+  const container: ContractContainer = {
+    containerId,
+    projectId: agreement.projectId,
+    kind: 'CONTRACT',
+    reference: agreement.reference,
+    revision: agreement.version,
+    title: `${agreement.form.name} — ${agreement.parties.supplier.legalName}`,
+    state: 'PUBLISHED',
+    fileHash: file.fileHash,
+    executedVia: file.executedVia,
+    contents: [{ role: 'EXECUTED', title: `${agreement.reference} revision ${agreement.version}, executed`, hash: file.fileHash }, ...agreement.annexes.map((annex) => ({ role: 'ANNEX' as const, title: annex.title, hash: annex.evidenceHash }))],
+    agreement: { agreementId: agreement.agreementId, version: agreement.version, recordId: agreement.id },
+    supplierId: agreement.supplierId,
+    parties: { host: agreement.parties.host.legalName, supplier: agreement.parties.supplier.legalName },
+    filedAt,
+    filedBy: ctx.auth.actorId,
+  };
+  for (const record of ctx.ledger.list(ctx.projectId, 'ContractContainer')) {
+    const earlier = record.state as unknown as ContractContainer;
+    if (earlier.agreement.agreementId !== agreement.agreementId || earlier.state !== 'PUBLISHED' || earlier.revision >= agreement.version) continue;
+    write(ctx, { eventType: 'CONTRACT_CONTAINER_SUPERSEDED', entity: CONTRACT_CONTAINER(earlier.containerId), nextState: { ...earlier, state: 'SUPERSEDED', supersededAt: filedAt, supersededByRevision: agreement.version } });
+  }
+  write(ctx, { eventType: 'CONTRACT_CONTAINER_FILED', entity: CONTRACT_CONTAINER(containerId), nextState: container, evidenceRefs: [file.evidence, AGREEMENT(agreement.id)] });
+  return { containerId, filedAt };
+}
+
+/**
+ * The CDE's contracts area as the caller may see it: every container to the
+ * host's award readers, only its own to a supplier party, and a refusal to
+ * anyone else on the host's side (a design-only role reads the design register,
+ * not this).
+ */
+export function contractRegister(ctx: EngineContext): { contracts: ContractContainer[]; viewer: 'HOST' | 'SUPPLIER' } {
+  const all = ctx.ledger.list(ctx.projectId, 'ContractContainer').map((record) => record.state as unknown as ContractContainer);
+  const order = (a: ContractContainer, b: ContractContainer) => a.reference.localeCompare(b.reference) || b.revision - a.revision;
+  if (isSupplierCaller(ctx)) {
+    const visible = all.filter((container) => {
+      const record = ctx.ledger.get(AGREEMENT(container.agreement.recordId));
+      return record ? supplierMaySee(ctx, record.state as unknown as SubcontractAgreement) : false;
+    });
+    return { contracts: visible.sort(order), viewer: 'SUPPLIER' };
+  }
+  authorise(ctx, 'PROCUREMENT_AWARD', 'R', { dataSensitivity: 'COMMERCIAL_L3' });
+  return { contracts: all.sort(order), viewer: 'HOST' };
 }
 
 /** When a revision executes, the executed one it replaces stops covering: it is superseded. */
@@ -1275,6 +1370,7 @@ export function summaryOf(agreement: SubcontractAgreement & { version_: number }
     issued: agreement.issued ? { pdfHash: agreement.issued.pdfHash, pages: agreement.issued.pages, issuedAt: agreement.issued.issuedAt, signBy: agreement.issued.signBy, consentTextVersion: agreement.issued.consentTextVersion } : null,
     final: agreement.final ? { pdfHash: agreement.final.pdfHash, pages: agreement.final.pages, executedAt: agreement.final.executedAt } : null,
     instrument: agreement.instrument ?? null,
+    filed: agreement.filed ?? null,
     finalisation: agreement.finalisation ?? null,
     deliveries: agreement.deliveries.map((delivery) => ({ deliveryId: delivery.deliveryId, party: delivery.party, legalName: delivery.legalName, address: delivery.address, status: delivery.status, attached: delivery.attached ?? null, attempts: delivery.attempts.length, lastAttemptAt: delivery.attempts.at(-1)?.at ?? null, lastResponse: delivery.attempts.at(-1)?.response ?? null, bounce: delivery.bounce ?? null })),
     queries: agreement.queries,

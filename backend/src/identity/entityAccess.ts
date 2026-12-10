@@ -610,6 +610,7 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   // commercial manager drafts, approves and issues it, and must read it.
   SubcontractAgreement: { area: 'PROCUREMENT_AWARD', sensitivity: 'COMMERCIAL_L3' },
   AgreementSignatory: { area: 'PROCUREMENT_AWARD', sensitivity: 'COMMERCIAL_L3' },
+  ContractContainer: { area: 'PROCUREMENT_AWARD', sensitivity: 'COMMERCIAL_L3' },
   // A signing session, a signature image's record and an address-verification
   // record (which holds a token hash) are read only through their own routes,
   // by the person they belong to. Classified to an area no tenant role holds,

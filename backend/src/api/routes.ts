@@ -1007,6 +1007,20 @@ function projectContext(platform: Platform, ctx: RequestContext, overrideProject
   return platform.context(auth(ctx), projectId, engineOptions(ctx));
 }
 
+/**
+ * The project an agreement revision belongs to, for the routes at the
+ * specification's own paths (`/v1/subcontract-agreements/:agreementId/…`).
+ * Resolved from the agreement, then through `projectContext`, so tenancy, the
+ * project's state and the membership gate apply exactly as on a project route.
+ * An agreement of another tenancy reads as no agreement.
+ */
+function agreementContext(platform: Platform, ctx: RequestContext) {
+  const agreementId = String(ctx.params.agreementId ?? '');
+  const record = platform.ledger.get({ refType: 'SubcontractAgreement', refId: `${agreementId}-v1` });
+  if (!record || record.tenantId !== auth(ctx).tenantId) throw new DomainError('AGREEMENT_NOT_FOUND', 'No such agreement revision.', 404);
+  return projectContext(platform, ctx, record.projectId);
+}
+
 function sourceOf(ctx: RequestContext): 'WEB' | 'PWA' | 'ANDROID' | 'IOS' | 'SYSTEM' {
   // The installed application declares itself, because only it knows: a PWA in
   // standalone display mode is the same user agent as the same browser with a
@@ -13245,23 +13259,32 @@ export const ROUTES: Route[] = [
   },
   {
     method: 'GET',
-    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version',
+    pattern: '/v1/subcontract-agreements/:agreementId/revisions/:version',
+    // The specification's own path (§13.4). The project is the agreement's; the
+    // membership gate and every project check run on it as on any project route.
+    guest: 'SCOPED',
     description: 'One agreement revision as the caller may see it: summary, coverage, annexes, signature status (never another party’s signature image), the final PDF and delivery status, and what the caller can do next',
-    handler: (platform, ctx) => subSigning.agreementView(platform, projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version)),
+    handler: (platform, ctx) => subSigning.agreementView(platform, agreementContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version)),
   },
   {
     method: 'PUT',
-    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version',
+    pattern: '/v1/subcontract-agreements/:agreementId/revisions/:version',
+    // The specification's own path (§13.4). The project is the agreement's; the
+    // membership gate and every project check run on it as on any project route.
+    guest: 'SCOPED',
     description: 'Change a draft revision. Needs If-Match and an Idempotency-Key',
     schema: { type: 'object', required: ['supplierId', 'packageIds', 'form', 'jurisdiction', 'executionProfile', 'contractSumMinor', 'vatBasis', 'startOn', 'finishOn', 'hostSignatoryUserId', 'hostCapacity', 'supplierSignatoryIds'] },
-    handler: (platform, ctx) => subAgreements.amendAgreement(platform, projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), body(ctx), ctx.idempotencyKey),
+    handler: (platform, ctx) => subAgreements.amendAgreement(platform, agreementContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), body(ctx), ctx.idempotencyKey),
   },
   {
     method: 'GET',
-    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/findings',
+    pattern: '/v1/subcontract-agreements/:agreementId/revisions/:version/findings',
+    // The specification's own path (§13.4). The project is the agreement's; the
+    // membership gate and every project check run on it as on any project route.
+    guest: 'SCOPED',
     description: 'What would stop this revision being issued now: award, scope, price against the commitment and approved particulars, summary sections, conditions held, verified addresses, signatory authority and execution route',
     handler: async (platform, ctx) => {
-      const engine = projectContext(platform, ctx);
+      const engine = agreementContext(platform, ctx);
       const agreement = subAgreements.revisionOf(engine, ctx.params.agreementId as string, Number(ctx.params.version));
       if (subAgreements.assertMayRead(engine, agreement) !== 'HOST') throw new ForbiddenError('The host checks an agreement for issue.', 'SUPPLIER_SCOPE');
       return { findings: await subAgreements.issueFindings(platform, engine, agreement), route: subAgreements.executionRoute(agreement.jurisdiction, agreement.executionProfile) };
@@ -13269,85 +13292,118 @@ export const ROUTES: Route[] = [
   },
   {
     method: 'POST',
-    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/commands/:verb',
+    pattern: '/v1/subcontract-agreements/:agreementId/revisions/:version/commands/:verb',
+    // The specification's own path (§13.4). The project is the agreement's; the
+    // membership gate and every project check run on it as on any project route.
+    guest: 'SCOPED',
     description: 'Put a draft revision up for review (submit), or return it to draft with a reason (return). Needs If-Match and an Idempotency-Key',
     schema: { type: 'object', properties: { reason: stringField }, additionalProperties: false },
     handler: (platform, ctx) => {
       const verb = ctx.params.verb as string;
       if (verb !== 'submit' && verb !== 'return') throw new NotFoundError(`${verb} is not an agreement command. Use submit or return.`);
-      return subAgreements.reviewAgreement(projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), verb, body(ctx), ctx.idempotencyKey);
+      return subAgreements.reviewAgreement(agreementContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), verb, body(ctx), ctx.idempotencyKey);
     },
   },
   {
     method: 'POST',
-    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/issue',
+    pattern: '/v1/subcontract-agreements/:agreementId/revisions/:version/issue',
+    // The specification's own path (§13.4). The project is the agreement's; the
+    // membership gate and every project check run on it as on any project route.
+    guest: 'SCOPED',
     description: 'Issue the revision approved in review for signature, by somebody other than its submitter: re-checked, frozen into one PDF with a field per signatory, and kept as restricted evidence. Needs If-Match and an Idempotency-Key',
     schema: { type: 'object', properties: {}, additionalProperties: false },
-    handler: (platform, ctx) => subAgreements.issueAgreement(platform, projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), ctx.idempotencyKey),
+    handler: (platform, ctx) => subAgreements.issueAgreement(platform, agreementContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), ctx.idempotencyKey),
   },
   {
     method: 'POST',
-    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/revise',
+    pattern: '/v1/subcontract-agreements/:agreementId/revisions/:version/revise',
+    // The specification's own path (§13.4). The project is the agreement's; the
+    // membership gate and every project check run on it as on any project route.
+    guest: 'SCOPED',
     description: 'Start the next revision. One out for signature is superseded at once and its signatures kept; an executed one covers until the new one executes. Needs If-Match and an Idempotency-Key',
     schema: { type: 'object', required: ['reason'], properties: { reason: stringField }, additionalProperties: false },
-    handler: (platform, ctx) => subAgreements.reviseAgreement(projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), body(ctx), ctx.idempotencyKey),
+    handler: (platform, ctx) => subAgreements.reviseAgreement(agreementContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), body(ctx), ctx.idempotencyKey),
   },
   {
     method: 'POST',
-    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/void',
+    pattern: '/v1/subcontract-agreements/:agreementId/revisions/:version/void',
+    // The specification's own path (§13.4). The project is the agreement's; the
+    // membership gate and every project check run on it as on any project route.
+    guest: 'SCOPED',
     description: 'Withdraw a revision that has not executed, with the reason. Needs If-Match and an Idempotency-Key',
     schema: { type: 'object', required: ['reason'], properties: { reason: stringField }, additionalProperties: false },
-    handler: (platform, ctx) => subAgreements.voidAgreement(projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), body(ctx), ctx.idempotencyKey),
+    handler: (platform, ctx) => subAgreements.voidAgreement(agreementContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), body(ctx), ctx.idempotencyKey),
   },
   {
     method: 'POST',
-    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/query',
+    pattern: '/v1/subcontract-agreements/:agreementId/revisions/:version/query',
+    // The specification's own path (§13.4). The project is the agreement's; the
+    // membership gate and every project check run on it as on any project route.
+    guest: 'SCOPED',
     description: 'The supplier asks about the terms of a revision out for signature. Needs an Idempotency-Key',
     schema: { type: 'object', required: ['text'], properties: { text: stringField }, additionalProperties: false },
-    handler: (platform, ctx) => subAgreements.queryAgreement(projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), body(ctx), ctx.idempotencyKey),
+    handler: (platform, ctx) => subAgreements.queryAgreement(agreementContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), body(ctx), ctx.idempotencyKey),
   },
   {
     method: 'POST',
-    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/queries/:queryId/answer',
+    pattern: '/v1/subcontract-agreements/:agreementId/revisions/:version/queries/:queryId/answer',
+    // The specification's own path (§13.4). The project is the agreement's; the
+    // membership gate and every project check run on it as on any project route.
+    guest: 'SCOPED',
     description: 'The host answers a supplier’s query. A change to the terms is made by revising',
     schema: { type: 'object', required: ['answer'], properties: { answer: stringField }, additionalProperties: false },
-    handler: (platform, ctx) => subAgreements.answerQuery(projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), ctx.params.queryId as string, body(ctx)),
+    handler: (platform, ctx) => subAgreements.answerQuery(agreementContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), ctx.params.queryId as string, body(ctx)),
   },
   {
     method: 'POST',
-    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/decline',
+    pattern: '/v1/subcontract-agreements/:agreementId/revisions/:version/decline',
+    // The specification's own path (§13.4). The project is the agreement's; the
+    // membership gate and every project check run on it as on any project route.
+    guest: 'SCOPED',
     description: 'The supplier’s signatory declines to sign, with reasons. Needs an Idempotency-Key',
     schema: { type: 'object', required: ['reason'], properties: { reason: stringField }, additionalProperties: false },
-    handler: (platform, ctx) => subAgreements.declineAgreement(projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), body(ctx), ctx.idempotencyKey),
+    handler: (platform, ctx) => subAgreements.declineAgreement(agreementContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), body(ctx), ctx.idempotencyKey),
   },
   {
     method: 'POST',
-    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/signing-sessions',
+    pattern: '/v1/subcontract-agreements/:agreementId/revisions/:version/signing-sessions',
+    // The specification's own path (§13.4). The project is the agreement's; the
+    // membership gate and every project check run on it as on any project route.
+    guest: 'SCOPED',
     description: 'Open a signing session for the caller’s signatory slot: bound to the account, the organisation, the authority, the revision and the PDF hash, and needing a verification within the step-up window',
     schema: { type: 'object', properties: {}, additionalProperties: false },
-    handler: (platform, ctx) => subSigning.openSigningSession(platform, projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version)),
+    handler: (platform, ctx) => subSigning.openSigningSession(platform, agreementContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version)),
   },
   {
     method: 'POST',
-    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/signature-uploads',
+    pattern: '/v1/subcontract-agreements/:agreementId/revisions/:version/signature-uploads',
+    // The specification's own path (§13.4). The project is the agreement's; the
+    // membership gate and every project check run on it as on any project route.
+    guest: 'SCOPED',
     upload: true,
     maxBytes: 8 * 1024 * 1024,
     description: 'The signatory’s scanned or photographed handwritten signature (PNG), with the session id and an optional crop (x, y, w, h) in the query. Read as an image, malware-scanned where a scanner is configured, rebuilt from its pixels without metadata, cropped to the ink; the response carries the result once, for preview',
     handler: async (platform, ctx) => {
       const q = ctx.query;
       const crop = q.get('w') ? { x: Number(q.get('x') ?? 0), y: Number(q.get('y') ?? 0), width: Number(q.get('w')), height: Number(q.get('h')) } : undefined;
-      return subSigning.uploadSignature(platform, projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), { sessionId: q.get('sessionId') ?? '', bytes: ctx.rawBody ?? Buffer.alloc(0), ...(ctx.contentType ? { contentType: ctx.contentType } : {}), ...(crop ? { crop } : {}) });
+      return subSigning.uploadSignature(platform, agreementContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), { sessionId: q.get('sessionId') ?? '', bytes: ctx.rawBody ?? Buffer.alloc(0), ...(ctx.contentType ? { contentType: ctx.contentType } : {}), ...(crop ? { crop } : {}) });
     },
   },
   {
     method: 'GET',
-    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/signature-uploads/:artifactId',
+    pattern: '/v1/subcontract-agreements/:agreementId/revisions/:version/signature-uploads/:artifactId',
+    // The specification's own path (§13.4). The project is the agreement's; the
+    // membership gate and every project check run on it as on any project route.
+    guest: 'SCOPED',
     description: 'Whether the caller’s own upload has been scanned, and its preview once it has',
-    handler: (platform, ctx) => subSigning.artifactStatus(platform, projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), ctx.params.artifactId as string),
+    handler: (platform, ctx) => subSigning.artifactStatus(platform, agreementContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), ctx.params.artifactId as string),
   },
   {
     method: 'POST',
-    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/sign',
+    pattern: '/v1/subcontract-agreements/:agreementId/revisions/:version/sign',
+    // The specification's own path (§13.4). The project is the agreement's; the
+    // membership gate and every project check run on it as on any project route.
+    guest: 'SCOPED',
     description: 'Sign: consent=true, the consent text version shown, the hash of the PDF reviewed, the session and the scanned signature. One signature per slot; a replay returns the same receipt. Needs an Idempotency-Key',
     schema: {
       type: 'object',
@@ -13356,7 +13412,7 @@ export const ROUTES: Route[] = [
       additionalProperties: false,
     },
     handler: (platform, ctx) => {
-      const engine = projectContext(platform, ctx);
+      const engine = agreementContext(platform, ctx);
       const receipt = subSigning.signAgreement(platform, engine, ctx.params.agreementId as string, Number(ctx.params.version), body(ctx), ctx.idempotencyKey);
       // The last signature starts finalisation now; the sweep picks it up if this process stops first.
       if (receipt.finalising && !receipt.replayed) {
@@ -13370,58 +13426,79 @@ export const ROUTES: Route[] = [
   },
   {
     method: 'POST',
-    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/finalise',
+    pattern: '/v1/subcontract-agreements/:agreementId/revisions/:version/finalise',
+    // The specification's own path (§13.4). The project is the agreement's; the
+    // membership gate and every project check run on it as on any project route.
+    guest: 'SCOPED',
     description: 'Run finalisation again for a revision every party has signed, after the cause of a failure is fixed',
     schema: { type: 'object', properties: {}, additionalProperties: false },
-    handler: (platform, ctx) => subSigning.retryFinalisation(platform, projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version)),
+    handler: (platform, ctx) => subSigning.retryFinalisation(platform, agreementContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version)),
   },
   {
     method: 'POST',
-    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/document.pdf',
+    pattern: '/v1/subcontract-agreements/:agreementId/revisions/:version/document.pdf',
+    // The specification's own path (§13.4). The project is the agreement's; the
+    // membership gate and every project check run on it as on any project route.
+    guest: 'SCOPED',
     binary: true,
     readOnly: true,
     description: 'The PDF issued for signature (which: issued), the executed PDF (which: executed) or an annex (which: annex, annexId), for a party to the agreement',
     schema: { type: 'object', properties: { which: { type: 'string', enum: ['issued', 'executed', 'annex'] }, annexId: stringField }, additionalProperties: false },
     handler: async (platform, ctx) => {
       const input = body<{ which?: 'issued' | 'executed' | 'annex'; annexId?: string }>(ctx);
-      const pdf = await subSigning.agreementPdf(platform, projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), input.which ?? 'issued', input.annexId);
+      const pdf = await subSigning.agreementPdf(platform, agreementContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), input.which ?? 'issued', input.annexId);
       return { bytes: pdf.bytes, contentType: pdf.contentType, filename: pdf.filename };
     },
   },
   {
     method: 'POST',
-    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/verify-instrument',
+    pattern: '/v1/subcontract-agreements/:agreementId/revisions/:version/verify-instrument',
+    // The specification's own path (§13.4). The project is the agreement's; the
+    // membership gate and every project check run on it as on any project route.
+    guest: 'SCOPED',
     description: 'Verify a recorded instrument executed outside the platform: the file is held, and somebody other than the person who recorded it confirms it is the executed instrument for exactly this scope. Only then is the agreement executed',
     schema: { type: 'object', required: ['note'], properties: { note: stringField }, additionalProperties: false },
-    handler: (platform, ctx) => subAgreements.verifyExecutedInstrument(platform, projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), body(ctx)),
+    handler: (platform, ctx) => subAgreements.verifyExecutedInstrument(platform, agreementContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), body(ctx)),
   },
   {
     method: 'POST',
-    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/deliveries/:deliveryId/retry',
+    pattern: '/v1/subcontract-agreements/:agreementId/revisions/:version/deliveries/:deliveryId/retry',
+    // The specification's own path (§13.4). The project is the agreement's; the
+    // membership gate and every project check run on it as on any project route.
+    guest: 'SCOPED',
     description: 'Send one recipient again — after a failure, or a bounce once its address is verified again. Never the other recipient',
     schema: { type: 'object', required: ['reason'], properties: { reason: stringField }, additionalProperties: false },
-    handler: (platform, ctx) => subSigning.retryDelivery(platform, projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), ctx.params.deliveryId as string, body(ctx)),
+    handler: (platform, ctx) => subSigning.retryDelivery(platform, agreementContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), ctx.params.deliveryId as string, body(ctx)),
   },
   {
     method: 'POST',
-    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/deliveries/:deliveryId/reconcile',
+    pattern: '/v1/subcontract-agreements/:agreementId/revisions/:version/deliveries/:deliveryId/reconcile',
+    // The specification's own path (§13.4). The project is the agreement's; the
+    // membership gate and every project check run on it as on any project route.
+    guest: 'SCOPED',
     description: 'Record whether a message the relay never confirmed arrived, before anything is resent',
     schema: { type: 'object', required: ['decision', 'reason'], properties: { decision: { type: 'string', enum: ['DELIVERED', 'NOT_DELIVERED'] }, reason: stringField }, additionalProperties: false },
-    handler: (platform, ctx) => subSigning.reconcileDelivery(projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), ctx.params.deliveryId as string, body(ctx)),
+    handler: (platform, ctx) => subSigning.reconcileDelivery(agreementContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), ctx.params.deliveryId as string, body(ctx)),
   },
   {
     method: 'POST',
-    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/dispute',
+    pattern: '/v1/subcontract-agreements/:agreementId/revisions/:version/dispute',
+    // The specification's own path (§13.4). The project is the agreement's; the
+    // membership gate and every project check run on it as on any project route.
+    guest: 'SCOPED',
     description: 'Mark an executed agreement’s coverage as disputed: its work is not released until it is restored',
     schema: { type: 'object', required: ['reason'], properties: { reason: stringField }, additionalProperties: false },
-    handler: (platform, ctx) => subAgreements.disputeCoverage(projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), body(ctx)),
+    handler: (platform, ctx) => subAgreements.disputeCoverage(agreementContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), body(ctx)),
   },
   {
     method: 'POST',
-    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/restore',
+    pattern: '/v1/subcontract-agreements/:agreementId/revisions/:version/restore',
+    // The specification's own path (§13.4). The project is the agreement's; the
+    // membership gate and every project check run on it as on any project route.
+    guest: 'SCOPED',
     description: 'Restore disputed coverage, by somebody other than the person who raised the dispute',
     schema: { type: 'object', required: ['reason'], properties: { reason: stringField }, additionalProperties: false },
-    handler: (platform, ctx) => subAgreements.restoreCoverage(projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), body(ctx)),
+    handler: (platform, ctx) => subAgreements.restoreCoverage(agreementContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), body(ctx)),
   },
   {
     method: 'GET',
@@ -25724,6 +25801,13 @@ export const ROUTES: Route[] = [
     readOnly: true,
     description: 'The common data environment — every container, its state, and what may be built from',
     handler: (platform, ctx) => cde.register(projectContext(platform, ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/cde/contracts',
+    readOnly: true,
+    description: 'The CDE’s contracts area — every executed subcontract agreement filed as a published container, earlier revisions superseded — to the host’s award readers, and to a supplier only its own',
+    handler: (platform, ctx) => subAgreements.contractRegister(projectContext(platform, ctx)),
   },
   {
     method: 'GET',
