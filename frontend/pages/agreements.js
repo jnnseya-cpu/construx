@@ -897,9 +897,9 @@ export async function hostAgreements(container, projectId, register, refresh) {
       { name: 'hostSecondSignatoryUserId', label: 'A deed only: a second authorised signatory for your company', type: 'select', required: false, value: row?.hostSecondSignatoryUserId ?? '', options: [{ value: '', label: 'None — one director signs, with a witness' }, ...agreements.hostSignatories.map((person) => ({ value: person.userId, label: `${person.name}, ${person.title}` }))], hint: 'A company executes a deed by two authorised signatories (directors or the secretary), or by one director whose signature a witness attests (Companies Act 2006 s44(2)).' },
       { name: 'hostSecondCapacity', label: 'The second signatory’s capacity', type: 'text', required: false, placeholder: 'Company Secretary', value: row?.hostSecondCapacity ?? '' },
       { name: 'supplierSecondSignatoryId', label: 'A deed only: a second authorised signatory for the supplier', type: 'select', required: false, value: row?.supplierSignatoryIds[1] ?? '', options: [{ value: '', label: 'None — one director signs, with a witness' }, ...people.filter((person) => person.status !== 'REVOKED').map((person) => ({ value: person.id, label: `${person.name} (${supplierName(person.supplierId)})` }))] },
-      { name: 'scotsWriting', label: 'Scots law only: is writing required (Requirements of Writing (Scotland) Act 1995 s1(2): land, a gratuitous obligation outside business, a trust)?', type: 'select', required: false, value: row?.scotsLaw ? String(row.scotsLaw.writingRequired) : '', options: YES_NO },
-      { name: 'scotsSelfProving', label: 'Scots law only: must it be self-proving?', type: 'select', required: false, value: row?.scotsLaw ? String(row.scotsLaw.selfProvingRequired) : '', options: YES_NO },
-      { name: 'scotsRegistration', label: 'Scots law only: will it be registered in the Books of Council and Session?', type: 'select', required: false, value: row?.scotsLaw ? String(row.scotsLaw.registrationIntended) : '', options: YES_NO, hint: 'Your answers decide the least signature Scots law accepts; left unanswered, the strictest (qualified) applies. Whether they are right for this contract is your call, recorded as yours.' },
+      { name: 'scotsWriting', label: 'Scottish contracts — required: is writing required (Requirements of Writing (Scotland) Act 1995 s1(2): land, a gratuitous obligation outside business, a trust)?', type: 'select', required: false, value: row?.scotsLaw ? String(row.scotsLaw.writingRequired) : '', options: YES_NO },
+      { name: 'scotsSelfProving', label: 'Scottish contracts — required: must it be self-proving?', type: 'select', required: false, value: row?.scotsLaw ? String(row.scotsLaw.selfProvingRequired) : '', options: YES_NO },
+      { name: 'scotsRegistration', label: 'Scottish contracts — required: will it be registered in the Books of Council and Session?', type: 'select', required: false, value: row?.scotsLaw ? String(row.scotsLaw.registrationIntended) : '', options: YES_NO, hint: 'A Scottish contract is not saved without all three. Your answers decide the least signature Scots law accepts; whether they are right for this contract is your call, recorded as yours.' },
     ];
   };
   const draftBody = (row) => (values) => {
@@ -930,8 +930,15 @@ export async function hostAgreements(container, projectId, register, refresh) {
       hostCapacity: values.hostCapacity,
       ...(values.hostSecondSignatoryUserId ? { hostSecondSignatoryUserId: values.hostSecondSignatoryUserId, hostSecondCapacity: values.hostSecondCapacity } : {}),
       supplierSignatoryIds: [values.supplierSignatoryId, ...(values.supplierSecondSignatoryId && values.supplierSecondSignatoryId !== values.supplierSignatoryId ? [values.supplierSecondSignatoryId] : [])],
-      ...(values.jurisdiction === 'SCOTLAND' && values.scotsWriting && values.scotsSelfProving && values.scotsRegistration
-        ? { scotsLaw: { writingRequired: values.scotsWriting === 'true', selfProvingRequired: values.scotsSelfProving === 'true', registrationIntended: values.scotsRegistration === 'true' } }
+      // A Scottish contract carries the three answers; any left unanswered is named in the refusal.
+      ...(values.jurisdiction === 'SCOTLAND' && values.executionProfile !== 'DEED'
+        ? {
+            scotsLaw: Object.fromEntries(
+              [['writingRequired', values.scotsWriting], ['selfProvingRequired', values.scotsSelfProving], ['registrationIntended', values.scotsRegistration]]
+                .filter(([, answer]) => answer === 'true' || answer === 'false')
+                .map(([field, answer]) => [field, answer === 'true']),
+            ),
+          }
         : {}),
     };
   };

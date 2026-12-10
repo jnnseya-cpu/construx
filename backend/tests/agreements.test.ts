@@ -798,7 +798,7 @@ describe('advanced electronic signatures', () => {
 describe('qualified electronic signatures, made with each signatory’s own trust service', () => {
   it('lets a Scottish simple contract be executed in the platform, once the deployment trusts a service', async () => {
     const pkg = awardedPackage('AGQ', voltline);
-    const drafted = await draft([pkg], voltline, [voltSigner.signatoryId], { signatureLevel: 'QUALIFIED', jurisdiction: 'SCOTLAND' });
+    const drafted = await draft([pkg], voltline, [voltSigner.signatoryId], { signatureLevel: 'QUALIFIED', jurisdiction: 'SCOTLAND', scotsLaw: { writingRequired: false, selfProvingRequired: true, registrationIntended: false } });
     const codes = async () => (await agreements.issueFindings(platform, as('pm'), revision(drafted.agreementId, 1))).map((finding) => finding.code);
     assert.deepEqual(await codes(), [], 'electronic under Scots law with qualified signatures');
     assert.equal(agreements.executionRoute('SCOTLAND', 'SIMPLE_CONTRACT', 'ADVANCED').route, 'ALTERNATIVE');
@@ -814,7 +814,7 @@ describe('qualified electronic signatures, made with each signatory’s own trus
 
   it('accepts only each signatory’s own qualified signature over the exact issued PDF, then executes with the signatures in one container', async () => {
     const pkg = awardedPackage('AGU', voltline);
-    const drafted = await draft([pkg], voltline, [voltSigner.signatoryId], { signatureLevel: 'QUALIFIED', jurisdiction: 'SCOTLAND' });
+    const drafted = await draft([pkg], voltline, [voltSigner.signatoryId], { signatureLevel: 'QUALIFIED', jurisdiction: 'SCOTLAND', scotsLaw: { writingRequired: false, selfProvingRequired: true, registrationIntended: false } });
     const id = drafted.agreementId;
     await submitAndIssue(id, 1);
     const issued = (await signing.agreementPdf(platform, ctxOf(voltSigner.auth), id, 1, 'issued')).bytes;
@@ -887,7 +887,7 @@ describe('qualified electronic signatures, made with each signatory’s own trus
 
   it('accepts the PDF signed inside by each signatory in turn, and executes with that PDF as the signed instrument', async () => {
     const pkg = awardedPackage('AGO', voltline);
-    const drafted = await draft([pkg], voltline, [voltSigner.signatoryId], { signatureLevel: 'QUALIFIED', jurisdiction: 'SCOTLAND' });
+    const drafted = await draft([pkg], voltline, [voltSigner.signatoryId], { signatureLevel: 'QUALIFIED', jurisdiction: 'SCOTLAND', scotsLaw: { writingRequired: false, selfProvingRequired: true, registrationIntended: false } });
     const id = drafted.agreementId;
     await submitAndIssue(id, 1);
     const issued = (await signing.agreementPdf(platform, ctxOf(voltSigner.auth), id, 1, 'issued')).bytes;
@@ -960,7 +960,7 @@ describe('qualified electronic signatures, made with each signatory’s own trus
     Object.assign(platform, { qualifiedTrust: new QualifiedTrust(second.anchorPem, transport, { tsaUrl: 'http://tsa.second-qtsp.example/', tsaAnchorsPem: second.anchorPem }) });
     try {
       const pkg = awardedPackage('AGJ', voltline);
-      const drafted = await draft([pkg], voltline, [voltSigner.signatoryId], { signatureLevel: 'QUALIFIED', jurisdiction: 'SCOTLAND' });
+      const drafted = await draft([pkg], voltline, [voltSigner.signatoryId], { signatureLevel: 'QUALIFIED', jurisdiction: 'SCOTLAND', scotsLaw: { writingRequired: false, selfProvingRequired: true, registrationIntended: false } });
       const id = drafted.agreementId;
       await submitAndIssue(id, 1);
       const issued = (await signing.agreementPdf(platform, ctxOf(voltSigner.auth), id, 1, 'issued')).bytes;
@@ -1124,7 +1124,7 @@ describe('Scots law: the statutory test applied to the facts recorded', () => {
     assert.equal(route('ADVANCED').route, 'ALTERNATIVE');
   });
 
-  it('records the facts as the drafter’s, applies them at issue, and drops them when a later draft does not state them', async () => {
+  it('records the answers as the drafter’s and applies them at issue, and refuses a Scottish draft that does not give all three', async () => {
     const drafted = await draft([awardedPackage('AHE', voltline)], voltline, [voltSigner.signatoryId], { jurisdiction: 'SCOTLAND', scotsLaw: { writingRequired: false, selfProvingRequired: false, registrationIntended: false } });
     const id = drafted.agreementId;
     const first = revision(id, 1);
@@ -1132,13 +1132,28 @@ describe('Scots law: the statutory test applied to the facts recorded', () => {
     assert.deepEqual((await agreements.issueFindings(platform, as('pm'), first)).map((finding) => finding.code), [], 'an ordinary Scottish subcontract, signed simply');
     const view = signing.agreementView(platform, ctxOf(commercial), id, 1) as { scotsRequirement: { level: string } };
     assert.equal(view.scotsRequirement.level, 'SIMPLE');
-    await refused(() => draft([awardedPackage('AHF', voltline)], voltline, [voltSigner.signatoryId], { jurisdiction: 'SCOTLAND', scotsLaw: { writingRequired: 'no' as never, selfProvingRequired: false, registrationIntended: false } }), 'FIELD_INVALID');
-    // Amended without the facts: the strictest applies again.
+
+    // No answers, some missing, or one that is not yes or no: refused, naming each question unanswered.
+    const answersRefused = async (scotsLaw: unknown, fields: string[]) => {
+      await assert.rejects(
+        () => draft([awardedPackage(`AH${'GIJKLM'[fields.length]}`, voltline)], voltline, [voltSigner.signatoryId], { jurisdiction: 'SCOTLAND', ...(scotsLaw === undefined ? {} : { scotsLaw: scotsLaw as never }) }),
+        (error: { code?: string; fieldErrors?: Array<{ field: string }> }) => error.code === 'SCOTS_LAW_ANSWERS_REQUIRED' && JSON.stringify(error.fieldErrors?.map((entry) => entry.field)) === JSON.stringify(fields.map((field) => `scotsLaw.${field}`)),
+      );
+    };
+    await answersRefused(undefined, ['writingRequired', 'selfProvingRequired', 'registrationIntended']);
+    await answersRefused({ writingRequired: false }, ['selfProvingRequired', 'registrationIntended']);
+    await answersRefused({ writingRequired: 'no', selfProvingRequired: false, registrationIntended: false }, ['writingRequired']);
+    // Amended without the answers: refused, and the answers stand.
     const { scotsLaw: _facts, ...rest } = first;
     void _facts;
-    agreements.amendAgreement(platform, as('pm', v('SubcontractAgreement', `${id}-v1`)), id, 1, { ...rest, packageIds: first.packageIds, annexes: first.annexes.map(({ title, kind, evidenceHash, precedence }) => ({ title, kind, evidenceHash, precedence })), sections: first.sections } as unknown as agreements.AgreementDraftInput, key());
-    assert.equal(revision(id, 1).scotsLaw, undefined);
-    assert.ok((await agreements.issueFindings(platform, as('pm'), revision(id, 1))).some((finding) => finding.code === 'ROUTE_NOT_ELECTRONIC' && /not recorded/.test(finding.message)));
+    await refused(() => Promise.resolve().then(() => agreements.amendAgreement(platform, as('pm', v('SubcontractAgreement', `${id}-v1`)), id, 1, { ...rest, packageIds: first.packageIds, annexes: first.annexes.map(({ title, kind, evidenceHash, precedence }) => ({ title, kind, evidenceHash, precedence })), sections: first.sections } as unknown as agreements.AgreementDraftInput, key())), 'SCOTS_LAW_ANSWERS_REQUIRED');
+    assert.ok(revision(id, 1).scotsLaw);
+    // A Scottish draft recorded before the answers were required is not issued until they are given.
+    const older = { ...first, scotsLaw: undefined };
+    assert.deepEqual((await agreements.issueFindings(platform, as('pm'), older)).map((finding) => finding.code), ['SCOTS_LAW_ANSWERS_MISSING']);
+    // A Scottish deed is executed outside the platform whatever the answers, so none is asked for.
+    const deed = await draft([awardedPackage('AHN', voltline)], voltline, [voltSigner.signatoryId], { jurisdiction: 'SCOTLAND', executionProfile: 'DEED' });
+    assert.equal(revision(deed.agreementId, 1).scotsLaw, undefined);
   });
 });
 

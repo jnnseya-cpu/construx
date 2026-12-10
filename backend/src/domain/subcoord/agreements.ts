@@ -487,7 +487,7 @@ function normaliseDraft(ctx: EngineContext, input: AgreementDraftInput) {
     hostCapacity: text(input.hostCapacity, 'hostCapacity', 2, 120),
     ...secondHostSignatory(input),
     supplierSignatoryIds,
-    ...(input.jurisdiction === 'SCOTLAND' && input.scotsLaw ? { scotsLaw: scotsFacts(ctx, input.scotsLaw) } : {}),
+    ...(input.jurisdiction === 'SCOTLAND' && input.executionProfile !== 'DEED' ? { scotsLaw: scotsFacts(ctx, input.scotsLaw) } : {}),
   };
 }
 
@@ -498,15 +498,22 @@ function secondHostSignatory(input: AgreementDraftInput): { hostSecondSignatoryU
   return { hostSecondSignatoryUserId: userId, hostSecondCapacity: text(input.hostSecondCapacity, 'hostSecondCapacity', 2, 120) };
 }
 
-function scotsFacts(ctx: EngineContext, input: NonNullable<AgreementDraftInput['scotsLaw']>): ScotsLawFacts {
-  const yes = (value: unknown, field: string): boolean => {
-    if (typeof value !== 'boolean') throw new DomainError('FIELD_INVALID', `scotsLaw.${field} is yes or no.`, 422, [{ field: `scotsLaw.${field}`, message: 'Yes or no' }]);
-    return value;
-  };
+/** The three answers a Scottish draft must give: each yes or no, all of them, or the draft is refused naming the missing ones. */
+function scotsFacts(ctx: EngineContext, input: AgreementDraftInput['scotsLaw'] | undefined): ScotsLawFacts {
+  const QUESTIONS = {
+    writingRequired: 'Is writing required (Requirements of Writing (Scotland) Act 1995 s1(2))? Answer yes or no.',
+    selfProvingRequired: 'Must it be self-proving? Answer yes or no.',
+    registrationIntended: 'Will it be registered in the Books of Council and Session? Answer yes or no.',
+  } as const;
+  const given = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  const missing = (Object.keys(QUESTIONS) as Array<keyof typeof QUESTIONS>).filter((field) => typeof given[field] !== 'boolean');
+  if (missing.length) {
+    throw new DomainError('SCOTS_LAW_ANSWERS_REQUIRED', `A Scottish agreement records three answers, which decide the least signature Scots law accepts. ${missing.length === 3 ? 'None is answered' : `${missing.length} ${missing.length === 1 ? 'is' : 'are'} not answered`}: ${missing.map((field) => QUESTIONS[field]).join(' ')}`, 422, missing.map((field) => ({ field: `scotsLaw.${field}`, message: QUESTIONS[field] })));
+  }
   return {
-    writingRequired: yes(input.writingRequired, 'writingRequired'),
-    selfProvingRequired: yes(input.selfProvingRequired, 'selfProvingRequired'),
-    registrationIntended: yes(input.registrationIntended, 'registrationIntended'),
+    writingRequired: given.writingRequired as boolean,
+    selfProvingRequired: given.selfProvingRequired as boolean,
+    registrationIntended: given.registrationIntended as boolean,
     recordedBy: ctx.auth.actorId,
     recordedAt: new Date().toISOString(),
   };
@@ -738,7 +745,10 @@ export function money(minor: number, currency: string): string {
 export async function issueFindings(platform: Platform, ctx: EngineContext, agreement: SubcontractAgreement, at = new Date().toISOString()): Promise<Finding[]> {
   const findings: Finding[] = [];
   const route = executionRoute(agreement.jurisdiction, agreement.executionProfile, levelOf(agreement), agreement.scotsLaw);
-  if (route.route === 'ALTERNATIVE') findings.push(finding('ROUTE_NOT_ELECTRONIC', agreement.reference, route.because, 'Execute it outside the platform and record the executed instrument with its evidence.'));
+  if (agreement.jurisdiction === 'SCOTLAND' && agreement.executionProfile !== 'DEED' && !agreement.scotsLaw) {
+    // Drafted before the answers were required: they are recorded before it is issued.
+    findings.push(finding('SCOTS_LAW_ANSWERS_MISSING', agreement.reference, 'This Scottish agreement records no answers to the three questions that decide the least signature Scots law accepts: is writing required, must it be self-proving, will it be registered in the Books of Council and Session.', 'Change the draft and answer the three questions.'));
+  } else if (route.route === 'ALTERNATIVE') findings.push(finding('ROUTE_NOT_ELECTRONIC', agreement.reference, route.because, 'Execute it outside the platform and record the executed instrument with its evidence.'));
   if (route.route === 'ELECTRONIC' && agreement.executionProfile === 'DEED') {
     const hostName = (userId: string) => platform.user(userId)?.name ?? userId;
     findings.push(...deedFindings(agreement, [

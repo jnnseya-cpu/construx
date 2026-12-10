@@ -41109,18 +41109,21 @@ a PDF cannot have a time-stamp added, so where an authority is configured the
 token taken on receipt is kept beside it, and re-validation reads it as at
 that time-stamp.
 **Scotland — the statutory test applied to recorded facts.** The drafter
-records three answers on a Scottish agreement (`scotsLaw`, kept with who
-recorded them and when): is writing required (a category of s1(2) of the
+must record three answers on a Scottish contract (`scotsLaw`, kept with who
+recorded them and when) — a draft or a change without all three is refused
+(`SCOTS_LAW_ANSWERS_REQUIRED`, naming each one unanswered), and a Scottish
+draft recorded before the answers were required is not issued until they are
+given (`SCOTS_LAW_ANSWERS_MISSING`); a Scottish deed, executed outside the
+platform whatever the answers, is not asked for them: is writing required (a category of s1(2) of the
 Requirements of Writing (Scotland) Act 1995 — land, a gratuitous unilateral
 obligation outside business, a trust); must it be self-proving; is it to be
 registered in the Books of Council and Session. The platform applies the
 statute (`scotsRequirement`): no writing required — any electronic signature
 (s1(1)); writing required — advanced (s9B; Electronic Documents (Scotland)
 Regulations 2014 reg 2); self-proving or registration — qualified (s9C, s9G;
-reg 3); nothing recorded — the strictest, qualified. A revision below its
-level is not issued (`ROUTE_NOT_ELECTRONIC`, quoting the provision). The
-agreement's summary shows the answers, the level and the reason. A later
-draft that does not state the answers drops them. Whether the answers are
+reg 3). A revision below its level is not issued (`ROUTE_NOT_ELECTRONIC`,
+quoting the provision). The agreement's summary shows the answers, the level
+and the reason. Whether the answers are
 right for a contract is the drafter's judgement, recorded as theirs; the
 platform does not make it. Issue needs a trusted service when qualified
 (`QUALIFIED_TRUST_UNCONFIGURED`); readiness lists the services trusted.
@@ -41168,7 +41171,9 @@ attestation in the executed PDF; a second host signatory refused on a simple
 contract, as the same person, and when not on the profile; the Scots
 requirement for each combination of facts with its provision, the routes
 that follow, the facts recorded as the drafter's, a non-boolean answer
-refused, and the strictest applied again after a draft drops them.
+refused; a Scottish draft without the answers, with some missing, or with one
+that is not yes or no refused naming each; a change dropping them refused; an
+older draft without them held at issue; a Scottish deed not asked.
 `tools/agreementwalk.mjs`: a deed in the browser — each director signs with a
 qualified signature, the witness fills in the step on the same screen, the
 declaration reads with their name, and the deed is executed and delivered.
