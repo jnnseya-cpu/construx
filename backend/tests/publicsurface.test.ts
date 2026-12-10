@@ -130,6 +130,12 @@ describe('what an anonymous caller can obtain', () => {
       'GET /healthz',
       'GET /readyz',
       'GET /unsubscribe',
+      // The seal on executed agreements, for anybody holding one: the certificate,
+      // its fingerprint and the file to trust in a PDF reader, and a page saying how
+      // to check. All of it is public by nature, and none of it names an agreement.
+      'GET /v1/agreement-seal',
+      'GET /v1/agreement-seal/certificate',
+      'GET /v1/agreement-seal/verify',
       // Public route, private object. A signed evidence link has to work
       // without a session — that is the whole of what it is for — so the
       // handler, not the router, decides: a valid HMAC over tenant, hash and
@@ -176,6 +182,9 @@ describe('what an anonymous caller can obtain', () => {
       // a calculator being a lead-capture form in disguise.
       'POST /exposure',
       'POST /unsubscribe',
+      // Checking a PDF's seal: the caller sends the file, it is read and not kept,
+      // and the answer is about that file only — never whether an agreement exists.
+      'POST /v1/agreement-seal/verify',
       'POST /v1/auth/login',
       'POST /v1/auth/mfa/factor',
       'POST /v1/auth/mfa/verify',

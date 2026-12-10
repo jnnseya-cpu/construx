@@ -5,6 +5,7 @@ import { grantedClearance } from './domain/aiclearance.ts';
 import { heldIdentities } from './domain/subcoord/retention.ts';
 import { bindIdentityProviders } from './identity/federation.ts';
 import { EvidenceStore } from './evidence/store.ts';
+import { QualifiedTrust } from './signing/cades.ts';
 import { AgreementSeal } from './signing/pades.ts';
 import { SigningAuthority } from './signing/signature.ts';
 import { ExportService } from './export/exporter.ts';
@@ -350,6 +351,8 @@ export class Platform {
   readonly signing: SigningAuthority;
   /** The key and certificate executed agreements are sealed with (`signing/pades.ts`), or none. */
   readonly seal: AgreementSeal;
+  /** The qualified trust services whose signatures are accepted on agreements (`signing/cades.ts`), or none. */
+  readonly qualifiedTrust: QualifiedTrust;
   /**
    * The ledger's store in Postgres, where the deployment has one. Attached by
    * the process entry point after the record is restored, because the store
@@ -409,6 +412,7 @@ export class Platform {
     evidence = new EvidenceStore(),
     signing = new SigningAuthority(),
     seal = new AgreementSeal(),
+    qualifiedTrust = new QualifiedTrust(),
   ) {
     this.orchestrator = orchestrator;
     // A company owner's own clearance grants, read from this platform's ledger
@@ -417,6 +421,7 @@ export class Platform {
     this.evidence = evidence;
     this.signing = signing;
     this.seal = seal;
+    this.qualifiedTrust = qualifiedTrust;
     // Sync is held to the same project gate as every other command: the context a person may hold.
     this.sync = new SyncEngine(this.ledger, (auth, projectId) => this.context(auth, projectId, { source: 'ANDROID' }));
     // Devices and passkeys resolve out of this ledger from here on. Bound in

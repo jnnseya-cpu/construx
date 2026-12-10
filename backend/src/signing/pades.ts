@@ -125,6 +125,23 @@ export class AgreementSeal {
     return this.#load().description;
   }
 
+  /** The seal's own certificate as PEM — public by nature, for a recipient to compare or to trust in their reader. */
+  certificatePem(): string {
+    const body = this.#load().chain[0]!.toString('base64').replace(/.{64}/g, '$&\n').replace(/\n$/, '');
+    return `-----BEGIN CERTIFICATE-----\n${body}\n-----END CERTIFICATE-----\n`;
+  }
+
+  /**
+   * A PDF checked as a reader would, and against this deployment's
+   * certificate: a valid seal by another certificate is reported as exactly
+   * that, never as this platform's.
+   */
+  check(pdf: Buffer): SealCheck & { sealedByThisPlatform: boolean } {
+    const result = verifySeal(pdf);
+    const mine = this.available ? this.describe().fingerprint256 : undefined;
+    return { ...result, sealedByThisPlatform: Boolean(result.valid && mine && result.fingerprint256 === mine) };
+  }
+
   /**
    * Seal a PDF this platform rendered. Refused outside the certificate's
    * validity, so nothing is sealed with a certificate a reader would reject.
@@ -276,6 +293,9 @@ export type SealCheck = {
   subject?: string;
   fingerprint256?: string;
   sealedAt?: string;
+  /** The seal dictionary's /Name and /Reason: who sealed it and what it says it is. */
+  name?: string;
+  reason?: string;
 };
 
 const NOT_SEALED: SealCheck = { sealed: false, coversWholeFile: false, digestMatches: false, signatureValid: false, valid: false };
@@ -321,6 +341,10 @@ export function verifySeal(pdf: Buffer): SealCheck {
         : verifyWith('sha256', attributes, { key: certificate.publicKey, dsaEncoding: 'der' }, signature);
     const digestMatches = Boolean(claimed?.equals(digest));
     const sealedAt = /\/M\s*\(D:(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})Z\)/.exec(text.slice(sigAt));
+    const dictionary = text.slice(sigAt, text.indexOf('>>', c));
+    const literal = (key: string) => new RegExp(`/${key}\\s*\\(((?:\\\\.|[^\\\\)])*)\\)`).exec(dictionary)?.[1]?.replace(/\\(.)/g, '$1');
+    const name = literal('Name');
+    const reason = literal('Reason');
     return {
       sealed: true,
       coversWholeFile,
@@ -330,6 +354,8 @@ export function verifySeal(pdf: Buffer): SealCheck {
       subject: certificate.subject.replace(/\n/g, ', '),
       fingerprint256: certificate.fingerprint256,
       ...(sealedAt ? { sealedAt: `${sealedAt[1]}-${sealedAt[2]}-${sealedAt[3]}T${sealedAt[4]}:${sealedAt[5]}:${sealedAt[6]}Z` } : {}),
+      ...(name ? { name } : {}),
+      ...(reason ? { reason } : {}),
     };
   } catch {
     return { ...NOT_SEALED, sealed: true, coversWholeFile };

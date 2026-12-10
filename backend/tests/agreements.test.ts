@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomUUID, X509Certificate } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { createServer, type Server as NetServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -27,7 +27,11 @@ import { authOf, seedDemoProject, type SeedResult } from '../src/seed.ts';
 import { encodeGreyPng } from '../src/signing/handwritten.ts';
 import { AgreementSeal, verifySeal } from '../src/signing/pades.ts';
 import { beginRegistration, checkBoundEvidence, completeRegistration } from '../src/identity/passkeys.ts';
-import { authenticator, sealIdentity } from './helpers.ts';
+import { authenticator, qualifiedTrustService, sealIdentity } from './helpers.ts';
+import { QualifiedTrust } from '../src/signing/cades.ts';
+import { zipEntries, zipEntryBytes } from '../src/evidence/zip.ts';
+import { spawnSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 
 /**
  * Subcontract agreements, signed before start — the release tests of the
@@ -238,9 +242,18 @@ async function signAs(auth: AuthContext, agreementId: string, version: number, s
 }
 
 const revision = (agreementId: string, version: number) => agreements.revisionOf(as('pm'), agreementId, version);
+/** The rendered document a sealed PDF was made from: everything before the seal's incremental update. */
+const revisionPdfUnsealed = (sealed: Buffer): Buffer => {
+  const text = sealed.toString('latin1');
+  const firstEof = text.indexOf('%%EOF\n') + '%%EOF\n'.length;
+  return sealed.subarray(0, firstEof);
+};
 const container = (containerId: string) => platform.ledger.get({ refType: 'ContractContainer', refId: containerId })!.state as unknown as agreements.ContractContainer;
 const blockedFor = (packageId: string, keys: string[]) => board.releaseCheck(as('pm'), packageId, keys).findings.filter((finding) => finding.code === 'AGREEMENT_NOT_EXECUTED');
 
+// A qualified trust service the deployment trusts, and the serials it has revoked.
+const qtsp = qualifiedTrustService({ crlUrl: 'http://crl.qtsp.example/ca.crl' });
+const revokedSerials: Buffer[] = [];
 let civilsSigner: Awaited<ReturnType<typeof supplierSignatory>>;
 let voltSigner: Awaited<ReturnType<typeof supplierSignatory>>;
 
@@ -248,7 +261,13 @@ before(async () => {
   await startRelay();
   Object.assign(config.smtp, { host: '127.0.0.1', port: (relay.address() as { port: number }).port, requireTls: false, secure: false, user: '', pass: '' });
   const seal = sealIdentity();
-  platform = new Platform(undefined, new EvidenceStore(join(mkdtempSync(join(tmpdir(), 'construx-agreements-')), 'store')), undefined, new AgreementSeal(seal.keyPem, seal.certPem));
+  platform = new Platform(
+    undefined,
+    new EvidenceStore(join(mkdtempSync(join(tmpdir(), 'construx-agreements-')), 'store')),
+    undefined,
+    new AgreementSeal(seal.keyPem, seal.certPem),
+    new QualifiedTrust(qtsp.anchorPem, async () => qtsp.crl(revokedSerials)),
+  );
   seed = await seedDemoProject(platform);
   const gov = platform.context(seed.users.admin!.auth, `${seed.tenantId}-governance`, { source: 'WEB' });
   const portfolioId = String(platform.ledger.listByTenant(seed.tenantId, 'Portfolio')[0]!.state.id);
@@ -724,7 +743,7 @@ describe('advanced electronic signatures', () => {
     } finally {
       Object.assign(platform, { seal: configured });
     }
-    await assert.rejects(() => draft([pkg], voltline, [voltSigner.signatoryId], { signatureLevel: 'QUALIFIED' as never }), (error: { code?: string }) => error.code === 'FIELD_INVALID');
+    await assert.rejects(() => draft([pkg], voltline, [voltSigner.signatoryId], { signatureLevel: 'NOTARISED' as never }), (error: { code?: string }) => error.code === 'FIELD_INVALID');
   });
 
   it('is signed only with the signatory’s own passkey, verified by PIN or biometric, over this exact signature', async () => {
@@ -776,6 +795,97 @@ describe('advanced electronic signatures', () => {
   });
 });
 
+describe('qualified electronic signatures, made with each signatory’s own trust service', () => {
+  it('lets a Scottish simple contract be executed in the platform, once the deployment trusts a service', async () => {
+    const pkg = awardedPackage('AGQ', voltline);
+    const drafted = await draft([pkg], voltline, [voltSigner.signatoryId], { signatureLevel: 'QUALIFIED', jurisdiction: 'SCOTLAND' });
+    const codes = async () => (await agreements.issueFindings(platform, as('pm'), revision(drafted.agreementId, 1))).map((finding) => finding.code);
+    assert.deepEqual(await codes(), [], 'electronic under Scots law with qualified signatures');
+    assert.equal(agreements.executionRoute('SCOTLAND', 'SIMPLE_CONTRACT', 'ADVANCED').route, 'ALTERNATIVE');
+    assert.equal(agreements.executionRoute('ENGLAND_AND_WALES', 'DEED', 'QUALIFIED').route, 'ALTERNATIVE', 'a deed still needs its witness');
+    const trusted = platform.qualifiedTrust;
+    try {
+      Object.assign(platform, { qualifiedTrust: new QualifiedTrust('', async () => Buffer.alloc(0)) });
+      assert.ok((await codes()).includes('QUALIFIED_TRUST_UNCONFIGURED'));
+    } finally {
+      Object.assign(platform, { qualifiedTrust: trusted });
+    }
+  });
+
+  it('accepts only each signatory’s own qualified signature over the exact issued PDF, then executes with the signatures in one container', async () => {
+    const pkg = awardedPackage('AGU', voltline);
+    const drafted = await draft([pkg], voltline, [voltSigner.signatoryId], { signatureLevel: 'QUALIFIED', jurisdiction: 'SCOTLAND' });
+    const id = drafted.agreementId;
+    await submitAndIssue(id, 1);
+    const issued = (await signing.agreementPdf(platform, ctxOf(voltSigner.auth), id, 1, 'issued')).bytes;
+    const kim = qtsp.issue('Kim Lowe');
+    const owner = qtsp.issue(platform.user(hostSigner.actorId).name);
+    let lastSession = '';
+    const upload = async (auth: AuthContext, cms: Buffer, signKey = key(), sessionId?: string) => {
+      lastSession = sessionId ?? signing.openSigningSession(platform, ctxOf(auth), id, 1).sessionId;
+      return signing.signQualified(platform, ctxOf(auth), id, 1, { signingSessionId: lastSession, bytes: cms }, signKey);
+    };
+    // A scan and a tick do not sign a qualified agreement.
+    await refused(() => signAs(voltSigner.auth, id, 1, 51), 'QUALIFIED_SIGNATURE_REQUIRED');
+    // A revoked certificate (on the list before it is first read), somebody else's, and a signature over another file.
+    const revokedKim = qtsp.issue('Kim Lowe');
+    revokedSerials.push(revokedKim.serial);
+    await refused(() => upload(voltSigner.auth, qtsp.sign(issued, revokedKim)), 'QUALIFIED_CERTIFICATE_REVOKED');
+    await refused(() => upload(voltSigner.auth, qtsp.sign(issued, qtsp.issue('Someone Else'))), 'QUALIFIED_NAME_MISMATCH');
+    await refused(() => upload(voltSigner.auth, qtsp.sign(Buffer.concat([issued, Buffer.from(' ')]), kim)), 'QUALIFIED_SIGNATURE_WRONG_DOCUMENT');
+    // Not this person's field: another supplier's signatory is not told it exists.
+    await assert.rejects(() => upload(civilsSigner.auth, qtsp.sign(issued, kim)), (error: { status?: number }) => error.status === 404);
+    assert.equal(revision(id, 1).signatures.length, 0, 'no refusal recorded anything');
+
+    const supplierKey = key();
+    const supplierSignature = qtsp.sign(issued, kim);
+    const first = await upload(voltSigner.auth, supplierSignature, supplierKey);
+    const supplierSession = lastSession;
+    assert.equal(first.status, 'PARTIALLY_SIGNED');
+    const evidence = revision(id, 1).signatures[0]!;
+    assert.equal(evidence.level, 'QUALIFIED');
+    assert.equal(evidence.qualified!.signer.name, 'Kim Lowe');
+    assert.equal(evidence.qualified!.anchor.fingerprint256, platform.qualifiedTrust.anchors()[0]!.fingerprint256);
+    assert.equal(evidence.qualified!.revocation[0]!.url, 'http://crl.qtsp.example/ca.crl');
+    assert.equal(evidence.imageHash, undefined, 'no scan: the signature is the file');
+    assert.ok(platform.ledger.list(project, 'EvidenceItem').some((item) => item.state.type === 'AGREEMENT_QUALIFIED_SIGNATURE' && item.state.hash === evidence.qualified!.cmsHash));
+    assert.equal((await upload(voltSigner.auth, supplierSignature, supplierKey, supplierSession)).replayed, true, 'a replay returns the same receipt');
+
+    const last = await upload(hostSigner, qtsp.sign(issued, owner));
+    assert.equal(last.status, 'FINALISING');
+    assert.equal((await signing.finaliseAgreement(platform, { tenantId: seed.tenantId, projectId: project, id: `${id}-v1` })).executed, true);
+    const executed = revision(id, 1);
+    assert.equal(executed.status, 'EXECUTED');
+    const pdf = (await signing.agreementPdf(platform, ctxOf(voltSigner.auth), id, 1, 'executed')).bytes;
+    assert.equal((pdf.toString('latin1').match(/Qualified electronic signature/g) ?? []).length, 2, 'each field says how it was signed');
+    assert.equal(verifySeal(pdf).valid, true);
+
+    // The container: mimetype first and stored, the issued PDF byte for byte, one signature file with both signers.
+    const asics = await signing.agreementPdf(platform, ctxOf(voltSigner.auth), id, 1, 'container');
+    assert.equal(asics.contentType, 'application/vnd.etsi.asic-s+zip');
+    const entries = zipEntries(asics.bytes);
+    assert.deepEqual(entries.map((entry) => entry.name), ['mimetype', `${executed.reference}-rev1.pdf`, 'META-INF/signature.p7s']);
+    assert.equal(entries[0]!.method, 0);
+    assert.equal(zipEntryBytes(asics.bytes, entries[0]!, 1024).toString(), 'application/vnd.etsi.asic-s+zip');
+    assert.ok(zipEntryBytes(asics.bytes, entries[1]!, 10_000_000).equals(issued));
+    const p7s = zipEntryBytes(asics.bytes, entries[2]!, 1_000_000);
+    assert.equal(p7s.includes(kim.der) && p7s.includes(owner.der), true, 'both certificates');
+    const container = platform.ledger.get({ refType: 'ContractContainer', refId: executed.filed!.containerId })!.state as unknown as agreements.ContractContainer;
+    assert.ok(container.contents.some((entry) => entry.role === 'SIGNATURES' && entry.hash === executed.final!.container!.hash));
+    if (spawnSync('openssl', ['version']).status === 0) {
+      const dir = mkdtempSync(join(tmpdir(), 'construx-asics-'));
+      writeFileSync(join(dir, 'signature.p7s'), p7s);
+      writeFileSync(join(dir, 'issued.pdf'), issued);
+      const check = spawnSync('openssl', ['cms', '-verify', '-binary', '-inform', 'DER', '-in', join(dir, 'signature.p7s'), '-content', join(dir, 'issued.pdf'), '-noverify', '-out', join(dir, 'out.bin')]);
+      assert.equal(check.status, 0, `openssl verifies every signature in the container: ${check.stderr.toString()}`);
+    }
+    // The copies sent carry the container as well as the PDF.
+    await signing.dispatchDeliveries(platform, { tenantId: seed.tenantId, projectId: project, id: `${id}-v1` });
+    const mail = received.filter((entry) => entry.data.includes(executed.final!.container!.filename));
+    assert.equal(mail.length, 2, 'both organisations are sent the container');
+  });
+});
+
 describe('the scanned signature itself', () => {
   it('quarantines an upload while the scanner is down, refuses to sign with it, and releases it once scanned', async () => {
     const pkg = awardedPackage('AGG', voltline);
@@ -810,7 +920,7 @@ describe('the scanned signature itself', () => {
 
   it('keeps the image out of the evidence namespace, and refuses something that is not a signature', async () => {
     const record = revision(AGR, 1);
-    const imageHash = record.signatures[0]!.imageHash;
+    const imageHash = record.signatures[0]!.imageHash!;
     assert.equal(await platform.evidence.holds(seed.tenantId, imageHash), false, 'not in the tenancy’s evidence store');
     assert.equal(await platform.evidence.holds(signing.signatureNamespace(seed.tenantId), imageHash), true);
     assert.equal(platform.ledger.list(project, 'EvidenceItem').some((item) => item.state.hash === imageHash), false, 'no evidence record names it');
@@ -1015,6 +1125,70 @@ describe('on the wire', () => {
     assert.equal((await call(seed.users.designer!.auth, 'GET', '/v1/projects/:projectId/cde')).status, 200, 'the design register is still theirs');
     assert.ok((await call(seed.users.designer!.auth, 'GET', '/v1/projects/:projectId/entities/ContractContainer')).status >= 400, 'not through the generic read');
     assert.ok((await call(civilsSigner.auth, 'GET', '/v1/projects/:projectId/entities/ContractContainer')).status >= 400);
+  });
+
+  it('signs a qualified agreement by uploading the .p7s, and serves the container to a party only', async () => {
+    const pkg = awardedPackage('AGT', voltline);
+    const drafted = await draft([pkg], voltline, [voltSigner.signatoryId], { signatureLevel: 'QUALIFIED' });
+    await submitAndIssue(drafted.agreementId, 1);
+    const path = `/v1/subcontract-agreements/${drafted.agreementId}/revisions/1`;
+    const issued = (await call(voltSigner.auth, 'POST', `${path}/document.pdf`, { which: 'issued' })).bytes;
+    const session = await call(voltSigner.auth, 'POST', `${path}/signing-sessions`, {});
+    const p7s = qtsp.sign(issued, qtsp.issue('Kim Lowe'));
+    const upload = (auth: AuthContext, bytes: Buffer, sessionId: string) =>
+      fetch(`${base}${path}/qualified-signatures?sessionId=${sessionId}`, { method: 'POST', headers: { Authorization: '', 'content-type': 'application/pkcs7-signature', 'Idempotency-Key': key() }, body: bytes }).then(async (response) => ({ status: response.status, json: (await response.json()) as Record<string, unknown> }));
+    const withToken = async (auth: AuthContext, bytes: Buffer, sessionId: string) => {
+      const response = await fetch(`${base}${path}/qualified-signatures?sessionId=${sessionId}`, { method: 'POST', headers: { Authorization: `Bearer ${await token(auth)}`, 'content-type': 'application/pkcs7-signature', 'Idempotency-Key': key() }, body: bytes });
+      return { status: response.status, json: (await response.json()) as Record<string, unknown> };
+    };
+    assert.equal((await upload(voltSigner.auth, p7s, String(session.json.sessionId))).status, 401, 'signed in or not at all');
+    const wrong = await withToken(voltSigner.auth, qtsp.sign(Buffer.from('another document'), qtsp.issue('Kim Lowe')), String(session.json.sessionId));
+    assert.equal(wrong.status, 422);
+    assert.equal(wrong.json.title, 'QUALIFIED_SIGNATURE_WRONG_DOCUMENT');
+    const signed = await withToken(voltSigner.auth, p7s, String(session.json.sessionId));
+    assert.equal(signed.status, 201, JSON.stringify(signed.json));
+    assert.equal(signed.json.status, 'PARTIALLY_SIGNED');
+    assert.equal((await call(voltSigner.auth, 'POST', `${path}/document.pdf`, { which: 'container' })).status, 404, 'no container before it is executed');
+  });
+
+  it('publishes the seal certificate and checks a held PDF for anyone, keeping nothing', async () => {
+    const seal = (await (await fetch(`${base}/v1/agreement-seal`)).json()) as Record<string, string | boolean>;
+    assert.equal(seal.configured, true);
+    assert.equal(seal.fingerprint256, platform.seal.describe().fingerprint256);
+    assert.match(String(seal.certificatePem), /^-----BEGIN CERTIFICATE-----/);
+    const file = await fetch(`${base}/v1/agreement-seal/certificate`);
+    assert.equal(file.status, 200);
+    assert.equal(new X509Certificate(Buffer.from(await file.arrayBuffer())).fingerprint256, seal.fingerprint256, 'the file is the seal’s certificate');
+    const page = await fetch(`${base}/v1/agreement-seal/verify`);
+    assert.equal(page.status, 200);
+    assert.match(await page.text(), new RegExp(String(seal.fingerprint256)));
+
+    const executed = (await signing.agreementPdf(platform, ctxOf(civilsSigner.auth), AGR, 1, 'executed')).bytes;
+    const check = async (bytes: Buffer) => {
+      const response = await fetch(`${base}/v1/agreement-seal/verify`, { method: 'POST', headers: { 'content-type': 'application/pdf' }, body: bytes });
+      return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+    };
+    const good = await check(executed);
+    assert.equal(good.status, 200, JSON.stringify(good.body));
+    assert.equal(good.body.sealedByThisPlatform, true);
+    assert.equal(good.body.answer, 'Sealed by this platform, and unchanged since.');
+    assert.equal(good.body.sha256, revision(AGR, 1).final!.pdfHash.replace(/^sha256:/, ''));
+    assert.match(String(good.body.reason), new RegExp(`${revision(AGR, 1).reference} revision 1, executed`));
+    const altered = Buffer.from(executed);
+    altered[400] = altered[400]! ^ 1;
+    const broken = await check(altered);
+    assert.equal(broken.body.valid, false);
+    assert.equal(broken.body.sealedByThisPlatform, false);
+    assert.match(String(broken.body.answer), /broken/);
+    // Sealed intact by somebody else's certificate is said to be exactly that.
+    const stranger = sealIdentity();
+    const otherSeal = await check(new AgreementSeal(stranger.keyPem, stranger.certPem).seal(revisionPdfUnsealed(executed), { name: 'Someone else', reason: 'Not ours' }));
+    assert.equal(otherSeal.body.valid, true);
+    assert.equal(otherSeal.body.sealedByThisPlatform, false);
+    assert.equal((await check(Buffer.from('not a pdf'))).status, 422);
+    const unsealed = await check(revisionPdfUnsealed(executed));
+    assert.equal(unsealed.body.sealed, false);
+    assert.equal(unsealed.body.answer, 'This PDF carries no seal.');
   });
 
   it('asks for a deliberate press on the verification page, and confirms on the post', async () => {

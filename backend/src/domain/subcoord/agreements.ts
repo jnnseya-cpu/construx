@@ -9,6 +9,7 @@ import { renderPdf, type FieldPlacement } from '../../export/pdf.ts';
 import type { EntityRef } from '../../goldenthread/types.ts';
 import { issuerProfile } from '../../group/profile.ts';
 import { passkeysFor, type BoundAssertionEvidence } from '../../identity/passkeys.ts';
+import type { QualifiedVerification } from '../../signing/cades.ts';
 import { notify } from '../../notifications/notify.ts';
 import { PLATFORM_BRANDING } from '../../notifications/render.ts';
 import type { Platform } from '../../platform.ts';
@@ -84,9 +85,12 @@ export const CONSENT_TEXT_VERSION = 'AGREEMENT-CONSENT-1';
  * released only after it verifies them — signs a statement naming the issued
  * PDF's hash, their field, the consent text and their scan; and the executed
  * PDF carries the platform's seal, so any later change is detectable from the
- * file alone. Neither is a qualified electronic signature.
+ * file alone. Neither is a qualified electronic signature. QUALIFIED: each
+ * signatory signs the issued PDF with their own qualified trust service and
+ * uploads the detached signature, which the platform verifies
+ * (`signing/cades.ts`); the platform never makes a qualified signature itself.
  */
-export const SIGNATURE_LEVELS = ['SIMPLE', 'ADVANCED'] as const;
+export const SIGNATURE_LEVELS = ['SIMPLE', 'ADVANCED', 'QUALIFIED'] as const;
 export type SignatureLevel = (typeof SIGNATURE_LEVELS)[number];
 export const levelOf = (agreement: Pick<SubcontractAgreement, 'signatureLevel'>): SignatureLevel => agreement.signatureLevel ?? 'SIMPLE';
 export function consentText(legalName: string): string {
@@ -112,8 +116,9 @@ export type SigningEvidence = {
   consentTextVersion: string;
   consentText: string;
   signedPdfBasisHash: string;
-  artifactId: string;
-  imageHash: string;
+  /** The scanned signature placed in the field; absent for a qualified signature, which is the signature itself. */
+  artifactId?: string;
+  imageHash?: string;
   sessionId: string;
   signedAt: string;
   stepUp: 'FRESH_SIGN_IN' | 'STEP_UP';
@@ -123,6 +128,20 @@ export type SigningEvidence = {
   level?: SignatureLevel;
   /** For an advanced signature: the signatory's passkey assertion over `passkey.binding`, checkable without this server. */
   passkey?: BoundAssertionEvidence;
+  /** For a qualified signature: the detached CAdES signature as held, and what verifying it established. */
+  qualified?: QualifiedEvidence;
+};
+
+export type QualifiedEvidence = {
+  cmsHash: string;
+  evidenceId: string;
+  signer: QualifiedVerification['signer'];
+  chain: QualifiedVerification['chain'];
+  anchor: QualifiedVerification['anchor'];
+  revocation: QualifiedVerification['revocation'];
+  digestAlgorithm: string;
+  signingTime?: string;
+  verifiedAt: string;
 };
 
 export type DeliveryStatus = 'PENDING' | 'SENT' | 'AMBIGUOUS' | 'FAILED' | 'BOUNCED';
@@ -198,7 +217,9 @@ export type SubcontractAgreement = {
     pages: number;
     executedAt: string;
     renditionVersion: number;
-    manifest: { issuedPdfHash: string; snapshotHash: string; annexes: Array<{ title: string; kind: AnnexKind; hash: string }>; signatures: Array<{ slotId: string; imageHash: string; signedAt: string }> };
+    manifest: { issuedPdfHash: string; snapshotHash: string; annexes: Array<{ title: string; kind: AnnexKind; hash: string }>; signatures: Array<{ slotId: string; imageHash?: string; cmsHash?: string; signedAt: string }> };
+    /** For qualified signatures: the ASiC-S container — the issued PDF and every signature over it, as one signature file. */
+    container?: { hash: string; bytes: number; filename: string };
     /** The platform's seal on the executed PDF, where one is configured (`signing/pades.ts`). */
     seal?: { subject: string; issuer: string; selfSigned: boolean; fingerprint256: string; sealedAt: string };
   };
@@ -542,9 +563,9 @@ export function amendAgreement(platform: Platform, ctx: EngineContext, agreement
  * witness, delivery) or apply another jurisdiction's formalities — those are
  * executed outside it and the instrument is recorded with its evidence.
  */
-export function executionRoute(jurisdiction: Jurisdiction, profile: ExecutionProfile): { route: 'ELECTRONIC' } | { route: 'ALTERNATIVE'; because: string } {
+export function executionRoute(jurisdiction: Jurisdiction, profile: ExecutionProfile, level: SignatureLevel = 'SIMPLE'): { route: 'ELECTRONIC' } | { route: 'ALTERNATIVE'; because: string } {
   if (profile === 'DEED') return { route: 'ALTERNATIVE', because: 'A deed needs its signature witnessed and attested and the deed delivered; the platform does not perform those formalities.' };
-  if (jurisdiction === 'SCOTLAND') return { route: 'ALTERNATIVE', because: 'Under Scots law a probative electronic document needs a qualified electronic signature, which the platform does not apply.' };
+  if (jurisdiction === 'SCOTLAND' && level !== 'QUALIFIED') return { route: 'ALTERNATIVE', because: 'Under Scots law a probative electronic document needs a qualified electronic signature. Draft it for qualified signatures, made with each signatory’s own trust service, or execute it outside the platform.' };
   if (jurisdiction === 'OTHER') return { route: 'ALTERNATIVE', because: 'The platform applies no execution rules for this jurisdiction.' };
   return { route: 'ELECTRONIC' };
 }
@@ -578,7 +599,7 @@ export function money(minor: number, currency: string): string {
  */
 export async function issueFindings(platform: Platform, ctx: EngineContext, agreement: SubcontractAgreement, at = new Date().toISOString()): Promise<Finding[]> {
   const findings: Finding[] = [];
-  const route = executionRoute(agreement.jurisdiction, agreement.executionProfile);
+  const route = executionRoute(agreement.jurisdiction, agreement.executionProfile, levelOf(agreement));
   if (route.route === 'ALTERNATIVE') findings.push(finding('ROUTE_NOT_ELECTRONIC', agreement.reference, route.because, 'Execute it outside the platform and record the executed instrument with its evidence.'));
 
   const supplier = ctx.ledger.get({ refType: 'Supplier', refId: agreement.supplierId });
@@ -655,6 +676,9 @@ export async function issueFindings(platform: Platform, ctx: EngineContext, agre
     }
   }
   if (levelOf(agreement) === 'ADVANCED') findings.push(...advancedFindings(platform, ctx, agreement));
+  if (levelOf(agreement) === 'QUALIFIED' && !platform.qualifiedTrust.configured) {
+    findings.push(finding('QUALIFIED_TRUST_UNCONFIGURED', agreement.reference, 'Qualified signatures are checked against the qualified trust services this deployment trusts, and none is configured.', 'Ask the operator to set QUALIFIED_TRUST_ANCHORS_PEM from the UK or EU trusted list, or draft it for advanced or simple signatures.'));
+  }
   return findings;
 }
 
@@ -1122,7 +1146,7 @@ export function recordExecutedInstrument(platform: Platform, ctx: EngineContext,
     const agreement = revisionOf(ctx, input.agreementId, Number(input.version));
     if (replayedTransition(agreement.commands, key, hash)) return { agreementId: agreement.agreementId, version: agreement.version, status: agreement.status, replayed: true };
     if (agreement.status !== 'REVIEW') throw new DomainError('AGREEMENT_STATE_CONFLICT', `Revision ${agreement.version} is ${agreement.status}; the executed instrument is recorded against a revision approved in review.`, 409);
-    if (executionRoute(agreement.jurisdiction, agreement.executionProfile).route === 'ELECTRONIC') throw new DomainError('ROUTE_ELECTRONIC', 'This form is executed in the platform. Issue it for signature.', 409);
+    if (executionRoute(agreement.jurisdiction, agreement.executionProfile, levelOf(agreement)).route === 'ELECTRONIC') throw new DomainError('ROUTE_ELECTRONIC', 'This form is executed in the platform. Issue it for signature.', 409);
     if (agreement.instrument && !agreement.instrument.verifiedBy) throw new DomainError('INSTRUMENT_RECORDED', 'An instrument is already recorded and waiting to be verified.', 409);
     move(ctx, agreement, { eventType: 'SUBCONTRACT_AGREEMENT_AMENDED' }, { route: 'ALTERNATIVE', instrument: instrumentOf(AGREEMENT(agreement.id), agreement.reference) }, 'REVIEW', 'record-instrument', { key, hash }, note);
     return { agreementId: agreement.agreementId, version: agreement.version, status: 'REVIEW', replayed: false };
@@ -1258,7 +1282,7 @@ export type ContractContainer = {
   fileHash: string;
   executedVia: 'PLATFORM' | 'OUTSIDE_PLATFORM';
   /** What the container holds: the executed document and every annex, each by hash. */
-  contents: Array<{ role: 'EXECUTED' | 'ANNEX'; title: string; hash: string }>;
+  contents: Array<{ role: 'EXECUTED' | 'SIGNATURES' | 'ANNEX'; title: string; hash: string }>;
   agreement: { agreementId: string; version: number; recordId: string };
   supplierId: string;
   parties: { host: string; supplier: string };
@@ -1271,7 +1295,7 @@ export type ContractContainer = {
 export const CONTRACT_CONTAINER = (containerId: string): EntityRef => ({ refType: 'ContractContainer', refId: containerId });
 
 /** Called by the two acts that execute a revision; each has already authorised its caller. */
-export function fileContract(ctx: EngineContext, agreement: SubcontractAgreement, file: { fileHash: string; executedVia: ContractContainer['executedVia']; evidence: EntityRef }): { containerId: string; filedAt: string } {
+export function fileContract(ctx: EngineContext, agreement: SubcontractAgreement, file: { fileHash: string; executedVia: ContractContainer['executedVia']; evidence: EntityRef; signatures?: { hash: string; filename: string } }): { containerId: string; filedAt: string } {
   const containerId = `CTR-${agreement.id}`;
   const filedAt = new Date().toISOString();
   const container: ContractContainer = {
@@ -1284,7 +1308,10 @@ export function fileContract(ctx: EngineContext, agreement: SubcontractAgreement
     state: 'PUBLISHED',
     fileHash: file.fileHash,
     executedVia: file.executedVia,
-    contents: [{ role: 'EXECUTED', title: `${agreement.reference} revision ${agreement.version}, executed`, hash: file.fileHash }, ...agreement.annexes.map((annex) => ({ role: 'ANNEX' as const, title: annex.title, hash: annex.evidenceHash }))],
+    contents: [
+      { role: 'EXECUTED', title: `${agreement.reference} revision ${agreement.version}, executed`, hash: file.fileHash },
+      ...(file.signatures ? [{ role: 'SIGNATURES' as const, title: `${file.signatures.filename} — the issued PDF and its qualified signatures`, hash: file.signatures.hash }] : []),
+      ...agreement.annexes.map((annex) => ({ role: 'ANNEX' as const, title: annex.title, hash: annex.evidenceHash }))],
     agreement: { agreementId: agreement.agreementId, version: agreement.version, recordId: agreement.id },
     supplierId: agreement.supplierId,
     parties: { host: agreement.parties.host.legalName, supplier: agreement.parties.supplier.legalName },
@@ -1421,10 +1448,10 @@ export function summaryOf(agreement: SubcontractAgreement & { version_: number }
     annexes: agreement.annexes,
     slots: agreement.slots.map((slot) => {
       const signed = agreement.signatures.find((entry) => entry.slotId === slot.slotId);
-      return { ...slot, signed: signed ? { name: signed.name, capacity: signed.capacity, signedAt: signed.signedAt, level: signed.level ?? 'SIMPLE' } : null };
+      return { ...slot, signed: signed ? { name: signed.name, capacity: signed.capacity, signedAt: signed.signedAt, level: signed.level ?? 'SIMPLE', ...(signed.qualified ? { qualified: { signer: signed.qualified.signer.subject, issuer: signed.qualified.signer.issuer, verifiedAt: signed.qualified.verifiedAt } } : {}) } : null };
     }),
     issued: agreement.issued ? { pdfHash: agreement.issued.pdfHash, pages: agreement.issued.pages, issuedAt: agreement.issued.issuedAt, signBy: agreement.issued.signBy, consentTextVersion: agreement.issued.consentTextVersion } : null,
-    final: agreement.final ? { pdfHash: agreement.final.pdfHash, pages: agreement.final.pages, executedAt: agreement.final.executedAt, seal: agreement.final.seal ?? null } : null,
+    final: agreement.final ? { pdfHash: agreement.final.pdfHash, pages: agreement.final.pages, executedAt: agreement.final.executedAt, seal: agreement.final.seal ?? null, container: agreement.final.container ?? null } : null,
     instrument: agreement.instrument ?? null,
     filed: agreement.filed ?? null,
     finalisation: agreement.finalisation ?? null,

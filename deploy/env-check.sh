@@ -82,6 +82,8 @@ report critical LEDGER_JOURNAL_PATH      "THE LEDGER IS IN MEMORY — every reco
 report critical GATEWAY_JWT_SECRET       "tokens signed with the published development default"
 report critical EVIDENCE_STORE_PATH      "hashes recorded, files not held"
 report critical SIGNING_PRIVATE_KEY_PEM  "every signing request is refused"
+report optional AGREEMENT_SEAL_KEY_PEM   "executed agreements are not sealed, and none can be issued for advanced signatures (provision.sh makes one)"
+report optional AGREEMENT_SEAL_CERT_PEM  "the seal key has no certificate, so nothing is sealed"
 
 echo
 echo "Fit to hold a paying customer"

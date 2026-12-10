@@ -2080,6 +2080,13 @@ export const config = {
     sweepMinutes: num('AGREEMENT_SWEEP_MINUTES', 5),
     sealKeyPem: str('AGREEMENT_SEAL_KEY_PEM', '').replace(/\\n/g, '\n'),
     sealCertPem: str('AGREEMENT_SEAL_CERT_PEM', '').replace(/\\n/g, '\n'),
+    /**
+     * The CA certificates (PEM, any number) of the qualified trust services
+     * whose qualified signatures are accepted (`signing/cades.ts`): taken by
+     * the operator from the UK or EU trusted lists. Empty means no agreement
+     * can be issued for qualified signatures.
+     */
+    qualifiedTrustPem: str('QUALIFIED_TRUST_ANCHORS_PEM', '').replace(/\\n/g, '\n'),
   },
 
   /**

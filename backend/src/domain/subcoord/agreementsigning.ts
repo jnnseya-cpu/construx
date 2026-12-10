@@ -17,6 +17,7 @@ import { buildTransactionalMime } from '../../messaging/render.ts';
 import { sendMail } from '../../messaging/smtp.ts';
 import type { Platform } from '../../platform.ts';
 import { normaliseSignature, SIGNATURE_IMAGE, SignatureImageError, type Crop } from '../../signing/handwritten.ts';
+import { checkSignature, comparableName, parseDetached, signatureContainer } from '../../signing/cades.ts';
 import { verifySeal } from '../../signing/pades.ts';
 import { inviteToProject } from '../invitation.ts';
 import { verifiedAddress } from '../orgemail.ts';
@@ -510,8 +511,9 @@ export function signAgreement(platform: Platform, ctx: EngineContext, agreementI
     if (agreement.commands[key] !== hash) throw new DomainError('IDEMPOTENCY_CONFLICT', 'That Idempotency-Key was already used for a different request. Use a new key for a new request.', 409);
     return receipt(agreement, prior, agreement.status, true);
   }
-  const { slot, session, how, artifact, legalName } = readyToSign(platform, ctx, agreement, input);
   const level = levelOf(agreement);
+  if (level === 'QUALIFIED') throw new DomainError('QUALIFIED_SIGNATURE_REQUIRED', 'This agreement is signed with qualified signatures: sign the issued PDF with your trust service and upload the signature.', 409);
+  const { slot, session, how, artifact, legalName } = readyToSign(platform, ctx, agreement, input);
   let passkey: SigningEvidence['passkey'];
   if (level === 'ADVANCED') {
     // Last, because verifying spends the challenge: nothing after it can refuse.
@@ -556,19 +558,7 @@ export function signAgreement(platform: Platform, ctx: EngineContext, agreementI
  * current consent statement.
  */
 function readyToSign(platform: Platform, ctx: EngineContext, agreement: SubcontractAgreement & { version_: number }, input: Pick<SignInput, 'signingSessionId' | 'artifactId' | 'issuedPdfHash' | 'consentTextVersion'>) {
-  const version = agreement.version;
-  const slot = callerSlot(platform, ctx, agreement);
-  if (!SIGNABLE.includes(agreement.status) || !agreement.issued) {
-    throw new DomainError('AGREEMENT_REVISION_STALE', `Revision ${version} is ${agreement.status.toLowerCase().replace(/_/g, ' ')}; it is not open for signature.${agreement.supersededBy ? ' A newer revision replaces it.' : ''}`, 412);
-  }
-  if (agreement.issued.signBy <= new Date().toISOString()) throw new DomainError('AGREEMENT_REVISION_STALE', 'The signing window for this revision has closed.', 412);
-  if (String(input.issuedPdfHash ?? '') !== agreement.issued.pdfHash) {
-    throw new DomainError('AGREEMENT_REVISION_STALE', 'The PDF you reviewed is not the one issued for signature. Open the agreement again.', 412, [{ field: 'issuedPdfHash', message: 'Not the issued PDF' }]);
-  }
-  const already = agreement.signatures.find((entry) => entry.slotId === slot.slotId);
-  if (already) throw new DomainError('SIGNATURE_ALREADY_RECORDED', `You signed this revision at ${already.signedAt}.`, 409);
-  const session = liveSession(ctx, agreement, slot, input.signingSessionId);
-  const how = verification(ctx);
+  const { slot, session, how } = readySlot(platform, ctx, agreement, input.signingSessionId, input.issuedPdfHash);
   const artifact = artifacts(ctx).find((entry) => entry.id === String(input.artifactId ?? ''));
   // Another person's scan, or one for another revision, is not acknowledged to exist.
   if (!artifact || artifact.userId !== ctx.auth.actorId || artifact.agreementRevisionId !== agreement.id || artifact.slotId !== slot.slotId) {
@@ -577,11 +567,104 @@ function readyToSign(platform: Platform, ctx: EngineContext, agreement: Subcontr
   if ((artifact.scanState !== 'CLEAN' && artifact.scanState !== 'NOT_SCANNED') || !artifact.imageHash) {
     throw new DomainError('SCAN_NOT_READY', artifact.scanState === 'INFECTED' ? 'That upload was refused by the malware scanner. Upload your signature again.' : 'Your signature has not been scanned yet. Try again shortly.', 409);
   }
-  if (input.consentTextVersion !== agreement.issued.consentTextVersion) {
+  if (input.consentTextVersion !== agreement.issued!.consentTextVersion) {
     throw new DomainError('SIGNING_CONSENT_REQUIRED', 'The consent statement has changed since you read it. Read it again and tick it.', 422, [{ field: 'consentTextVersion', message: 'Not the current statement' }]);
   }
   const legalName = slot.party === 'HOST' ? agreement.parties.host.legalName : agreement.parties.supplier.legalName;
   return { slot, session, how, artifact, legalName };
+}
+
+/**
+ * The caller's slot, open for signature within its window, not yet signed,
+ * under a live signing session — what every way of signing needs. Where the
+ * caller names the issued PDF it reviewed, that is checked too.
+ */
+function readySlot(platform: Platform, ctx: EngineContext, agreement: SubcontractAgreement & { version_: number }, sessionId: string, issuedPdfHash?: string) {
+  const slot = callerSlot(platform, ctx, agreement);
+  if (!SIGNABLE.includes(agreement.status) || !agreement.issued) {
+    throw new DomainError('AGREEMENT_REVISION_STALE', `Revision ${agreement.version} is ${agreement.status.toLowerCase().replace(/_/g, ' ')}; it is not open for signature.${agreement.supersededBy ? ' A newer revision replaces it.' : ''}`, 412);
+  }
+  if (agreement.issued.signBy <= new Date().toISOString()) throw new DomainError('AGREEMENT_REVISION_STALE', 'The signing window for this revision has closed.', 412);
+  if (issuedPdfHash !== undefined && String(issuedPdfHash ?? '') !== agreement.issued.pdfHash) {
+    throw new DomainError('AGREEMENT_REVISION_STALE', 'The PDF you reviewed is not the one issued for signature. Open the agreement again.', 412, [{ field: 'issuedPdfHash', message: 'Not the issued PDF' }]);
+  }
+  const already = agreement.signatures.find((entry) => entry.slotId === slot.slotId);
+  if (already) throw new DomainError('SIGNATURE_ALREADY_RECORDED', `You signed this revision at ${already.signedAt}.`, 409);
+  const session = liveSession(ctx, agreement, slot, sessionId);
+  const how = verification(ctx);
+  return { slot, session, how };
+}
+
+/**
+ * Sign with a qualified electronic signature made with the signatory's own
+ * trust service: the detached CAdES signature over the issued PDF, uploaded.
+ * Verified in full (`signing/cades.ts`) — over exactly the issued PDF, a
+ * qualified certificate from a trusted service, not revoked — and issued to
+ * the person whose field it is. Kept as restricted evidence; the receipt is
+ * the same as any signature's.
+ */
+export async function signQualified(platform: Platform, ctx: EngineContext, agreementId: string, version: number, input: { signingSessionId: string; bytes: Buffer }, idempotencyKey: string | undefined): Promise<SignatureReceipt> {
+  requireCoordination(ctx);
+  const key = requireKey(idempotencyKey);
+  const hash = payloadHash('agreement.sign-qualified', { agreementId, version, signingSessionId: input.signingSessionId, cms: hashBytes(input.bytes) });
+  const agreement = revisionOf(ctx, agreementId, version);
+  const prior = agreement.signatures.find((entry) => entry.commandKey === key);
+  if (prior) {
+    if (agreement.commands[key] !== hash) throw new DomainError('IDEMPOTENCY_CONFLICT', 'That Idempotency-Key was already used for a different request. Use a new key for a new request.', 409);
+    return receipt(agreement, prior, agreement.status, true);
+  }
+  if (levelOf(agreement) !== 'QUALIFIED') throw new DomainError('QUALIFIED_NOT_USED', 'This agreement is not signed with qualified signatures. Sign it in the signing panel.', 409);
+  const { slot } = readySlot(platform, ctx, agreement, input.signingSessionId);
+  const issued = await platform.evidence.fetch(ctx.tenantId, agreement.issued!.pdfHash);
+  const verified = await platform.qualifiedTrust.verify(input.bytes, issued.bytes);
+  if (comparableName(verified.signer.name) !== comparableName(slot.name)) {
+    throw new DomainError('QUALIFIED_NAME_MISMATCH', `The qualified certificate is ${verified.signer.name}’s, and this field is for ${slot.name}. The signatory signs with their own certificate; if that is their name, the host appoints them under it.`, 422);
+  }
+  const cms = parseDetached(input.bytes).cms;
+  const cmsHash = hashBytes(cms);
+  await platform.evidence.store(ctx.tenantId, cmsHash, cms, 'application/pkcs7-signature');
+
+  // Read again after the awaits: recorded only against the revision as it stands now.
+  const current = revisionOf(ctx, agreementId, version);
+  const again = current.signatures.find((entry) => entry.commandKey === key);
+  if (again) return receipt(current, again, current.status, true);
+  const { session, how } = readySlot(platform, ctx, current, input.signingSessionId);
+  const legalName = slot.party === 'HOST' ? current.parties.host.legalName : current.parties.supplier.legalName;
+  const evidenceRef = registerEvidence(ctx, { type: 'AGREEMENT_QUALIFIED_SIGNATURE', hash: cmsHash, description: `${current.reference} revision ${current.version}: ${slot.name}’s qualified signature for ${legalName}`, linkedEntities: [AGREEMENT(current.id)] });
+  const evidence: SigningEvidence = {
+    slotId: slot.slotId,
+    party: slot.party,
+    userId: ctx.auth.actorId,
+    actingOrgId: session.actingOrgId,
+    name: slot.name,
+    capacity: slot.capacity,
+    authority: slot.authority,
+    consentTextVersion: 'QUALIFIED-SIGNATURE',
+    consentText: `${slot.name} signed the issued PDF for ${legalName} with a qualified electronic signature.`,
+    signedPdfBasisHash: current.issued!.pdfHash,
+    sessionId: session.id,
+    signedAt: new Date().toISOString(),
+    stepUp: how,
+    correlationId: ctx.correlationId,
+    commandKey: key,
+    level: 'QUALIFIED',
+    qualified: {
+      cmsHash,
+      evidenceId: evidenceRef.refId,
+      signer: verified.signer,
+      chain: verified.chain,
+      anchor: verified.anchor,
+      revocation: verified.revocation,
+      digestAlgorithm: verified.digestAlgorithm,
+      ...(verified.signingTime ? { signingTime: verified.signingTime } : {}),
+      verifiedAt: verified.verifiedAt,
+    },
+  };
+  const signatures = [...current.signatures, evidence];
+  const complete = current.slots.every((candidate) => signatures.some((entry) => entry.slotId === candidate.slotId));
+  const status: AgreementStatus = complete ? 'FINALISING' : 'PARTIALLY_SIGNED';
+  commit(ctx, current, { eventType: 'AGREEMENT_SIGNATURE_RECORDED' }, { signatures }, status, 'sign', `${slot.name} signed for ${legalName} (qualified, certificate from ${verified.signer.issuer})`, [evidenceRef], { key, hash });
+  return receipt(current, evidence, status, false);
 }
 
 /**
@@ -668,9 +751,26 @@ export async function finaliseAgreement(platform: Platform, where: { tenantId: s
       const snapshot = JSON.parse(snapshotHeld.bytes.toString('utf8')) as ExportDocument;
       const level = levelOf(agreement);
       const fills = new Map<string, SignatureFill>();
+      const qualified: Buffer[] = [];
+      let issuedPdf: Buffer | undefined;
       for (const entry of agreement.signatures) {
         // An advanced signature is checked again from its own evidence before it is placed.
         if (level === 'ADVANCED' && !(entry.passkey && checkBoundEvidence(entry.passkey))) throw new Error(`${entry.name}’s passkey confirmation does not verify.`);
+        if (entry.qualified) {
+          // A qualified signature is the signature file itself: checked again over the issued PDF, and the field says so.
+          issuedPdf ??= (await platform.evidence.fetch(where.tenantId, agreement.issued.pdfHash)).bytes;
+          const cms = (await platform.evidence.fetch(where.tenantId, entry.qualified.cmsHash)).bytes;
+          try {
+            checkSignature(parseDetached(cms), issuedPdf);
+          } catch {
+            throw new Error(`${entry.name}’s qualified signature no longer verifies over the issued PDF.`);
+          }
+          qualified.push(cms);
+          const service = /CN=([^,]+)/.exec(entry.qualified.signer.issuer)?.[1] ?? entry.qualified.signer.issuer;
+          fills.set(entry.slotId, { mark: 'Qualified electronic signature', lines: [`Signed by ${entry.name}, ${entry.capacity}`, `${entry.signedAt.slice(0, 19).replace('T', ' ')} UTC · certificate from ${service}`] });
+          continue;
+        }
+        if (!entry.imageHash) throw new Error(`${entry.name}’s signature has no image to place.`);
         const image = await platform.evidence.fetch(signatureNamespace(where.tenantId), entry.imageHash);
         fills.set(entry.slotId, { png: image.bytes, lines: [`Signed by ${entry.name}, ${entry.capacity}`, `${entry.signedAt.slice(0, 19).replace('T', ' ')} UTC · consent ${entry.consentTextVersion}${entry.level === 'ADVANCED' ? ' · advanced, confirmed by passkey' : ''}`] });
       }
@@ -696,6 +796,13 @@ export async function finaliseAgreement(platform: Platform, where: { tenantId: s
       }
       const pdfHash = hashBytes(pdf);
       await platform.evidence.store(where.tenantId, pdfHash, pdf, 'application/pdf');
+      // Qualified signatures travel in an ASiC-S container with the PDF they sign.
+      let container: NonNullable<SubcontractAgreement['final']>['container'];
+      if (qualified.length) {
+        const bytes = signatureContainer(qualified, issuedPdf!, `${agreement.reference}-rev${agreement.version}.pdf`);
+        container = { hash: hashBytes(bytes), bytes: bytes.length, filename: `${agreement.reference}-rev${agreement.version}-signed.asics` };
+        await platform.evidence.store(where.tenantId, container.hash, bytes, 'application/vnd.etsi.asic-s+zip');
+      }
 
       // Re-read after the store: recorded only if it is still waiting for this.
       const now = ctx.ledger.get(AGREEMENT(where.id))!;
@@ -707,7 +814,8 @@ export async function finaliseAgreement(platform: Platform, where: { tenantId: s
         const recipient = party === 'HOST' ? current.recipients!.host : current.recipients!.supplier;
         return { deliveryId: `${current.id}-${party}`, party, entityId: recipient.entityId, legalName: recipient.legalName, address: recipient.address, verificationId: recipient.verificationId, status: 'PENDING', attempts: [] };
       });
-      const filed = fileContract(ctx, current, { fileHash: pdfHash, executedVia: 'PLATFORM', evidence });
+      const containerEvidence = container ? registerEvidence(ctx, { type: 'AGREEMENT_SIGNATURE_CONTAINER', hash: container.hash, description: `${current.reference} revision ${current.version}: the issued PDF and its qualified signatures (ASiC-S)`, linkedEntities: [AGREEMENT(current.id)] }) : undefined;
+      const filed = fileContract(ctx, current, { fileHash: pdfHash, executedVia: 'PLATFORM', evidence, ...(container ? { signatures: { hash: container.hash, filename: container.filename } } : {}) });
       commit(ctx, current, { eventType: 'AGREEMENT_EXECUTED' }, {
         filed,
         final: {
@@ -720,13 +828,14 @@ export async function finaliseAgreement(platform: Platform, where: { tenantId: s
             issuedPdfHash: current.issued!.pdfHash,
             snapshotHash: current.issued!.snapshotHash,
             annexes: current.annexes.map((annex) => ({ title: annex.title, kind: annex.kind, hash: annex.evidenceHash })),
-            signatures: current.signatures.map((entry) => ({ slotId: entry.slotId, imageHash: entry.imageHash, signedAt: entry.signedAt })),
+            signatures: current.signatures.map((entry) => ({ slotId: entry.slotId, ...(entry.imageHash ? { imageHash: entry.imageHash } : {}), ...(entry.qualified ? { cmsHash: entry.qualified.cmsHash } : {}), signedAt: entry.signedAt })),
           },
           ...(seal ? { seal } : {}),
+          ...(container ? { container } : {}),
         },
         deliveries,
         finalisation: { attempts: (current.finalisation?.attempts ?? 0) + 1, lastAttemptAt: at },
-      }, 'EXECUTED', 'execute', undefined, [evidence]);
+      }, 'EXECUTED', 'execute', undefined, [evidence, ...(containerEvidence ? [containerEvidence] : [])]);
       supersedePrevious(ctx, current);
       return { executed: true };
     } catch (error) {
@@ -789,7 +898,9 @@ export const deliveryMessageId = (tenantId: string, attemptId: string): string =
 async function sendOne(platform: Platform, ctx: EngineContext, agreement: SubcontractAgreement, delivery: AgreementDelivery, by: string): Promise<void> {
   const final = agreement.final!;
   const held = await platform.evidence.fetch(ctx.tenantId, final.pdfHash);
-  const attach = held.bytes.length <= config.agreements.attachmentMaxBytes;
+  // Qualified signatures go with it: the container is the signed instrument, the PDF its readable record.
+  const container = final.container ? await platform.evidence.fetch(ctx.tenantId, final.container.hash) : undefined;
+  const attach = held.bytes.length + (container?.bytes.length ?? 0) <= config.agreements.attachmentMaxBytes;
   const attemptId = ulid();
   const messageId = deliveryMessageId(ctx.tenantId, attemptId);
   const projectName = String(ctx.ledger.get({ refType: 'Project', refId: ctx.projectId })?.state.name ?? ctx.projectId);
@@ -802,13 +913,23 @@ async function sendOne(platform: Platform, ctx: EngineContext, agreement: Subcon
     text:
       `The subcontract agreement between ${agreement.parties.host.legalName} and ${agreement.parties.supplier.legalName} has been signed by both parties.\n\n` +
       `Project: ${projectName}\nPackages: ${packages}\nAgreement: ${agreement.reference}, revision ${agreement.version}\nExecuted: ${final.executedAt.slice(0, 19).replace('T', ' ')} UTC\n` +
-      `SHA-256 of the executed PDF: ${final.pdfHash.replace(/^sha256:/, '')}\n\n` +
+      `SHA-256 of the executed PDF: ${final.pdfHash.replace(/^sha256:/, '')}\n` +
+      (final.seal ? `Sealed by ${final.seal.subject}, certificate fingerprint ${final.seal.fingerprint256}. How to check the seal: ${config.publicBaseUrl.replace(/\/$/, '')}/v1/agreement-seal/verify\n` : '') +
+      (final.container ? `Signed with qualified electronic signatures. ${final.container.filename} holds the PDF issued for signature and every signature over it (ASiC-S, SHA-256 ${final.container.hash.replace(/^sha256:/, '')}); a qualified-signature validator opens it as it is.\n` : '') +
+      '\n' +
       (attach
         ? 'The executed agreement is attached. The same PDF is in your workspace on CONSTRUX:\n'
         : `The executed agreement is ${Math.round(held.bytes.length / 1_048_576)}MB, over what this message can carry. Download the same PDF from your workspace on CONSTRUX (sign-in required):\n`) +
       `${link}\n\nThis message is sent to ${delivery.legalName}'s verified main address. It is not formal service of any notice under the agreement.`,
     messageId,
-    ...(attach ? { attachments: [{ filename: `${agreement.reference}-rev${agreement.version}-executed.pdf`, contentType: 'application/pdf', bytes: held.bytes }] } : {}),
+    ...(attach
+      ? {
+          attachments: [
+            { filename: `${agreement.reference}-rev${agreement.version}-executed.pdf`, contentType: 'application/pdf', bytes: held.bytes },
+            ...(container && final.container ? [{ filename: final.container.filename, contentType: 'application/vnd.etsi.asic-s+zip', bytes: container.bytes }] : []),
+          ],
+        }
+      : {}),
   });
   let outcome: DeliveryAttempt['outcome'];
   let response: string;
@@ -973,7 +1094,7 @@ export function myAgreements(platform: Platform, ctx: EngineContext): { agreemen
 }
 
 /** The bytes of the issued or executed PDF, or of an annex, for a party. Never another party's signature on its own. */
-export async function agreementPdf(platform: Platform, ctx: EngineContext, agreementId: string, version: number, which: 'issued' | 'executed' | 'annex', annexId?: string): Promise<{ bytes: Buffer; filename: string; contentType: string }> {
+export async function agreementPdf(platform: Platform, ctx: EngineContext, agreementId: string, version: number, which: 'issued' | 'executed' | 'container' | 'annex', annexId?: string): Promise<{ bytes: Buffer; filename: string; contentType: string }> {
   requireCoordination(ctx);
   const agreement = revisionOf(ctx, agreementId, version);
   if (isSupplierCaller(ctx)) {
@@ -985,13 +1106,16 @@ export async function agreementPdf(platform: Platform, ctx: EngineContext, agree
   let filename = `${agreement.reference}-rev${agreement.version}-${which}.pdf`;
   if (which === 'issued') hash = agreement.issued?.pdfHash;
   else if (which === 'executed') hash = agreement.status === 'EXECUTED' || agreement.status === 'SUPERSEDED' ? (agreement.final?.pdfHash ?? (agreement.instrument?.verifiedBy ? agreement.instrument.evidenceHash : undefined)) : undefined;
-  else {
+  else if (which === 'container') {
+    hash = agreement.status === 'EXECUTED' || agreement.status === 'SUPERSEDED' ? agreement.final?.container?.hash : undefined;
+    filename = agreement.final?.container?.filename ?? filename;
+  } else {
     const annex = agreement.annexes.find((entry) => entry.annexId === annexId);
     if (!annex) throw new DomainError('ANNEX_NOT_FOUND', 'No such annex on this revision.', 404);
     hash = annex.evidenceHash;
     filename = `${agreement.reference}-rev${agreement.version}-${annex.annexId}`;
   }
-  if (!hash) throw new DomainError('AGREEMENT_PDF_NOT_AVAILABLE', which === 'issued' ? 'This revision has not been issued.' : which === 'executed' ? 'This revision has not been executed.' : 'That annex is not available.', 404);
+  if (!hash) throw new DomainError('AGREEMENT_PDF_NOT_AVAILABLE', which === 'issued' ? 'This revision has not been issued.' : which === 'executed' ? 'This revision has not been executed.' : which === 'container' ? 'This revision has no qualified signatures to hold.' : 'That annex is not available.', 404);
   const held = await platform.evidence.fetch(ctx.tenantId, hash);
   return { bytes: held.bytes, filename: which === 'annex' && held.contentType === 'application/pdf' ? `${filename}.pdf` : filename, contentType: held.contentType };
 }

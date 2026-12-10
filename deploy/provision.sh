@@ -215,6 +215,28 @@ if [[ "$NEW_ENV" == "1" ]]; then
   unset SIGNING_PEM
 fi
 
+# The seal on executed agreements (signing/pades.ts): a key and a self-signed
+# certificate, made once where the .env has neither — filling a blank, never
+# replacing one, so a deployment that already seals keeps its certificate (a
+# new one would make every fingerprint recipients were given wrong). Replace it
+# with a certificate from a trust service to have readers trust it unprompted.
+if ! grep -qE "^[[:space:]]*AGREEMENT_SEAL_(KEY|CERT)_PEM[[:space:]]*=[[:space:]]*[^[:space:]#]" .env; then
+  SEAL_DIR="$(mktemp -d)"
+  if openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1825 \
+      -keyout "$SEAL_DIR/seal.key" -out "$SEAL_DIR/seal.crt" \
+      -subj "/CN=${DOMAIN:-$(hostname)} agreement seal" > /dev/null 2>&1; then
+    set_if_blank AGREEMENT_SEAL_KEY_PEM "$(awk 'BEGIN { ORS = "\\n" } { print }' "$SEAL_DIR/seal.key")" > /dev/null || true
+    set_if_blank AGREEMENT_SEAL_CERT_PEM "$(awk 'BEGIN { ORS = "\\n" } { print }' "$SEAL_DIR/seal.crt")" > /dev/null || true
+    done_ "AGREEMENT_SEAL_KEY_PEM and AGREEMENT_SEAL_CERT_PEM generated (self-signed, five years) — executed agreements are sealed; its fingerprint is published at /v1/agreement-seal"
+  else
+    skip "openssl could not make the agreement seal; executed agreements are not sealed until AGREEMENT_SEAL_*_PEM are set"
+  fi
+  rm -rf "$SEAL_DIR"
+  unset SEAL_DIR
+else
+  skip "the agreement seal is already configured and is kept"
+fi
+
 if [[ -n "$FRONT" ]]; then
   set_value CONSTRUX_FRONT "$FRONT"
   done_ "CONSTRUX_FRONT=$FRONT"

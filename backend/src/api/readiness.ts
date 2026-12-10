@@ -2,6 +2,7 @@ import { assertProductionSafety, config, environmentReport, isProduction, isPubl
 import { lastSelfReach } from '../ops/selfreach.ts';
 import * as conversions from '../site/conversions.ts';
 import { signingPosition } from '../identity/secrets.ts';
+import { QualifiedTrust } from '../signing/cades.ts';
 import { AgreementSeal } from '../signing/pades.ts';
 import { parseTrustedProxies } from './clientaddress.ts';
 
@@ -118,6 +119,16 @@ function agreementSeal(now: Date) {
   } catch (error) {
     return { ...base, state: 'DEGRADED' as const, detail: `The seal is configured and cannot be used: ${error instanceof Error ? error.message : String(error)}` };
   }
+}
+
+/** The qualified trust services whose signatures agreements accept. */
+function qualifiedServices(now: Date) {
+  const anchors = new QualifiedTrust().anchors();
+  const base = { key: 'agreements.qualifiedTrust', label: 'Qualified signature services trusted', critical: false, env: ['QUALIFIED_TRUST_ANCHORS_PEM'] };
+  if (!anchors.length) return { ...base, state: 'NOT_SET' as const, detail: 'No qualified trust service is trusted, so no agreement can be issued for qualified signatures (and a Scottish contract that must be self-proving is executed outside the platform).' };
+  const lapsed = anchors.filter((anchor) => anchor.validTo < now.toISOString());
+  if (lapsed.length) return { ...base, state: 'DEGRADED' as const, detail: `${lapsed.length} of the ${anchors.length} trusted certificates has expired: ${lapsed.map((anchor) => anchor.subject).join('; ')}. Replace it from the current trusted list.` };
+  return { ...base, state: 'CONFIGURED' as const, detail: `Qualified signatures are accepted from ${anchors.length} service certificate${anchors.length === 1 ? '' : 's'}: ${anchors.map((anchor) => anchor.subject).join('; ')}. Revocation is checked by CRL at upload.` };
 }
 
 export function readiness(now = new Date()): Readiness {
@@ -290,6 +301,7 @@ export function readiness(now = new Date()): Readiness {
       env: ['SIGNING_PRIVATE_KEY_PEM'],
     },
     agreementSeal(now),
+    qualifiedServices(now),
     {
       key: 'transport.trustedProxies',
       label: 'Client address behind a proxy',

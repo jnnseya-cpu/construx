@@ -811,6 +811,20 @@ released. What the operator looks after:
   before the expiry readiness shows; executed PDFs already sealed stay valid.
   The key in a file is not a qualified signature creation device, so the seal is
   never a *qualified* electronic seal, whatever certificate it uses.
+- **Qualified signatures** (`QUALIFIED_TRUST_ANCHORS_PEM`). Paste the CA
+  certificates of the qualified trust services your signatories use, taken
+  from the UK trusted list (or the EU's, through the EU List of Trusted Lists)
+  — the CA that issues their qualified certificates. Readiness lists them and
+  goes DEGRADED when one expires. The platform fetches each certificate's CRL
+  (http/https) when a signature is uploaded, so the host must reach those
+  addresses; an unreachable list refuses the upload as "revocation unknown"
+  (503) rather than accepting it. Nothing is sent to the service but a GET for
+  its published list.
+- **The seal's public pages.** `/v1/agreement-seal/verify` is the address
+  recipients are given; it serves the certificate to trust and a check of any
+  PDF they hold. A new seal certificate (renewal) changes the fingerprint shown
+  there: tell recipients, because older agreements stay sealed by the old one
+  and the check then says "intact, but not this platform's current certificate".
 - **Passkeys for advanced signatures.** The relying party is `PUBLIC_BASE_URL`'s
   host (or `AUTH_PASSKEY_RP_ID`): a signatory's passkey works only on that host,
   so changing it means signatories add their passkeys again before they can sign

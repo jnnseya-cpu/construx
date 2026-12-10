@@ -458,6 +458,7 @@ import * as subShared from '../domain/subcoord/shared.ts';
 import * as subInterfaces from '../domain/subcoord/interfaces.ts';
 import * as subAgreements from '../domain/subcoord/agreements.ts';
 import * as subSigning from '../domain/subcoord/agreementsigning.ts';
+import { hashBytes } from '../evidence/store.ts';
 import * as orgEmail from '../domain/orgemail.ts';
 import * as subSponsorship from '../domain/subcoord/sponsorship.ts';
 import * as subBoard from '../domain/subcoord/board.ts';
@@ -13400,6 +13401,31 @@ export const ROUTES: Route[] = [
   },
   {
     method: 'POST',
+    pattern: '/v1/subcontract-agreements/:agreementId/revisions/:version/qualified-signatures',
+    // The specification's own path (§13.4). The project is the agreement's; the
+    // membership gate and every project check run on it as on any project route.
+    guest: 'SCOPED',
+    // Raw bytes: the detached CAdES signature (.p7s, DER or PEM) the signatory's
+    // trust service made over the issued PDF. A signature with its certificate
+    // chain is a few kilobytes; this leaves room for long chains.
+    upload: true,
+    maxBytes: 256 * 1024,
+    description: 'Sign with a qualified electronic signature: the detached CAdES signature over the issued PDF, made with your own qualified trust service, under a live signing session (?sessionId=). Verified over the exact issued PDF, against the trusted services, for revocation, and as yours. Needs an Idempotency-Key',
+    handler: (platform, ctx) => {
+      const engine = agreementContext(platform, ctx);
+      return subSigning.signQualified(platform, engine, ctx.params.agreementId as string, Number(ctx.params.version), { signingSessionId: ctx.query.get('sessionId') ?? '', bytes: ctx.rawBody ?? Buffer.alloc(0) }, ctx.idempotencyKey).then((receipt) => {
+        if (receipt.finalising && !receipt.replayed) {
+          const id = `${receipt.agreementId}-v${receipt.version}`;
+          void subSigning.finaliseAgreement(platform, { tenantId: engine.tenantId, projectId: engine.projectId, id })
+            .then((result) => (result.executed ? subSigning.dispatchDeliveries(platform, { tenantId: engine.tenantId, projectId: engine.projectId, id }) : undefined))
+            .catch((error: unknown) => process.stderr.write(`[agreements] finalisation failed: ${error instanceof Error ? error.message : String(error)}\n`));
+        }
+        return receipt;
+      });
+    },
+  },
+  {
+    method: 'POST',
     pattern: '/v1/subcontract-agreements/:agreementId/revisions/:version/sign-challenge',
     // The specification's own path (§13.4). The project is the agreement's; the
     // membership gate and every project check run on it as on any project route.
@@ -13469,10 +13495,10 @@ export const ROUTES: Route[] = [
     guest: 'SCOPED',
     binary: true,
     readOnly: true,
-    description: 'The PDF issued for signature (which: issued), the executed PDF (which: executed) or an annex (which: annex, annexId), for a party to the agreement',
-    schema: { type: 'object', properties: { which: { type: 'string', enum: ['issued', 'executed', 'annex'] }, annexId: stringField }, additionalProperties: false },
+    description: 'The PDF issued for signature (which: issued), the executed PDF (which: executed), the ASiC-S container of the issued PDF and its qualified signatures (which: container) or an annex (which: annex, annexId), for a party to the agreement',
+    schema: { type: 'object', properties: { which: { type: 'string', enum: ['issued', 'executed', 'container', 'annex'] }, annexId: stringField }, additionalProperties: false },
     handler: async (platform, ctx) => {
-      const input = body<{ which?: 'issued' | 'executed' | 'annex'; annexId?: string }>(ctx);
+      const input = body<{ which?: 'issued' | 'executed' | 'container' | 'annex'; annexId?: string }>(ctx);
       const pdf = await subSigning.agreementPdf(platform, agreementContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), input.which ?? 'issued', input.annexId);
       return { bytes: pdf.bytes, contentType: pdf.contentType, filename: pdf.filename };
     },
@@ -13590,6 +13616,76 @@ export const ROUTES: Route[] = [
     description: 'Change a supplier’s contact name and main e-mail address. A changed address is unverified until its link is confirmed',
     schema: { type: 'object', required: ['contactEmail'], properties: { contactName: stringField, contactEmail: stringField }, additionalProperties: false },
     handler: (platform, ctx) => supplychain.updateSupplierContact(tenantContext(platform, ctx), ctx.params.supplierId as string, body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/agreement-seal',
+    public: true,
+    readOnly: true,
+    description: 'The certificate executed agreements are sealed with — subject, issuer, validity, SHA-256 fingerprint and the certificate itself — so anybody given an executed PDF can check whose seal it carries',
+    handler: (platform) => {
+      if (!platform.seal.available) return { configured: false };
+      return { configured: true, ...platform.seal.describe(), certificatePem: platform.seal.certificatePem() };
+    },
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/agreement-seal/certificate',
+    public: true,
+    binary: true,
+    readOnly: true,
+    description: 'The seal certificate as a file, to add to a PDF reader’s trusted certificates so it shows executed agreements as sealed by a known party',
+    handler: (platform) => {
+      if (!platform.seal.available) throw new DomainError('SEAL_UNCONFIGURED', 'This deployment does not seal executed agreements.', 404);
+      return { contentType: 'application/x-pem-file', filename: 'agreement-seal.crt', disposition: 'attachment', bytes: Buffer.from(platform.seal.certificatePem(), 'utf8') };
+    },
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/agreement-seal/verify',
+    public: true,
+    html: true,
+    readOnly: true,
+    description: 'How to check an executed agreement’s seal: the certificate’s fingerprint, the file to trust, and the check a PDF reader or a command line makes',
+    handler: (platform) => {
+      if (!platform.seal.available) return signInPage('Executed agreements are not sealed here', '<p>This deployment does not seal executed agreements. Ask the company that sent you one to confirm it by its SHA-256, which is in the e-mail it came with.</p>');
+      const seal = platform.seal.describe();
+      const base = config.publicBaseUrl.replace(/\/$/, '');
+      return signInPage(
+        'Checking an executed agreement',
+        `<p>Executed subcontract agreements from this platform carry a digital seal over the whole PDF. Any change to the file after it was sealed breaks the seal, and every PDF reader shows that.</p>` +
+          `<p><b>Sealed by:</b> ${escapeHtml(seal.subject)}<br><b>Certificate:</b> ${seal.selfSigned ? 'self-signed — compare the fingerprint' : `issued by ${escapeHtml(seal.issuer)}`}<br><b>Valid:</b> ${escapeHtml(seal.validFrom.slice(0, 10))} to ${escapeHtml(seal.validTo.slice(0, 10))}<br><b>SHA-256 fingerprint:</b><br><code style="word-break:break-all">${escapeHtml(seal.fingerprint256)}</code></p>` +
+          `<p><a href="/v1/agreement-seal/certificate">Download the certificate</a>. In Adobe Acrobat or Reader: <i>Preferences → Signatures → Identities &amp; Trusted Certificates → Trusted Certificates → Import</i>, tick <i>Use this certificate as a trusted root</i>, then reopen the agreement: its signature panel shows the seal as valid and the document as unchanged.</p>` +
+          `<p>Or check a file here from a command line; the answer says whether the seal is intact and whether it is this platform’s:</p>` +
+          `<pre style="white-space:pre-wrap;background:#f4f4f4;padding:.5rem">curl --data-binary @agreement.pdf -H 'content-type: application/pdf' ${escapeHtml(base)}/v1/agreement-seal/verify</pre>`,
+      );
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/agreement-seal/verify',
+    public: true,
+    // Raw bytes: the PDF exactly as received. Nothing is stored.
+    upload: true,
+    maxBytes: 25 * 1024 * 1024,
+    readOnly: true,
+    description: 'Check a PDF’s seal: whether it covers the whole file, whether the file is unchanged since, who sealed it and whether that is this platform’s certificate. The file is read and not kept',
+    handler: (platform, ctx) => {
+      const bytes = ctx.rawBody ?? Buffer.alloc(0);
+      if (bytes.subarray(0, 5).toString('latin1') !== '%PDF-') throw new DomainError('NOT_A_PDF', 'That is not a PDF.', 422);
+      const check = platform.seal.check(bytes);
+      return {
+        ...check,
+        sha256: hashBytes(bytes).replace(/^sha256:/, ''),
+        answer: !check.sealed
+          ? 'This PDF carries no seal.'
+          : !check.valid
+            ? 'The seal is broken: the file has changed since it was sealed, or the seal is not sound.'
+            : check.sealedByThisPlatform
+              ? 'Sealed by this platform, and unchanged since.'
+              : 'The seal is intact, but it is not this platform’s current certificate. Compare its fingerprint with the one you were given.',
+      };
+    },
   },
   {
     method: 'GET',

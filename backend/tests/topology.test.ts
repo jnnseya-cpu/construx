@@ -276,6 +276,16 @@ describe('provisioning a host', () => {
     assert.match(provision, /cp \.env\.example \.env\n {2}chmod 600 \.env/);
   });
 
+  it('makes the agreement seal once where there is none, and keeps one that exists', () => {
+    const block = provision.slice(provision.indexOf('# The seal on executed agreements'), provision.indexOf('the agreement seal is already configured and is kept'));
+    assert.match(block, /if ! grep -qE "\^\[\[:space:\]\]\*AGREEMENT_SEAL_\(KEY\|CERT\)_PEM/, 'only where neither is set');
+    assert.match(block, /openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256/);
+    assert.match(block, /set_if_blank AGREEMENT_SEAL_KEY_PEM /);
+    assert.match(block, /set_if_blank AGREEMENT_SEAL_CERT_PEM /);
+    assert.doesNotMatch(block, /set_value AGREEMENT_SEAL/, 'never replaced');
+    assert.match(read('env-check.sh'), /report optional AGREEMENT_SEAL_KEY_PEM/);
+  });
+
   it('starts the same files autodeploy will, so the first start and every later deploy agree', () => {
     assert.match(provision, /COMPOSE\+=\(-f deploy\/compose\.gateway\.yaml\); else COMPOSE\+=\(-f deploy\/compose\.edge\.yaml\)/);
     assert.match(provision, /CONSTRUX_POSTGRES\[\[:space:\]\]\*=\[\[:space:\]\]\*\(on\|true\|1\)" \.env; then COMPOSE\+=\(-f deploy\/compose\.postgres\.yaml\)/);

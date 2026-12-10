@@ -49,7 +49,9 @@ const { authOf, seedDemoProject } = await import('../backend/src/seed.ts');
 const { encodeGreyPng } = await import('../backend/src/signing/handwritten.ts');
 const { AgreementSeal, verifySeal } = await import('../backend/src/signing/pades.ts');
 const { passkeysFor } = await import('../backend/src/identity/passkeys.ts');
-const { sealIdentity } = await import('../backend/tests/helpers.ts');
+const { qualifiedTrustService, sealIdentity } = await import('../backend/tests/helpers.ts');
+const { QualifiedTrust } = await import('../backend/src/signing/cades.ts');
+const { readFileSync } = await import('node:fs');
 const SHOTS = process.env.WALK_SHOTS;
 
 const received = [];
@@ -74,7 +76,9 @@ Object.assign(config.smtp, { host: '127.0.0.1', port: relay.address().port, requ
 
 // Sealed, as a deployment with AGREEMENT_SEAL_KEY_PEM and AGREEMENT_SEAL_CERT_PEM is.
 const sealKeys = sealIdentity();
-const platform = new Platform(undefined, new EvidenceStore(join(mkdtempSync(join(tmpdir(), 'agwalk-')), 'store')), undefined, new AgreementSeal(sealKeys.keyPem, sealKeys.certPem));
+// And trusting a qualified trust service, as one with QUALIFIED_TRUST_ANCHORS_PEM does.
+const qtsp = qualifiedTrustService({ crlUrl: 'http://crl.qtsp.example/ca.crl' });
+const platform = new Platform(undefined, new EvidenceStore(join(mkdtempSync(join(tmpdir(), 'agwalk-')), 'store')), undefined, new AgreementSeal(sealKeys.keyPem, sealKeys.certPem), new QualifiedTrust(qtsp.anchorPem, async () => qtsp.crl()));
 const seed = await seedDemoProject(platform);
 const gov = platform.context(seed.users.admin.auth, `${seed.tenantId}-governance`, { source: 'WEB' });
 const portfolioId = String(platform.ledger.listByTenant(seed.tenantId, 'Portfolio')[0].state.id);
@@ -331,6 +335,76 @@ try {
   }
   await d.context.close();
   if (p2.errors.length || o.errors.length || c.errors.length || d.errors.length) bad('host page errors', [...o.errors, ...p2.errors, ...c.errors, ...d.errors].join(' | ')); else ok('no script errors on the host side');
+
+  // Qualified signatures: a Scottish contract, each signatory signing the issued PDF with their own trust service.
+  try {
+    const { packageId: qualifiedPackage } = structure.createScopePackage(ctxOf(pm), { name: 'Walk ducts north', discipline: 'Civils', scopeOfWorks: 'x', inclusions: [], exclusions: [], acceptanceCriteria: [], estimatedValueMinor: 0, designResponsibility: 'CONTRACTOR' });
+    packages.profilePackage(ctxOf(pm), qualifiedPackage, { code: 'WLQ', trade: 'Civils', ownerName: 'Priya', locations: ['North site'] });
+    packages.draftScope(ctxOf(pm), qualifiedPackage, { basedOn: 0, units: [{ key: 'WLQ-DUCT', deliverable: 'Duct run north', location: 'North site / walk', workType: 'INSTALL', acceptanceCriteria: ['Mandrel'] }] });
+    packages.issueScope(ctxOf(pm), qualifiedPackage);
+    packages.assignScope(ctxOf(pm), { packageId: qualifiedPackage, scopeKey: 'WLQ-DUCT', role: 'EXECUTE', supplierId: civils, primaryName: 'Dan', from: new Date(Date.now() - 86400000).toISOString() });
+    packages.transitionPackage(ctxOf(pm, v('ScopePackage', qualifiedPackage)), qualifiedPackage, 'review', {}, key());
+    packages.transitionPackage(ctxOf(commercial, v('ScopePackage', qualifiedPackage)), qualifiedPackage, 'award', { supplierId: civils }, key());
+    const q = agreements.draftAgreement(platform, ctxOf(pm), { supplierId: civils, packageIds: [qualifiedPackage], form: { name: 'SBCC Design and Build Sub-Contract', edition: '2018' }, jurisdiction: 'SCOTLAND', executionProfile: 'SIMPLE_CONTRACT', signatureLevel: 'QUALIFIED', contractSumMinor: 80_000_00, vatBasis: 'Reverse charge', startOn: '2027-02-01', finishOn: '2027-07-30', sections: { CHANGES: { applicable: true, lines: ['Variations by instruction'] }, DELIVERY: { applicable: true, lines: ['Site rules v4'] } }, annexes: [{ title: 'Conditions', kind: 'CONDITIONS', evidenceHash: await held('q-conditions'), precedence: 1 }], hostSignatoryUserId: seed.users.owner.id, hostCapacity: 'Managing Director', supplierSignatoryIds: [appointed.signatoryId] }, key());
+    agreements.reviewAgreement(ctxOf(pm, v('SubcontractAgreement', `${q.agreementId}-v1`)), q.agreementId, 1, 'submit', {}, key());
+    // The host's main address was changed above and is unverified until confirmed: confirm it, as the company would.
+    await verify({ kind: 'HOST', tenantId: seed.tenantId }, 'legal@meridian.example');
+    const blocking = await agreements.issueFindings(platform, ctxOf(commercial), agreements.revisionOf(ctxOf(pm), q.agreementId, 1));
+    if (blocking.length) throw new Error(`issue blocked: ${blocking.map((finding) => finding.code).join(', ')}`);
+    await agreements.issueAgreement(platform, ctxOf(commercial, v('SubcontractAgreement', `${q.agreementId}-v1`)), q.agreementId, 1, key());
+    const qRef = agreements.revisionOf(ctxOf(pm), q.agreementId, 1).reference;
+    const dir = mkdtempSync(join(tmpdir(), 'agwalk-qes-'));
+    /** In the panel: download the issued PDF, sign it with the person's own certificate, upload the .p7s. */
+    const signInPanel = async (who, certificate, label) => {
+      await who.page.waitForSelector('.modal-host [data-qes-file]', { timeout: 20000 });
+      const [pdf] = await Promise.all([who.page.waitForEvent('download', { timeout: 20000 }), who.page.click('.modal-host [data-pdf]')]);
+      const issued = readFileSync(await pdf.path());
+      const p7s = join(dir, `${label}.p7s`);
+      writeFileSync(p7s, qtsp.sign(issued, certificate));
+      await who.page.setInputFiles('.modal-host [data-qes-file]', p7s);
+      await who.page.waitForSelector('.modal-host >> text=Signed at', { timeout: 20000 });
+    };
+    const sq = await asUser(accepted.userId);
+    await sq.page.goto(`${base}/app/mywork`, { waitUntil: 'domcontentloaded' });
+    await sq.page.waitForSelector(`tr:has-text("${qRef}") [data-a-sign]`, { timeout: 30000 });
+    // A certificate in somebody else's name is refused in the panel, and nothing is recorded.
+    await sq.page.click(`tr:has-text("${qRef}") [data-a-sign]`);
+    await sq.page.waitForSelector('.modal-host [data-qes-file]', { timeout: 20000 });
+    const [firstPdf] = await Promise.all([sq.page.waitForEvent('download', { timeout: 20000 }), sq.page.click('.modal-host [data-pdf]')]);
+    writeFileSync(join(dir, 'wrong.p7s'), qtsp.sign(readFileSync(await firstPdf.path()), qtsp.issue('Somebody Else')));
+    await sq.page.setInputFiles('.modal-host [data-qes-file]', join(dir, 'wrong.p7s'));
+    await sq.page.waitForSelector('.modal-host >> text=Not signed', { timeout: 20000 });
+    if (agreements.revisionOf(ctxOf(pm), q.agreementId, 1).signatures.length !== 0) throw new Error('a refused signature was recorded');
+    ok('a qualified signature by somebody else’s certificate is refused in the panel');
+    // The browser logs the refusal it was shown (a 422); only that is expected.
+    if (sq.errors.some((entry) => !/status of 422/.test(entry))) throw new Error(sq.errors.join(' | '));
+    sq.errors.length = 0;
+    await sq.page.click('.modal-host [data-close]');
+    await sq.page.click(`tr:has-text("${qRef}") [data-a-sign]`);
+    await signInPanel(sq, qtsp.issue('Dan Hale'), 'dan');
+    ok('the supplier signatory signs the issued PDF with their own qualified certificate and uploads it');
+    await sq.page.click('.modal-host [data-close]');
+    if (sq.errors.length) throw new Error(sq.errors.join(' | '));
+    await sq.context.close();
+    const oq = await asUser(seed.users.owner.id);
+    await oq.page.goto(`${base}/app/coordination`, { waitUntil: 'domcontentloaded' });
+    await oq.page.waitForSelector(`tr:has-text("${qRef}") [data-ag="sign"]`, { timeout: 40000 });
+    await oq.page.click(`tr:has-text("${qRef}") [data-ag="sign"]`);
+    await signInPanel(oq, qtsp.issue(platform.user(seed.users.owner.id).name), 'owner');
+    for (let i = 0; i < 40 && agreements.revisionOf(ctxOf(pm), q.agreementId, 1).status !== 'EXECUTED'; i++) await new Promise((r) => setTimeout(r, 250));
+    const done = agreements.revisionOf(ctxOf(pm), q.agreementId, 1);
+    if (done.status !== 'EXECUTED' || !done.final?.container || !done.signatures.every((entry) => entry.level === 'QUALIFIED')) throw new Error(`${done.status} ${JSON.stringify(done.final?.container)}`);
+    await oq.page.click('.modal-host [data-close]');
+    await oq.page.reload({ waitUntil: 'domcontentloaded' });
+    await oq.page.waitForSelector(`tr:has-text("${qRef}") [data-ag="pdf-container"]`, { timeout: 30000 });
+    const [asics] = await Promise.all([oq.page.waitForEvent('download', { timeout: 20000 }), oq.page.click(`tr:has-text("${qRef}") [data-ag="pdf-container"]`)]);
+    if (!/\.asics$/.test(asics.suggestedFilename())) throw new Error(`downloaded ${asics.suggestedFilename()}`);
+    ok('the host signs last; the Scottish agreement is executed and its signature container downloads');
+    if (oq.errors.length) throw new Error(oq.errors.join(' | '));
+    await oq.context.close();
+  } catch (error) {
+    bad('qualified signatures', error instanceof Error ? error.message.split('\n')[0] : error);
+  }
 
   // Narrow viewport: the panel reflows.
   const m = await asUser(accepted.userId);

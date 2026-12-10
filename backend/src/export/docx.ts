@@ -66,7 +66,8 @@ function crc32(bytes: Buffer): number {
   return (c ^ 0xff_ff_ff_ff) >>> 0;
 }
 
-export type ZipEntry = { path: string; bytes: Buffer };
+/** `store` keeps an entry uncompressed, which some containers require of their first entry (an ASiC `mimetype`). */
+export type ZipEntry = { path: string; bytes: Buffer; store?: boolean };
 
 /**
  * A ZIP archive, deflated.
@@ -93,9 +94,9 @@ export function zip(entries: ZipEntry[]): Buffer {
   for (const entry of entries) {
     const name = Buffer.from(entry.path, 'utf8');
     const crc = crc32(entry.bytes);
-    const deflated = deflateRawSync(entry.bytes);
+    const deflated = entry.store ? entry.bytes : deflateRawSync(entry.bytes);
     // Deflate can be larger than the input for tiny, already-dense parts.
-    const compressed = deflated.length < entry.bytes.length;
+    const compressed = !entry.store && deflated.length < entry.bytes.length;
     const payload = compressed ? deflated : entry.bytes;
     const method = compressed ? 8 : 0;
 

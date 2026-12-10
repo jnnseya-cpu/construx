@@ -60,7 +60,7 @@ type EvidenceState = {
  * the generic route: a supplier reaches its own agreement through the
  * agreement's routes, which check it is a party.
  */
-export const RESTRICTED_EVIDENCE_TYPES: ReadonlySet<string> = new Set(['SUBCONTRACT_AGREEMENT_ISSUED', 'SUBCONTRACT_AGREEMENT_SNAPSHOT', 'SUBCONTRACT_AGREEMENT_EXECUTED', 'AGREEMENT_ANNEX', 'SIGNING_AUTHORITY', 'EXECUTED_SUBCONTRACT']);
+export const RESTRICTED_EVIDENCE_TYPES: ReadonlySet<string> = new Set(['SUBCONTRACT_AGREEMENT_ISSUED', 'SUBCONTRACT_AGREEMENT_SNAPSHOT', 'SUBCONTRACT_AGREEMENT_EXECUTED', 'AGREEMENT_ANNEX', 'SIGNING_AUTHORITY', 'EXECUTED_SUBCONTRACT', 'AGREEMENT_QUALIFIED_SIGNATURE', 'AGREEMENT_SIGNATURE_CONTAINER']);
 
 export function isRestrictedEvidence(record: EntityRecord | undefined): boolean {
   return Boolean(record && RESTRICTED_EVIDENCE_TYPES.has(String(record.state.type ?? '')));

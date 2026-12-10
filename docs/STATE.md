@@ -40711,9 +40711,10 @@ the sign command, finalisation, delivery, bounces and the sweep), with
   host signatory a contract signatory on the organisation profile and supplier
   signatories bound; and the execution route electronic.
 - **Execution route.** Electronic for a simple contract under the law of England
-  and Wales or Northern Ireland. A deed, Scotland (a probative document needs a
-  qualified electronic signature) and other jurisdictions go the ALTERNATIVE
-  route: executed outside the platform, the instrument recorded (award U) and
+  and Wales or Northern Ireland, and under Scots law when it is drafted for
+  qualified signatures (a probative document needs one; see below). A deed,
+  Scotland without qualified signatures, and other jurisdictions go the
+  ALTERNATIVE route: executed outside the platform, the instrument recorded (award U) and
   verified, once its file is held, by somebody else with award approval. A
   contract signed before the platform is brought in the same way as HISTORIC,
   against the exact units the reviewer names.
@@ -40795,7 +40796,7 @@ the sign command, finalisation, delivery, bounces and the sweep), with
 - **API paths** follow §13's: everything about one revision sits at
   `/v1/subcontract-agreements/:agreementId/revisions/:version/…` (review,
   issue, revise, void, query, answer, decline, dispute, restore, the signing
-  session, the scan upload, the passkey challenge, sign, retry finalisation, the deliveries, the
+  session, the scan upload, the passkey challenge, sign, the qualified-signature upload, retry finalisation, the deliveries, the
   executed instrument, the PDFs and the view). The path names no project, so
   `agreementContext` looks the agreement up, refuses one of another tenant as
   not found, and then runs the same `projectContext` every project route runs
@@ -40825,7 +40826,7 @@ the sign command, finalisation, delivery, bounces and the sweep), with
   the CDE shows *Contracts in the CDE* to an award reader, with the executed
   PDF; each agreement row says when it was filed.
 
-**Tested** (`tests/agreements.test.ts`, 33, plus the coordination suite's
+**Tested** (`tests/agreements.test.ts`, 37, plus the coordination suite's
 fixtures moved onto verified historic agreements): every §13.5 scenario —
 start without signing refused while collaboration works; one signature placed
 in the right field with name, capacity and time; a replay returning the same
@@ -40936,10 +40937,95 @@ is then issued, each signs with the passkey verifying them, and the executed
 PDF's seal verifies. The seal also verified as *Signature is Valid, Total
 document signed* by poppler's `pdfsig` here (not on CI, which lacks it).
 
-**Not done:** qualified electronic signatures and a qualified seal (no
-qualified trust service, no qualified signature creation device). So deeds
-(which need a witness) and Scotland (where a self-proving document needs a
-qualified signature) still go the alternative route; whether an advanced
-signature is enough for a particular Scottish subcontract is a legal judgement
-the platform does not make for the user.
+**The seal, on by default and checkable by anyone.**
+
+- `deploy/provision.sh` makes a P-256 key and a five-year self-signed
+  certificate (`CN=<domain> agreement seal`) where the `.env` has neither —
+  filling a blank, never replacing a seal that exists, so fingerprints already
+  given out stay right (`tests/topology.test.ts`; run here against a scratch
+  `.env` twice, then loaded by the seal). `env-check.sh` reports both.
+- Public, read-only, naming no agreement: `GET /v1/agreement-seal` (subject,
+  issuer, validity, fingerprint, the PEM), `GET /v1/agreement-seal/certificate`
+  (the file to import as a trusted certificate, which turns a reader's "issuer
+  not trusted" into a valid seal), `GET /v1/agreement-seal/verify` (a page:
+  fingerprint, how to trust it in Acrobat, a `curl` check) and
+  `POST /v1/agreement-seal/verify` (a PDF's bytes, read and not kept: intact or
+  broken, covering the whole file or not, whose certificate, and whether it is
+  this platform's — a valid seal by another certificate is said to be exactly
+  that). The executed-agreement e-mail gives the fingerprint and the page; the
+  Agreements card (host and supplier) has *Check an executed PDF*.
+
+**Qualified electronic signatures, made with each signatory's own trust
+service** (`signing/cades.ts`, level QUALIFIED). The platform never makes a
+qualified signature — it holds no qualified certificate and is no qualified
+device. Each signatory downloads the issued PDF, signs it with their own
+qualified trust service as a *detached CAdES* signature, and uploads the
+`.p7s` (`POST …/revisions/:version/qualified-signatures?sessionId=`, under a
+live signing session). It is accepted only when:
+
+- it is CMS SignedData with one signer, detached (a signature carrying its own
+  copy of the document is refused), with signed content type, a message digest
+  equal to the issued PDF's (`QUALIFIED_SIGNATURE_WRONG_DOCUMENT` otherwise), a
+  signing-certificate attribute naming the signer's certificate, and a
+  signature verifying under it (RSA PKCS#1, RSA-PSS or ECDSA; SHA-256/384/512);
+- the certificate declares QcCompliance and QcSSCD, its QC type (if given) is
+  for signatures not seals, and its key usage includes non-repudiation;
+- the chain verifies to an anchor in `QUALIFIED_TRUST_ANCHORS_PEM` (the CA
+  certificates of qualified services, from the UK or EU trusted list), every
+  certificate valid now;
+- no certificate below the anchor is revoked: its CRL is fetched (re-read
+  hourly at most), must be signed by its issuer and current, and the signer's
+  must be checkable — unknown is refused, not passed. The addresses fetched are
+  read from certificates only after their chain has verified to a trusted
+  anchor, and only http/https: an uploaded file cannot make the server fetch a
+  URL of its choosing;
+- the certificate is the slot's signatory's (names compared ignoring case,
+  accents and spacing; `QUALIFIED_NAME_MISMATCH`).
+
+The `.p7s` is kept as restricted evidence (`AGREEMENT_QUALIFIED_SIGNATURE`)
+with what was established (signer, chain, anchor, the CRL read). A scan and a
+tick cannot sign a qualified agreement. At finalisation each signature is
+checked again over the issued PDF; the executed PDF's fields say *Qualified
+electronic signature* with the certificate's service, and every signature is
+combined into one CMS (parallel CAdES signatures) in an **ASiC-S container**
+with the issued PDF byte for byte (`mimetype` first and stored), kept as
+`AGREEMENT_SIGNATURE_CONTAINER`, filed in the CDE contracts area beside the
+executed PDF, attached to both copies sent, and downloadable by a party.
+**Scotland:** a simple contract drafted for qualified signatures goes the
+electronic route; without them it stays the alternative route. Deeds stay the
+alternative route at every level (a witness is a formality the platform does
+not perform). Issue needs a trusted service (`QUALIFIED_TRUST_UNCONFIGURED`);
+readiness lists the services trusted.
+
+**Tested:** `tests/cades.test.ts` (8) against a trust service built in the test
+(root CA, qualified certificates with QC statements and a CRL address, CRLs,
+CAdES signatures — `qualifiedTrustService` in `tests/helpers.ts`): accepted;
+PEM read; another document, a broken signature, an attached signature, no
+signing-certificate attribute and a future signing time refused; not
+qualified, no QSCD, a seal certificate and no non-repudiation refused; an
+untrusted service, a lapsed certificate and no trust configured refused; a
+revoked certificate refused, and an unreachable, forged, stale or absent CRL
+refused as unknown; **a CAdES signature made by `openssl cms -cades` with an
+RSA key accepted** (where openssl is present, as on the CI runners); readiness.
+`tests/agreements.test.ts` (37): a Scottish agreement issued electronically
+with qualified signatures; every refusal recording nothing; two qualified
+signatures executing it; the executed PDF; the container's entries, its PDF
+equal to the issued one, both certificates, **`openssl cms -verify` verifying
+every signature in it against the issued PDF**; filed in the CDE; sent to both
+organisations; the upload route refusing an anonymous caller and a wrong
+document and signing; and the public seal routes. `tools/agreementwalk.mjs`:
+the supplier's signatory refused in the panel for somebody else's certificate,
+then signs with their own `.p7s`, the host signs, the Scottish agreement is
+executed and its container downloads.
+
+**Not done:** the platform does not *make* qualified signatures (each
+signatory's own trust service does), and is not a full EN 319 102-1 validator:
+it does not read the trusted lists itself (the operator supplies the
+anchors), does not check OCSP (CRL only), and validates at upload rather than
+at a past time with a timestamp. A PAdES-signed PDF (the signature inside the
+file) is not accepted — only a detached `.p7s`, which every qualified signing
+tool can make. The seal itself is never a qualified seal: its key is a file on
+the server. Deeds still go the alternative route. Whether a qualified signature
+is required for a particular Scottish subcontract is a legal judgement the
+platform does not make for the user.
 

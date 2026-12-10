@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash, createSign, generateKeyPairSync, randomBytes, sign as signWith, X509Certificate } from 'node:crypto';
+import { createHash, createSign, generateKeyPairSync, randomBytes, sign as signWith, X509Certificate, type KeyObject } from 'node:crypto';
 import { currentCodeFor, useAuthenticatorClock } from '../src/identity/authenticators.ts';
 import { relyingParty } from '../src/identity/passkeys.ts';
 import * as der from '../src/signing/der.ts';
@@ -398,4 +398,121 @@ export function sealIdentity(options: { keyType?: 'ec' | 'rsa'; commonName?: str
     keyPem: pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
     certPem: `-----BEGIN CERTIFICATE-----\n${body}${body.endsWith('\n') ? '' : '\n'}-----END CERTIFICATE-----\n`,
   };
+}
+
+// --- A qualified trust service, in miniature --------------------------------------
+
+type Issued = { der: Buffer; certPem: string; keyPem: string; key: KeyObject; serial: Buffer; name: Buffer };
+
+const pemOf = (label: string, der: Buffer) => `-----BEGIN ${label}-----\n${der.toString('base64').replace(/.{64}/g, '$&\n').replace(/\n$/, '')}\n-----END ${label}-----\n`;
+const extension = (oid: string, value: Buffer, critical = false) => der.sequence(der.objectId(oid), ...(critical ? [der.boolean(true)] : []), der.octets(value));
+const ecdsa = der.sequence(der.objectId('1.2.840.10045.4.3.2'));
+const rsaSha256 = der.sequence(der.objectId('1.2.840.113549.1.1.11'), der.NULL);
+const signBy = (key: KeyObject, data: Buffer) => (key.asymmetricKeyType === 'rsa' ? signWith('sha256', data, key) : signWith('sha256', data, { key, dsaEncoding: 'der' }));
+const algorithmOf = (key: KeyObject) => (key.asymmetricKeyType === 'rsa' ? rsaSha256 : ecdsa);
+
+/**
+ * A root CA standing in for a qualified trust service, the qualified
+ * certificates it issues (QC statements, non-repudiation, a CRL address), the
+ * CRLs it publishes, and detached CAdES signatures made with those
+ * certificates — all built with the platform's DER writer, each certificate
+ * checked by `node:crypto` on the way out.
+ */
+export function qualifiedTrustService(options: { crlUrl?: string; commonName?: string } = {}) {
+  const rootPair = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const rootName = der.sequence(der.setOf(der.sequence(der.objectId('2.5.4.6'), der.printable('GB'))), der.setOf(der.sequence(der.objectId('2.5.4.3'), der.utf8(options.commonName ?? 'Test Qualified CA'))));
+  const now = Date.now();
+  const certificate = (input: { subject: Buffer; issuer: Buffer; issuerKey: KeyObject; publicKey: KeyObject; extensions: Buffer[]; from?: Date; to?: Date }) => {
+    const serial = randomBytes(9);
+    serial[0] = serial[0]! & 0x7f;
+    const tbs = der.sequence(
+      der.context(0, der.integer(2)),
+      der.unsignedInteger(serial),
+      algorithmOf(input.issuerKey),
+      input.issuer,
+      der.sequence(der.time(input.from ?? new Date(now - 86_400_000)), der.time(input.to ?? new Date(now + 365 * 86_400_000))),
+      input.subject,
+      input.publicKey.export({ type: 'spki', format: 'der' }) as Buffer,
+      der.context(3, der.sequence(...input.extensions)),
+    );
+    const certificate = der.sequence(tbs, algorithmOf(input.issuerKey), der.bitString(signBy(input.issuerKey, tbs)));
+    return { certificate, serial };
+  };
+  const root = certificate({
+    subject: rootName,
+    issuer: rootName,
+    issuerKey: rootPair.privateKey,
+    publicKey: rootPair.publicKey,
+    extensions: [extension('2.5.29.19', der.sequence(der.boolean(true)), true), extension('2.5.29.15', Buffer.from([0x03, 0x02, 0x01, 0x06]), true)],
+  });
+  const rootX509 = new X509Certificate(root.certificate);
+  assert.ok(rootX509.ca && rootX509.verify(rootX509.publicKey));
+
+  function issue(person: string, opts: { qualified?: boolean; sscd?: boolean; seal?: boolean; nonRepudiation?: boolean; crl?: boolean; keyType?: 'ec' | 'rsa'; from?: Date; to?: Date } = {}): Issued {
+    const pair = opts.keyType === 'rsa' ? generateKeyPairSync('rsa', { modulusLength: 2048 }) : generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    const statements = [
+      ...((opts.qualified ?? true) ? [der.sequence(der.objectId('0.4.0.1862.1.1'))] : []),
+      ...((opts.sscd ?? true) ? [der.sequence(der.objectId('0.4.0.1862.1.4'))] : []),
+      der.sequence(der.objectId('0.4.0.1862.1.6'), der.sequence(der.objectId(opts.seal ? '0.4.0.1862.1.6.2' : '0.4.0.1862.1.6.1'))),
+    ];
+    const name = der.sequence(der.setOf(der.sequence(der.objectId('2.5.4.6'), der.printable('GB'))), der.setOf(der.sequence(der.objectId('2.5.4.3'), der.utf8(person))));
+    const made = certificate({
+      subject: name,
+      issuer: rootName,
+      issuerKey: rootPair.privateKey,
+      publicKey: pair.publicKey,
+      ...(opts.from ? { from: opts.from } : {}),
+      ...(opts.to ? { to: opts.to } : {}),
+      extensions: [
+        extension('2.5.29.15', Buffer.from([0x03, 0x02, 0x06, (opts.nonRepudiation ?? true) ? 0x40 : 0x80]), true),
+        extension('1.3.6.1.5.5.7.1.3', der.sequence(...statements)),
+        ...((opts.crl ?? true) && options.crlUrl ? [extension('2.5.29.31', der.sequence(der.sequence(der.context(0, der.context(0, der.tlv(0x86, Buffer.from(options.crlUrl, 'ascii')))))))] : []),
+      ],
+    });
+    const parsed = new X509Certificate(made.certificate);
+    assert.ok(parsed.verify(rootX509.publicKey), 'issued by the test CA');
+    return { der: made.certificate, certPem: pemOf('CERTIFICATE', made.certificate), keyPem: pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(), key: pair.privateKey, serial: made.serial, name };
+  }
+
+  /** The CA's revocation list, signed by it (or by `signer`, to forge one). */
+  function crl(revoked: Buffer[] = [], opts: { signer?: KeyObject; thisUpdate?: Date; nextUpdate?: Date } = {}): Buffer {
+    const signer = opts.signer ?? rootPair.privateKey;
+    const tbs = der.sequence(
+      der.integer(1),
+      algorithmOf(signer),
+      rootName,
+      der.time(opts.thisUpdate ?? new Date(now - 3_600_000)),
+      der.time(opts.nextUpdate ?? new Date(now + 7 * 86_400_000)),
+      ...(revoked.length ? [der.sequence(...revoked.map((serial) => der.sequence(der.unsignedInteger(serial), der.time(new Date(now - 60_000)))))] : []),
+    );
+    return der.sequence(tbs, algorithmOf(signer), der.bitString(signBy(signer, tbs)));
+  }
+
+  /** A detached CAdES-BES signature over `content` by `who`. */
+  function sign(content: Buffer, who: Issued, opts: { signingCertificate?: boolean; attached?: boolean; signingTime?: Date; certificates?: Buffer[] } = {}): Buffer {
+    const attributes = der.setOf(
+      der.sequence(der.objectId('1.2.840.113549.1.9.3'), der.setOf(der.objectId('1.2.840.113549.1.7.1'))),
+      der.sequence(der.objectId('1.2.840.113549.1.9.4'), der.setOf(der.octets(createHash('sha256').update(content).digest()))),
+      der.sequence(der.objectId('1.2.840.113549.1.9.5'), der.setOf(der.time(opts.signingTime ?? new Date()))),
+      ...((opts.signingCertificate ?? true) ? [der.sequence(der.objectId('1.2.840.113549.1.9.16.2.47'), der.setOf(der.sequence(der.sequence(der.sequence(der.octets(createHash('sha256').update(who.der).digest()))))))] : []),
+    );
+    const signerInfo = der.sequence(
+      der.integer(1),
+      der.sequence(rootName, der.unsignedInteger(who.serial)),
+      der.sequence(der.objectId('2.16.840.1.101.3.4.2.1')),
+      Buffer.concat([Buffer.from([0xa0]), attributes.subarray(1)]),
+      algorithmOf(who.key),
+      der.octets(signBy(who.key, attributes)),
+    );
+    const signed = der.sequence(
+      der.integer(1),
+      der.setOf(der.sequence(der.objectId('2.16.840.1.101.3.4.2.1'))),
+      der.sequence(der.objectId('1.2.840.113549.1.7.1'), ...(opts.attached ? [der.context(0, der.octets(content))] : [])),
+      der.context(0, Buffer.concat(opts.certificates ?? [who.der])),
+      der.setOf(signerInfo),
+    );
+    return der.sequence(der.objectId('1.2.840.113549.1.7.2'), der.context(0, signed));
+  }
+
+  return { anchorPem: pemOf('CERTIFICATE', root.certificate), rootDer: root.certificate, issue, crl, sign };
 }

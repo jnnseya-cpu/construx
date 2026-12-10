@@ -145,6 +145,12 @@ describe('the routing table itself', () => {
       'GET /healthz',
       'GET /readyz',
       'GET /unsubscribe',
+      // The seal on executed agreements, for anybody holding one: the certificate,
+      // its fingerprint and the file to trust in a PDF reader, and a page saying how
+      // to check. All of it is public by nature, and none of it names an agreement.
+      'GET /v1/agreement-seal',
+      'GET /v1/agreement-seal/certificate',
+      'GET /v1/agreement-seal/verify',
       // Public so a signed evidence link works without a session, which is the
       // only thing a signed link is for. The route is public; the *object* is
       // not — the handler demands either an HMAC over tenant, hash and expiry,
@@ -196,6 +202,9 @@ describe('the routing table itself', () => {
       // a calculator being a lead-capture form in disguise.
       'POST /exposure',
       'POST /unsubscribe',
+      // Checking a PDF's seal: the caller sends the file, it is read and not kept,
+      // and the answer is about that file only — never whether an agreement exists.
+      'POST /v1/agreement-seal/verify',
       'POST /v1/auth/login',
       'POST /v1/auth/mfa/factor',
       'POST /v1/auth/mfa/verify',

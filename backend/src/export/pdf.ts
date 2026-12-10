@@ -430,7 +430,12 @@ type PlacedImage = { name: string; image: DecodedImage };
  * caller can check an executed rendition put every field exactly where the
  * issued one did.
  */
-export type SignatureFill = { png: Buffer; lines: string[] };
+/**
+ * A filled field. `png` is the signatory's own image; a field filled without
+ * one (a qualified signature, which is the signature file itself) carries
+ * `mark` in the image area instead — a statement, never a drawn signature.
+ */
+export type SignatureFill = { png?: Buffer; mark?: string; lines: string[] };
 export type FieldPlacement = { slotId: string; page: number; x: number; y: number; width: number; height: number; filled: boolean };
 export type PdfSigning = { fills?: ReadonlyMap<string, SignatureFill>; fields?: FieldPlacement[] };
 
@@ -480,6 +485,9 @@ function renderBlock(
         const width = placed.image.width * scale;
         const height = placed.image.height * scale;
         sheet.place(placed.name, areaX, areaY + (box.imageHeight - height) / 2, width, height);
+      } else if (fill && !fill.png) {
+        at(areaY + 30);
+        sheet.text(fill.mark ?? 'Signed', { font: 'Helvetica-Bold', size: 10, x: areaX, colour: [0.1, 0.1, 0.12] });
       } else {
         sheet.segment({ x: areaX, y: areaY + 4 }, { x: areaX + box.imageWidth, y: areaY + 4 }, [0.6, 0.6, 0.65], 0.6);
         at(areaY + 26);
@@ -491,7 +499,7 @@ function renderBlock(
         sheet.text(line, { size: 8, x: areaX, colour: fill ? [0.1, 0.1, 0.12] : [0.55, 0.55, 0.58] });
       });
       at(bottom);
-      signing?.fields?.push({ slotId: block.slotId, page: sheet.pages.length - 1, x: left, y: bottom, width: CONTENT_WIDTH, height: box.height, filled: Boolean(fill && placed) });
+      signing?.fields?.push({ slotId: block.slotId, page: sheet.pages.length - 1, x: left, y: bottom, width: CONTENT_WIDTH, height: box.height, filled: Boolean(fill && (placed || !fill.png)) });
       sheet.advance(8);
       return;
     }
@@ -1085,7 +1093,7 @@ export function renderPdf(document: ExportDocument, resolveImage?: ImageResolver
   // signature it was given is not a document to issue.
   let signatureCount = 0;
   for (const [slotId, fill] of signing?.fills ?? []) {
-    photos.set(`signature:${slotId}`, { name: `Sg${signatureCount++}`, image: decodeImage('image/png', fill.png, 'A signature') });
+    if (fill.png) photos.set(`signature:${slotId}`, { name: `Sg${signatureCount++}`, image: decodeImage('image/png', fill.png, 'A signature') });
   }
 
   // The client's own mark, if they gave one. A logo that cannot be decoded is a

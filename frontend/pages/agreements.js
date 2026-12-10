@@ -51,6 +51,7 @@ const PROFILES = [
 const LEVELS = [
   { value: 'SIMPLE', label: 'Simple: scanned signature and consent, after a fresh verification' },
   { value: 'ADVANCED', label: 'Advanced: as simple, confirmed by each signatory’s own passkey, and the executed PDF sealed' },
+  { value: 'QUALIFIED', label: 'Qualified: each signatory signs the issued PDF with their own qualified trust service and uploads the signature' },
 ];
 const lines = (text) => String(text ?? '').split('\n').map((line) => line.trim()).filter(Boolean);
 const short = (hash) => String(hash ?? '').replace(/^sha256:/, '').slice(0, 12);
@@ -62,6 +63,42 @@ async function download(projectId, row, which, annexId) {
   } catch (error) {
     toast('Could not download', error.message, 'err');
   }
+}
+
+/**
+ * Check a PDF someone holds: is its seal intact, and is it this platform's?
+ * The file goes to the public check, which reads it and keeps nothing.
+ */
+function checkExecutedPdf() {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = 'application/pdf';
+  input.addEventListener('change', async () => {
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      const [result, seal] = await Promise.all([api.upload('/v1/agreement-seal/verify', file), api.get('/v1/agreement-seal').catch(() => ({ configured: false }))]);
+      const tone = result.sealedByThisPlatform ? 'ok' : result.sealed && !result.valid ? 'bad' : 'warn';
+      await reading({
+        title: `Checked: ${file.name}`,
+        intent: 'Read here and not kept.',
+        content: html`${notice(result.answer, tone)}
+          <dl class="kv">
+            <dt>SHA-256</dt><dd class="mono" style="word-break:break-all">${result.sha256}</dd>
+            ${result.sealed ? html`<dt>Sealed by</dt><dd>${result.subject ?? 'Unknown'}${result.sealedAt ? html` · ${date(result.sealedAt)}` : ''}</dd>
+              ${result.reason ? html`<dt>Says it is</dt><dd>${result.reason}</dd>` : ''}
+              <dt>Covers the whole file</dt><dd>${result.coversWholeFile ? 'Yes' : 'No — something was added after it was sealed'}</dd>
+              <dt>Unchanged since sealing</dt><dd>${result.digestMatches && result.signatureValid ? 'Yes' : 'No'}</dd>
+              <dt>Its certificate</dt><dd class="mono" style="word-break:break-all">${result.fingerprint256 ?? '—'}</dd>` : ''}
+            <dt>This platform's certificate</dt><dd class="mono" style="word-break:break-all">${seal.configured ? seal.fingerprint256 : 'This deployment does not seal agreements'}</dd>
+          </dl>
+          ${seal.configured ? html`<div class="sub">Anyone can check the same way, without signing in: <a href="/v1/agreement-seal/verify" target="_blank" rel="noopener">how to check a seal</a> · <a href="/v1/agreement-seal/certificate">the certificate to trust in a PDF reader</a>.</div>` : ''}`,
+      });
+    } catch (error) {
+      toast('Could not check the PDF', error.message, 'err');
+    }
+  });
+  input.click();
 }
 
 /** Where an executed revision is filed in the CDE's contracts area. */
@@ -117,7 +154,8 @@ function summaryBlock(view) {
       <dt>Governing law</dt><dd>${humanise(view.jurisdiction)} · ${view.executionProfile === 'DEED' ? 'a deed' : 'a simple contract'}</dd>
       <dt>Contract sum</dt><dd>${view.contractSum} · ${view.vatBasis}</dd>
       <dt>Programme</dt><dd>${date(view.startOn)} to ${date(view.finishOn)}</dd>
-      <dt>Signatures</dt><dd>${view.signatureLevel === 'ADVANCED' ? 'Advanced electronic signatures: each signatory confirms with their own passkey, and the executed PDF is sealed' : 'Simple electronic signatures: a scanned signature placed by an explicit consent'}</dd>
+      <dt>Signatures</dt><dd>${view.signatureLevel === 'QUALIFIED' ? 'Qualified electronic signatures: each signatory signs the issued PDF with their own qualified trust service; the platform checks each one' : view.signatureLevel === 'ADVANCED' ? 'Advanced electronic signatures: each signatory confirms with their own passkey, and the executed PDF is sealed' : 'Simple electronic signatures: a scanned signature placed by an explicit consent'}</dd>
+      ${view.final?.container ? html`<dt>Signed instrument</dt><dd>${view.final.container.filename}: the PDF issued for signature and every qualified signature over it (ASiC-S). A qualified-signature validator opens it as it is.</dd>` : ''}
       ${view.final?.seal ? html`<dt>Seal</dt><dd>The executed PDF is sealed by ${view.final.seal.subject}${view.final.seal.selfSigned ? ' (self-signed: compare the fingerprint)' : `, certified by ${view.final.seal.issuer}`}. SHA-256 fingerprint <span class="mono">${view.final.seal.fingerprint256}</span>. Any PDF reader can check the seal; any change to the file breaks it.</dd>` : ''}
     </dl>
     <h4>Scope covered</h4>
@@ -132,7 +170,7 @@ function summaryBlock(view) {
     <h4>Annexes</h4>
     ${table({ headers: ['Precedence', 'Annex', 'Kind', 'SHA-256'], rows: view.annexes.map((annex) => [String(annex.precedence), annex.title, humanise(annex.kind), html`<span class="mono">${short(annex.evidenceHash)}…</span>`]), empty: 'No annexes' })}
     <h4>Signatures</h4>
-    ${table({ headers: ['For', 'Signatory', 'Signed'], rows: view.slots.map((slot) => [slot.party === 'HOST' ? view.parties.host.legalName : view.parties.supplier.legalName, `${slot.name}, ${slot.capacity}`, slot.signed ? `${date(slot.signed.signedAt)} (UTC ${slot.signed.signedAt.slice(11, 16)})${slot.signed.level === 'ADVANCED' ? ' · confirmed by passkey' : ''}` : badge('Outstanding', 'warn')]), empty: 'Fixed when it is issued' })}
+    ${table({ headers: ['For', 'Signatory', 'Signed'], rows: view.slots.map((slot) => [slot.party === 'HOST' ? view.parties.host.legalName : view.parties.supplier.legalName, `${slot.name}, ${slot.capacity}`, slot.signed ? `${date(slot.signed.signedAt)} (UTC ${slot.signed.signedAt.slice(11, 16)})${slot.signed.level === 'ADVANCED' ? ' · confirmed by passkey' : slot.signed.level === 'QUALIFIED' ? ` · qualified, certificate from ${slot.signed.qualified?.issuer ?? 'a trusted service'}` : ''}` : badge('Outstanding', 'warn')]), empty: 'Fixed when it is issued' })}
     ${view.queries?.length ? html`<h4>Queries</h4>${view.queries.map((query) => html`<div style="margin-top:6px"><b>${date(query.at)}</b> ${query.text}${query.answer ? html`<div class="sub">Answer: ${query.answer}</div>` : html`<div class="sub">${badge('Unanswered', 'warn')}</div>`}</div>`)}` : ''}
   `;
 }
@@ -172,6 +210,7 @@ async function withStepUp(action) {
  * the platform rebuilds the image from its pixels again on arrival.
  */
 export async function signAgreement(projectId, view) {
+  if (view.signatureLevel === 'QUALIFIED') return signQualified(projectId, view);
   let session;
   try {
     session = await withStepUp(() => api.post(`/v1/subcontract-agreements/${view.agreementId}/revisions/${view.version}/signing-sessions`, {}));
@@ -430,6 +469,78 @@ export async function signAgreement(projectId, view) {
   });
 }
 
+/**
+ * Sign with a qualified electronic signature. The platform cannot make one: the
+ * signatory downloads the issued PDF, signs it with their own qualified trust
+ * service as a detached signature (.p7s), and uploads that file, which the
+ * platform verifies before it is recorded.
+ */
+async function signQualified(projectId, view) {
+  let session;
+  try {
+    session = await withStepUp(() => api.post(`/v1/subcontract-agreements/${view.agreementId}/revisions/${view.version}/signing-sessions`, {}));
+  } catch (error) {
+    toast('Signing could not start', error.message, 'err');
+    return false;
+  }
+  const legalName = view.mySlot.party === 'HOST' ? view.parties.host.legalName : view.parties.supplier.legalName;
+  return new Promise((resolveSigning) => {
+    const host = document.createElement('div');
+    host.className = 'modal-host';
+    host.innerHTML = String(
+      html`<div class="modal" style="max-width:720px">
+        <header><h3>Sign ${view.reference} revision ${view.version} with a qualified signature</h3><button data-close aria-label="Close">×</button></header>
+        <div class="body">
+          <p>You sign for <b>${legalName}</b> as <b>${view.mySlot.capacity}</b>, with the qualified certificate your trust service issued to <b>${view.mySlot.name}</b>.</p>
+          <ol style="margin:0 0 10px 18px;line-height:1.6">
+            <li>Download the PDF issued for signature (SHA-256 <span class="mono">${short(session.pdfHash)}…</span>). Sign that file exactly as downloaded.</li>
+            <li>In your trust service's signing tool, sign it as a <b>detached CAdES signature</b>. It saves a <span class="mono">.p7s</span> file beside the PDF.</li>
+            <li>Upload the <span class="mono">.p7s</span> here. The platform checks it is over this PDF, by your qualified certificate, from a service it trusts and not revoked.</li>
+          </ol>
+          <div class="actions" style="margin-bottom:10px"><button class="btn quiet sm" data-pdf>Download the PDF to sign</button></div>
+          <div class="field">
+            <label for="qes-file">Your signature file (.p7s)</label>
+            <input id="qes-file" type="file" accept=".p7s,.p7m,.pkcs7,application/pkcs7-signature,application/pkcs7-mime" data-qes-file>
+          </div>
+          <div role="status" aria-live="polite" data-qes-status class="sub"></div>
+        </div>
+        <div class="foot"><button class="btn quiet" data-close>Close</button></div>
+      </div>`,
+    );
+    const $ = (selector) => host.querySelector(selector);
+    let signed = false;
+    const say = (text, tone) => render($('[data-qes-status]'), notice(text, tone));
+    const close = () => {
+      host.remove();
+      resolveSigning(signed);
+    };
+    $('[data-pdf]').addEventListener('click', () => download(projectId, view, 'issued'));
+    $('[data-qes-file]').addEventListener('change', async (event) => {
+      const file = event.target.files?.[0];
+      if (!file) return;
+      event.target.disabled = true;
+      render($('[data-qes-status]'), html`<span>Checking your signature with the trust service…</span>`);
+      try {
+        const receipt = await withStepUp(() => api.upload(`/v1/subcontract-agreements/${view.agreementId}/revisions/${view.version}/qualified-signatures?sessionId=${encodeURIComponent(session.sessionId)}`, file));
+        signed = true;
+        say(`Signed at ${receipt.signedAt.slice(0, 19).replace('T', ' ')} UTC with your qualified signature. ${receipt.finalising ? 'Every party has signed: the executed PDF and the signature container are being made and will be sent to both organisations.' : 'The agreement waits for the other signatures.'}`, 'ok');
+      } catch (error) {
+        event.target.disabled = false;
+        event.target.value = '';
+        say(`Not signed: ${error.message}`, 'bad');
+      }
+    });
+    host.addEventListener('click', (event) => {
+      if (event.target === host || event.target.closest('[data-close]')) close();
+    });
+    host.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') close();
+    });
+    document.body.append(host);
+    $('[data-close]').focus();
+  });
+}
+
 // --- The supplier's side: Agreements to Sign ----------------------------------------------
 
 export async function supplierAgreements(container, projectId, refresh) {
@@ -446,20 +557,21 @@ export async function supplierAgreements(container, projectId, refresh) {
   render(
     container,
     html`<div class="card pad0" style="margin-bottom:14px">
-      <div style="padding:15px 17px 0"><h2>Agreements to sign</h2><div class="sub">Your organisation’s subcontract agreements on this project. Work is released only under an executed agreement covering it. ${open.length ? `${open.length} wait${open.length === 1 ? 's' : ''} for your signature.` : ''}</div></div>
+      <div style="padding:15px 17px 0;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap"><div><h2>Agreements to sign</h2><div class="sub">Your organisation’s subcontract agreements on this project. Work is released only under an executed agreement covering it. ${open.length ? `${open.length} wait${open.length === 1 ? 's' : ''} for your signature.` : ''}</div></div><div class="actions"><button class="btn quiet sm" data-a-check>Check an executed PDF</button></div></div>
       ${table({
         headers: ['Agreement', 'Status', 'Covers', 'Documents', ''],
         rows: mine.agreements.map((view, index) => [
           html`${view.reference} revision ${view.version}<div class="sub">${view.form.name} · ${view.contractSum}</div>`,
           html`${statusBadge(view.status)}${view.mySlot?.signed ? html`<div class="sub">You signed ${date(view.mySlot.signed.signedAt)}</div>` : ''}${filedLine(view)}`,
           view.coverage.map((entry) => `${entry.packageCode}: ${entry.units.map((unit) => unit.key).join(', ')}`).join('; ') || '—',
-          html`<button class="btn quiet sm" data-a-pdf="${index}" data-which="issued">Agreement PDF</button>${view.final ? html` <button class="btn quiet sm" data-a-pdf="${index}" data-which="executed">Executed PDF</button>` : ''}`,
+          html`<button class="btn quiet sm" data-a-pdf="${index}" data-which="issued">Agreement PDF</button>${view.final ? html` <button class="btn quiet sm" data-a-pdf="${index}" data-which="executed">Executed PDF</button>` : ''}${view.final?.container ? html` <button class="btn quiet sm" data-a-pdf="${index}" data-which="container">Signature container</button>` : ''}`,
           html`<button class="btn quiet sm" data-a-read="${index}">Read</button>${view.mySlot?.canSign ? html` <button class="btn sm" data-a-sign="${index}">Sign</button>` : ''}${view.supplierActions.includes('query') ? html` <button class="btn quiet sm" data-a-query="${index}">Ask</button>` : ''}${view.supplierActions.includes('decline') ? html` <button class="btn quiet sm" data-a-decline="${index}">Decline</button>` : ''}`,
         ]),
       })}
     </div>`,
   );
   const at = (attr, button) => mine.agreements[Number(button.dataset[attr])];
+  container.querySelector('[data-a-check]')?.addEventListener('click', checkExecutedPdf);
   container.querySelectorAll('[data-a-pdf]').forEach((button) => button.addEventListener('click', () => download(projectId, at('aPdf', button), button.dataset.which)));
   container.querySelectorAll('[data-a-read]').forEach((button) =>
     button.addEventListener('click', () => {
@@ -503,6 +615,7 @@ function hostActions(row, mayAward, mayDraft, mayUpdate) {
   add('read', 'Read');
   if (row.issued) add('pdf-issued', 'PDF');
   if (row.final || row.instrument?.verifiedBy) add('pdf-executed', 'Executed PDF');
+  if (row.final?.container) add('pdf-container', 'Signature container');
   if (row.status === 'DRAFT' && mayUpdate && row.route === 'ELECTRONIC') add('edit', 'Change');
   if (row.status === 'DRAFT' && mayUpdate) add('submit', 'Put up for review');
   if ((row.status === 'DRAFT' || row.status === 'REVIEW') && row.route !== 'HISTORIC') add('findings', 'Check');
@@ -560,6 +673,7 @@ export async function hostAgreements(container, projectId, register, refresh) {
           ${mayDraft && register.suppliers.length ? html`<button class="btn" data-ag-draft>Draft an agreement</button>` : ''}
           ${mayAward && register.suppliers.length ? html`<button class="btn quiet" data-ag-appoint>Appoint a signatory</button>` : ''}
           ${mayUpdate && register.suppliers.length ? html`<button class="btn quiet" data-ag-historic>Record a contract signed before</button>` : ''}
+          <button class="btn quiet" data-ag-check>Check an executed PDF</button>
         </div>
       </div>
       ${table({
@@ -650,7 +764,7 @@ export async function hostAgreements(container, projectId, register, refresh) {
     const schedule = row?.annexes.find((annex) => annex.kind !== 'CONDITIONS');
     return [
       ...commonFields.map((field) => ({ ...field, ...(row ? { value: { supplierId: row.supplierId, packageIds: row.packageIds, formName: row.form.name, formEdition: row.form.edition, jurisdiction: row.jurisdiction, executionProfile: row.executionProfile, contractSumMinor: row.contractSumMinor, vatBasis: row.vatBasis, startOn: row.startOn, finishOn: row.finishOn }[field.name] } : {}) })),
-      { name: 'signatureLevel', label: 'Electronic signature', type: 'select', required: true, value: row?.signatureLevel ?? 'SIMPLE', options: LEVELS, hint: 'Advanced needs every signatory to have a passkey on their account. Neither is a qualified electronic signature.' },
+      { name: 'signatureLevel', label: 'Electronic signature', type: 'select', required: true, value: row?.signatureLevel ?? 'SIMPLE', options: LEVELS, hint: 'Advanced needs every signatory to have a passkey on their account. Qualified needs each signatory to hold a qualified certificate from a trust service; it is what a self-proving Scottish document needs.' },
       { name: 'amendments', label: 'Amendments to the form, one per line', type: 'textarea', required: false, value: row?.amendments.join('\n') ?? '' },
       ...(approvedDrafts.length ? [{ name: 'contractDraftId', label: 'Approved contract particulars (Contracts Studio) it must agree with', type: 'select', required: false, value: row?.contractDraft?.draftId ?? '', options: [{ value: '', label: 'None' }, ...approvedDrafts.map((draft) => ({ value: draft.id, label: `${draft.reference} — ${draft.title}` }))] }] : []),
       { name: 'commitmentId', label: 'Subcontract or order id this agreement prices (checked against its value)', type: 'text', required: false, value: row?.commitment?.contractId ?? '' },
@@ -695,6 +809,7 @@ export async function hostAgreements(container, projectId, register, refresh) {
     };
   };
 
+  container.querySelector('[data-ag-check]')?.addEventListener('click', checkExecutedPdf);
   container.querySelector('[data-ag-draft]')?.addEventListener('click', () =>
     run(
       {
@@ -786,6 +901,8 @@ export async function hostAgreements(container, projectId, register, refresh) {
           return download(projectId, row, 'issued');
         case 'pdf-executed':
           return download(projectId, row, 'executed');
+        case 'pdf-container':
+          return download(projectId, row, 'container');
         case 'findings': {
           const found = await api.get(`/v1/subcontract-agreements/${row.agreementId}/revisions/${row.version}/findings`).catch((error) => ({ error }));
           if (found.error) return toast('Could not check it', found.error.message, 'err');
