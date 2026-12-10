@@ -2,6 +2,9 @@ import { createHash, createPrivateKey, createPublicKey, sign as signWith, verify
 import { DomainError } from '../core/errors.ts';
 import { config } from '../config.ts';
 import { body, children, context, element, NULL, objectId, octets, pemBlocks, raw, readObjectId, sequence, setOf, integer, type Element } from './der.ts';
+import { cmsAlgorithm, credentialInfo, signAlgorithmFor, signHash, type CscOptions } from './csc.ts';
+import { defaultTransport, type Transport } from './revocation.ts';
+import { certificateParts, OID as X509_OID, qcStatements } from './x509.ts';
 
 /**
  * The seal on an executed agreement: a PAdES digital signature over the PDF.
@@ -22,7 +25,11 @@ import { body, children, context, element, NULL, objectId, octets, pemBlocks, ra
  * fingerprint check. A *qualified* electronic seal needs, in addition, a
  * qualified certificate and a key held in a qualified signature creation
  * device — a key in a PEM file on a server is not one, and the record never
- * says otherwise.
+ * says otherwise. With `AGREEMENT_SEAL_CSC_*` the key is instead the trust
+ * service's, used through its signing API (`signing/csc.ts`), and the seal is
+ * described as qualified exactly when that is so: the key is remote and the
+ * certificate declares itself a qualified certificate for seals with its key
+ * in a qualified device (QcCompliance, QcSSCD, QcType eSeal).
  *
  * The key is configured or there is no seal: generated at boot, it would seal
  * every agreement with a certificate nobody could ever have checked.
@@ -32,7 +39,8 @@ import { body, children, context, element, NULL, objectId, octets, pemBlocks, ra
  * over the byte ranges either side of its own contents, with the content type,
  * the message digest and the signing certificate as signed attributes (no
  * signing-time attribute; the time is the dictionary's `/M`, as the baseline
- * requires).
+ * requires) — and B-T where a time-stamping authority is configured: a
+ * signature time-stamp over the signature value as an unsigned attribute.
  */
 
 const OID = {
@@ -41,6 +49,7 @@ const OID = {
   contentType: '1.2.840.113549.1.9.3',
   messageDigest: '1.2.840.113549.1.9.4',
   signingCertificateV2: '1.2.840.113549.1.9.16.2.47',
+  signatureTimeStampToken: '1.2.840.113549.1.9.16.2.14',
   sha256: '2.16.840.1.101.3.4.2.1',
   ecdsaWithSha256: '1.2.840.10045.4.3.2',
   sha256WithRsa: '1.2.840.113549.1.1.11',
@@ -54,37 +63,118 @@ export type SealDescription = {
   validTo: string;
   fingerprint256: string;
   keyType: 'ec' | 'rsa';
+  /** Where the key is: a file on this server, or the trust service's signing device used through its API. */
+  device: 'FILE' | 'REMOTE';
+  /** A qualified electronic seal: remote key, and a qualified certificate for seals with its key in a qualified device. */
+  qualified: boolean;
+  /** The signing service, for a remote key. */
+  service?: string;
 };
 
-type Loaded = { key: KeyObject; chain: Buffer[]; description: SealDescription };
+type Loaded = { chain: Buffer[]; description: SealDescription; algorithm: Buffer; sign: (attributes: Buffer) => Promise<Buffer> };
+
+/** The last time any seal read its remote credential: what readiness reports without asking the service itself. */
+let remoteState: { at: string; description?: SealDescription; error?: string } | undefined;
+export const remoteSealState = () => remoteState;
+
+function describeCertificate(certificate: X509Certificate, device: SealDescription['device'], service?: string): SealDescription {
+  const qc = qcStatements(certificateParts(Buffer.from(certificate.raw)));
+  const keyType = certificate.publicKey.asymmetricKeyType;
+  if (keyType !== 'ec' && keyType !== 'rsa') throw new DomainError('SEAL_KEY_INVALID', `A ${keyType} key cannot seal a PDF that readers will verify. Use an EC (P-256) or RSA key.`, 503);
+  return {
+    subject: certificate.subject.replace(/\n/g, ', '),
+    issuer: certificate.issuer.replace(/\n/g, ', '),
+    selfSigned: certificate.subject === certificate.issuer && certificate.verify(certificate.publicKey),
+    validFrom: new Date(certificate.validFrom).toISOString(),
+    validTo: new Date(certificate.validTo).toISOString(),
+    fingerprint256: certificate.fingerprint256,
+    keyType,
+    device,
+    qualified: device === 'REMOTE' && qc.compliance && qc.sscd && qc.types.includes(X509_OID.qcTypeEseal),
+    ...(service ? { service } : {}),
+  };
+}
 
 export class AgreementSeal {
   readonly #keyPem: string;
   readonly #certPem: string;
+  readonly #remote: CscOptions;
+  readonly #transport: Transport;
   #loaded: Loaded | undefined;
 
-  constructor(keyPem: string = config.agreements.sealKeyPem, certPem: string = config.agreements.sealCertPem) {
+  constructor(
+    keyPem: string = config.agreements.sealKeyPem,
+    certPem: string = config.agreements.sealCertPem,
+    remote: CscOptions = { url: config.agreements.sealCscUrl, credentialId: config.agreements.sealCscCredentialId, token: config.agreements.sealCscToken, secret: config.agreements.sealCscSecret },
+    transport: Transport = defaultTransport,
+  ) {
     this.#keyPem = keyPem;
     this.#certPem = certPem;
+    this.#remote = remote;
+    this.#transport = transport;
   }
 
-  /** Whether a key and certificate are configured at all. */
+  /** The key is the trust service's, used through its signing API. */
+  get remote(): boolean {
+    return this.#remote.url !== '' && this.#remote.credentialId !== '';
+  }
+
+  /** Whether a key and certificate (or a remote credential) are configured at all. */
   get configured(): boolean {
-    return this.#keyPem !== '' && this.#certPem !== '';
+    return this.remote || (this.#keyPem !== '' && this.#certPem !== '');
   }
 
-  /** Configured, readable and matching. */
+  /** Configured, readable and matching — for a remote key, once its credential has been read. */
   get available(): boolean {
     if (!this.configured) return false;
+    if (this.remote) return Boolean(this.#loaded);
     try {
-      this.#load();
+      this.#loadFile();
       return true;
     } catch {
       return false;
     }
   }
 
+  /** Read the remote credential (certificate chain, key state); for a file key, load it. */
+  async prepare(): Promise<SealDescription> {
+    if (!this.remote) return this.#loadFile().description;
+    if (this.#loaded) return this.#loaded.description;
+    try {
+      const credential = await credentialInfo(this.#remote, this.#transport);
+      const algorithm = signAlgorithmFor(credential);
+      const description = describeCertificate(credential.certificate, 'REMOTE', new URL(this.#remote.url).host);
+      this.#loaded = {
+        chain: credential.chain,
+        description,
+        algorithm: cmsAlgorithm(algorithm.ec),
+        sign: async (attributes) => {
+          const signature = await signHash(this.#remote, credential, createHash('sha256').update(attributes).digest(), this.#transport);
+          let ok = false;
+          try {
+            ok = algorithm.ec ? verifyWith('sha256', attributes, { key: credential.certificate.publicKey, dsaEncoding: 'der' }, signature) : verifyWith('sha256', attributes, credential.certificate.publicKey, signature);
+          } catch {
+            ok = false;
+          }
+          if (!ok) throw new DomainError('SEAL_REMOTE_FAILED', 'The signing service returned a signature that does not verify under the seal certificate.', 503);
+          return signature;
+        },
+      };
+      remoteState = { at: new Date().toISOString(), description };
+      return description;
+    } catch (error) {
+      remoteState = { at: new Date().toISOString(), error: error instanceof Error ? error.message : String(error) };
+      throw error;
+    }
+  }
+
   #load(): Loaded {
+    if (!this.remote) return this.#loadFile();
+    if (!this.#loaded) throw new DomainError('SEAL_NOT_READY', 'The seal’s credential at the signing service has not been read yet.', 503);
+    return this.#loaded;
+  }
+
+  #loadFile(): Loaded {
     if (this.#loaded) return this.#loaded;
     if (!this.configured) throw new DomainError('SEAL_UNCONFIGURED', 'No seal key and certificate are configured, so executed agreements cannot be sealed.', 503);
     let key: KeyObject;
@@ -108,16 +198,14 @@ export class AgreementSeal {
     if (!spki(createPublicKey(key)).equals(spki(certificate.publicKey))) {
       throw new DomainError('SEAL_CERTIFICATE_INVALID', 'The first certificate is not for the configured seal key.', 503);
     }
-    const description: SealDescription = {
-      subject: certificate.subject.replace(/\n/g, ', '),
-      issuer: certificate.issuer.replace(/\n/g, ', '),
-      selfSigned: certificate.subject === certificate.issuer && certificate.verify(certificate.publicKey),
-      validFrom: new Date(certificate.validFrom).toISOString(),
-      validTo: new Date(certificate.validTo).toISOString(),
-      fingerprint256: certificate.fingerprint256,
-      keyType: key.asymmetricKeyType,
+    const description = describeCertificate(certificate, 'FILE');
+    const rsa = key.asymmetricKeyType === 'rsa';
+    this.#loaded = {
+      chain,
+      description,
+      algorithm: rsa ? sequence(objectId(OID.sha256WithRsa), NULL) : sequence(objectId(OID.ecdsaWithSha256)),
+      sign: async (attributes) => (rsa ? signWith('sha256', attributes, key) : signWith('sha256', attributes, { key, dsaEncoding: 'der' })),
     };
-    this.#loaded = { key, chain, description };
     return this.#loaded;
   }
 
@@ -145,14 +233,22 @@ export class AgreementSeal {
   /**
    * Seal a PDF this platform rendered. Refused outside the certificate's
    * validity, so nothing is sealed with a certificate a reader would reject.
+   * `stamp`, where given, time-stamps the seal's signature value (PAdES B-T).
    */
-  seal(pdf: Buffer, meta: { name: string; reason: string; at?: Date }): Buffer {
-    const { key, chain, description } = this.#load();
+  async seal(pdf: Buffer, meta: { name: string; reason: string; at?: Date; stamp?: (signatureValue: Buffer) => Promise<Buffer> }): Promise<Buffer> {
+    if (this.remote) await this.prepare();
+    const loaded = this.#load();
     const at = meta.at ?? new Date();
-    if (at.toISOString() < description.validFrom || at.toISOString() > description.validTo) {
-      throw new DomainError('SEAL_CERTIFICATE_EXPIRED', `The seal certificate is valid from ${description.validFrom} to ${description.validTo}.`, 503);
+    if (at.toISOString() < loaded.description.validFrom || at.toISOString() > loaded.description.validTo) {
+      throw new DomainError('SEAL_CERTIFICATE_EXPIRED', `The seal certificate is valid from ${loaded.description.validFrom} to ${loaded.description.validTo}.`, 503);
     }
-    return sealPdf(pdf, { key, chain }, { ...meta, at });
+    try {
+      return await sealPdf(pdf, loaded, { ...meta, at });
+    } catch (error) {
+      // A remote credential is read again next time: the service may have rotated or suspended it.
+      if (this.remote) this.#loaded = undefined;
+      throw error;
+    }
   }
 }
 
@@ -178,7 +274,7 @@ function objectBody(text: string, id: number): string {
 
 const PLACEHOLDER = '9999999999';
 
-export function sealPdf(pdf: Buffer, signer: { key: KeyObject; chain: Buffer[] }, meta: { name: string; reason: string; at: Date }): Buffer {
+export async function sealPdf(pdf: Buffer, signer: Pick<Loaded, 'chain' | 'algorithm' | 'sign'>, meta: { name: string; reason: string; at: Date; stamp?: (signatureValue: Buffer) => Promise<Buffer> }): Promise<Buffer> {
   const text = pdf.toString('latin1');
   const startxref = /startxref\s+(\d+)\s+%%EOF\s*$/.exec(text);
   const trailerAt = text.lastIndexOf('trailer');
@@ -198,7 +294,7 @@ export function sealPdf(pdf: Buffer, signer: { key: KeyObject; chain: Buffer[] }
 
   const sigId = size;
   const fieldId = size + 1;
-  const capacity = 8192 + signer.chain.reduce((sum, cert) => sum + cert.length, 0);
+  const capacity = (meta.stamp ? 24_576 : 8192) + signer.chain.reduce((sum, cert) => sum + cert.length, 0);
   const objects = new Map<number, string>([
     [root, `${catalog.slice(0, -2).trimEnd()} /AcroForm << /Fields [${fieldId} 0 R] /SigFlags 3 >> >>`],
     [firstPage, `${page.slice(0, -2).trimEnd()} /Annots [${fieldId} 0 R] >>`],
@@ -238,7 +334,7 @@ export function sealPdf(pdf: Buffer, signer: { key: KeyObject; chain: Buffer[] }
   out.write(filled, rangeAt, 'latin1');
 
   const digest = createHash('sha256').update(out.subarray(0, contentsAt)).update(out.subarray(contentsEnd)).digest();
-  const cms = signedData(digest, signer);
+  const cms = await signedData(digest, signer, meta.stamp);
   if (cms.length > capacity) throw new DomainError('SEAL_TOO_LARGE', 'The seal does not fit the space reserved for it.', 500);
   out.write(cms.toString('hex').padEnd(capacity * 2, '0'), contentsAt + 1, 'latin1');
   return out;
@@ -253,23 +349,25 @@ function issuerAndSerial(certificate: Buffer): Buffer {
   return sequence(raw(certificate, fields[2]!), raw(certificate, fields[0]!));
 }
 
-function signedData(digest: Buffer, signer: { key: KeyObject; chain: Buffer[] }): Buffer {
+async function signedData(digest: Buffer, signer: Pick<Loaded, 'chain' | 'algorithm' | 'sign'>, stamp?: (signatureValue: Buffer) => Promise<Buffer>): Promise<Buffer> {
   const certificate = signer.chain[0]!;
   const attributes = setOf(
     sequence(objectId(OID.contentType), setOf(objectId(OID.data))),
     sequence(objectId(OID.messageDigest), setOf(octets(digest))),
     sequence(objectId(OID.signingCertificateV2), setOf(sequence(sequence(sequence(octets(createHash('sha256').update(certificate).digest())))))),
   );
-  const rsa = signer.key.asymmetricKeyType === 'rsa';
-  const signature = rsa ? signWith('sha256', attributes, signer.key) : signWith('sha256', attributes, { key: signer.key, dsaEncoding: 'der' });
+  const signature = await signer.sign(attributes);
+  // B-T: a time-stamp over the signature value, outside what is signed.
+  const token = stamp ? await stamp(signature) : undefined;
   const signerInfo = sequence(
     integer(1),
     issuerAndSerial(certificate),
     sequence(objectId(OID.sha256)),
     // The signed attributes as [0] IMPLICIT: the same bytes, retagged.
     Buffer.concat([Buffer.from([0xa0]), attributes.subarray(1)]),
-    rsa ? sequence(objectId(OID.sha256WithRsa), NULL) : sequence(objectId(OID.ecdsaWithSha256)),
+    signer.algorithm,
     octets(signature),
+    ...(token ? [context(1, sequence(objectId(OID.signatureTimeStampToken), setOf(token)))] : []),
   );
   const content = sequence(
     integer(1),
@@ -296,6 +394,8 @@ export type SealCheck = {
   /** The seal dictionary's /Name and /Reason: who sealed it and what it says it is. */
   name?: string;
   reason?: string;
+  /** The seal carries a signature time-stamp (PAdES B-T). */
+  timestamped?: boolean;
 };
 
 const NOT_SEALED: SealCheck = { sealed: false, coversWholeFile: false, digestMatches: false, signatureValid: false, valid: false };
@@ -334,7 +434,9 @@ export function verifySeal(pdf: Buffer): SealCheck {
     }
     const digest = createHash('sha256').update(pdf.subarray(0, b)).update(pdf.subarray(c)).digest();
     const certificate = new X509Certificate(raw(cms, children(cms, certificates!)[0]!));
-    const signature = body(cms, signerInfo.at(-1)!);
+    // The signature value follows the signed attributes and the algorithm; unsigned attributes (a time-stamp) may follow it.
+    const signature = body(cms, signerInfo[signerInfo.indexOf(attributesNode) + 2]!);
+    const timestamped = signerInfo.some((node) => node.tag === 0xa1);
     const signatureValid =
       certificate.publicKey.asymmetricKeyType === 'rsa'
         ? verifyWith('sha256', attributes, certificate.publicKey, signature)
@@ -356,6 +458,7 @@ export function verifySeal(pdf: Buffer): SealCheck {
       ...(sealedAt ? { sealedAt: `${sealedAt[1]}-${sealedAt[2]}-${sealedAt[3]}T${sealedAt[4]}:${sealedAt[5]}:${sealedAt[6]}Z` } : {}),
       ...(name ? { name } : {}),
       ...(reason ? { reason } : {}),
+      timestamped,
     };
   } catch {
     return { ...NOT_SEALED, sealed: true, coversWholeFile };

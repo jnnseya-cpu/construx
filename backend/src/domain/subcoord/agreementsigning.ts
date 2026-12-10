@@ -909,11 +909,20 @@ export async function finaliseAgreement(platform: Platform, where: { tenantId: s
       let seal: NonNullable<SubcontractAgreement['final']>['seal'];
       if (platform.seal.configured || level === 'ADVANCED') {
         const sealedAt = new Date();
+        // Time-stamped (PAdES B-T) where an authority is configured.
+        let stampedAt: string | undefined;
+        const stamp = platform.qualifiedTrust.stamps
+          ? async (signatureValue: Buffer) => {
+              const stamped = await platform.qualifiedTrust.stamp(signatureValue);
+              stampedAt = stamped.check.genTime;
+              return stamped.token;
+            }
+          : undefined;
+        pdf = await platform.seal.seal(rendition.pdf, { name: agreement.parties.host.legalName, reason: `${agreement.reference} revision ${agreement.version}, executed`, at: sealedAt, ...(stamp ? { stamp } : {}) });
         const described = platform.seal.describe();
-        pdf = platform.seal.seal(rendition.pdf, { name: agreement.parties.host.legalName, reason: `${agreement.reference} revision ${agreement.version}, executed`, at: sealedAt });
         const check = verifySeal(pdf);
         if (!check.valid || check.fingerprint256 !== described.fingerprint256) throw new Error('The seal on the executed PDF does not verify.');
-        seal = { subject: described.subject, issuer: described.issuer, selfSigned: described.selfSigned, fingerprint256: described.fingerprint256, sealedAt: sealedAt.toISOString() };
+        seal = { subject: described.subject, issuer: described.issuer, selfSigned: described.selfSigned, fingerprint256: described.fingerprint256, sealedAt: sealedAt.toISOString(), qualified: described.qualified, device: described.device, ...(stampedAt ? { timestampedAt: stampedAt } : {}) };
       }
       const pdfHash = hashBytes(pdf);
       await platform.evidence.store(where.tenantId, pdfHash, pdf, 'application/pdf');

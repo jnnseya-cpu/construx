@@ -70,7 +70,8 @@ export function checkTimestampToken(token: Buffer, covered: Buffer, anchors: X50
   if (!verifySignature(algorithm, digestHash!, tsa.x509.publicKey, attributes, body(token, info[info.indexOf(attributesNode) + 2]!))) refuse(code, 'The time-stamp’s signature does not verify.');
   if (!extendedKeyUsage(tsa).includes(OID.ekuTimeStamping)) refuse(code, 'The time-stamp is signed by a certificate that is not for time-stamping.');
   if (!validAt(tsa.x509, genTime)) refuse(code, 'The time-stamping certificate was not valid at the time it states.');
-  if (!chainTo(tsa, pool, anchors)) refuse(code, `The time-stamp is from ${commonNameOf(tsa.x509)}, a time-stamping authority this deployment does not trust.`);
+  // A trusted list names a qualified time-stamping unit by its own certificate, or its CA's.
+  if (!anchors.some((anchor) => anchor.fingerprint256 === tsa.x509.fingerprint256) && !chainTo(tsa, pool, anchors)) refuse(code, `The time-stamp is from ${commonNameOf(tsa.x509)}, a time-stamping authority this deployment does not trust.`);
   return { genTime: genTime.toISOString(), tsa: tsa.x509.subject.replace(/\n/g, ', '), tsaFingerprint256: tsa.x509.fingerprint256, serialNumber, policy, hash: imprintHash! };
 }
 

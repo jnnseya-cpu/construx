@@ -3,7 +3,8 @@ import { lastSelfReach } from '../ops/selfreach.ts';
 import * as conversions from '../site/conversions.ts';
 import { signingPosition } from '../identity/secrets.ts';
 import { QualifiedTrust } from '../signing/cades.ts';
-import { AgreementSeal } from '../signing/pades.ts';
+import { trustedListsStatus } from '../signing/trustedlist.ts';
+import { AgreementSeal, remoteSealState } from '../signing/pades.ts';
 import { parseTrustedProxies } from './clientaddress.ts';
 
 /**
@@ -102,9 +103,24 @@ function pair(
  */
 function agreementSeal(now: Date) {
   const seal = new AgreementSeal();
-  const base = { key: 'agreements.seal', label: 'Seal on executed agreements', critical: false, env: ['AGREEMENT_SEAL_KEY_PEM', 'AGREEMENT_SEAL_CERT_PEM'] };
+  const base = { key: 'agreements.seal', label: 'Seal on executed agreements', critical: false, env: ['AGREEMENT_SEAL_KEY_PEM', 'AGREEMENT_SEAL_CERT_PEM', 'AGREEMENT_SEAL_CSC_URL', 'AGREEMENT_SEAL_CSC_CREDENTIAL_ID', 'AGREEMENT_SEAL_CSC_TOKEN'] };
   if (!seal.configured) {
     return { ...base, state: 'NOT_SET' as const, detail: 'No seal key and certificate. Executed agreements are kept and their hashes are on the ledger, but the PDF carries no digital seal a reader can check, and an agreement cannot be issued for advanced signatures.' };
+  }
+  if (seal.remote) {
+    // The credential is read from the signing service at start and on use; this reports the last reading.
+    const state = remoteSealState();
+    if (!state) return { ...base, state: 'DEGRADED' as const, detail: `The seal key is at ${config.agreements.sealCscUrl}, and its credential has not been read yet.` };
+    if (state.error || !state.description) return { ...base, state: 'DEGRADED' as const, detail: `The seal key at the signing service cannot be used (read ${state.at}): ${state.error ?? 'no certificate'}. Finalisation waits and retries.` };
+    const described = state.description;
+    if (now.toISOString() > described.validTo || now.toISOString() < described.validFrom) {
+      return { ...base, state: 'DEGRADED' as const, detail: `The seal certificate is valid from ${described.validFrom} to ${described.validTo}; finalisation is refused outside that.` };
+    }
+    return {
+      ...base,
+      state: 'CONFIGURED' as const,
+      detail: `Executed agreements are sealed (PAdES) with a key held by ${described.service} and used through its signing API, by ${described.subject}, issued by ${described.issuer}, until ${described.validTo.slice(0, 10)}. ${described.qualified ? 'A qualified electronic seal: the certificate is a qualified certificate for seals with its key in a qualified signature creation device.' : 'Not a qualified seal: the certificate does not declare itself a qualified certificate for seals with its key in a qualified device.'} SHA-256 fingerprint ${described.fingerprint256}.`,
+    };
   }
   try {
     const described = seal.describe();
@@ -121,19 +137,29 @@ function agreementSeal(now: Date) {
   }
 }
 
-/** The qualified trust services whose signatures agreements accept. */
+/** The qualified trust services whose signatures agreements accept: configured, and read from the trusted lists. */
 function qualifiedServices(now: Date) {
   const anchors = new QualifiedTrust().anchors();
-  const base = { key: 'agreements.qualifiedTrust', label: 'Qualified signature services trusted', critical: false, env: ['QUALIFIED_TRUST_ANCHORS_PEM', 'AGREEMENT_TSA_URL', 'AGREEMENT_TSA_TRUST_PEM'] };
-  if (!anchors.length) return { ...base, state: 'NOT_SET' as const, detail: 'No qualified trust service is trusted, so no agreement can be issued for qualified signatures (and a Scottish contract that must be self-proving is executed outside the platform).' };
+  const listed = trustedListsStatus();
+  const base = { key: 'agreements.qualifiedTrust', label: 'Qualified signature services trusted', critical: false, env: ['QUALIFIED_TRUSTED_LISTS', 'QUALIFIED_TRUSTED_LIST_SIGNERS_PEM', 'QUALIFIED_TRUST_ANCHORS_PEM', 'AGREEMENT_TSA_URL', 'AGREEMENT_TSA_TRUST_PEM'] };
+  const lists = listed.lists.length
+    ? ` From the trusted lists: ${listed.signing} qualified CA${listed.signing === 1 ? '' : 's'} and ${listed.timestamping} time-stamping service${listed.timestamping === 1 ? '' : 's'} granted, read ${listed.refreshedAt ?? ''} from ${listed.lists.map((list) => `${list.territory} (${list.kind === 'LIST_OF_LISTS' ? 'list of lists' : 'trusted list'}, signed by ${list.signer}, next update ${list.nextUpdate.slice(0, 10)})`).join('; ')}.`
+    : '';
+  const failing = listed.errors.length ? ` ${listed.errors.length} list${listed.errors.length === 1 ? '' : 's'} could not be read: ${listed.errors.map((entry) => `${entry.url} — ${entry.error}`).join('; ')}.` : '';
+  if (!anchors.length && !listed.signing) {
+    if (listed.configured) return { ...base, state: 'DEGRADED' as const, detail: `The trusted lists are configured and no granted qualified CA could be read from them, so no qualified signature is accepted.${failing}` };
+    return { ...base, state: 'NOT_SET' as const, detail: 'No qualified trust service is trusted, so no agreement can be issued for qualified signatures (and a Scottish contract that must be self-proving is executed outside the platform). Set QUALIFIED_TRUSTED_LISTS with the certificates that sign them, or QUALIFIED_TRUST_ANCHORS_PEM.' };
+  }
   const lapsed = anchors.filter((anchor) => anchor.validTo < now.toISOString());
   if (lapsed.length) return { ...base, state: 'DEGRADED' as const, detail: `${lapsed.length} of the ${anchors.length} trusted certificates has expired: ${lapsed.map((anchor) => anchor.subject).join('; ')}. Replace it from the current trusted list.` };
+  if (failing) return { ...base, state: 'DEGRADED' as const, detail: `Qualified signatures are accepted, but not every trusted list is current.${failing}${lists}` };
   const stamping = config.agreements.tsaUrl
     ? new QualifiedTrust().stamps
       ? ` A signature that arrives without a time-stamp is stamped by ${config.agreements.tsaUrl}.`
       : ` AGREEMENT_TSA_URL is set but AGREEMENT_TSA_TRUST_PEM names no certificate to check its tokens against, so nothing is stamped.`
     : ' No time-stamping authority is configured: a signature without its own time-stamp is validated as at its receipt.';
-  return { ...base, state: 'CONFIGURED' as const, detail: `Qualified signatures are accepted from ${anchors.length} service certificate${anchors.length === 1 ? '' : 's'}: ${anchors.map((anchor) => anchor.subject).join('; ')}. Revocation is asked of each certificate’s OCSP responder, then its revocation list, and the answers are kept with the signature.${stamping}` };
+  const configured = anchors.length ? `Qualified signatures are accepted from ${anchors.length} configured service certificate${anchors.length === 1 ? '' : 's'}: ${anchors.map((anchor) => anchor.subject).join('; ')}.` : 'Qualified signatures are accepted from the trusted lists.';
+  return { ...base, state: 'CONFIGURED' as const, detail: `${configured}${lists} Revocation is asked of each certificate’s OCSP responder, then its revocation list, and the answers are kept with the signature.${stamping}` };
 }
 
 export function readiness(now = new Date()): Readiness {

@@ -811,6 +811,28 @@ released. What the operator looks after:
   before the expiry readiness shows; executed PDFs already sealed stay valid.
   The key in a file is not a qualified signature creation device, so the seal is
   never a *qualified* electronic seal, whatever certificate it uses.
+- **A qualified seal** (`AGREEMENT_SEAL_CSC_URL`, `AGREEMENT_SEAL_CSC_CREDENTIAL_ID`,
+  `AGREEMENT_SEAL_CSC_TOKEN`, `AGREEMENT_SEAL_CSC_SECRET`). Buy a qualified
+  certificate for electronic seals, issued to the operating company, from a
+  trust service on the UK or EU trusted list that offers remote sealing through
+  the CSC API v2; it gives a base URL, a credential ID, a way to obtain a
+  service token and, for some credentials, a PIN. Set those instead of the key
+  file. The platform reads the credential at start; readiness says whether the
+  certificate makes it a *qualified* electronic seal (QcCompliance, QcSSCD,
+  eSeal) and goes DEGRADED if the service refuses (an expired token most
+  often: renew it and restart, or finalisation waits and retries). The host
+  must reach the service. If the provider's token expires within hours, set up
+  its renewal the provider's way before relying on it.
+- **Trusted lists** (`QUALIFIED_TRUSTED_LISTS`, `QUALIFIED_TRUSTED_LIST_SIGNERS_PEM`,
+  `QUALIFIED_TRUSTED_LIST_TERRITORIES`). Name the EU list of trusted lists
+  and/or the UK list, and paste the certificates allowed to sign them: for the
+  EU list, the signing certificates published in the Official Journal (C
+  series) — check their fingerprints against the Journal, not against the
+  list. The host must reach the list URLs and every national list followed.
+  The platform reads them at start and every few hours; readiness lists each
+  list read (territory, signer, next update) and goes DEGRADED while one fails.
+  When the Commission rotates its signing certificate, the Journal announces
+  the new one before use: add it beside the old one, then remove the old.
 - **Qualified signatures** (`QUALIFIED_TRUST_ANCHORS_PEM`). Paste the CA
   certificates of the qualified trust services your signatories use, taken
   from the UK trusted list (or the EU's, through the EU List of Trusted Lists)

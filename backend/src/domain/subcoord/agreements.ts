@@ -238,7 +238,7 @@ export type SubcontractAgreement = {
     /** For qualified signatures: the ASiC-S container — the issued PDF and every signature over it, as one signature file. */
     container?: { hash: string; bytes: number; filename: string; contentType?: string };
     /** The platform's seal on the executed PDF, where one is configured (`signing/pades.ts`). */
-    seal?: { subject: string; issuer: string; selfSigned: boolean; fingerprint256: string; sealedAt: string };
+    seal?: { subject: string; issuer: string; selfSigned: boolean; fingerprint256: string; sealedAt: string; qualified?: boolean; device?: 'FILE' | 'REMOTE'; timestampedAt?: string };
   };
   /** Where the executed revision is filed in the CDE's contracts area. */
   filed?: { containerId: string; filedAt: string };

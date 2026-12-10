@@ -994,7 +994,14 @@ describe('qualified electronic signatures, made with each signatory’s own trus
       await assert.rejects(() => signing.signatureValidation(platform, ctxOf(civilsSigner.auth), id, 1), (error: { status?: number }) => error.status === 404);
 
       // Executed: the container carries every OCSP answer relied on, in the CMS revocation field.
+      online = true;
       assert.equal((await signing.finaliseAgreement(platform, { tenantId: seed.tenantId, projectId: project, id: `${id}-v1` })).executed, true);
+      // The seal on the executed PDF is time-stamped by the same authority (PAdES B-T), and said not to be qualified: its key is a file.
+      const executedSeal = revision(id, 1).final!.seal!;
+      assert.ok(executedSeal.timestampedAt);
+      assert.equal(executedSeal.qualified, false);
+      assert.equal(executedSeal.device, 'FILE');
+      assert.equal(verifySeal((await signing.agreementPdf(platform, ctxOf(voltSigner.auth), id, 1, 'executed')).bytes).timestamped, true);
       const asics = await signing.agreementPdf(platform, ctxOf(voltSigner.auth), id, 1, 'container');
       const p7s = zipEntryBytes(asics.bytes, zipEntries(asics.bytes)[2]!, 1_000_000);
       for (const entry of revision(id, 1).signatures) {
@@ -1321,7 +1328,7 @@ describe('on the wire', () => {
     assert.match(String(broken.body.answer), /broken/);
     // Sealed intact by somebody else's certificate is said to be exactly that.
     const stranger = sealIdentity();
-    const otherSeal = await check(new AgreementSeal(stranger.keyPem, stranger.certPem).seal(revisionPdfUnsealed(executed), { name: 'Someone else', reason: 'Not ours' }));
+    const otherSeal = await check(await new AgreementSeal(stranger.keyPem, stranger.certPem).seal(revisionPdfUnsealed(executed), { name: 'Someone else', reason: 'Not ours' }));
     assert.equal(otherSeal.body.valid, true);
     assert.equal(otherSeal.body.sealedByThisPlatform, false);
     assert.equal((await check(Buffer.from('not a pdf'))).status, 422);

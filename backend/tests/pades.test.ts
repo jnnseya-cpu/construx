@@ -10,7 +10,7 @@ import { config } from '../src/config.ts';
 import { renderPdf } from '../src/export/pdf.ts';
 import { PLATFORM_BRANDING } from '../src/notifications/render.ts';
 import { AgreementSeal, verifySeal } from '../src/signing/pades.ts';
-import { sealIdentity, throwsCode } from './helpers.ts';
+import { rejectsCode, sealIdentity, throwsCode } from './helpers.ts';
 
 /**
  * The seal on an executed agreement (`signing/pades.ts`).
@@ -70,7 +70,7 @@ function opensslVerifies(content: Buffer, cms: Buffer): boolean | 'unavailable' 
 
 describe('the seal on an executed agreement', () => {
   for (const keyType of ['ec', 'rsa'] as const) {
-    it(`seals with an ${keyType.toUpperCase()} key so the whole file is covered and verifies`, () => {
+    it(`seals with an ${keyType.toUpperCase()} key so the whole file is covered and verifies`, async () => {
       const identity = sealIdentity({ keyType });
       const seal = new AgreementSeal(identity.keyPem, identity.certPem);
       assert.equal(seal.available, true);
@@ -78,7 +78,7 @@ describe('the seal on an executed agreement', () => {
       assert.equal(described.selfSigned, true);
       assert.equal(described.keyType, keyType);
       const original = pdf();
-      const sealed = seal.seal(original, { name: 'Meridian Infrastructure Ltd', reason: 'SA-0001 revision 1, executed' });
+      const sealed = await seal.seal(original, { name: 'Meridian Infrastructure Ltd', reason: 'SA-0001 revision 1, executed' });
       // An incremental update: the rendered document is untouched, the seal is appended.
       assert.ok(sealed.subarray(0, original.length).equals(original));
       const check = verifySeal(sealed);
@@ -91,9 +91,9 @@ describe('the seal on an executed agreement', () => {
     });
   }
 
-  it('fails verification for any change to the sealed bytes, and for anything appended after', () => {
+  it('fails verification for any change to the sealed bytes, and for anything appended after', async () => {
     const identity = sealIdentity();
-    const sealed = new AgreementSeal(identity.keyPem, identity.certPem).seal(pdf(), { name: 'Meridian', reason: 'Executed' });
+    const sealed = await new AgreementSeal(identity.keyPem, identity.certPem).seal(pdf(), { name: 'Meridian', reason: 'Executed' });
     // One character of the document's title, in the bytes the seal covers.
     const changed = Buffer.from(sealed);
     const titleAt = changed.indexOf('Subcontract agreement SA-0001', 0, 'latin1');
@@ -108,7 +108,7 @@ describe('the seal on an executed agreement', () => {
     assert.equal(verifySeal(pdf()).sealed, false, 'an unsealed PDF says so');
   });
 
-  it('refuses a key it cannot seal with, a certificate for another key, and a certificate out of date', () => {
+  it('refuses a key it cannot seal with, a certificate for another key, and a certificate out of date', async () => {
     const one = sealIdentity();
     const two = sealIdentity();
     throwsCode(() => new AgreementSeal(one.keyPem, two.certPem).describe(), 'SEAL_CERTIFICATE_INVALID');
@@ -116,16 +116,16 @@ describe('the seal on an executed agreement', () => {
     throwsCode(() => new AgreementSeal(edwards, one.certPem).describe(), 'SEAL_KEY_INVALID');
     throwsCode(() => new AgreementSeal(one.keyPem, 'not a certificate').describe(), 'SEAL_CERTIFICATE_INVALID');
     const lapsed = sealIdentity({ validFrom: new Date('2020-01-01T00:00:00Z'), validTo: new Date('2021-01-01T00:00:00Z') });
-    throwsCode(() => new AgreementSeal(lapsed.keyPem, lapsed.certPem).seal(pdf(), { name: 'x', reason: 'y' }), 'SEAL_CERTIFICATE_EXPIRED');
+    await rejectsCode(() => new AgreementSeal(lapsed.keyPem, lapsed.certPem).seal(pdf(), { name: 'x', reason: 'y' }), 'SEAL_CERTIFICATE_EXPIRED');
     const none = new AgreementSeal('', '');
     assert.equal(none.configured, false);
     assert.equal(none.available, false);
-    throwsCode(() => none.seal(pdf(), { name: 'x', reason: 'y' }), 'SEAL_UNCONFIGURED');
+    await rejectsCode(() => none.seal(pdf(), { name: 'x', reason: 'y' }), 'SEAL_UNCONFIGURED');
   });
 
-  it('signs the attributes with the certificate’s key, as a reader checks it', () => {
+  it('signs the attributes with the certificate’s key, as a reader checks it', async () => {
     const identity = sealIdentity();
-    const sealed = new AgreementSeal(identity.keyPem, identity.certPem).seal(pdf(), { name: 'Meridian', reason: 'Executed' });
+    const sealed = await new AgreementSeal(identity.keyPem, identity.certPem).seal(pdf(), { name: 'Meridian', reason: 'Executed' });
     const { cms } = independentCheck(sealed, identity.certPem);
     // The signed attributes are the [0] after the digest algorithm; re-tagged as a SET they are what was signed.
     const start = cms.indexOf(Buffer.from('a0', 'hex'), cms.indexOf(Buffer.from('06092a864886f70d010903', 'hex')) - 8);

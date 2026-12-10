@@ -40987,9 +40987,9 @@ accepted only when:
   signature verifying under it (RSA PKCS#1, RSA-PSS or ECDSA; SHA-256/384/512);
 - the certificate declares QcCompliance and QcSSCD, its QC type (if given) is
   for signatures not seals, and its key usage includes non-repudiation;
-- the chain verifies to an anchor in `QUALIFIED_TRUST_ANCHORS_PEM` (the CA
-  certificates of qualified services, from the UK or EU trusted list), every
-  certificate valid **at the validation time** (below);
+- the chain verifies to an anchor — a qualified CA **read from the trusted
+  lists by the platform itself** (below), or one in `QUALIFIED_TRUST_ANCHORS_PEM`
+  — every certificate valid **at the validation time** (below);
 - no certificate below the anchor is revoked (`signing/revocation.ts`): its
   **OCSP responder** (RFC 6960, from the authority-information-access
   extension) is asked first — a request with a nonce, an answer accepted only
@@ -41004,6 +41004,62 @@ accepted only when:
   cannot make the server fetch a URL of its choosing;
 - the certificate is the slot's signatory's (names compared ignoring case,
   accents and spacing; `QUALIFIED_NAME_MISMATCH`).
+
+**The seal key at a trust service** (`signing/csc.ts`). Instead of a key
+file, the seal can use a key held by a trust service in its signing device,
+through the Cloud Signature Consortium API v2 (`AGREEMENT_SEAL_CSC_URL`,
+`AGREEMENT_SEAL_CSC_CREDENTIAL_ID`, `AGREEMENT_SEAL_CSC_TOKEN`, and
+`AGREEMENT_SEAL_CSC_SECRET` for the credential's PIN where it needs one). The
+credential is read at start (`credentials/info`: key enabled, certificate
+valid, chain); each seal sends only the SHA-256 of the signed attributes
+(`credentials/authorize` for one signature, then `signatures/signHash`), takes
+an ECDSA signature as DER or r‖s, and **verifies it under the credential's
+certificate before it is used** — a service returning anything else seals
+nothing. The seal is described as a **qualified electronic seal** exactly
+when the key is remote and the certificate declares QcCompliance, QcSSCD and
+the eSeal type; a key in a file never is, whatever its certificate says. The
+executed record, the agreement's summary and the public verify page say which
+it is. Where a time-stamping authority is configured, every seal carries a
+signature time-stamp (PAdES B-T), recorded as `timestampedAt`. Readiness
+reports the remote seal from its last reading and is degraded when the
+service refuses it.
+
+**Tested (seal at a trust service):** `tests/csc.test.ts` (6) against a CSC v2
+service written in the test that holds the key, checks the bearer token and
+the PIN, and signs only the hash it is sent: a remote EC seal that verifies,
+described as qualified, the exchange `info → authorize → signHash`, and
+**openssl verifying the remotely made seal**; a remote RSA key; an ECDSA
+signature returned as r‖s; not qualified without QcCompliance, without
+QcSSCD, for a signatures certificate, or with the key in a file; a wrong
+token, a wrong PIN, a disabled key, an unoffered algorithm and a signature by
+another key refused with nothing sealed; B-T on a remote and a file seal; the
+whole exchange over real HTTP, and readiness configured then degraded when the
+token is revoked. `tests/agreements.test.ts`: the executed PDF's seal
+time-stamped by the configured authority and recorded as a file key, not
+qualified.
+
+**The trusted lists, read by the platform** (`signing/trustedlist.ts`, ETSI
+TS 119 612). `QUALIFIED_TRUSTED_LISTS` names the lists — the EU list of
+trusted lists, a national list such as the UK's, or both — and
+`QUALIFIED_TRUSTED_LIST_SIGNERS_PEM` pins the certificates allowed to sign
+them (for the EU list, those the Official Journal publishes). At start and
+every `QUALIFIED_TRUSTED_LIST_REFRESH_HOURS` (6) each list is fetched and used
+only if its XML signature verifies under a pinned certificate: every
+reference must hold (exclusive or inclusive canonicalisation, the XAdES
+signed properties included), one must be the whole list with the signature
+taken out, no two elements may share the Id a reference names, RSA, RSA-PSS
+or ECDSA with SHA-256/384/512; and only while it has not passed its own next
+update. The EU list's pointers are followed to the national lists
+(`QUALIFIED_TRUSTED_LIST_TERRITORIES` limits which; XML copies only), each
+verified under the certificates the EU list names for it. From each list the
+services whose status is *granted* are taken: qualified-certificate CAs (for
+signatures, unless the list says seals or websites only) as signing anchors,
+qualified time-stamping services as time-stamp anchors — each anchor named
+by its list, provider and service, which the signature's record keeps. A list
+that cannot be read keeps its last good reading until that reading's next
+update, then is dropped; readiness lists what was read and what failed, and
+is degraded while a list fails. The operator's own `QUALIFIED_TRUST_ANCHORS_PEM`
+is still accepted beside them.
 
 **Validated as at a time, not just at upload.** A signature carrying its own
 **signature time-stamp** (CAdES-T: an RFC 3161 token over the signature value,
@@ -41124,14 +41180,37 @@ field, the host's panel hands the host the PDF as the supplier left it, the
 host signs inside it, the agreement is executed, *Validate signatures* shows
 both valid, and the signed PDF downloads.
 
+**Tested (trusted lists):** `tests/trustedlist.test.ts` (6) against lists
+**signed by signxml**, an independent XML-DSig/XAdES implementation
+(`tests/fixtures/trustedlist`, remade by `make.ts`; the signing keys are
+discarded, only certificates kept): a list of lists signed with XAdES,
+exclusive canonicalisation and RSA-PSS, and a UK list with inclusive
+canonicalisation and ECDSA and again with RSA — read, granted services only,
+the seals-only CA kept out of signing anchors; a list signed by anybody else,
+a withdrawn service made granted, a pointer sent elsewhere, the next update
+moved, the XAdES signing time changed, a second element with the list's Id,
+the signature removed, an out-of-date list, HTML and a DOCTYPE refused; the
+list of lists followed to the UK list only (the PDF copy and the French list
+not fetched), a signature by a certificate the listed CA issued accepted with
+its anchor named from the list and its time-stamp from the listed TSA; a
+territory filter; the last good reading kept until its next update and then
+dropped, after which nothing is accepted; readiness.
+
 **Not done:** the platform does not *make* qualified signatures (each
-signatory's own trust service does), and is not a full EN 319 102-1 validator:
-it does not read the trusted lists itself (the operator supplies the
-anchors). A PDF signed inside accepts no document time-stamp (`/DocTimeStamp`,
+signatory's own trust service does), and is not a full EN 319 102-1 validator.
+The trusted lists' service history is not read, so a signature is checked
+against services granted now, not as they stood at its time-stamp; the real
+EU and UK lists have not been fetched from this build environment (their
+hosts are not reachable from it) — the reader is tested against lists an
+independent implementation signed, and the first production refresh is what
+proves the real ones read. A PDF signed inside accepts no document time-stamp (`/DocTimeStamp`,
 PAdES B-LTA) in the update — the signature's own time-stamp is read — and no
 change other than the signature and validation data, so a tool that also
-fills form fields or adds comments is refused. The seal itself is never a qualified seal: its key is a file on
-the server. Deeds still go the alternative route. Whether a qualified signature
+fills form fields or adds comments is refused. A seal key in a file is never a
+qualified seal; one at a trust service is qualified only when its certificate
+says so, and the remote signing has been tested against a CSC service written
+in the test, not against a production trust service's — the first live seal
+is what proves a provider's API reads as specified. Deeds still go the alternative route. Whether a qualified signature
 is required for a particular Scottish subcontract is a legal judgement the
 platform does not make for the user.
 

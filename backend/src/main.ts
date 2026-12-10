@@ -30,6 +30,7 @@ import { startTenderReminderSweep } from './ops/tenderreminders.ts';
 import { startPaymentDeadlineSweep } from './ops/paymentdeadlines.ts';
 import { startCoordinationAlertSweep } from './ops/coordinationalerts.ts';
 import { startAgreementSweep } from './domain/subcoord/agreementsigning.ts';
+import { startTrustedListSync } from './signing/trustedlist.ts';
 import { armRepair, startRepair } from './ops/repair.ts';
 import { egressConfigured, startEgress } from './ops/otlp.ts';
 import { checkSelfReach, rememberSelfReach, type SelfReach } from './ops/selfreach.ts';
@@ -712,6 +713,14 @@ const coordinationAlertTimer = follower ? (): void => undefined : startCoordinat
 // Subcontract agreements left unfinished — finalisation after a crash, unsent
 // deliveries, lapsed signing windows, quarantined scans. Primary only.
 const agreementTimer = follower ? (): void => undefined : startAgreementSweep(platform);
+// Every server reads the trusted lists: whichever takes a signature checks it against them.
+const trustedListTimer = startTrustedListSync(platform.qualifiedTrust);
+// A seal key at a signing service: read its credential now, so the public seal pages and readiness have it.
+if (platform.seal.remote) {
+  void platform.seal.prepare().catch((error: unknown) => {
+    process.stderr.write(`[seal] the signing service's credential could not be read: ${error instanceof Error ? error.message : String(error)}\n`);
+  });
+}
 
 // Auto-repair, bounded to restart and reroute. Handed a function rather than a
 // timer handle, so it can re-arm the real drain rather than clear one it could
@@ -900,6 +909,7 @@ const shutdown = (signal: string): void => {
   paymentDeadlineTimer();
   coordinationAlertTimer();
   agreementTimer();
+  trustedListTimer();
   heartbeatTimer();
   backupTimer();
   snapshotTimer();

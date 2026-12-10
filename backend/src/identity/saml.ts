@@ -71,10 +71,14 @@ function lookup(element: XmlElement | null, prefix: string): string | undefined 
   return prefix === '' ? '' : undefined;
 }
 
-/** Parse a document into elements and text. Refuses anything outside the subset above. */
-export function parseXml(input: string): XmlElement {
+/**
+ * Parse a document into elements and text. Refuses anything outside the subset above.
+ * The limits are a sign-in response's unless a caller reading something larger
+ * (a trusted list) says otherwise.
+ */
+export function parseXml(input: string, limits: { maxChars?: number; maxNodes?: number } = {}): XmlElement {
   let text = input.replace(/^﻿/, '').replace(/\r\n?/g, '\n');
-  if (text.length > 1_000_000) throw refuse('it is too large');
+  if (text.length > (limits.maxChars ?? 1_000_000)) throw refuse('it is too large');
   let at = 0;
   const decl = /^\s*<\?xml\s[^?]*\?>/.exec(text);
   if (decl) at = decl[0].length;
@@ -148,7 +152,7 @@ export function parseXml(input: string): XmlElement {
     }
     const selfClosing = text.startsWith('/>', cursor);
     at = cursor + (selfClosing ? 2 : 1);
-    if (++nodes > MAX_NODES) throw refuse('it has too many elements');
+    if (++nodes > (limits.maxNodes ?? MAX_NODES)) throw refuse('it has too many elements');
     if (!current && root) throw refuse('a second document element');
     const element: XmlElement = { kind: 'element', qname, prefix: '', local: qname, ns: '', attrs: [], decls: new Map(), children: [], parent: current };
     for (const entry of raw) {
@@ -201,12 +205,22 @@ const escapeAttr = (value: string) => value.replace(/&/g, '&amp;').replace(/</g,
  * The canonical form of an element and its subtree, without comments. `omit` is
  * left out entirely (the enveloped-signature transform); `inclusive` are the
  * prefixes of an InclusiveNamespaces PrefixList ('#default' for the default).
+ * `method: 'inclusive'` is Canonical XML 1.0 instead
+ * (http://www.w3.org/TR/2001/REC-xml-c14n-20010315): every namespace in scope
+ * is rendered, not only those used, and the apex carries the xml:* attributes
+ * it inherits.
  */
-export function canonicalise(apex: XmlElement, options: { omit?: XmlElement; inclusive?: string[] } = {}): string {
+export function canonicalise(apex: XmlElement, options: { omit?: XmlElement; inclusive?: string[]; method?: 'exclusive' | 'inclusive' } = {}): string {
   const inclusive = new Set((options.inclusive ?? []).map((prefix) => (prefix === '#default' ? '' : prefix)));
+  const whole = options.method === 'inclusive';
+  const inScope = (element: XmlElement): Set<string> => {
+    const prefixes = new Set<string>();
+    for (let node: XmlElement | null = element; node; node = node.parent) for (const prefix of node.decls.keys()) prefixes.add(prefix);
+    return prefixes;
+  };
   const out: string[] = [];
   const render = (element: XmlElement, rendered: Map<string, string>) => {
-    const utilised = new Set<string>([element.prefix, ...element.attrs.filter((entry) => entry.prefix).map((entry) => entry.prefix)]);
+    const utilised = whole ? inScope(element) : new Set<string>([element.prefix, ...element.attrs.filter((entry) => entry.prefix).map((entry) => entry.prefix)]);
     for (const prefix of inclusive) if (lookup(element, prefix) !== undefined) utilised.add(prefix);
     utilised.delete('xml');
     const next = new Map(rendered);
@@ -220,7 +234,13 @@ export function canonicalise(apex: XmlElement, options: { omit?: XmlElement; inc
       next.set(prefix, uri);
     }
     decls.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-    const attrs = [...element.attrs].sort((a, b) => (a.ns === b.ns ? (a.local < b.local ? -1 : a.local > b.local ? 1 : 0) : a.ns < b.ns ? -1 : 1));
+    const own = [...element.attrs];
+    if (whole && element === apex) {
+      for (let node = element.parent; node; node = node.parent) {
+        for (const entry of node.attrs) if (entry.ns === XML_NS && !own.some((other) => other.ns === XML_NS && other.local === entry.local)) own.push(entry);
+      }
+    }
+    const attrs = own.sort((a, b) => (a.ns === b.ns ? (a.local < b.local ? -1 : a.local > b.local ? 1 : 0) : a.ns < b.ns ? -1 : 1));
     out.push(`<${element.qname}`);
     for (const [prefix, uri] of decls) out.push(prefix ? ` xmlns:${prefix}="${escapeAttr(uri)}"` : ` xmlns="${escapeAttr(uri)}"`);
     for (const entry of attrs) out.push(` ${entry.qname}="${escapeAttr(entry.value)}"`);

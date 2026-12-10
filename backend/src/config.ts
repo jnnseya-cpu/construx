@@ -2081,6 +2081,17 @@ export const config = {
     sealKeyPem: str('AGREEMENT_SEAL_KEY_PEM', '').replace(/\\n/g, '\n'),
     sealCertPem: str('AGREEMENT_SEAL_CERT_PEM', '').replace(/\\n/g, '\n'),
     /**
+     * The seal key held by a trust service and used through its Cloud
+     * Signature Consortium API v2 (`signing/csc.ts`) instead of a key file:
+     * the service's base URL, the credential, a bearer token for the service,
+     * and the credential's PIN or secret where it needs one. With a qualified
+     * certificate for seals, the seal is a qualified electronic seal.
+     */
+    sealCscUrl: str('AGREEMENT_SEAL_CSC_URL', ''),
+    sealCscCredentialId: str('AGREEMENT_SEAL_CSC_CREDENTIAL_ID', ''),
+    sealCscToken: str('AGREEMENT_SEAL_CSC_TOKEN', ''),
+    sealCscSecret: str('AGREEMENT_SEAL_CSC_SECRET', ''),
+    /**
      * The CA certificates (PEM, any number) of the qualified trust services
      * whose qualified signatures are accepted (`signing/cades.ts`): taken by
      * the operator from the UK or EU trusted lists. Empty means no agreement
@@ -2089,15 +2100,29 @@ export const config = {
     qualifiedTrustPem: str('QUALIFIED_TRUST_ANCHORS_PEM', '').replace(/\\n/g, '\n'),
     /**
      * An RFC 3161 time-stamping authority (`signing/timestamp.ts`): every
-     * qualified signature accepted is time-stamped as it is received, and the
-     * seal carries a signature time-stamp, so each can be validated later as
-     * at that time. `tsaTrustPem` is the authority's CA (PEM): a token from
+     * qualified signature accepted without a time-stamp of its own is
+     * time-stamped as it is received, so it can be validated later as at
+     * that time. `tsaTrustPem` is the authority's CA (PEM): a token from
      * any other is refused. `tsaAuthorization` is sent as the Authorization
      * header where the authority needs one. Empty URL: nothing is stamped.
      */
     tsaUrl: str('AGREEMENT_TSA_URL', ''),
     tsaTrustPem: str('AGREEMENT_TSA_TRUST_PEM', '').replace(/\\n/g, '\n'),
     tsaAuthorization: str('AGREEMENT_TSA_CREDENTIAL', ''),
+    /**
+     * The trusted lists the platform reads itself (`signing/trustedlist.ts`):
+     * URLs of the EU list of trusted lists and/or national lists (the UK's).
+     * `trustedListSignersPem` pins the certificates allowed to sign them (for
+     * the EU list, those published in the Official Journal); national lists
+     * reached through the EU list are checked against the certificates it
+     * names for them. `trustedListTerritories` limits which national lists
+     * are followed (e.g. "DE,FR,IE"); empty follows all. Their granted
+     * qualified CAs and time-stamping services are added to the anchors above.
+     */
+    trustedLists: list('QUALIFIED_TRUSTED_LISTS'),
+    trustedListSignersPem: str('QUALIFIED_TRUSTED_LIST_SIGNERS_PEM', '').replace(/\\n/g, '\n'),
+    trustedListTerritories: list('QUALIFIED_TRUSTED_LIST_TERRITORIES'),
+    trustedListRefreshHours: num('QUALIFIED_TRUSTED_LIST_REFRESH_HOURS', 6),
   },
 
   /**
