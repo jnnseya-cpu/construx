@@ -250,4 +250,9 @@ jobs:
       # header, words left in a tooltip, a separator spoken, a toast not heard.
       - name: Every screen voiced by a screen reader
         run: node tools/screenreader.mjs
+      # The subcontract agreement screens, which the demonstration tenancy does
+      # not reach: its own seeded server, a supplier and the host signing
+      # through the real panel, every host action opened once.
+      - name: Agreements signed in the browser
+        run: node tools/agreementwalk.mjs
 

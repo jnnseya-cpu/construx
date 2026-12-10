@@ -13431,7 +13431,7 @@ export const ROUTES: Route[] = [
       const engine = projectContext(platform, ctx);
       subShared.requireCoordination(engine);
       if (subShared.isSupplierCaller(engine)) throw new ForbiddenError('The host keeps the register of signatories.', 'SUPPLIER_SCOPE');
-      authorise(engine, 'PROCUREMENT_AWARD', 'R', { dataSensitivity: 'LEGAL_L4' });
+      authorise(engine, 'PROCUREMENT_AWARD', 'R', { dataSensitivity: 'COMMERCIAL_L3' });
       return { signatories: subAgreements.signatories(engine) };
     },
   },
@@ -35729,7 +35729,7 @@ function sessionTenant(platform: Platform, ctx: RequestContext, hash: string): s
   // check the caller is a party; here only to somebody who may read awards.
   if (evidence.isRestrictedEvidence(record)) {
     if (subShared.isSupplierCaller(engineCtx)) throw new NotFoundError('No evidence record in this tenancy references that hash');
-    authorise(engineCtx, 'PROCUREMENT_AWARD', 'R', { dataSensitivity: 'LEGAL_L4' });
+    authorise(engineCtx, 'PROCUREMENT_AWARD', 'R', { dataSensitivity: 'COMMERCIAL_L3' });
   }
   return actor.tenantId;
 }

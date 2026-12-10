@@ -606,9 +606,10 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   BenchmarkConsent: { area: 'ENTERPRISE_STRUCTURE', sensitivity: 'COMMERCIAL_L3' },
   BidSubmissionPack: { area: 'PROCUREMENT_AWARD', sensitivity: 'COMMERCIAL_L3' },
   Subcontract: { area: 'PROCUREMENT_AWARD', sensitivity: 'LEGAL_L4' },
-  // The agreement a supplier signs (§13): commercial terms and legal evidence.
-  SubcontractAgreement: { area: 'PROCUREMENT_AWARD', sensitivity: 'LEGAL_L4' },
-  AgreementSignatory: { area: 'PROCUREMENT_AWARD', sensitivity: 'LEGAL_L4' },
+  // The agreement a supplier signs (§13). Commercial-L3, not Legal-L4: the
+  // commercial manager drafts, approves and issues it, and must read it.
+  SubcontractAgreement: { area: 'PROCUREMENT_AWARD', sensitivity: 'COMMERCIAL_L3' },
+  AgreementSignatory: { area: 'PROCUREMENT_AWARD', sensitivity: 'COMMERCIAL_L3' },
   // A signing session, a signature image's record and an address-verification
   // record (which holds a token hash) are read only through their own routes,
   // by the person they belong to. Classified to an area no tenant role holds,

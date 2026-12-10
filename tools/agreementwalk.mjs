@@ -1,0 +1,271 @@
+/**
+ * The subcontract agreement screens, driven in a real browser.
+ *
+ * The demonstration tenancy does not hold subcontractor coordination, so the
+ * walks that run against it (`refusals.mjs`, `a11y.mjs`, `screenreader.mjs`)
+ * never reach these screens. This one builds its own: a seeded platform in
+ * this process, a package awarded to a supplier, a signatory appointed and
+ * bound, both main addresses verified through a mail relay that answers like
+ * one, and an agreement issued. Then, as the people themselves:
+ *
+ * - the supplier's signatory opens My Work → Agreements to sign, reads it,
+ *   photographs a signature, crops it, sees it rebuilt, ticks the statement
+ *   and is told it is signed — with nothing of the scan left in storage;
+ * - the host's signatory signs last on Coordination → Agreements, the
+ *   executed PDF is made and both copies are sent;
+ * - every host action and form opens without a script error, as the PM and as
+ *   the commercial manager who approves;
+ * - My Work reflows at 360px.
+ *
+ *   npm install --no-save playwright-core
+ *   node tools/agreementwalk.mjs
+ */
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+let chromium;
+try {
+  ({ chromium } = await import('playwright-core'));
+} catch {
+  process.stderr.write('This tool needs a browser driver, which is not a project dependency.\n  npm install --no-save playwright-core\n');
+  process.exit(1);
+}
+process.env.LOG_LEVEL ??= 'error';
+const { createGateway } = await import('../backend/src/api/gateway.ts');
+const { config } = await import('../backend/src/config.ts');
+const invitation = await import('../backend/src/domain/invitation.ts');
+const orgEmail = await import('../backend/src/domain/orgemail.ts');
+const structure = await import('../backend/src/domain/structure.ts');
+const agreements = await import('../backend/src/domain/subcoord/agreements.ts');
+const signing = await import('../backend/src/domain/subcoord/agreementsigning.ts');
+const packages = await import('../backend/src/domain/subcoord/packages.ts');
+const { EvidenceStore, hashBytes } = await import('../backend/src/evidence/store.ts');
+const { setIssuerProfile } = await import('../backend/src/group/profile.ts');
+const { issueTokens } = await import('../backend/src/identity/auth.ts');
+const { Platform } = await import('../backend/src/platform.ts');
+const { authOf, seedDemoProject } = await import('../backend/src/seed.ts');
+const { encodeGreyPng } = await import('../backend/src/signing/handwritten.ts');
+const SHOTS = process.env.WALK_SHOTS;
+
+const received = [];
+const relay = createServer((socket) => {
+  let dataMode = false; let message = ''; let to = '';
+  socket.setEncoding('utf8'); socket.write('220 t ESMTP\r\n');
+  socket.on('data', (chunk) => {
+    if (dataMode) { message += chunk; if (message.includes('\r\n.\r\n')) { dataMode = false; received.push({ to, data: message }); message = ''; socket.write('250 Ok\r\n'); } return; }
+    for (const line of chunk.split('\r\n').filter(Boolean)) {
+      const verb = line.split(' ')[0].toUpperCase();
+      if (verb === 'EHLO') socket.write('250-t\r\n250 SIZE 40960000\r\n');
+      else if (verb === 'RCPT') { to = /<([^>]+)>/.exec(line)?.[1] ?? ''; socket.write('250 Ok\r\n'); }
+      else if (verb === 'DATA') { dataMode = true; socket.write('354 go\r\n'); }
+      else if (verb === 'QUIT') { socket.write('221 Bye\r\n'); socket.end(); }
+      else socket.write('250 Ok\r\n');
+    }
+  });
+  socket.on('error', () => {});
+});
+await new Promise((r) => relay.listen(0, '127.0.0.1', r));
+Object.assign(config.smtp, { host: '127.0.0.1', port: relay.address().port, requireTls: false, secure: false, user: '', pass: '' });
+
+const platform = new Platform(undefined, new EvidenceStore(join(mkdtempSync(join(tmpdir(), 'agwalk-')), 'store')));
+const seed = await seedDemoProject(platform);
+const gov = platform.context(seed.users.admin.auth, `${seed.tenantId}-governance`, { source: 'WEB' });
+const portfolioId = String(platform.ledger.listByTenant(seed.tenantId, 'Portfolio')[0].state.id);
+const project = structure.createProject(gov, { portfolioId, name: 'Substation W', sectorType: 'ENERGY', assetType: 'Substation', location: { continentCode: 'EU', countryCode: 'GB', city: 'Stafford' }, contractValueMinor: 2_000_000_00, currency: 'GBP', plannedStart: '2026-06-01', plannedCompletion: '2027-12-17', startingPhase: 'CONSTRUCTION', startingPhaseReason: 'Joins on site for the walk' }).projectId;
+const commercial = authOf(platform, platform.createUser({ tenantId: seed.tenantId, name: 'Femi Okoro', email: 'commercial-walk@meridian.example', roles: ['COMMERCIAL_MANAGER'] }).id);
+platform.setModuleGrant({ moduleId: 'SUBCONTRACTOR_COORDINATION', tenantId: seed.tenantId, status: 'ACTIVE', reason: 'Walk', decidedBy: seed.users.operator.id });
+platform.wallet(seed.tenantId).topUp(1_000_000, 'Walk');
+setIssuerProfile(platform, seed.users.admin.auth, { issuer: { registeredName: 'Meridian Infrastructure Ltd', registrationNo: '01234567', contact: { phone: '', email: 'contracts@meridian.example', web: '' } }, signatories: [{ userId: seed.users.owner.id, title: 'Managing Director', documents: ['contract'] }] });
+const ctxOf = (auth, version) => platform.context({ authenticatedAt: Date.now(), ...auth }, project, { source: 'WEB', ...(version === undefined ? {} : { expectedVersion: version }) });
+const v = (refType, id) => platform.ledger.get({ refType, refId: id }).version;
+const key = () => randomUUID();
+const civils = String(platform.ledger.listByTenant(seed.tenantId, 'Supplier').find((r) => r.state.partyId === 'SUP-NORTHSTONE').refId);
+const held = async (label) => { const b = Buffer.from(`%PDF-1.4 ${label} ${randomUUID()}`); const h = hashBytes(b); await platform.evidence.store(seed.tenantId, h, b, 'application/pdf'); return h; };
+const verify = async (subject, address) => {
+  await orgEmail.requestVerification(platform, platform.context(seed.users.pm.auth, `${seed.tenantId}-governance`, { source: 'WEB' }), subject);
+  const mail = [...received].reverse().find((e) => e.to === address);
+  const d = mail.data.replace(/=\r\n/g, '').replace(/=([0-9A-F]{2})/g, (_m, x) => String.fromCharCode(parseInt(x, 16)));
+  orgEmail.confirmVerification(platform, decodeURIComponent(/token=([^\s]+)/.exec(d)[1]));
+};
+const pm = seed.users.pm.auth;
+const { packageId } = structure.createScopePackage(ctxOf(pm), { name: 'Walk civils', discipline: 'Civils', scopeOfWorks: 'x', inclusions: [], exclusions: [], acceptanceCriteria: [], estimatedValueMinor: 0, designResponsibility: 'CONTRACTOR' });
+packages.profilePackage(ctxOf(pm), packageId, { code: 'WLK', trade: 'Civils', ownerName: 'Priya', locations: ['Site'] });
+packages.draftScope(ctxOf(pm), packageId, { basedOn: 0, units: [{ key: 'WLK-DUCT', deliverable: 'Duct run', location: 'Site / walk', workType: 'INSTALL', acceptanceCriteria: ['Mandrel'] }] });
+packages.issueScope(ctxOf(pm), packageId);
+packages.assignScope(ctxOf(pm), { packageId, scopeKey: 'WLK-DUCT', role: 'EXECUTE', supplierId: civils, primaryName: 'Dan', from: new Date(Date.now() - 86400000).toISOString() });
+packages.transitionPackage(ctxOf(pm, v('ScopePackage', packageId)), packageId, 'review', {}, key());
+packages.transitionPackage(ctxOf(commercial, v('ScopePackage', packageId)), packageId, 'award', { supplierId: civils }, key());
+const evidence = await held('authority');
+const appointed = signing.appointSignatory(platform, ctxOf(commercial), { supplierId: civils, name: 'Dan Hale', email: 'dan.walk@northstone.example', capacity: 'Director', evidenceHash: evidence }, key());
+const accepted = invitation.acceptInvitation(platform, ctxOf(pm), { invitationId: appointed.invitationId });
+signing.bindSignatoryOnAcceptance(ctxOf(pm), appointed.invitationId, accepted.userId);
+await verify({ kind: 'HOST', tenantId: seed.tenantId }, 'contracts@meridian.example');
+await verify({ kind: 'SUPPLIER', tenantId: seed.tenantId, supplierId: civils }, String(platform.ledger.get({ refType: 'Supplier', refId: civils }).state.contactEmail));
+const drafted = agreements.draftAgreement(platform, ctxOf(pm), { supplierId: civils, packageIds: [packageId], form: { name: 'JCT DBSub/C', edition: '2016' }, jurisdiction: 'ENGLAND_AND_WALES', executionProfile: 'SIMPLE_CONTRACT', contractSumMinor: 120_000_00, vatBasis: 'Reverse charge', startOn: '2027-01-04', finishOn: '2027-06-30', sections: { CHANGES: { applicable: true, lines: ['Variations by PM instruction'] }, DELIVERY: { applicable: true, lines: ['Site rules v4'] } }, annexes: [{ title: 'Conditions', kind: 'CONDITIONS', evidenceHash: await held('conditions'), precedence: 1 }], hostSignatoryUserId: seed.users.owner.id, hostCapacity: 'Managing Director', supplierSignatoryIds: [appointed.signatoryId] }, key());
+agreements.reviewAgreement(ctxOf(pm, v('SubcontractAgreement', `${drafted.agreementId}-v1`)), drafted.agreementId, 1, 'submit', {}, key());
+await agreements.issueAgreement(platform, ctxOf(commercial, v('SubcontractAgreement', `${drafted.agreementId}-v1`)), drafted.agreementId, 1, key());
+
+const server = createGateway(platform);
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const base = `http://127.0.0.1:${server.address().port}`;
+
+// A photographed signature: dark stroke on grey paper, written as a file the browser picks.
+const w = 900, h = 360; const px = new Uint8Array(w * h);
+for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) px[y * w + x] = Math.abs(y - (180 + 50 * Math.sin(x / 35))) < 4 && x > 150 && x < 750 ? 30 : 220 + ((x * 7 + y * 3) % 20);
+const sigFile = join(mkdtempSync(join(tmpdir(), 'agwalk-sig-')), 'signature.png');
+writeFileSync(sigFile, encodeGreyPng(w, h, px));
+
+const browser = await chromium.launch({ ...(existsSync(process.env.CHROMIUM_PATH ?? '/opt/pw-browsers/chromium') ? { executablePath: process.env.CHROMIUM_PATH ?? '/opt/pw-browsers/chromium' } : {}), args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'] });
+const results = [];
+const ok = (what) => { results.push(`ok      ${what}`); console.log(`ok      ${what}`); };
+const bad = (what, why) => { results.push(`FAILED  ${what}: ${why}`); console.log(`FAILED  ${what}: ${why}`); };
+
+async function asUser(userId) {
+  const user = platform.user(userId);
+  const tokens = issueTokens({ actorId: user.id, tenantId: user.tenantId, partyId: user.partyId, roles: user.roles, mfaSatisfied: true });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  await context.addInitScript(([s]) => { try { localStorage.setItem('construx.session', s); } catch {} }, [JSON.stringify({ accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, user: { id: user.id, name: user.name, email: user.email, roles: user.roles, tenantId: user.tenantId, partyId: user.partyId }, projectId: project, projectClosed: false })]);
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  return { page, context, errors };
+}
+
+try {
+  // Supplier signatory: My Work → Agreements to sign → Sign.
+  const s = await asUser(accepted.userId);
+  await s.page.goto(`${base}/app/mywork`, { waitUntil: 'domcontentloaded' });
+  await s.page.waitForSelector('text=Agreements to sign', { timeout: 30000 });
+  ok('the supplier signatory sees Agreements to sign');
+  if (SHOTS) await s.page.screenshot({ path: join(SHOTS, 'walk-mywork.png') });
+  await s.page.click('[data-a-read]');
+  await s.page.waitForSelector('.modal-host >> text=Scope covered');
+  ok('reads the summary with its scope');
+  await s.page.click('.modal-host [data-close]');
+  await s.page.click('[data-a-sign]');
+  await s.page.waitForSelector('.modal-host [data-sig-file]');
+  ok('the signing panel opens on a step-up-fresh session');
+  await s.page.setInputFiles('.modal-host [data-sig-file]', sigFile);
+  await s.page.waitForSelector('.modal-host [data-sig-canvas]', { state: 'visible' });
+  const box = (await s.page.locator('.modal-host [data-sig-canvas]').boundingBox());
+  await s.page.mouse.move(box.x + box.width * 0.1, box.y + box.height * 0.2);
+  await s.page.mouse.down();
+  await s.page.mouse.move(box.x + box.width * 0.9, box.y + box.height * 0.8, { steps: 5 });
+  await s.page.mouse.up();
+  await s.page.click('.modal-host [data-sig-use]');
+  await s.page.waitForSelector('.modal-host img[alt="Your signature as it will be placed"]', { timeout: 20000 });
+  ok('crops, uploads, and shows the rebuilt signature');
+  const disabledBefore = await s.page.locator('.modal-host [data-sig-consent]').isDisabled();
+  if (disabledBefore) bad('consent enabled after preview', 'still disabled'); else ok('the statement can be ticked once the preview is shown');
+  await s.page.locator('.modal-host [data-sig-consent]').scrollIntoViewIfNeeded();
+  if (SHOTS) await s.page.screenshot({ path: join(SHOTS, 'walk-sign.png') });
+  await s.page.check('.modal-host [data-sig-consent]');
+  await s.page.waitForSelector('.modal-host >> text=Signed at', { timeout: 20000 });
+  ok('ticking the statement signs, with a timestamped acknowledgement');
+  const record = agreements.revisionOf(ctxOf(pm), drafted.agreementId, 1);
+  if (record.status === 'PARTIALLY_SIGNED' && record.signatures.length === 1 && record.signatures[0].party === 'SUPPLIER') ok('the record holds one supplier signature'); else bad('record', `${record.status} ${record.signatures.length}`);
+  const storage = await s.page.evaluate(() => JSON.stringify({ local: Object.keys(localStorage), session: Object.keys(sessionStorage) }));
+  if (/sig|signature/i.test(storage)) bad('nothing of the scan kept in storage', storage); else ok('nothing of the scan is kept in browser storage');
+  await s.page.click('.modal-host [data-close]');
+  if (s.errors.length) bad('supplier page errors', s.errors.join(' | ')); else ok('no script errors on the supplier side');
+  await s.context.close();
+
+  // Host signatory: Coordination → Agreements → Sign; then finalisation and delivery.
+  const o = await asUser(seed.users.owner.id);
+  await o.page.goto(`${base}/app/coordination`, { waitUntil: 'domcontentloaded' });
+  await o.page.waitForSelector('h2:has-text("Agreements")', { timeout: 40000 });
+  ok('the host sees the Agreements card');
+  if (SHOTS) await o.page.screenshot({ path: join(SHOTS, 'walk-host.png') });
+  await o.page.click('[data-ag="sign"]');
+  await o.page.waitForSelector('.modal-host [data-sig-file]');
+  await o.page.setInputFiles('.modal-host [data-sig-file]', sigFile);
+  await o.page.click('.modal-host [data-sig-use]');
+  await o.page.waitForSelector('.modal-host img[alt="Your signature as it will be placed"]', { timeout: 20000 });
+  await o.page.check('.modal-host [data-sig-consent]');
+  await o.page.waitForSelector('.modal-host >> text=Every party has signed', { timeout: 20000 });
+  ok('the host signs last and is told the executed PDF is being made');
+  for (let i = 0; i < 40; i++) { if (agreements.revisionOf(ctxOf(pm), drafted.agreementId, 1).status === 'EXECUTED' && agreements.revisionOf(ctxOf(pm), drafted.agreementId, 1).deliveries.every((d) => d.status !== 'PENDING')) break; await new Promise((r) => setTimeout(r, 250)); }
+  const executed = agreements.revisionOf(ctxOf(pm), drafted.agreementId, 1);
+  if (executed.status === 'EXECUTED' && executed.deliveries.length === 2 && executed.deliveries.every((d) => d.status === 'SENT')) ok('finalised by the sign route and both copies sent'); else bad('executed', `${executed.status} ${JSON.stringify(executed.deliveries.map((d) => d.status))}`);
+  await o.page.click('.modal-host [data-close]');
+  await o.page.waitForTimeout(1500);
+  await o.page.reload({ waitUntil: 'domcontentloaded' });
+  await o.page.waitForSelector('text=Delivery of executed agreements', { timeout: 30000 });
+  await o.page.waitForTimeout(2500);
+  await o.page.locator('h2:has-text("Agreements")').scrollIntoViewIfNeeded();
+  ok('the host sees both deliveries');
+  if (SHOTS) await o.page.screenshot({ path: join(SHOTS, 'walk-host-executed.png') });
+  await o.context.close();
+  // A second agreement left in draft, and every host button and form opened once as the PM.
+  const second = agreements.draftAgreement(platform, ctxOf(pm), { supplierId: civils, packageIds: [packageId], form: { name: 'JCT DBSub/C', edition: '2016' }, jurisdiction: 'ENGLAND_AND_WALES', executionProfile: 'DEED', contractSumMinor: 1000, vatBasis: 'Reverse charge', startOn: '2027-01-04', finishOn: '2027-06-30', sections: { CHANGES: { applicable: true, lines: ['x'] }, DELIVERY: { applicable: true, lines: ['y'] } }, annexes: [{ title: 'Conditions', kind: 'CONDITIONS', evidenceHash: await held('c2'), precedence: 1 }], hostSignatoryUserId: seed.users.owner.id, hostCapacity: 'MD', supplierSignatoryIds: [appointed.signatoryId] }, key());
+  const p2 = await asUser(seed.users.pm.id);
+  await p2.page.goto(`${base}/app/coordination`, { waitUntil: 'domcontentloaded' });
+  await p2.page.waitForSelector('h2:has-text("Agreements")', { timeout: 40000 });
+  await p2.page.waitForTimeout(1500);
+  const openAndClose = async (selector, expect) => {
+    await p2.page.locator(selector).first().click();
+    await p2.page.waitForSelector(`.modal-host >> text=${expect}`, { timeout: 15000 });
+    await p2.page.locator('.modal-host [data-close]').first().click();
+    await p2.page.waitForTimeout(300);
+  };
+  for (const [selector, expect] of [
+    ['[data-ag="read"]', 'Scope covered'],
+    ['[data-ag="findings"]', 'Executed outside the platform'],
+    ['[data-ag="submit"]', 'Put SA-0002 revision 1 up for review'],
+    ['[data-ag="revise"]', 'Revise SA-0001'],
+    ['[data-ag="dispute"]', 'Dispute the coverage'],
+    ['[data-ag-draft]', 'Draft a subcontract agreement'],
+    ['[data-ag-historic]', 'Record a contract signed before the platform'],
+    ['[data-ag-contact]', 'Change the supplier'],
+  ]) {
+    try { await openAndClose(selector, expect); ok(`opens ${selector}`); } catch (error) { bad(`opens ${selector}`, error instanceof Error ? error.message.split('\n')[0] : error); }
+  }
+  // Change the draft: the form opens filled in, and saving keeps the held conditions and moves the record on.
+  try {
+    await p2.page.locator('[data-ag="edit"]').first().click();
+    await p2.page.waitForSelector('.modal-host >> text=Change SA-0002 revision 1', { timeout: 15000 });
+    const filled = await p2.page.locator('.modal-host [name="formName"]').inputValue();
+    if (filled !== 'JCT DBSub/C') throw new Error(`the form opened with “${filled}”`);
+    await p2.page.fill('.modal-host [name="hostCapacity"]', 'Chief Executive');
+    await p2.page.locator('.modal-host button', { hasText: 'Save' }).click();
+    for (let i = 0; i < 40 && agreements.revisionOf(ctxOf(pm), second.agreementId, 1).hostCapacity !== 'Chief Executive'; i++) await new Promise((r) => setTimeout(r, 250));
+    const changed = agreements.revisionOf(ctxOf(pm), second.agreementId, 1);
+    if (changed.hostCapacity !== 'Chief Executive' || changed.annexes.length !== 1 || changed.annexes[0].kind !== 'CONDITIONS') throw new Error(JSON.stringify({ capacity: changed.hostCapacity, annexes: changed.annexes }));
+    ok('changes a draft from its filled-in form, keeping the held conditions');
+  } catch (error) {
+    bad('changes a draft', error instanceof Error ? error.message.split('\n')[0] : error);
+  }
+  await p2.context.close();
+  // The commercial manager approves agreements, so reads them.
+  const c = await asUser(commercial.actorId);
+  await c.page.goto(`${base}/app/coordination`, { waitUntil: 'domcontentloaded' });
+  try {
+    await c.page.waitForSelector('h2:has-text("Agreements")', { timeout: 40000 });
+    ok('the commercial manager who approves sees the Agreements card');
+  } catch (error) {
+    bad('the commercial manager sees the Agreements card', error instanceof Error ? error.message.split('\n')[0] : error);
+  }
+  await c.context.close();
+  if (p2.errors.length || o.errors.length || c.errors.length) bad('host page errors', [...o.errors, ...p2.errors, ...c.errors].join(' | ')); else ok('no script errors on the host side');
+
+  // Narrow viewport: the panel reflows.
+  const m = await asUser(accepted.userId);
+  await m.page.setViewportSize({ width: 360, height: 760 });
+  await m.page.goto(`${base}/app/mywork`, { waitUntil: 'domcontentloaded' });
+  await m.page.waitForSelector('text=Agreements to sign', { timeout: 30000 });
+  const overflow = await m.page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+  if (overflow) bad('mobile reflow', 'horizontal scroll'); else ok('My Work with agreements reflows at 360px');
+  if (SHOTS) await m.page.screenshot({ path: join(SHOTS, 'walk-mobile.png') });
+  await m.context.close();
+} catch (error) {
+  bad('walk', error instanceof Error ? error.stack : error);
+} finally {
+  await browser.close();
+  server.close();
+  relay.close();
+}
+console.log(results.filter((r) => r.startsWith('FAILED')).length ? 'WALK FAILED' : 'WALK PASSED');
+process.exit(results.some((r) => r.startsWith('FAILED')) ? 1 : 0);

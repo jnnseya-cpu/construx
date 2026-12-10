@@ -1,7 +1,7 @@
 import { api } from '../lib/api.js';
 import { command } from '../lib/command.js';
 import { badge, date, html, humanise, modal, notice, reading, render, statusTone, table, toast } from '../lib/ui.js';
-import { can } from '../app.js';
+import { can, hasModule } from '../app.js';
 
 /**
  * Subcontract agreements, signed before start (specification §13).
@@ -388,6 +388,7 @@ function hostActions(row, mayAward, mayDraft, mayUpdate) {
   add('read', 'Read');
   if (row.issued) add('pdf-issued', 'PDF');
   if (row.final || row.instrument?.verifiedBy) add('pdf-executed', 'Executed PDF');
+  if (row.status === 'DRAFT' && mayUpdate && row.route === 'ELECTRONIC') add('edit', 'Change');
   if (row.status === 'DRAFT' && mayUpdate) add('submit', 'Put up for review');
   if ((row.status === 'DRAFT' || row.status === 'REVIEW') && row.route !== 'HISTORIC') add('findings', 'Check');
   if (row.status === 'REVIEW' && mayAward && row.route === 'ELECTRONIC' && !row.instrument) add('issue', 'Issue for signature', false);
@@ -408,10 +409,12 @@ export async function hostAgreements(container, projectId, register, refresh) {
     render(container, '');
     return;
   }
-  const [agreements, signatories, emails] = await Promise.all([
-    api.read(`/v1/projects/${projectId}/subcontract-agreements`, 'PROCUREMENT_AWARD', 'LEGAL_L4').catch((error) => ({ error })),
-    api.read(`/v1/projects/${projectId}/subcontract-signatories`, 'PROCUREMENT_AWARD', 'LEGAL_L4').catch((error) => ({ error })),
+  const [agreements, signatories, emails, studio] = await Promise.all([
+    api.read(`/v1/projects/${projectId}/subcontract-agreements`, 'PROCUREMENT_AWARD', 'COMMERCIAL_L3').catch((error) => ({ error })),
+    api.read(`/v1/projects/${projectId}/subcontract-signatories`, 'PROCUREMENT_AWARD', 'COMMERCIAL_L3').catch((error) => ({ error })),
     api.get('/v1/organisation/main-emails').catch((error) => ({ error })),
+    // The approved particulars an agreement reconciles to, where the company holds Contracts Studio and the role reads it.
+    hasModule('CONTRACTS_STUDIO') && can('CONTRACTS_CLAIMS', 'R') ? api.read(`/v1/projects/${projectId}/contract-studio`, 'CONTRACTS_CLAIMS', 'COMMERCIAL_L3').catch(() => null) : Promise.resolve(null),
   ]);
   if (agreements?.error || !agreements) {
     render(container, agreements?.error && agreements.error.status !== 403 ? notice(`Agreements could not be read: ${agreements.error.message}`, 'bad') : '');
@@ -524,6 +527,57 @@ export async function hostAgreements(container, projectId, register, refresh) {
     { name: 'finishOn', label: 'Completion', type: 'date', required: true },
   ];
 
+  const approvedDrafts = (studio?.drafts ?? []).filter((draft) => draft.status === 'APPROVED' || draft.status === 'EXECUTED');
+  /** The drafting form, empty for a new agreement or filled from a draft revision being changed. */
+  const draftFields = (row) => {
+    const section = (key) => row?.sections.find((entry) => entry.key === key)?.lines.join('\n') ?? '';
+    const conditions = row?.annexes.find((annex) => annex.kind === 'CONDITIONS');
+    const schedule = row?.annexes.find((annex) => annex.kind !== 'CONDITIONS');
+    return [
+      ...commonFields.map((field) => ({ ...field, ...(row ? { value: { supplierId: row.supplierId, packageIds: row.packageIds, formName: row.form.name, formEdition: row.form.edition, jurisdiction: row.jurisdiction, executionProfile: row.executionProfile, contractSumMinor: row.contractSumMinor, vatBasis: row.vatBasis, startOn: row.startOn, finishOn: row.finishOn }[field.name] } : {}) })),
+      { name: 'amendments', label: 'Amendments to the form, one per line', type: 'textarea', required: false, value: row?.amendments.join('\n') ?? '' },
+      ...(approvedDrafts.length ? [{ name: 'contractDraftId', label: 'Approved contract particulars (Contracts Studio) it must agree with', type: 'select', required: false, value: row?.contractDraft?.draftId ?? '', options: [{ value: '', label: 'None' }, ...approvedDrafts.map((draft) => ({ value: draft.id, label: `${draft.reference} — ${draft.title}` }))] }] : []),
+      { name: 'commitmentId', label: 'Subcontract or order id this agreement prices (checked against its value)', type: 'text', required: false, value: row?.commitment?.contractId ?? '' },
+      { name: 'changes', label: 'Changes and risk — what the terms say, one point per line', type: 'textarea', required: true, value: section('CHANGES') },
+      { name: 'delivery', label: 'Delivery and closeout — what the terms say, one point per line', type: 'textarea', required: true, value: section('DELIVERY') },
+      { name: 'conditionsTitle', label: 'Conditions of contract — title', type: 'text', required: true, value: conditions?.title ?? '' },
+      { name: 'conditionsHash', label: row ? 'Conditions of contract — a replacement file (leave empty to keep the one held)' : 'Conditions of contract — the file (first in precedence)', type: 'file', required: !row },
+      { name: 'scheduleTitle', label: 'Schedule of amendments or other annex — title', type: 'text', required: false, value: schedule?.title ?? '' },
+      { name: 'scheduleHash', label: row && schedule ? 'That annex — a replacement file (leave empty to keep the one held)' : 'That annex — the file (second in precedence)', type: 'file', required: false },
+      { name: 'hostSignatoryUserId', label: 'Signs for your company', type: 'select', required: true, value: row?.hostSignatoryUserId ?? '', options: agreements.hostSignatories.map((person) => ({ value: person.userId, label: `${person.name}, ${person.title}` })), hint: 'Contract signatories are named on the organisation profile.' },
+      { name: 'hostCapacity', label: 'In the capacity of', type: 'text', required: true, placeholder: 'Director', value: row?.hostCapacity ?? '' },
+      { name: 'supplierSignatoryId', label: 'Signs for the supplier', type: 'select', required: true, value: row?.supplierSignatoryIds[0] ?? '', options: people.filter((person) => person.status !== 'REVOKED').map((person) => ({ value: person.id, label: `${person.name} (${supplierName(person.supplierId)})` })), hint: 'Appoint a signatory first.' },
+    ];
+  };
+  const draftBody = (row) => (values) => {
+    const conditions = row?.annexes.find((annex) => annex.kind === 'CONDITIONS');
+    const schedule = row?.annexes.find((annex) => annex.kind !== 'CONDITIONS');
+    const conditionsHash = values.conditionsHash || conditions?.evidenceHash;
+    const scheduleHash = values.scheduleHash || schedule?.evidenceHash;
+    return {
+      supplierId: values.supplierId,
+      packageIds: values.packageIds,
+      form: { name: values.formName, edition: values.formEdition },
+      jurisdiction: values.jurisdiction,
+      executionProfile: values.executionProfile,
+      amendments: lines(values.amendments),
+      ...(values.contractDraftId ? { contractDraftId: values.contractDraftId } : {}),
+      ...(values.commitmentId ? { commitmentId: values.commitmentId.trim() } : {}),
+      contractSumMinor: Number(values.contractSumMinor),
+      vatBasis: values.vatBasis,
+      startOn: values.startOn,
+      finishOn: values.finishOn,
+      sections: { CHANGES: { applicable: true, lines: lines(values.changes) }, DELIVERY: { applicable: true, lines: lines(values.delivery) } },
+      annexes: [
+        { title: values.conditionsTitle, kind: 'CONDITIONS', evidenceHash: conditionsHash, precedence: 1 },
+        ...(scheduleHash ? [{ title: values.scheduleTitle || 'Schedule of amendments', kind: schedule?.kind ?? 'AMENDMENTS', evidenceHash: scheduleHash, precedence: 2 }] : []),
+      ],
+      hostSignatoryUserId: values.hostSignatoryUserId,
+      hostCapacity: values.hostCapacity,
+      supplierSignatoryIds: [values.supplierSignatoryId],
+    };
+  };
+
   container.querySelector('[data-ag-draft]')?.addEventListener('click', () =>
     run(
       {
@@ -531,41 +585,8 @@ export async function hostAgreements(container, projectId, register, refresh) {
         intent: 'Somebody else with award approval issues it, once it has been reviewed. Its scope is fixed from the issued scope when it is issued.',
         path: `/v1/projects/${projectId}/subcontract-agreements`,
         submitLabel: 'Draft',
-        fields: [
-          ...commonFields,
-          { name: 'amendments', label: 'Amendments to the form, one per line', type: 'textarea', required: false },
-          { name: 'commitmentId', label: 'Subcontract or order id this agreement prices (checked against its value)', type: 'text', required: false },
-          { name: 'changes', label: 'Changes and risk — what the terms say, one point per line', type: 'textarea', required: true },
-          { name: 'delivery', label: 'Delivery and closeout — what the terms say, one point per line', type: 'textarea', required: true },
-          { name: 'conditionsTitle', label: 'Conditions of contract — title', type: 'text', required: true },
-          { name: 'conditionsHash', label: 'Conditions of contract — the file (first in precedence)', type: 'file', required: true },
-          { name: 'scheduleTitle', label: 'Schedule of amendments or other annex — title', type: 'text', required: false },
-          { name: 'scheduleHash', label: 'That annex — the file (second in precedence)', type: 'file', required: false },
-          { name: 'hostSignatoryUserId', label: 'Signs for your company', type: 'select', required: true, options: agreements.hostSignatories.map((person) => ({ value: person.userId, label: `${person.name}, ${person.title}` })), hint: 'Contract signatories are named on the organisation profile.' },
-          { name: 'hostCapacity', label: 'In the capacity of', type: 'text', required: true, placeholder: 'Director' },
-          { name: 'supplierSignatoryId', label: 'Signs for the supplier', type: 'select', required: true, options: people.filter((person) => person.status !== 'REVOKED').map((person) => ({ value: person.id, label: `${person.name} (${supplierName(person.supplierId)})` })), hint: 'Appoint a signatory first.' },
-        ],
-        transform: (values) => ({
-          supplierId: values.supplierId,
-          packageIds: values.packageIds,
-          form: { name: values.formName, edition: values.formEdition },
-          jurisdiction: values.jurisdiction,
-          executionProfile: values.executionProfile,
-          amendments: lines(values.amendments),
-          ...(values.commitmentId ? { commitmentId: values.commitmentId.trim() } : {}),
-          contractSumMinor: Number(values.contractSumMinor),
-          vatBasis: values.vatBasis,
-          startOn: values.startOn,
-          finishOn: values.finishOn,
-          sections: { CHANGES: { applicable: true, lines: lines(values.changes) }, DELIVERY: { applicable: true, lines: lines(values.delivery) } },
-          annexes: [
-            { title: values.conditionsTitle, kind: 'CONDITIONS', evidenceHash: values.conditionsHash, precedence: 1 },
-            ...(values.scheduleHash ? [{ title: values.scheduleTitle || 'Schedule of amendments', kind: 'AMENDMENTS', evidenceHash: values.scheduleHash, precedence: 2 }] : []),
-          ],
-          hostSignatoryUserId: values.hostSignatoryUserId,
-          hostCapacity: values.hostCapacity,
-          supplierSignatoryIds: [values.supplierSignatoryId],
-        }),
+        fields: draftFields(null),
+        transform: draftBody(null),
       },
       'Agreement drafted',
     ),
@@ -657,6 +678,20 @@ export async function hostAgreements(container, projectId, register, refresh) {
             content: found.findings.length ? html`${found.findings.map((finding) => html`<div style="margin-bottom:8px">${badge(humanise(finding.code), 'bad')} <b>${finding.subject}</b> — ${finding.message}<div class="sub">${finding.remedy}</div></div>`)}` : notice('Nothing stops it being issued.', 'ok'),
           });
         }
+        case 'edit':
+          return run(
+            {
+              title: `Change ${label}`,
+              intent: 'Only a draft changes. Anything already issued is changed by a new revision.',
+              path: `/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}`,
+              method: 'PUT',
+              ifMatch: row.recordVersion,
+              submitLabel: 'Save',
+              fields: draftFields(row),
+              transform: draftBody(row),
+            },
+            'Draft changed',
+          );
         case 'submit':
           return run({ title: `Put ${label} up for review`, intent: 'Somebody else with award approval issues it.', path: `/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/commands/submit`, submitLabel: 'Put up for review', fields: [], ifMatch: row.recordVersion }, 'In review');
         case 'return':

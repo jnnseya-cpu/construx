@@ -253,7 +253,7 @@ export function assertMayRead(ctx: EngineContext, agreement: SubcontractAgreemen
     if (!supplierMaySee(ctx, agreement)) throw new DomainError('AGREEMENT_NOT_FOUND', 'No such agreement revision on this project.', 404);
     return 'SUPPLIER';
   }
-  authorise(ctx, 'PROCUREMENT_AWARD', 'R', { dataSensitivity: 'LEGAL_L4' });
+  authorise(ctx, 'PROCUREMENT_AWARD', 'R', { dataSensitivity: 'COMMERCIAL_L3' });
   return 'HOST';
 }
 
@@ -1202,7 +1202,7 @@ export function mobilisationFindings(ctx: EngineContext, packageId: string, supp
 export function agreementRegister(ctx: EngineContext): { agreements: Array<Record<string, unknown>> } {
   requireCoordination(ctx);
   if (isSupplierCaller(ctx)) throw new ForbiddenError('A supplier sees its agreements under My Work.', 'SUPPLIER_SCOPE');
-  authorise(ctx, 'PROCUREMENT_AWARD', 'R', { dataSensitivity: 'LEGAL_L4' });
+  authorise(ctx, 'PROCUREMENT_AWARD', 'R', { dataSensitivity: 'COMMERCIAL_L3' });
   return { agreements: agreements(ctx).sort((a, b) => a.reference.localeCompare(b.reference) || a.version - b.version).map((entry) => summaryOf(entry, 'HOST')) };
 }
 

@@ -813,7 +813,7 @@ export function agreementView(platform: Platform, ctx: EngineContext, agreementI
     if (!supplierMaySee(ctx, agreement)) throw new DomainError('AGREEMENT_NOT_FOUND', 'No such agreement revision on this project.', 404);
   } else {
     const mine = agreement.slots.some((slot) => slot.userId === ctx.auth.actorId && slot.party === 'HOST');
-    if (!mine) authorise(ctx, 'PROCUREMENT_AWARD', 'R', { dataSensitivity: 'LEGAL_L4' });
+    if (!mine) authorise(ctx, 'PROCUREMENT_AWARD', 'R', { dataSensitivity: 'COMMERCIAL_L3' });
   }
   const slot = agreement.slots.find((candidate) => candidate.userId === ctx.auth.actorId && (candidate.party === 'SUPPLIER') === (viewer === 'SUPPLIER'));
   const signed = slot ? agreement.signatures.find((entry) => entry.slotId === slot.slotId) : undefined;
@@ -845,7 +845,7 @@ export async function agreementPdf(platform: Platform, ctx: EngineContext, agree
   if (isSupplierCaller(ctx)) {
     if (!supplierMaySee(ctx, agreement) || agreement.status === 'DRAFT' || agreement.status === 'REVIEW') throw new DomainError('AGREEMENT_NOT_FOUND', 'No such agreement revision on this project.', 404);
   } else if (!agreement.slots.some((slot) => slot.userId === ctx.auth.actorId && slot.party === 'HOST')) {
-    authorise(ctx, 'PROCUREMENT_AWARD', 'R', { dataSensitivity: 'LEGAL_L4' });
+    authorise(ctx, 'PROCUREMENT_AWARD', 'R', { dataSensitivity: 'COMMERCIAL_L3' });
   }
   let hash: string | undefined;
   let filename = `${agreement.reference}-rev${agreement.version}-${which}.pdf`;

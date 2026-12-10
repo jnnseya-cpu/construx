@@ -40767,13 +40767,16 @@ the sign command, finalisation, delivery, bounces and the sweep), with
   a one-time link (72 h, hash kept) confirmed by a deliberate press on
   `/v1/organisation-email/verify` (inert on GET, because mail scanners open
   links). Changing the address unverifies it.
-- **Access.** The host reads agreements with award read at LEGAL_L4; a supplier
+- **Access.** The host reads agreements with award read at Commercial-L3 (not
+  Legal-L4, which the commercial manager who approves them is not cleared for); a supplier
   only where it is a party (a bound signatory, or a commercial grant on a
   covered package); anybody else gets 404. Agreement PDFs, snapshots, annexes
-  and evidence of authority are restricted evidence types: the generic evidence
+  and evidence of authority are restricted evidence types — and so now are
+  procurement's own executed subcontracts (`EXECUTED_SUBCONTRACT`), which were
+  served to anyone with evidence read, suppliers included: the generic evidence
   register and download serve them only to award readers, never to a supplier.
 - **Screens.** Coordination → *Agreements* (draft, check, review, issue,
-  record and verify an instrument, revise, void, answer queries, sign as the
+  change a draft, record and verify an instrument, revise, void, answer queries, sign as the
   host, finalise again, dispute and restore, deliveries with send-again and
   reconcile, signatories, main addresses). My Work → *Agreements to sign*
   (read, PDF, annexes, ask, decline, sign). One signing panel for both: file or
@@ -40792,7 +40795,7 @@ The CDE is the design-information register every trade reads, so filing a
 contract there would put one supplier's commercial terms in front of the
 others.
 
-**Tested** (`tests/agreements.test.ts`, 21, plus the coordination suite's
+**Tested** (`tests/agreements.test.ts`, 22, plus the coordination suite's
 fixtures moved onto verified historic agreements): every §13.5 scenario —
 start without signing refused while collaboration works; one signature placed
 in the right field with name, capacity and time; a replay returning the same
@@ -40808,18 +40811,24 @@ Also the quarantine path against a scanner that does not answer, the scan
 kept out of the evidence namespace, ambiguous delivery and reconciliation, a
 dispute stopping a released start, and over the wire: session, upload with a
 crop, sign, PDF and annex to a party only, restricted evidence refused to a
-supplier and to a role without award read, the verification page. The SMTP
-relay is a socket that speaks SMTP; the PDFs are the real renderer's.
+supplier and to a role without award read, the verification page, and an
+executed procurement subcontract refused to another supplier. The SMTP relay is
+a socket that speaks SMTP; the PDFs are the real renderer's.
+
+**In a browser** (`tools/agreementwalk.mjs`, CI `browser`): the demonstration
+tenancy does not hold coordination, so the walks against it never reach these
+screens. This one seeds its own server and, in Chromium, has the supplier's
+signatory read, photograph, crop, see the rebuilt signature and tick the
+statement (nothing of the scan left in storage); the host sign last, with the
+executed PDF made and both copies sent; every host action open without a
+script error; a draft changed from its filled-in form; the commercial manager
+see the card; and My Work reflow at 360px. It found two defects the unit tests
+could not (a stale variable that stopped the card drawing, and the clearance
+that hid it from the commercial manager).
 
 **Not done:** an advanced or qualified electronic signature (no certificate,
 no trust service) — the electronic route is a simple electronic signature with
 an explicit consent, which is why deeds and Scotland go the alternative route.
-Changing a draft is in the API (`PUT …/revisions/:version`) and not on the
-screen (the screen voids and drafts again). The host's main address is changed
-on the organisation profile, not on this screen.
+The host's main address is changed on the organisation profile, not on this
+screen.
 
-**Found and not changed (rule 11):** evidence of type `EXECUTED_SUBCONTRACT`
-(procurement's own executed subcontracts) is still served by the generic
-evidence routes to anyone with evidence read, suppliers included. The same
-restriction as the agreement types would close it; it is procurement's record
-and is left for its own change.

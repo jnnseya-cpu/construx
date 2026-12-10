@@ -808,7 +808,7 @@ export function command({
             const target = typeof path === 'function' ? path(run) : path;
             response =
               method === 'PUT'
-                ? await api.put(target, payload)
+                ? await api.put(target, payload, ifMatch === undefined ? undefined : { ifMatch })
                 : method === 'PATCH'
                   ? await api.patch(target, payload, ifMatch === undefined ? {} : { ifMatch })
                   : await api.post(target, payload, ifMatch === undefined ? undefined : { ifMatch });

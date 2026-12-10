@@ -739,9 +739,21 @@ describe('on the wire', () => {
       assert.ok(!JSON.stringify(register.json).includes('SUBCONTRACT_AGREEMENT_'), 'not listed');
     }
     assert.equal((await call(seed.users.safety!.auth, 'GET', '/v1/projects/:projectId/entities/AgreementSignatureArtifact')).status >= 400, true, 'signature records are not served by the generic read');
+    // The commercial manager approves and issues agreements, so reads them (Commercial-L3).
+    assert.equal((await call(commercial, 'GET', '/v1/projects/:projectId/subcontract-agreements')).status, 200);
     const awards = await call(commercial, 'GET', '/v1/projects/:projectId/evidence');
     assert.equal(awards.status, 200);
     assert.ok(JSON.stringify(awards.json).includes('SUBCONTRACT_AGREEMENT_EXECUTED'));
+  });
+
+  it('serves an executed subcontract from procurement only to award readers, never to another supplier', async () => {
+    const bytes = Buffer.from(`%PDF-1.4 executed subcontract ${randomUUID()}`);
+    const hash = hashBytes(bytes);
+    platform.ledger.commit({ tenantId: seed.tenantId, projectId: project, actor: { refType: 'User', refId: seed.users.pm!.id }, source: 'WEB', correlationId: `fixture-${randomUUID()}`, eventType: 'EVIDENCE_REGISTERED', entity: { refType: 'EvidenceItem', refId: `EV-${randomUUID()}` }, nextState: { type: 'EXECUTED_SUBCONTRACT', hash, description: 'Executed subcontract SC-9', linkedEntities: [], capturedAt: new Date().toISOString(), capturedBy: seed.users.pm!.id } });
+    await platform.evidence.store(seed.tenantId, hash, bytes, 'application/pdf');
+    assert.equal((await call(civilsSigner.auth, 'GET', `/v1/evidence/${encodeURIComponent(hash)}`)).status, 404);
+    assert.equal((await call(seed.users.safety!.auth, 'GET', `/v1/evidence/${encodeURIComponent(hash)}`)).status, 403);
+    assert.equal((await call(commercial, 'GET', `/v1/evidence/${encodeURIComponent(hash)}`)).status, 200);
   });
 
   it('asks for a deliberate press on the verification page, and confirms on the post', async () => {

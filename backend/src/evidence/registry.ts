@@ -50,8 +50,9 @@ type EvidenceState = {
  * Evidence that is a party's contract, not project evidence.
  *
  * An executed subcontract agreement, the PDF issued for signature, the frozen
- * record it was rendered from, its annexes and a signatory's evidence of
- * authority are registered as evidence so the events that
+ * record it was rendered from, its annexes, a signatory's evidence of
+ * authority, and procurement's own executed subcontracts are registered as
+ * evidence so the events that
  * depend on them can cite them — and the generic evidence register and download
  * serve anything to anyone who may read project evidence, which includes every
  * other trade's supplier. These types are listed and served only to a person
@@ -59,7 +60,7 @@ type EvidenceState = {
  * the generic route: a supplier reaches its own agreement through the
  * agreement's routes, which check it is a party.
  */
-export const RESTRICTED_EVIDENCE_TYPES: ReadonlySet<string> = new Set(['SUBCONTRACT_AGREEMENT_ISSUED', 'SUBCONTRACT_AGREEMENT_SNAPSHOT', 'SUBCONTRACT_AGREEMENT_EXECUTED', 'AGREEMENT_ANNEX', 'SIGNING_AUTHORITY']);
+export const RESTRICTED_EVIDENCE_TYPES: ReadonlySet<string> = new Set(['SUBCONTRACT_AGREEMENT_ISSUED', 'SUBCONTRACT_AGREEMENT_SNAPSHOT', 'SUBCONTRACT_AGREEMENT_EXECUTED', 'AGREEMENT_ANNEX', 'SIGNING_AUTHORITY', 'EXECUTED_SUBCONTRACT']);
 
 export function isRestrictedEvidence(record: EntityRecord | undefined): boolean {
   return Boolean(record && RESTRICTED_EVIDENCE_TYPES.has(String(record.state.type ?? '')));
