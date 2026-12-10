@@ -498,7 +498,7 @@ export async function hostAgreements(container, projectId, register, refresh) {
               html`${entry.legalName}<div class="sub">${entry.kind === 'HOST' ? 'Your company (organisation profile)' : 'Supplier (supply-chain register)'}</div>`,
               entry.address ?? html`<span class="sub">None saved</span>`,
               entry.verified ? badge(`Verified ${date(entry.verifiedAt)}`, 'ok') : entry.pending ? badge(`Link sent, expires ${date(entry.pending.expiresAt)}`, 'warn') : badge('Not verified', 'bad'),
-              html`${mayUpdate && entry.address && !entry.verified ? html`<button class="btn quiet sm" data-ag-verify="${entry.kind === 'HOST' ? '' : entry.entityId}">Send a verification link</button>` : ''}${mayUpdate && entry.kind === 'SUPPLIER' ? html` <button class="btn quiet sm" data-ag-contact="${entry.entityId}">Change</button>` : ''}`,
+              html`${mayUpdate && entry.address && !entry.verified ? html`<button class="btn quiet sm" data-ag-verify="${entry.kind === 'HOST' ? '' : entry.entityId}">Send a verification link</button>` : ''}${mayUpdate && entry.kind === 'SUPPLIER' ? html` <button class="btn quiet sm" data-ag-contact="${entry.entityId}">Change</button>` : ''}${entry.kind === 'HOST' && can('ENTERPRISE_STRUCTURE', 'U') ? html` <button class="btn quiet sm" data-ag-host-contact>Change</button>` : ''}`,
             ]),
           })}
     </div>`,
@@ -774,6 +774,21 @@ export async function hostAgreements(container, projectId, register, refresh) {
         toast('Not sent', error.message, 'err');
       }
     }),
+  );
+  container.querySelector('[data-ag-host-contact]')?.addEventListener('click', () =>
+    run(
+      {
+        title: 'Change your company’s main address',
+        intent: 'Saved on the organisation profile as a new version. Executed agreements are sent to it only once the link sent to it has been confirmed.',
+        path: '/v1/company/issuer',
+        method: 'PUT',
+        submitLabel: 'Save',
+        fields: [{ name: 'email', label: 'Main e-mail address', type: 'text', required: true, value: emails.host?.address ?? '' }],
+        validate: (values) => (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(values.email ?? '').trim()) ? undefined : { field: 'email', message: 'An e-mail address, such as contracts@company.example' }),
+        transform: (values) => ({ issuer: { contact: { email: String(values.email).trim() } } }),
+      },
+      'Saved — now send it a verification link',
+    ),
   );
   container.querySelectorAll('[data-ag-contact]').forEach((button) =>
     button.addEventListener('click', () =>

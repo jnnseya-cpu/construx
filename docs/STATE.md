@@ -40784,7 +40784,8 @@ the sign command, finalisation, delivery, bounces and the sweep), with
 - **Screens.** Coordination → *Agreements* (draft, check, review, issue,
   change a draft, record and verify an instrument, revise, void, answer queries, sign as the
   host, finalise again, dispute and restore, deliveries with send-again and
-  reconcile, signatories, main addresses). My Work → *Agreements to sign*
+  reconcile, signatories, main addresses — a supplier's on the register and the
+  company's own on the organisation profile, each unverified until confirmed). My Work → *Agreements to sign*
   (read, PDF, annexes, ask, decline, sign). One signing panel for both: file or
   camera, crop on a canvas, the platform's rebuilt image shown back, the
   unticked statement whose ticking signs.
@@ -40801,7 +40802,7 @@ The CDE is the design-information register every trade reads, so filing a
 contract there would put one supplier's commercial terms in front of the
 others.
 
-**Tested** (`tests/agreements.test.ts`, 25, plus the coordination suite's
+**Tested** (`tests/agreements.test.ts`, 26, plus the coordination suite's
 fixtures moved onto verified historic agreements): every §13.5 scenario —
 start without signing refused while collaboration works; one signature placed
 in the right field with name, capacity and time; a replay returning the same
@@ -40837,6 +40838,4 @@ that hid it from the commercial manager).
 **Not done:** an advanced or qualified electronic signature (no certificate,
 no trust service) — the electronic route is a simple electronic signature with
 an explicit consent, which is why deeds and Scotland go the alternative route.
-The host's main address is changed on the organisation profile, not on this
-screen.
 

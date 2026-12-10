@@ -198,6 +198,22 @@ try {
   await o.page.locator('h2:has-text("Agreements")').scrollIntoViewIfNeeded();
   ok('the host sees both deliveries');
   if (SHOTS) await o.page.screenshot({ path: join(SHOTS, 'walk-host-executed.png') });
+  // The host's own main address, changed from the Agreements card: saved on the organisation profile, and unverified until confirmed.
+  try {
+    await o.page.locator('[data-ag-host-contact]').click();
+    await o.page.waitForSelector('.modal-host >> text=Change your company’s main address', { timeout: 15000 });
+    await o.page.fill('.modal-host [name="email"]', 'not an address');
+    await o.page.locator('.modal-host button', { hasText: 'Save' }).click();
+    await o.page.waitForSelector('.modal-host >> text=An e-mail address, such as', { timeout: 10000 });
+    await o.page.fill('.modal-host [name="email"]', 'legal@meridian.example');
+    await o.page.locator('.modal-host button', { hasText: 'Save' }).click();
+    for (let i = 0; i < 40 && orgEmail.savedMainEmail(platform, { kind: 'HOST', tenantId: seed.tenantId }).address !== 'legal@meridian.example'; i++) await new Promise((r) => setTimeout(r, 250));
+    const status = orgEmail.mainEmailStatus(platform, { kind: 'HOST', tenantId: seed.tenantId });
+    if (status.address !== 'legal@meridian.example' || status.verified) throw new Error(JSON.stringify(status));
+    ok('changes the company’s own main address, refusing one that is not an address, and it is unverified until confirmed');
+  } catch (error) {
+    bad('changes the company’s own main address', error instanceof Error ? error.message.split('\n')[0] : error);
+  }
   await o.context.close();
   // A second agreement left in draft, and every host button and form opened once as the PM.
   const second = agreements.draftAgreement(platform, ctxOf(pm), { supplierId: civils, packageIds: [packageId], form: { name: 'JCT DBSub/C', edition: '2016' }, jurisdiction: 'ENGLAND_AND_WALES', executionProfile: 'DEED', contractSumMinor: 1000, vatBasis: 'Reverse charge', startOn: '2027-01-04', finishOn: '2027-06-30', sections: { CHANGES: { applicable: true, lines: ['x'] }, DELIVERY: { applicable: true, lines: ['y'] } }, annexes: [{ title: 'Conditions', kind: 'CONDITIONS', evidenceHash: await held('c2'), precedence: 1 }], hostSignatoryUserId: seed.users.owner.id, hostCapacity: 'MD', supplierSignatoryIds: [appointed.signatoryId] }, key());

@@ -827,3 +827,18 @@ describe('on the wire', () => {
     assert.match(await bad.text(), /Not confirmed/);
   });
 });
+
+describe('the host’s own main address', () => {
+  it('is unverified once changed on the organisation profile, and nothing can be issued until it is confirmed', async () => {
+    setIssuerProfile(platform, seed.users.admin!.auth, { issuer: { contact: { phone: '', email: 'legal@meridian.example', web: '' } } });
+    const status = orgEmail.mainEmailStatus(platform, { kind: 'HOST', tenantId: seed.tenantId });
+    assert.equal(status.address, 'legal@meridian.example');
+    assert.equal(status.verified, false);
+    const pkg = awardedPackage('AGZ', voltline);
+    const drafted = await draft([pkg], voltline, [voltSigner.signatoryId]);
+    const findings = await agreements.issueFindings(platform, as('pm'), revision(drafted.agreementId, 1));
+    assert.ok(findings.some((finding) => finding.code === 'RECIPIENT_UNVERIFIED' && finding.subject === 'Meridian Infrastructure Ltd'));
+    await verify({ kind: 'HOST', tenantId: seed.tenantId }, 'legal@meridian.example');
+    assert.ok(!(await agreements.issueFindings(platform, as('pm'), revision(drafted.agreementId, 1))).some((finding) => finding.code === 'RECIPIENT_UNVERIFIED' && finding.subject === 'Meridian Infrastructure Ltd'));
+  });
+});
