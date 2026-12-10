@@ -396,10 +396,10 @@ function hostActions(row, mayAward, mayDraft, mayUpdate) {
   if (row.status === 'REVIEW' && mayAward && !row.instrument) add('return', 'Return');
   if (row.mySlotCanSign) add('sign', 'Sign', false);
   if (row.queries.some((query) => !query.answer) && mayUpdate) add('answer', 'Answer query');
-  if (['ISSUED_FOR_SIGNATURE', 'PARTIALLY_SIGNED', 'EXECUTED', 'DECLINED', 'EXPIRED'].includes(row.status) && mayDraft && !row.supersededBy && row.route !== 'HISTORIC') add(`/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/revise`, 'Revise');
-  if (['DRAFT', 'REVIEW', 'ISSUED_FOR_SIGNATURE', 'PARTIALLY_SIGNED', 'DECLINED', 'EXPIRED'].includes(row.status) && mayAward) add(`/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/void`, 'Void');
+  if (['ISSUED_FOR_SIGNATURE', 'PARTIALLY_SIGNED', 'EXECUTED', 'DECLINED', 'EXPIRED'].includes(row.status) && mayDraft && !row.supersededBy && row.route !== 'HISTORIC') add('revise', 'Revise');
+  if (['DRAFT', 'REVIEW', 'ISSUED_FOR_SIGNATURE', 'PARTIALLY_SIGNED', 'DECLINED', 'EXPIRED'].includes(row.status) && mayAward) add('void', 'Void');
   if (row.status === 'FINALISING' && row.finalisation?.lastError && mayUpdate) add('finalise', 'Finalise again', false);
-  if (row.status === 'EXECUTED' && mayAward) add(row.dispute && !row.dispute.restored ? 'restore' : `/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/dispute`, row.dispute && !row.dispute.restored ? 'Restore coverage' : 'Dispute coverage');
+  if (row.status === 'EXECUTED' && mayAward) add(row.dispute && !row.dispute.restored ? 'restore' : 'dispute', row.dispute && !row.dispute.restored ? 'Restore coverage' : 'Dispute coverage');
   return out;
 }
 
