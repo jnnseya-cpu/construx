@@ -13406,11 +13406,12 @@ export const ROUTES: Route[] = [
     // membership gate and every project check run on it as on any project route.
     guest: 'SCOPED',
     // Raw bytes: the detached CAdES signature (.p7s, DER or PEM) the signatory's
-    // trust service made over the issued PDF. A signature with its certificate
-    // chain is a few kilobytes; this leaves room for long chains.
+    // trust service made over the issued PDF, or the PDF itself signed inside
+    // (PAdES) — the issued PDF plus a signature update, which with a visible
+    // appearance and embedded validation data runs to a few megabytes.
     upload: true,
-    maxBytes: 256 * 1024,
-    description: 'Sign with a qualified electronic signature: the detached CAdES signature over the issued PDF, made with your own qualified trust service, under a live signing session (?sessionId=). Verified over the exact issued PDF, against the trusted services, for revocation, and as yours. Needs an Idempotency-Key',
+    maxBytes: 48 * 1024 * 1024,
+    description: 'Sign with a qualified electronic signature made with your own qualified trust service, under a live signing session (?sessionId=): the detached CAdES signature over the issued PDF, or the PDF signed inside (PAdES) — the issued PDF, or the PDF as the last signatory left it, with your signature added and nothing else changed. Verified over exactly what it signs, against the trusted services, for revocation, and as yours. Needs an Idempotency-Key',
     handler: (platform, ctx) => {
       const engine = agreementContext(platform, ctx);
       return subSigning.signQualified(platform, engine, ctx.params.agreementId as string, Number(ctx.params.version), { signingSessionId: ctx.query.get('sessionId') ?? '', bytes: ctx.rawBody ?? Buffer.alloc(0) }, ctx.idempotencyKey).then((receipt) => {
@@ -13495,10 +13496,10 @@ export const ROUTES: Route[] = [
     guest: 'SCOPED',
     binary: true,
     readOnly: true,
-    description: 'The PDF issued for signature (which: issued), the executed PDF (which: executed), the ASiC-S container of the issued PDF and its qualified signatures (which: container) or an annex (which: annex, annexId), for a party to the agreement',
-    schema: { type: 'object', properties: { which: { type: 'string', enum: ['issued', 'executed', 'container', 'annex'] }, annexId: stringField }, additionalProperties: false },
+    description: 'The PDF issued for signature (which: issued), the PDF with the qualified signatures made inside it so far (which: signed), the executed PDF (which: executed), the signed instrument — the ASiC-S container of the issued PDF and its detached qualified signatures, or the PDF with them inside (which: container) — or an annex (which: annex, annexId), for a party to the agreement',
+    schema: { type: 'object', properties: { which: { type: 'string', enum: ['issued', 'signed', 'executed', 'container', 'annex'] }, annexId: stringField }, additionalProperties: false },
     handler: async (platform, ctx) => {
-      const input = body<{ which?: 'issued' | 'executed' | 'container' | 'annex'; annexId?: string }>(ctx);
+      const input = body<{ which?: 'issued' | 'signed' | 'executed' | 'container' | 'annex'; annexId?: string }>(ctx);
       const pdf = await subSigning.agreementPdf(platform, agreementContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), input.which ?? 'issued', input.annexId);
       return { bytes: pdf.bytes, contentType: pdf.contentType, filename: pdf.filename };
     },

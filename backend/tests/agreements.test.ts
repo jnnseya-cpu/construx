@@ -27,7 +27,7 @@ import { authOf, seedDemoProject, type SeedResult } from '../src/seed.ts';
 import { encodeGreyPng } from '../src/signing/handwritten.ts';
 import { AgreementSeal, verifySeal } from '../src/signing/pades.ts';
 import { beginRegistration, checkBoundEvidence, completeRegistration } from '../src/identity/passkeys.ts';
-import { authenticator, qualifiedTrustService, sealIdentity } from './helpers.ts';
+import { authenticator, padesBody, padesSign, qualifiedTrustService, sealIdentity } from './helpers.ts';
 import { parseDetached, QualifiedTrust, signatureTimestamps } from '../src/signing/cades.ts';
 import { zipEntries, zipEntryBytes } from '../src/evidence/zip.ts';
 import { spawnSync } from 'node:child_process';
@@ -883,6 +883,61 @@ describe('qualified electronic signatures, made with each signatory’s own trus
     await signing.dispatchDeliveries(platform, { tenantId: seed.tenantId, projectId: project, id: `${id}-v1` });
     const mail = received.filter((entry) => entry.data.includes(executed.final!.container!.filename));
     assert.equal(mail.length, 2, 'both organisations are sent the container');
+  });
+
+  it('accepts the PDF signed inside by each signatory in turn, and executes with that PDF as the signed instrument', async () => {
+    const pkg = awardedPackage('AGO', voltline);
+    const drafted = await draft([pkg], voltline, [voltSigner.signatoryId], { signatureLevel: 'QUALIFIED', jurisdiction: 'SCOTLAND' });
+    const id = drafted.agreementId;
+    await submitAndIssue(id, 1);
+    const issued = (await signing.agreementPdf(platform, ctxOf(voltSigner.auth), id, 1, 'issued')).bytes;
+    const issuedRevision = revision(id, 1);
+    const boxOf = (party: 'HOST' | 'SUPPLIER') => issuedRevision.issued!.fields.find((field) => field.slotId === issuedRevision.slots.find((slot) => slot.party === party)!.slotId)!;
+    const [supplierBox, hostBox] = [boxOf('SUPPLIER'), boxOf('HOST')];
+    const inside = (box: { x: number; y: number }) => `[${box.x + 4} ${box.y + 4} ${box.x + 200} ${box.y + 60}]`;
+    const kim = qtsp.issue('Kim Lowe');
+    const owner = qtsp.issue(platform.user(hostSigner.actorId).name);
+    const upload = async (auth: AuthContext, bytes: Buffer) => {
+      const session = signing.openSigningSession(platform, ctxOf(auth), id, 1).sessionId;
+      return signing.signQualified(platform, ctxOf(auth), id, 1, { signingSessionId: session, bytes }, key());
+    };
+    // Drawn in the other party's field, or with the agreement's words changed: refused, nothing recorded.
+    await refused(() => upload(voltSigner.auth, padesSign(issued, (content) => qtsp.sign(content, kim), { pageIndex: hostBox.page, rect: inside(hostBox) })), 'QUALIFIED_PDF_REFUSED');
+    const contentObject = Number(/\/Contents (\d+) 0 R/.exec(padesBody(issued, Number(/\/Kids \[(\d+) 0 R/.exec(issued.toString('latin1'))![1])))![1]);
+    await refused(() => upload(voltSigner.auth, padesSign(issued, (content) => qtsp.sign(content, kim), { pageIndex: supplierBox.page, rect: inside(supplierBox), extra: [[contentObject, '<< /Length 20 >>\nstream\nBT (Sum: 1) Tj ET\n\nendstream']] })), 'QUALIFIED_PDF_REFUSED');
+    assert.equal(revision(id, 1).signatures.length, 0);
+
+    const first = padesSign(issued, (content) => qtsp.sign(content, kim), { pageIndex: supplierBox.page, rect: inside(supplierBox), fieldName: 'Kim Lowe' });
+    assert.equal((await upload(voltSigner.auth, first)).status, 'PARTIALLY_SIGNED');
+    const afterFirst = revision(id, 1);
+    assert.equal(afterFirst.signedPdf!.signatures, 1);
+    assert.equal(afterFirst.signatures[0]!.qualified!.embedded!.fieldName, 'Kim Lowe');
+    assert.deepEqual(afterFirst.signatures[0]!.qualified!.embedded!.appearance, { page: supplierBox.page, rect: [supplierBox.x + 4, supplierBox.y + 4, supplierBox.x + 200, supplierBox.y + 60] });
+    assert.ok((await signing.agreementPdf(platform, ctxOf(hostSigner), id, 1, 'signed')).bytes.equals(first), 'the next signatory downloads the PDF as it now stands');
+    // A detached signature now, or the issued PDF signed as if nobody had: refused, saying why.
+    await refused(() => upload(hostSigner, qtsp.sign(issued, owner)), 'QUALIFIED_MODE_MISMATCH');
+    await refused(() => upload(hostSigner, padesSign(issued, (content) => qtsp.sign(content, owner), { pageIndex: hostBox.page, rect: inside(hostBox) })), 'AGREEMENT_SIGNED_PDF_STALE');
+
+    const second = padesSign(first, (content) => qtsp.sign(content, owner), { pageIndex: hostBox.page, rect: inside(hostBox) });
+    assert.equal((await upload(hostSigner, second)).status, 'FINALISING');
+    const { reports } = await signing.signatureValidation(platform, ctxOf(voltSigner.auth), id, 1);
+    assert.deepEqual(reports.map((entry) => entry.report.valid), [true, true], JSON.stringify(reports.map((entry) => entry.report.checks)));
+
+    assert.equal((await signing.finaliseAgreement(platform, { tenantId: seed.tenantId, projectId: project, id: `${id}-v1` })).executed, true);
+    const executed = revision(id, 1);
+    assert.equal(executed.final!.container!.contentType, 'application/pdf');
+    const instrument = await signing.agreementPdf(platform, ctxOf(voltSigner.auth), id, 1, 'container');
+    assert.equal(instrument.contentType, 'application/pdf');
+    assert.ok(instrument.bytes.equals(second), 'the signed instrument is the PDF both signed');
+    assert.match(instrument.filename, /-signed\.pdf$/);
+    if (spawnSync('pdfsig', ['-v']).status === 0) {
+      const dir = mkdtempSync(join(tmpdir(), 'construx-pades-'));
+      writeFileSync(join(dir, 'signed.pdf'), instrument.bytes);
+      const check = spawnSync('pdfsig', ['-nocert', join(dir, 'signed.pdf')]).stdout.toString();
+      assert.equal((check.match(/Signature is Valid/g) ?? []).length, 2, `poppler reads both signatures as valid: ${check}`);
+    }
+    await signing.dispatchDeliveries(platform, { tenantId: seed.tenantId, projectId: project, id: `${id}-v1` });
+    assert.equal(received.filter((entry) => entry.data.includes(executed.final!.container!.filename)).length, 2, 'both organisations are sent the signed PDF');
   });
 
   it('is time-stamped as it arrives, keeps the OCSP answers it relied on, and is validated again later from those alone', async () => {

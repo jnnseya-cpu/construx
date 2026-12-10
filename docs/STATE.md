@@ -40959,9 +40959,26 @@ document signed* by poppler's `pdfsig` here (not on CI, which lacks it).
 service** (`signing/cades.ts`, level QUALIFIED). The platform never makes a
 qualified signature — it holds no qualified certificate and is no qualified
 device. Each signatory downloads the issued PDF, signs it with their own
-qualified trust service as a *detached CAdES* signature, and uploads the
-`.p7s` (`POST …/revisions/:version/qualified-signatures?sessionId=`, under a
-live signing session). It is accepted only when:
+qualified trust service — as a *detached CAdES* signature (`.p7s`), or
+**inside the PDF (PAdES)** — and uploads the result (`POST
+…/revisions/:version/qualified-signatures?sessionId=`, under a live signing
+session). A revision takes one way: the first signature decides
+(`QUALIFIED_MODE_MISMATCH` otherwise). Signed inside the PDF, each signatory
+signs the PDF as the one before left it (`which: signed` downloads it; a copy
+signed from an older one is `AGREEMENT_SIGNED_PDF_STALE`), and the upload is
+read as an incremental update to the held PDF (`signing/pdfsignature.ts`): it
+must begin with that file byte for byte; it is read through its own
+cross-reference sections (classic tables or cross-reference streams), every
+entry of which must point inside the update at the object it names; the
+catalogue may gain only a form, permissions, extensions, metadata, version and
+validation data, a page only annotations, and nothing else that existed is
+redefined or freed; every annotation added is a signature widget without
+actions, drawn invisibly or inside the signatory's own field in the issued
+rendition, and none is removed; exactly one signature is added, its byte range
+the whole revision less exactly its `/Contents`; and anything after the
+signed revision adds validation data only. The CMS and the byte ranges then go
+through every check below, as a detached signature's do. The signature is
+accepted only when:
 
 - it is CMS SignedData with one signer, detached (a signature carrying its own
   copy of the document is refused), with signed content type, a message digest
@@ -41020,17 +41037,45 @@ time-stamp, else its receipt, and reports each check. A scan and a
 tick cannot sign a qualified agreement. At finalisation each signature is
 checked again over the issued PDF; the executed PDF's fields say *Qualified
 electronic signature* with the certificate's service, and every signature is
-combined into one CMS (parallel CAdES signatures, with every OCSP response
-and CRL relied on in its revocation field — version 5 when OCSP is present) in
-an **ASiC-S container**
+combined (for detached signatures) into one CMS (parallel CAdES signatures,
+with every OCSP response and CRL relied on in its revocation field — version 5
+when OCSP is present) in an **ASiC-S container**
 with the issued PDF byte for byte (`mimetype` first and stored), kept as
 `AGREEMENT_SIGNATURE_CONTAINER`, filed in the CDE contracts area beside the
 executed PDF, attached to both copies sent, and downloadable by a party.
+Signed inside the PDF, the signed instrument is instead **the PDF with every
+signature in it** (`-signed.pdf`), each signatory's file checked at
+finalisation to be a prefix of it and each signature re-verified from its own
+byte ranges; it is filed, sent and downloaded the same way. A signature inside
+a PDF cannot have a time-stamp added, so where an authority is configured the
+token taken on receipt is kept beside it, and re-validation reads it as at
+that time-stamp.
 **Scotland:** a simple contract drafted for qualified signatures goes the
 electronic route; without them it stays the alternative route. Deeds stay the
 alternative route at every level (a witness is a formality the platform does
 not perform). Issue needs a trusted service (`QUALIFIED_TRUST_UNCONFIGURED`);
 readiness lists the services trusted.
+
+**Tested (inside the PDF):** `tests/pdfsignature.test.ts` (7) against PDFs
+**signed by pyHanko**, an independent PAdES signer (`tests/fixtures/pades`,
+remade by `make.ts`; the CA and keys there are test-only): a signature in the
+signatory's field, a second signatory's over the first with the first still
+verifying from the final file, an invisible one, and one in a file pyHanko
+rewrote with cross-reference streams; then refusals, each a correctly signed
+update with one thing wrong — a changed byte of the agreement, nothing added,
+an older base, two signatures at once, the page's content stream replaced, the
+page pointed at new content, an action added to the catalogue, a
+cross-reference entry sent to other bytes, a font freed, a note drawn over the
+price, the signature drawn across the page or in the other party's field, an
+action on the field, a byte range leaving out more than the signature value,
+the first signature's widget removed or rewritten, and a page or the
+catalogue changed after the signature (validation data after it accepted); a
+signature that is not qualified or not from a trusted service refused.
+`tests/agreements.test.ts`: a Scottish agreement signed inside the PDF by both
+signatories in turn — the other party's field and changed words refused, a
+detached signature after it and a copy signed from the issued PDF refused
+saying why, both re-validated, executed with the signed PDF as the instrument,
+**both signatures read as valid by poppler's `pdfsig`**, sent to both.
 
 **Tested:** `tests/cades.test.ts` (19) against a trust service built in the test
 (root CA, qualified certificates with QC statements and a CRL address, CRLs,
@@ -41058,7 +41103,7 @@ receipt, an answer to another request and a refusal; **a token made by
 ts -verify`**; offline re-validation from the kept data valid with every
 service unreachable, and not valid for another document, an altered kept
 answer, or a kept answer saying revoked before the stamp.
-`tests/agreements.test.ts` (39): a Scottish agreement issued electronically
+`tests/agreements.test.ts` (40): a Scottish agreement issued electronically
 with qualified signatures; every refusal recording nothing; two qualified
 signatures executing it; the executed PDF; the container's entries, its PDF
 equal to the issued one, both certificates, **`openssl cms -verify` verifying
@@ -41073,14 +41118,19 @@ OCSP answers and `openssl cms -verify` reads it; the validation route over
 HTTP. `tools/agreementwalk.mjs`:
 the supplier's signatory refused in the panel for somebody else's certificate,
 then signs with their own `.p7s`, the host signs, the Scottish agreement is
-executed and its container downloads.
+executed and its container downloads; and a second Scottish agreement signed
+inside the PDF — the supplier's signatory signs the issued PDF in their own
+field, the host's panel hands the host the PDF as the supplier left it, the
+host signs inside it, the agreement is executed, *Validate signatures* shows
+both valid, and the signed PDF downloads.
 
 **Not done:** the platform does not *make* qualified signatures (each
 signatory's own trust service does), and is not a full EN 319 102-1 validator:
 it does not read the trusted lists itself (the operator supplies the
-anchors). A PAdES-signed PDF (the signature inside the
-file) is not accepted — only a detached `.p7s`, which every qualified signing
-tool can make. The seal itself is never a qualified seal: its key is a file on
+anchors). A PDF signed inside accepts no document time-stamp (`/DocTimeStamp`,
+PAdES B-LTA) in the update — the signature's own time-stamp is read — and no
+change other than the signature and validation data, so a tool that also
+fills form fields or adds comments is refused. The seal itself is never a qualified seal: its key is a file on
 the server. Deeds still go the alternative route. Whether a qualified signature
 is required for a particular Scottish subcontract is a legal judgement the
 platform does not make for the user.

@@ -821,6 +821,12 @@ released. What the operator looks after:
   addresses; with neither answering the upload is refused as "revocation
   unknown" (503) rather than accepted. The answers are kept with the signature,
   and *Validate signatures* re-checks from them without any network.
+- **Signed PDFs.** A signatory may upload the PDF signed inside (PAdES)
+  instead of a `.p7s`; the upload limit on that route is 48 MB, so a reverse
+  proxy in front of the gateway must allow bodies that large on
+  `/v1/subcontract-agreements/:agreementId/revisions/:version/qualified-signatures`. A refusal names what
+  the signing tool changed besides the signature (a filled form field, a
+  comment, a document time-stamp): sign again without it.
 - **Time-stamping** (`AGREEMENT_TSA_URL`, `AGREEMENT_TSA_TRUST_PEM`, optional
   `AGREEMENT_TSA_CREDENTIAL`). Use a qualified time-stamping service from the
   trusted list. While it is configured, a signature that arrives unstamped is

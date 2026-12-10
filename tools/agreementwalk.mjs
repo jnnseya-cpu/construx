@@ -49,7 +49,7 @@ const { authOf, seedDemoProject } = await import('../backend/src/seed.ts');
 const { encodeGreyPng } = await import('../backend/src/signing/handwritten.ts');
 const { AgreementSeal, verifySeal } = await import('../backend/src/signing/pades.ts');
 const { passkeysFor } = await import('../backend/src/identity/passkeys.ts');
-const { qualifiedTrustService, sealIdentity } = await import('../backend/tests/helpers.ts');
+const { padesSign, qualifiedTrustService, sealIdentity } = await import('../backend/tests/helpers.ts');
 const { QualifiedTrust } = await import('../backend/src/signing/cades.ts');
 const { readFileSync } = await import('node:fs');
 const SHOTS = process.env.WALK_SHOTS;
@@ -404,6 +404,78 @@ try {
     await oq.context.close();
   } catch (error) {
     bad('qualified signatures', error instanceof Error ? error.message.split('\n')[0] : error);
+  }
+
+  // Qualified signatures inside the PDF (PAdES): each signatory signs the PDF as the one before left it.
+  try {
+    const { packageId: padesPackage } = structure.createScopePackage(ctxOf(pm), { name: 'Walk ducts south', discipline: 'Civils', scopeOfWorks: 'x', inclusions: [], exclusions: [], acceptanceCriteria: [], estimatedValueMinor: 0, designResponsibility: 'CONTRACTOR' });
+    packages.profilePackage(ctxOf(pm), padesPackage, { code: 'WLS', trade: 'Civils', ownerName: 'Priya', locations: ['South site'] });
+    packages.draftScope(ctxOf(pm), padesPackage, { basedOn: 0, units: [{ key: 'WLS-DUCT', deliverable: 'Duct run south', location: 'South site / walk', workType: 'INSTALL', acceptanceCriteria: ['Mandrel'] }] });
+    packages.issueScope(ctxOf(pm), padesPackage);
+    packages.assignScope(ctxOf(pm), { packageId: padesPackage, scopeKey: 'WLS-DUCT', role: 'EXECUTE', supplierId: civils, primaryName: 'Dan', from: new Date(Date.now() - 86400000).toISOString() });
+    packages.transitionPackage(ctxOf(pm, v('ScopePackage', padesPackage)), padesPackage, 'review', {}, key());
+    packages.transitionPackage(ctxOf(commercial, v('ScopePackage', padesPackage)), padesPackage, 'award', { supplierId: civils }, key());
+    const p = agreements.draftAgreement(platform, ctxOf(pm), { supplierId: civils, packageIds: [padesPackage], form: { name: 'SBCC Design and Build Sub-Contract', edition: '2018' }, jurisdiction: 'SCOTLAND', executionProfile: 'SIMPLE_CONTRACT', signatureLevel: 'QUALIFIED', contractSumMinor: 60_000_00, vatBasis: 'Reverse charge', startOn: '2027-02-01', finishOn: '2027-07-30', sections: { CHANGES: { applicable: true, lines: ['Variations by instruction'] }, DELIVERY: { applicable: true, lines: ['Site rules v4'] } }, annexes: [{ title: 'Conditions', kind: 'CONDITIONS', evidenceHash: await held('p-conditions'), precedence: 1 }], hostSignatoryUserId: seed.users.owner.id, hostCapacity: 'Managing Director', supplierSignatoryIds: [appointed.signatoryId] }, key());
+    agreements.reviewAgreement(ctxOf(pm, v('SubcontractAgreement', `${p.agreementId}-v1`)), p.agreementId, 1, 'submit', {}, key());
+    await agreements.issueAgreement(platform, ctxOf(commercial, v('SubcontractAgreement', `${p.agreementId}-v1`)), p.agreementId, 1, key());
+    const issuedRevision = agreements.revisionOf(ctxOf(pm), p.agreementId, 1);
+    const pRef = issuedRevision.reference;
+    const boxOf = (party) => issuedRevision.issued.fields.find((field) => field.slotId === issuedRevision.slots.find((slot) => slot.party === party).slotId);
+    const dir = mkdtempSync(join(tmpdir(), 'agwalk-pades-'));
+    /** In the panel: download the PDF to sign, sign inside it in the person's own field, upload the signed PDF. */
+    const signInside = async (who, certificate, party, label) => {
+      await who.page.waitForSelector('.modal-host [data-qes-file]', { timeout: 20000 });
+      const [pdf] = await Promise.all([who.page.waitForEvent('download', { timeout: 20000 }), who.page.click('.modal-host [data-pdf]')]);
+      const toSign = readFileSync(await pdf.path());
+      const box = boxOf(party);
+      const file = join(dir, `${label}.pdf`);
+      writeFileSync(file, padesSign(toSign, (content) => qtsp.sign(content, certificate), { pageIndex: box.page, rect: `[${box.x + 4} ${box.y + 4} ${box.x + 200} ${box.y + 60}]` }));
+      await who.page.setInputFiles('.modal-host [data-qes-file]', file);
+      try {
+        await who.page.waitForSelector('.modal-host >> text=Signed at', { timeout: 20000 });
+      } catch {
+        throw new Error(`the panel said: ${await who.page.locator('.modal-host [data-qes-status]').innerText()}`);
+      }
+      return toSign;
+    };
+    const sp = await asUser(accepted.userId);
+    await sp.page.goto(`${base}/app/mywork`, { waitUntil: 'domcontentloaded' });
+    await sp.page.waitForSelector(`tr:has-text("${pRef}") [data-a-sign]`, { timeout: 30000 });
+    await sp.page.click(`tr:has-text("${pRef}") [data-a-sign]`);
+    await signInside(sp, qtsp.issue('Dan Hale'), 'SUPPLIER', 'dan');
+    const afterFirst = agreements.revisionOf(ctxOf(pm), p.agreementId, 1);
+    if (afterFirst.signedPdf?.signatures !== 1 || !afterFirst.signatures[0]?.qualified?.embedded) throw new Error(`not recorded inside: ${JSON.stringify(afterFirst.signedPdf)}`);
+    ok('the supplier signatory signs inside the issued PDF in their own field and uploads it');
+    await sp.page.click('.modal-host [data-close]');
+    if (sp.errors.length) throw new Error(sp.errors.join(' | '));
+    await sp.context.close();
+    const op = await asUser(seed.users.owner.id);
+    await op.page.goto(`${base}/app/coordination`, { waitUntil: 'domcontentloaded' });
+    await op.page.waitForSelector(`tr:has-text("${pRef}") [data-ag="sign"]`, { timeout: 40000 });
+    await op.page.click(`tr:has-text("${pRef}") [data-ag="sign"]`);
+    const downloaded = await signInside(op, qtsp.issue(platform.user(seed.users.owner.id).name), 'HOST', 'owner');
+    const headNow = await platform.evidence.fetch(seed.tenantId, afterFirst.signedPdf.hash);
+    if (!downloaded.equals(headNow.bytes)) throw new Error('the host was given the issued PDF, not the PDF as the supplier left it');
+    for (let i = 0; i < 40 && agreements.revisionOf(ctxOf(pm), p.agreementId, 1).status !== 'EXECUTED'; i++) await new Promise((r) => setTimeout(r, 250));
+    const done = agreements.revisionOf(ctxOf(pm), p.agreementId, 1);
+    if (done.status !== 'EXECUTED' || done.final?.container?.contentType !== 'application/pdf') throw new Error(`${done.status} ${JSON.stringify(done.final?.container)}`);
+    ok('the host downloads the PDF as the supplier left it, signs inside it, and the agreement is executed');
+    await op.page.click('.modal-host [data-close]');
+    await op.page.reload({ waitUntil: 'domcontentloaded' });
+    await op.page.waitForSelector(`tr:has-text("${pRef}") [data-ag="validate"]`, { timeout: 30000 });
+    await op.page.click(`tr:has-text("${pRef}") [data-ag="validate"]`);
+    await op.page.waitForSelector('.modal-host >> text=Signatures on', { timeout: 20000 });
+    const valid = await op.page.locator('.modal-host .badge', { hasText: /^Valid$/ }).count();
+    if (valid !== 2) throw new Error(`the validation report shows ${valid} valid signatures`);
+    await op.page.keyboard.press('Escape');
+    ok('Validate signatures re-checks both from what was kept and shows each valid');
+    const [signedPdf] = await Promise.all([op.page.waitForEvent('download', { timeout: 20000 }), op.page.click(`tr:has-text("${pRef}") [data-ag="pdf-container"]`)]);
+    if (!/-signed\.pdf$/.test(signedPdf.suggestedFilename())) throw new Error(`downloaded ${signedPdf.suggestedFilename()}`);
+    ok('the signed PDF, with both signatures inside it, downloads');
+    if (op.errors.length) throw new Error(op.errors.join(' | '));
+    await op.context.close();
+  } catch (error) {
+    bad('qualified signatures inside the PDF', error instanceof Error ? error.message.split('\n')[0] : error);
   }
 
   // Narrow viewport: the panel reflows.

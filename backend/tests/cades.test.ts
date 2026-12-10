@@ -379,6 +379,13 @@ describe('a signature validated as at its time-stamp, not as at upload', () => {
       altered[altered.length - 5] = altered[altered.length - 5]! ^ 0xff;
       assert.equal(offline.revalidate(input, document, { ...kept, revocation: [{ ...kept.revocation[0]!, bytes: altered }] }, new Date(accepted.verifiedAt)).valid, false);
     }
+    // A time-stamp kept beside the signature (as for one inside a PDF, which cannot be changed): validated as at it.
+    const accepted = await online.verify(cms, document);
+    const keptBeside = { revocation: accepted.kept.revocation.map((answer) => ({ kind: answer.evidence.kind, url: answer.evidence.url, bytes: answer.bytes })), anchorDer: accepted.kept.anchorDer, chainDer: accepted.kept.chainDer };
+    const archived = offline.revalidate(cms, document, { ...keptBeside, archiveTimestamp: service.timestamp(signatureValueOf(cms)) }, new Date(accepted.verifiedAt));
+    assert.equal(archived.valid, true, JSON.stringify(archived.checks));
+    assert.equal(archived.proofOfTime, 'ARCHIVE_TIMESTAMP');
+    assert.equal(offline.revalidate(cms, document, { ...keptBeside, archiveTimestamp: service.timestamp(Buffer.from('something else')) }, new Date(accepted.verifiedAt)).valid, false);
     const revokedEarly = network(service, { ocsp: (request) => service.ocsp(request, { revoked: new Map([[dan.serial.toString('hex'), new Date(Date.now() - 2 * DAY)]]) }) });
     const request = { kind: 'OCSP' as const, url: OCSP_URL, bytes: await revokedEarly.transport.post(OCSP_URL, (await import('../src/signing/revocation.ts')).ocspRequest(certificateParts(dan.der), certificateParts(service.rootDer), randomBytes(16)), 'application/ocsp-request') };
     const report = offline.revalidate(stamped, document, { revocation: [request], anchorDer: service.rootDer, chainDer: [dan.der] }, new Date());

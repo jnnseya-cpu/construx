@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash, createSign, generateKeyPairSync, randomBytes, sign as signWith, X509Certificate, type KeyObject } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, createSign, generateKeyPairSync, randomBytes, sign as signWith, X509Certificate, type KeyObject } from 'node:crypto';
 import { currentCodeFor, useAuthenticatorClock } from '../src/identity/authenticators.ts';
 import { relyingParty } from '../src/identity/passkeys.ts';
 import * as der from '../src/signing/der.ts';
@@ -420,10 +420,16 @@ const algorithmOf = (key: KeyObject) => (key.asymmetricKeyType === 'rsa' ? rsaSh
  */
 const generalized = (at: Date) => der.tlv(0x18, Buffer.from(`${at.toISOString().slice(0, 19).replace(/[-:T]/g, '')}Z`, 'ascii'));
 
-export function qualifiedTrustService(options: { crlUrl?: string; ocspUrl?: string; commonName?: string } = {}) {
-  const rootPair = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
-  const rootName = der.sequence(der.setOf(der.sequence(der.objectId('2.5.4.6'), der.printable('GB'))), der.setOf(der.sequence(der.objectId('2.5.4.3'), der.utf8(options.commonName ?? 'Test Qualified CA'))));
+export function qualifiedTrustService(options: { crlUrl?: string; ocspUrl?: string; commonName?: string; root?: { keyPem: string; certPem: string }; validDays?: number } = {}) {
+  const rootPair = options.root
+    ? { privateKey: createPrivateKey(options.root.keyPem), publicKey: createPublicKey(options.root.keyPem) }
+    : generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const existingRoot = options.root ? new X509Certificate(options.root.certPem) : undefined;
+  const rootName = existingRoot
+    ? Buffer.from(der.raw(existingRoot.raw, der.children(existingRoot.raw, der.children(existingRoot.raw, der.element(existingRoot.raw))[0]!)[3]!))
+    : der.sequence(der.setOf(der.sequence(der.objectId('2.5.4.6'), der.printable('GB'))), der.setOf(der.sequence(der.objectId('2.5.4.3'), der.utf8(options.commonName ?? 'Test Qualified CA'))));
   const now = Date.now();
+  const validDays = options.validDays ?? 365;
   const certificate = (input: { subject: Buffer; issuer: Buffer; issuerKey: KeyObject; publicKey: KeyObject; extensions: Buffer[]; from?: Date; to?: Date }) => {
     const serial = randomBytes(9);
     serial[0] = serial[0]! & 0x7f;
@@ -432,7 +438,7 @@ export function qualifiedTrustService(options: { crlUrl?: string; ocspUrl?: stri
       der.unsignedInteger(serial),
       algorithmOf(input.issuerKey),
       input.issuer,
-      der.sequence(der.time(input.from ?? new Date(now - 3650 * 86_400_000)), der.time(input.to ?? new Date(now + 365 * 86_400_000))),
+      der.sequence(der.time(input.from ?? new Date(now - 3650 * 86_400_000)), der.time(input.to ?? new Date(now + validDays * 86_400_000))),
       input.subject,
       input.publicKey.export({ type: 'spki', format: 'der' }) as Buffer,
       der.context(3, der.sequence(...input.extensions)),
@@ -440,13 +446,15 @@ export function qualifiedTrustService(options: { crlUrl?: string; ocspUrl?: stri
     const certificate = der.sequence(tbs, algorithmOf(input.issuerKey), der.bitString(signBy(input.issuerKey, tbs)));
     return { certificate, serial };
   };
-  const root = certificate({
-    subject: rootName,
-    issuer: rootName,
-    issuerKey: rootPair.privateKey,
-    publicKey: rootPair.publicKey,
-    extensions: [extension('2.5.29.19', der.sequence(der.boolean(true)), true), extension('2.5.29.15', Buffer.from([0x03, 0x02, 0x01, 0x06]), true)],
-  });
+  const root = existingRoot
+    ? { certificate: Buffer.from(existingRoot.raw), serial: Buffer.from(existingRoot.serialNumber, 'hex') }
+    : certificate({
+        subject: rootName,
+        issuer: rootName,
+        issuerKey: rootPair.privateKey,
+        publicKey: rootPair.publicKey,
+        extensions: [extension('2.5.29.19', der.sequence(der.boolean(true)), true), extension('2.5.29.15', Buffer.from([0x03, 0x02, 0x01, 0x06]), true)],
+      });
   const rootX509 = new X509Certificate(root.certificate);
   assert.ok(rootX509.ca && rootX509.verify(rootX509.publicKey));
 
@@ -618,5 +626,99 @@ export function qualifiedTrustService(options: { crlUrl?: string; ocspUrl?: stri
   /** A token over `covered` (a signature value). */
   const timestamp = (covered: Buffer, opts: { genTime?: Date; unitIssued?: Issued } = {}) => timestampToken(createHash('sha256').update(covered).digest(), opts);
 
-  return { anchorPem: pemOf('CERTIFICATE', root.certificate), rootDer: root.certificate, rootKey: rootPair.privateKey, issue, unit, crl, sign, ocsp, responder, timestamp, timestampResponse, timestampingUnit };
+  return { anchorPem: pemOf('CERTIFICATE', root.certificate), rootDer: root.certificate, rootKey: rootPair.privateKey, rootKeyPem: rootPair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(), issue, unit, crl, sign, ocsp, responder, timestamp, timestampResponse, timestampingUnit };
+}
+
+// --- A PAdES signature written by hand ------------------------------------------------
+
+const pdfText = (pdf: Buffer) => pdf.toString('latin1');
+const lastXref = (pdf: Buffer) => Number(/startxref\s+(\d+)\s+%%EOF\s*$/.exec(pdfText(pdf))![1]);
+/** The highest /Size any trailer of a classic-xref PDF declares. */
+export const pdfSize = (pdf: Buffer) => Math.max(...[...pdfText(pdf).matchAll(/\/Size (\d+)/g)].map((match) => Number(match[1])));
+/** The text of the last definition of object `num` in a PDF written with plain objects. */
+export function padesBody(pdf: Buffer, num: number): string {
+  const source = pdfText(pdf);
+  const start = source.lastIndexOf(`\n${num} 0 obj\n`);
+  return source.slice(start + `\n${num} 0 obj\n`.length, source.indexOf('\nendobj', start)).trim();
+}
+
+/** Append objects as one classic incremental update. `redirect` sends entries elsewhere; `free` frees objects. */
+export function pdfUpdate(pdf: Buffer, objects: Array<[number, string]>, redirect: Map<number, number> = new Map(), free: number[] = []): Buffer {
+  let out = pdfText(pdf);
+  if (!out.endsWith('\n')) out += '\n';
+  const offsets = new Map<number, number>();
+  for (const [num, value] of objects) {
+    offsets.set(num, Buffer.byteLength(out, 'latin1'));
+    out += `${num} 0 obj\n${value}\nendobj\n`;
+  }
+  for (const [num, at] of redirect) offsets.set(num, at);
+  const xrefAt = Buffer.byteLength(out, 'latin1');
+  out += 'xref\n0 1\n0000000000 65535 f \n';
+  for (const num of [...offsets.keys()].sort((a, b) => a - b)) out += `${num} 1\n${String(offsets.get(num)).padStart(10, '0')} 00000 n \n`;
+  for (const num of free) out += `${num} 1\n0000000000 00001 f \n`;
+  const size = Math.max(pdfSize(pdf), ...objects.map(([num]) => num + 1));
+  out += `trailer\n<< /Size ${size} /Root 1 0 R /Prev ${lastXref(pdf)} >>\nstartxref\n${xrefAt}\n%%EOF\n`;
+  return Buffer.from(out, 'latin1');
+}
+
+const PDF_PLACEHOLDER = '9999999999';
+
+/**
+ * A PAdES signature added in one update, as a signing tool adds it — the
+ * catalogue's form, the page's annotations, the widget, the signature — with
+ * `sign` making the CMS over the byte ranges. For PDFs written with plain
+ * objects (this platform's, and updates written here). Each option is one
+ * thing a hostile file could do differently.
+ */
+export function padesSign(
+  pdf: Buffer,
+  sign: (content: Buffer) => Buffer,
+  options: {
+    /** The page's object number; by default the page at `pageIndex` (default 1). */
+    page?: number;
+    pageIndex?: number;
+    rect?: string;
+    priorFields?: number[];
+    annots?: (added: number) => string;
+    widgetExtra?: string;
+    catalogExtra?: string;
+    extra?: Array<[number, string]>;
+    redirect?: (offsets: number) => Map<number, number>;
+    widenGap?: boolean;
+    free?: number[];
+    fieldName?: string;
+  } = {},
+): Buffer {
+  const size = pdfSize(pdf);
+  const [sigId, widgetId] = [size, size + 1];
+  const root = Number(/\/Root (\d+) 0 R/.exec(pdfText(pdf).slice(pdfText(pdf).lastIndexOf('trailer')))![1]);
+  const pagesId = Number(/\/Pages (\d+) 0 R/.exec(padesBody(pdf, root))![1]);
+  const kids = [...(/\/Kids \[([^\]]*)\]/.exec(padesBody(pdf, pagesId))![1]!.matchAll(/(\d+) 0 R/g))].map((match) => Number(match[1]));
+  const page = options.page ?? kids[options.pageIndex ?? 1]!;
+  const pageBody = padesBody(pdf, page);
+  const existing = /\/Annots \[([^\]]*)\]/.exec(pageBody)?.[1]?.trim() ?? '';
+  const annots = options.annots ? options.annots(widgetId) : `[${existing ? `${existing} ` : ''}${widgetId} 0 R]`;
+  const pageNow = pageBody.includes('/Annots') ? pageBody.replace(/\/Annots \[[^\]]*\]/, `/Annots ${annots}`) : `${pageBody.slice(0, -2).trimEnd()} /Annots ${annots} >>`;
+  const priorFromCatalog = [...(/\/Fields \[([^\]]*)\]/.exec(padesBody(pdf, root))?.[1] ?? '').matchAll(/(\d+) 0 R/g)].map((match) => Number(match[1]));
+  const fieldsList = [...new Set([...(options.priorFields ?? priorFromCatalog), widgetId])].map((num) => `${num} 0 R`).join(' ');
+  const catalogBase = padesBody(pdf, root).replace(/\/AcroForm\s*(<<[^>]*>>|\d+ 0 R)/, '').replace(/\s*>>$/, '');
+  const objects: Array<[number, string]> = [
+    [root, `${catalogBase} /AcroForm << /Fields [${fieldsList}] /SigFlags 3 >>${options.catalogExtra ?? ''} >>`],
+    [page, pageNow],
+    [sigId, `<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /ETSI.CAdES.detached /ByteRange [0 ${PDF_PLACEHOLDER} ${PDF_PLACEHOLDER} ${PDF_PLACEHOLDER}] /Contents <${'0'.repeat(16384)}> >>`],
+    [widgetId, `<< /Type /Annot /Subtype /Widget /FT /Sig /T (${options.fieldName ?? `Signature ${widgetId}`}) /Rect ${options.rect ?? '[0 0 0 0]'} /P ${page} 0 R /V ${sigId} 0 R /F 132${options.widgetExtra ?? ''} >>`],
+    ...(options.extra ?? []),
+  ];
+  const out = pdfUpdate(pdf, objects, options.redirect ? options.redirect(pdf.length) : new Map(), options.free);
+  const source = pdfText(out);
+  const sigAt = source.indexOf(`\n${sigId} 0 obj\n`, pdf.length);
+  const contentsAt = source.indexOf('/Contents <', sigAt) + '/Contents '.length;
+  const contentsEnd = contentsAt + 16386;
+  const gapStart = options.widenGap ? contentsAt - 10 : contentsAt;
+  const range = [0, gapStart, contentsEnd, out.length - contentsEnd];
+  const rangeAt = source.indexOf(`[0 ${PDF_PLACEHOLDER}`, sigAt) + 3;
+  out.write(range.slice(1).map((n) => String(n).padEnd(PDF_PLACEHOLDER.length, ' ')).join(' '), rangeAt, 'latin1');
+  const content = Buffer.concat([out.subarray(0, gapStart), out.subarray(contentsEnd)]);
+  out.write(sign(content).toString('hex').padEnd(16384, '0'), contentsAt + 1, 'latin1');
+  return out;
 }

@@ -1,0 +1,20 @@
+[
+  {
+    "slotId": "SUPPLIER-1",
+    "page": 1,
+    "x": 56,
+    "y": 605.89,
+    "width": 483.28,
+    "height": 124,
+    "filled": false
+  },
+  {
+    "slotId": "HOST-1",
+    "page": 1,
+    "x": 56,
+    "y": 463.89,
+    "width": 483.28,
+    "height": 124,
+    "filled": false
+  }
+]

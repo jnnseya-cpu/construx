@@ -148,7 +148,14 @@ export type QualifiedEvidence = {
   /** A time-stamp the platform obtained over the signature as it was received, added to it (CAdES-T). */
   stampedOnReceipt?: { genTime: string; tsa: string };
   /** What the validation relied on, held by hash, so it can be checked again offline (`signatureValidation`). */
-  kept?: { anchorHash: string; chainHashes: string[]; revocation: Array<{ kind: 'OCSP' | 'CRL'; url: string; hash: string }> };
+  kept?: { anchorHash: string; chainHashes: string[]; revocation: Array<{ kind: 'OCSP' | 'CRL'; url: string; hash: string }>; archiveTimestampHash?: string };
+  /**
+   * Signed inside the PDF (PAdES) rather than as a separate `.p7s`: the
+   * signed PDF as it stood after this signature (by hash), the bytes the
+   * signature covers within it, and its field. `cmsHash` is the CMS read
+   * from that file.
+   */
+  embedded?: { signedPdfHash: string; byteRange: [number, number, number, number]; fieldName: string; appearance: { page: number; rect: [number, number, number, number] } | 'INVISIBLE'; subFilter: string };
   verifiedAt: string;
 };
 
@@ -218,6 +225,8 @@ export type SubcontractAgreement = {
     consentTextVersion: string;
   };
   signatures: SigningEvidence[];
+  /** Qualified signatures made inside the PDF: the PDF as it now stands, each signature appended to the one before. */
+  signedPdf?: { hash: string; bytes: number; signatures: number };
   finalisation?: { attempts: number; lastError?: string; lastAttemptAt?: string };
   final?: {
     pdfHash: string;
@@ -227,7 +236,7 @@ export type SubcontractAgreement = {
     renditionVersion: number;
     manifest: { issuedPdfHash: string; snapshotHash: string; annexes: Array<{ title: string; kind: AnnexKind; hash: string }>; signatures: Array<{ slotId: string; imageHash?: string; cmsHash?: string; signedAt: string }> };
     /** For qualified signatures: the ASiC-S container — the issued PDF and every signature over it, as one signature file. */
-    container?: { hash: string; bytes: number; filename: string };
+    container?: { hash: string; bytes: number; filename: string; contentType?: string };
     /** The platform's seal on the executed PDF, where one is configured (`signing/pades.ts`). */
     seal?: { subject: string; issuer: string; selfSigned: boolean; fingerprint256: string; sealedAt: string };
   };
@@ -1443,6 +1452,8 @@ export function summaryOf(agreement: SubcontractAgreement & { version_: number }
     jurisdiction: agreement.jurisdiction,
     executionProfile: agreement.executionProfile,
     signatureLevel: levelOf(agreement),
+    // How the qualified signatures so far were made, which is how the rest are made.
+    qualifiedMode: agreement.signedPdf ? 'INSIDE_PDF' : agreement.signatures.some((entry) => entry.qualified) ? 'DETACHED' : null,
     amendments: agreement.amendments,
     contractSum: money(agreement.contractSumMinor, agreement.currency),
     contractSumMinor: agreement.contractSumMinor,

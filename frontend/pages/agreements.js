@@ -177,7 +177,7 @@ function summaryBlock(view) {
       <dt>Contract sum</dt><dd>${view.contractSum} · ${view.vatBasis}</dd>
       <dt>Programme</dt><dd>${date(view.startOn)} to ${date(view.finishOn)}</dd>
       <dt>Signatures</dt><dd>${view.signatureLevel === 'QUALIFIED' ? 'Qualified electronic signatures: each signatory signs the issued PDF with their own qualified trust service; the platform checks each one' : view.signatureLevel === 'ADVANCED' ? 'Advanced electronic signatures: each signatory confirms with their own passkey, and the executed PDF is sealed' : 'Simple electronic signatures: a scanned signature placed by an explicit consent'}</dd>
-      ${view.final?.container ? html`<dt>Signed instrument</dt><dd>${view.final.container.filename}: the PDF issued for signature and every qualified signature over it (ASiC-S). A qualified-signature validator opens it as it is.</dd>` : ''}
+      ${view.final?.container ? html`<dt>Signed instrument</dt><dd>${view.final.container.contentType === 'application/pdf' ? html`${view.final.container.filename}: the PDF issued for signature with every qualified signature inside it (PAdES). Any PDF reader that checks signatures shows them.` : html`${view.final.container.filename}: the PDF issued for signature and every qualified signature over it (ASiC-S). A qualified-signature validator opens it as it is.`}</dd>` : ''}
       ${view.final?.seal ? html`<dt>Seal</dt><dd>The executed PDF is sealed by ${view.final.seal.subject}${view.final.seal.selfSigned ? ' (self-signed: compare the fingerprint)' : `, certified by ${view.final.seal.issuer}`}. SHA-256 fingerprint <span class="mono">${view.final.seal.fingerprint256}</span>. Any PDF reader can check the seal; any change to the file breaks it.</dd>` : ''}
     </dl>
     <h4>Scope covered</h4>
@@ -514,15 +514,21 @@ async function signQualified(projectId, view) {
         <header><h3>Sign ${view.reference} revision ${view.version} with a qualified signature</h3><button data-close aria-label="Close">×</button></header>
         <div class="body">
           <p>You sign for <b>${legalName}</b> as <b>${view.mySlot.capacity}</b>, with the qualified certificate your trust service issued to <b>${view.mySlot.name}</b>.</p>
-          <ol style="margin:0 0 10px 18px;line-height:1.6">
-            <li>Download the PDF issued for signature (SHA-256 <span class="mono">${short(session.pdfHash)}…</span>). Sign that file exactly as downloaded.</li>
-            <li>In your trust service's signing tool, sign it as a <b>detached CAdES signature</b>. It saves a <span class="mono">.p7s</span> file beside the PDF.</li>
-            <li>Upload the <span class="mono">.p7s</span> here. The platform checks it is over this PDF, by your qualified certificate, from a service it trusts and not revoked.</li>
-          </ol>
+          ${view.qualifiedMode === 'INSIDE_PDF'
+            ? html`<ol style="margin:0 0 10px 18px;line-height:1.6">
+                <li>Download the PDF as it now stands: the agreement with the signatures already made inside it. Sign that file, not the PDF first issued.</li>
+                <li>In your trust service's signing tool, sign it as a <b>PAdES</b> signature, in your own signature field or invisibly. Change nothing else.</li>
+                <li>Upload the signed PDF here. The platform checks that it is the PDF you downloaded with only your signature added, by your qualified certificate, from a service it trusts and not revoked.</li>
+              </ol>`
+            : html`<ol style="margin:0 0 10px 18px;line-height:1.6">
+                <li>Download the PDF issued for signature (SHA-256 <span class="mono">${short(session.pdfHash)}…</span>). Sign that file exactly as downloaded.</li>
+                <li>In your trust service's signing tool, sign it ${view.qualifiedMode === 'DETACHED' ? html`as a <b>detached CAdES signature</b>, as the others did` : html`either <b>inside the PDF</b> (PAdES, in your own signature field or invisibly) or as a <b>detached CAdES signature</b> (a <span class="mono">.p7s</span> file beside it)`}.</li>
+                <li>Upload ${view.qualifiedMode === 'DETACHED' ? html`the <span class="mono">.p7s</span>` : 'the signed PDF or the .p7s'} here. The platform checks it is over this PDF, by your qualified certificate, from a service it trusts and not revoked.</li>
+              </ol>`}
           <div class="actions" style="margin-bottom:10px"><button class="btn quiet sm" data-pdf>Download the PDF to sign</button></div>
           <div class="field">
-            <label for="qes-file">Your signature file (.p7s)</label>
-            <input id="qes-file" type="file" accept=".p7s,.p7m,.pkcs7,application/pkcs7-signature,application/pkcs7-mime" data-qes-file>
+            <label for="qes-file">${view.qualifiedMode === 'INSIDE_PDF' ? 'The PDF with your signature' : view.qualifiedMode === 'DETACHED' ? 'Your signature file (.p7s)' : 'The signed PDF, or your signature file (.p7s)'}</label>
+            <input id="qes-file" type="file" accept="${view.qualifiedMode === 'INSIDE_PDF' ? '.pdf,application/pdf' : view.qualifiedMode === 'DETACHED' ? '.p7s,.p7m,.pkcs7,application/pkcs7-signature,application/pkcs7-mime' : '.pdf,.p7s,.p7m,.pkcs7,application/pdf,application/pkcs7-signature,application/pkcs7-mime'}" data-qes-file>
           </div>
           <div role="status" aria-live="polite" data-qes-status class="sub"></div>
         </div>
@@ -536,7 +542,7 @@ async function signQualified(projectId, view) {
       host.remove();
       resolveSigning(signed);
     };
-    $('[data-pdf]').addEventListener('click', () => download(projectId, view, 'issued'));
+    $('[data-pdf]').addEventListener('click', () => download(projectId, view, view.qualifiedMode === 'INSIDE_PDF' ? 'signed' : 'issued'));
     $('[data-qes-file]').addEventListener('change', async (event) => {
       const file = event.target.files?.[0];
       if (!file) return;
@@ -545,7 +551,7 @@ async function signQualified(projectId, view) {
       try {
         const receipt = await withStepUp(() => api.upload(`/v1/subcontract-agreements/${view.agreementId}/revisions/${view.version}/qualified-signatures?sessionId=${encodeURIComponent(session.sessionId)}`, file));
         signed = true;
-        say(`Signed at ${receipt.signedAt.slice(0, 19).replace('T', ' ')} UTC with your qualified signature. ${receipt.finalising ? 'Every party has signed: the executed PDF and the signature container are being made and will be sent to both organisations.' : 'The agreement waits for the other signatures.'}`, 'ok');
+        say(`Signed at ${receipt.signedAt.slice(0, 19).replace('T', ' ')} UTC with your qualified signature. ${receipt.finalising ? 'Every party has signed: the executed PDF and the signed instrument are being made and will be sent to both organisations.' : 'The agreement waits for the other signatures.'}`, 'ok');
       } catch (error) {
         event.target.disabled = false;
         event.target.value = '';
@@ -586,7 +592,7 @@ export async function supplierAgreements(container, projectId, refresh) {
           html`${view.reference} revision ${view.version}<div class="sub">${view.form.name} · ${view.contractSum}</div>`,
           html`${statusBadge(view.status)}${view.mySlot?.signed ? html`<div class="sub">You signed ${date(view.mySlot.signed.signedAt)}</div>` : ''}${filedLine(view)}`,
           view.coverage.map((entry) => `${entry.packageCode}: ${entry.units.map((unit) => unit.key).join(', ')}`).join('; ') || '—',
-          html`<button class="btn quiet sm" data-a-pdf="${index}" data-which="issued">Agreement PDF</button>${view.final ? html` <button class="btn quiet sm" data-a-pdf="${index}" data-which="executed">Executed PDF</button>` : ''}${view.final?.container ? html` <button class="btn quiet sm" data-a-pdf="${index}" data-which="container">Signature container</button>` : ''}`,
+          html`<button class="btn quiet sm" data-a-pdf="${index}" data-which="issued">Agreement PDF</button>${view.final ? html` <button class="btn quiet sm" data-a-pdf="${index}" data-which="executed">Executed PDF</button>` : ''}${view.final?.container ? html` <button class="btn quiet sm" data-a-pdf="${index}" data-which="container">${view.final.container.contentType === 'application/pdf' ? 'Signed PDF' : 'Signature container'}</button>` : ''}`,
           html`<button class="btn quiet sm" data-a-read="${index}">Read</button>${view.signatureLevel === 'QUALIFIED' && view.slots.some((slot) => slot.signed) ? html` <button class="btn quiet sm" data-a-validate="${index}">Validate signatures</button>` : ''}${view.mySlot?.canSign ? html` <button class="btn sm" data-a-sign="${index}">Sign</button>` : ''}${view.supplierActions.includes('query') ? html` <button class="btn quiet sm" data-a-query="${index}">Ask</button>` : ''}${view.supplierActions.includes('decline') ? html` <button class="btn quiet sm" data-a-decline="${index}">Decline</button>` : ''}`,
         ]),
       })}
@@ -643,7 +649,7 @@ function hostActions(row, mayAward, mayDraft, mayUpdate) {
   add('read', 'Read');
   if (row.issued) add('pdf-issued', 'PDF');
   if (row.final || row.instrument?.verifiedBy) add('pdf-executed', 'Executed PDF');
-  if (row.final?.container) add('pdf-container', 'Signature container');
+  if (row.final?.container) add('pdf-container', row.final.container.contentType === 'application/pdf' ? 'Signed PDF' : 'Signature container');
   if (row.signatureLevel === 'QUALIFIED' && ['PARTIALLY_SIGNED', 'FINALISING', 'EXECUTED'].includes(row.status)) add('validate', 'Validate signatures');
   if (row.status === 'DRAFT' && mayUpdate && row.route === 'ELECTRONIC') add('edit', 'Change');
   if (row.status === 'DRAFT' && mayUpdate) add('submit', 'Put up for review');
