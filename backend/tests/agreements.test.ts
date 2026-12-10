@@ -21,6 +21,7 @@ import { EvidenceStore, hashBytes } from '../src/evidence/store.ts';
 import { setIssuerProfile } from '../src/group/profile.ts';
 import type { AuthContext } from '../src/identity/auth.ts';
 import { recordBounceReport } from '../src/messaging/newsletter.ts';
+import { entriesByCodePrefix } from '../src/notifications/outbox.ts';
 import { Platform } from '../src/platform.ts';
 import { authOf, seedDemoProject, type SeedResult } from '../src/seed.ts';
 import { encodeGreyPng } from '../src/signing/handwritten.ts';
@@ -660,6 +661,67 @@ describe('the scanned signature itself', () => {
     const session = signing.openSigningSession(platform, ctxOf(voltSigner.auth), drafted.agreementId, 1);
     await refused(() => signing.uploadSignature(platform, ctxOf(voltSigner.auth), drafted.agreementId, 1, { sessionId: session.sessionId, bytes: encodeGreyPng(200, 100, new Uint8Array(20_000).fill(240)) }), 'SIGNATURE_BLANK');
     await refused(() => signing.uploadSignature(platform, ctxOf(voltSigner.auth), drafted.agreementId, 1, { sessionId: session.sessionId, bytes: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]) }), 'SIGNATURE_FORMAT');
+  });
+});
+
+describe('signing tasks and the recipient at dispatch', () => {
+  it('tells each signatory there is an agreement to sign when it is issued', async () => {
+    const pkg = awardedPackage('AGN', voltline);
+    const drafted = await draft([pkg], voltline, [voltSigner.signatoryId]);
+    await submitAndIssue(drafted.agreementId, 1);
+    const told = entriesByCodePrefix(platform, 'contract.pending_signature', Number.MAX_SAFE_INTEGER).filter((entry) => entry.payload.agreementId === drafted.agreementId);
+    assert.equal(told.length, 1);
+    assert.deepEqual(told[0]!.recipients.map((recipient) => recipient.id).sort(), [seed.users.owner!.id, voltSigner.userId].sort());
+    assert.match(String(told[0]!.payload.item), /revision 1 — Substation C/);
+  });
+
+  it('holds a copy whose main address changed and is not verified, then sends it to the newly verified address', async () => {
+    const pkg = awardedPackage('AGR', voltline);
+    const drafted = await draft([pkg], voltline, [voltSigner.signatoryId]);
+    await submitAndIssue(drafted.agreementId, 1);
+    await signAs(voltSigner.auth, drafted.agreementId, 1, 31);
+    await signAs(hostSigner, drafted.agreementId, 1, 32);
+    // The supplier changes its main address while the agreement is being signed, and has not confirmed it.
+    const gov = platform.context(seed.users.pm!.auth, `${seed.tenantId}-governance`, { source: 'WEB' });
+    supplychain.updateSupplierContact(gov, voltline, { contactEmail: 'legal@voltline.example' });
+    const before = received.length;
+    await signing.sweepAgreements(platform, { projectId: project });
+    const held = revision(drafted.agreementId, 1);
+    assert.equal(held.status, 'EXECUTED');
+    const supplierCopy = held.deliveries.find((delivery) => delivery.party === 'SUPPLIER')!;
+    assert.equal(supplierCopy.status, 'FAILED');
+    assert.match(supplierCopy.attempts.at(-1)!.response, /^Not sent: recipient review needed/);
+    assert.equal(held.deliveries.find((delivery) => delivery.party === 'HOST')!.status, 'SENT');
+    const sentNow = received.slice(before);
+    const thisPdf = sentNow.filter((mail) => attachmentOf(mail.data) && hashBytes(attachmentOf(mail.data)!) === held.final!.pdfHash);
+    assert.deepEqual(thisPdf.map((mail) => mail.to), ['contracts@meridian.example'], 'only the host copy went');
+    assert.ok(!sentNow.some((mail) => mail.to === 'legal@voltline.example' || mail.to === supplierCopy.address), 'nothing went to the old address or the unconfirmed one');
+    // Confirmed, and sent again: to the new address, with the snapshot refreshed on the record.
+    await verify({ kind: 'SUPPLIER', tenantId: seed.tenantId, supplierId: voltline }, 'legal@voltline.example');
+    const resent = await signing.retryDelivery(platform, as('pm'), drafted.agreementId, 1, supplierCopy.deliveryId, { reason: 'Main address confirmed' });
+    assert.equal(resent.status, 'SENT');
+    assert.equal(revision(drafted.agreementId, 1).recipients!.supplier.address, 'legal@voltline.example');
+    assert.equal(hashBytes(attachmentOf(received.at(-1)!.data)!), revision(drafted.agreementId, 1).final!.pdfHash);
+  });
+
+  it('sends to an address changed and verified during signing, refreshing the recipient on the record', async () => {
+    const pkg = awardedPackage('AGS', voltline);
+    const drafted = await draft([pkg], voltline, [voltSigner.signatoryId]);
+    await submitAndIssue(drafted.agreementId, 1);
+    const issuedTo = revision(drafted.agreementId, 1).recipients!.supplier.address;
+    await signAs(voltSigner.auth, drafted.agreementId, 1, 33);
+    const gov = platform.context(seed.users.pm!.auth, `${seed.tenantId}-governance`, { source: 'WEB' });
+    supplychain.updateSupplierContact(gov, voltline, { contactEmail: 'contracts-new@voltline.example' });
+    await verify({ kind: 'SUPPLIER', tenantId: seed.tenantId, supplierId: voltline }, 'contracts-new@voltline.example');
+    await signAs(hostSigner, drafted.agreementId, 1, 34);
+    await signing.sweepAgreements(platform, { projectId: project });
+    const executed = revision(drafted.agreementId, 1);
+    assert.notEqual(issuedTo, 'contracts-new@voltline.example');
+    assert.equal(executed.recipients!.supplier.address, 'contracts-new@voltline.example');
+    const copy = executed.deliveries.find((delivery) => delivery.party === 'SUPPLIER')!;
+    assert.equal(copy.status, 'SENT');
+    assert.equal(copy.attempts.at(-1)!.address, 'contracts-new@voltline.example');
+    assert.ok(executed.history.some((entry) => entry.action === 'recipient-review'));
   });
 });
 

@@ -40717,6 +40717,9 @@ the sign command, finalisation, delivery, bounces and the sweep), with
   verified, once its file is held, by somebody else with award approval. A
   contract signed before the platform is brought in the same way as HISTORIC,
   against the exact units the reviewer names.
+- **Signing tasks.** On issue each signatory is sent `contract.pending_signature`
+  (in-app and e-mail, through the notification outbox); a notice that cannot be
+  sent does not undo the issue.
 - **The PDF.** Rendered by the exporter (branded, hashed, numbered) with a
   `SIGNATURE_FIELD` block per signatory, laid out in a fixed box; the snapshot
   it was rendered from is kept. Both are restricted evidence.
@@ -40752,8 +40755,11 @@ the sign command, finalisation, delivery, bounces and the sweep), with
   before any resend), FAILED, BOUNCED (from the relay's DSN, matched by
   Message-ID `agr.<tenant>.<attempt>`). A bounce never touches the execution;
   only that recipient is sent again, and only once its address is verified
-  after the bounce. A changed address refreshes the recipient snapshot on the
-  record. Never a draft or a one-sided PDF.
+  after the bounce. Recipient review at dispatch: an organisation's main address
+  changed since issue and verified is sent to, with the recipient snapshot
+  refreshed on the record; changed and not verified (or missing), the copy is
+  held as FAILED ("recipient review needed") and nothing goes to the old address
+  or the unconfirmed one, until it is verified and sent again. Never a draft or a one-sided PDF.
 - **The gate.** `releaseFindings` (every release, the release check, the
   programme read and the board), package mobilise/activate (the awarded
   supplier holds executed coverage of the package), and `reportWorkStarted`
@@ -40795,7 +40801,7 @@ The CDE is the design-information register every trade reads, so filing a
 contract there would put one supplier's commercial terms in front of the
 others.
 
-**Tested** (`tests/agreements.test.ts`, 22, plus the coordination suite's
+**Tested** (`tests/agreements.test.ts`, 25, plus the coordination suite's
 fixtures moved onto verified historic agreements): every §13.5 scenario —
 start without signing refused while collaboration works; one signature placed
 in the right field with name, capacity and time; a replay returning the same
@@ -40812,7 +40818,9 @@ kept out of the evidence namespace, ambiguous delivery and reconciliation, a
 dispute stopping a released start, and over the wire: session, upload with a
 crop, sign, PDF and annex to a party only, restricted evidence refused to a
 supplier and to a role without award read, the verification page, and an
-executed procurement subcontract refused to another supplier. The SMTP relay is
+executed procurement subcontract refused to another supplier; signatories told
+at issue; and a copy held for an unverified changed address, then sent to it
+once verified, or sent straight to one verified during signing. The SMTP relay is
 a socket that speaks SMTP; the PDFs are the real renderer's.
 
 **In a browser** (`tools/agreementwalk.mjs`, CI `browser`): the demonstration

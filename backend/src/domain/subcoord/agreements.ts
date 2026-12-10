@@ -8,6 +8,8 @@ import type { DocumentBlock, ExportDocument } from '../../export/exporter.ts';
 import { renderPdf, type FieldPlacement } from '../../export/pdf.ts';
 import type { EntityRef } from '../../goldenthread/types.ts';
 import { issuerProfile } from '../../group/profile.ts';
+import { notify } from '../../notifications/notify.ts';
+import { PLATFORM_BRANDING } from '../../notifications/render.ts';
 import type { Platform } from '../../platform.ts';
 import { draftOf } from '../contracts/drafts.ts';
 import { revisionHash } from '../contracts/approvals.ts';
@@ -823,7 +825,41 @@ export async function issueAgreement(platform: Platform, ctx: EngineContext, agr
   const recordVersion = move(ctx, { ...frozen, version_: current.version_ }, { eventType: 'SUBCONTRACT_AGREEMENT_ISSUED' }, {
     issued: { pdfHash, pdfBytes: rendition.pdf.length, snapshotHash, documentReference: snapshot.reference, pages: rendition.pages, fields: rendition.fields, issuedAt: at, issuedBy: ctx.auth.actorId, signBy, consentTextVersion: CONSENT_TEXT_VERSION },
   }, 'ISSUED_FOR_SIGNATURE', 'issue', { key, hash }, undefined, [pdfEvidence, snapshotEvidence]);
+  await tellSignatories(platform, ctx, frozen, projectName, signBy);
   return { status: 'ISSUED_FOR_SIGNATURE', pdfHash, signBy, recordVersion, replayed: false };
+}
+
+/**
+ * The signing tasks: each signatory is told there is an agreement waiting for
+ * them, through the platform's notification outbox (in-app and e-mail, at the
+ * address their account holds). A notice that cannot be sent does not undo
+ * the issue — the agreement is in their My Work or on the Agreements card
+ * either way.
+ */
+async function tellSignatories(platform: Platform, ctx: EngineContext, agreement: SubcontractAgreement, projectName: string, signBy: string): Promise<void> {
+  const recipients = agreement.slots.map((slot) => platform.user(slot.userId)).map((user) => ({ id: user.id, name: user.name, email: user.email, tenantId: user.tenantId }));
+  try {
+    await notify(platform, {
+      code: 'contract.pending_signature',
+      recipients,
+      payload: {
+        item: `${agreement.reference} revision ${agreement.version} — ${projectName}`,
+        title: `${agreement.reference} revision ${agreement.version} is ready for your signature`,
+        project: projectName,
+        projectId: ctx.projectId,
+        agreementId: agreement.agreementId,
+        version: agreement.version,
+        detail: `Between ${agreement.parties.host.legalName} and ${agreement.parties.supplier.legalName}. Sign by ${signBy.slice(0, 10)}. Open My Work → Agreements to sign (or, for the host, Coordination → Agreements).`,
+        actionUrl: '/app/mywork',
+        actionLabel: 'Open it',
+      },
+      branding: platform.exports.brandingIfConfigured(ctx.tenantId, ctx.projectId) ?? PLATFORM_BRANDING,
+      actorId: ctx.auth.actorId,
+      correlationId: ctx.correlationId,
+    });
+  } catch (error) {
+    process.stderr.write(`[agreements] signatories not notified for ${agreement.id}: ${error instanceof Error ? error.message : String(error)}\n`);
+  }
 }
 
 // --- Revise, void, expire ------------------------------------------------------

@@ -655,6 +655,30 @@ export async function retryFinalisation(platform: Platform, ctx: EngineContext, 
 
 const sending = new Set<string>();
 
+/**
+ * The organisation's main address as it stands at dispatch. Changed since the
+ * agreement was issued and verified, the recipient snapshot is refreshed on the
+ * record and the copy goes there; missing or not verified, nothing is sent and
+ * the delivery says why, for the host to resolve and send again.
+ */
+function reviewRecipient(platform: Platform, ctx: EngineContext, id: string, delivery: AgreementDelivery): AgreementDelivery | undefined {
+  const record = ctx.ledger.get(AGREEMENT(id))!;
+  const agreement = { ...(record.state as unknown as SubcontractAgreement), version_: record.version };
+  const subject = delivery.party === 'HOST' ? { kind: 'HOST' as const, tenantId: ctx.tenantId } : { kind: 'SUPPLIER' as const, tenantId: ctx.tenantId, supplierId: agreement.supplierId };
+  const now = verifiedAddress(platform, subject);
+  if ('missing' in now) {
+    const attempt: DeliveryAttempt = { attemptId: ulid(), messageId: '', at: new Date().toISOString(), by: SYSTEM_ACTOR, address: delivery.address, verificationId: delivery.verificationId, attached: false, outcome: 'FAILED', response: `Not sent: recipient review needed. ${now.missing}`.slice(0, 500) };
+    const deliveries = agreement.deliveries.map((entry) => (entry.deliveryId === delivery.deliveryId ? { ...entry, status: 'FAILED' as const, attempts: [...entry.attempts, attempt] } : entry));
+    commit(ctx, agreement, { eventType: 'AGREEMENT_DELIVERY_FAILED' }, { deliveries }, agreement.status, 'recipient-review', `${delivery.party.toLowerCase()} copy held: ${now.missing}`);
+    return undefined;
+  }
+  if (now.address === delivery.address) return delivery;
+  const recipients = { ...agreement.recipients!, [delivery.party === 'HOST' ? 'host' : 'supplier']: now };
+  const deliveries = agreement.deliveries.map((entry) => (entry.deliveryId === delivery.deliveryId ? { ...entry, address: now.address, verificationId: now.verificationId } : entry));
+  commit(ctx, agreement, { eventType: 'AGREEMENT_DELIVERY_RECONCILED' }, { recipients, deliveries }, agreement.status, 'recipient-review', `${delivery.party.toLowerCase()} recipient ${delivery.address} → ${now.address}, verified ${now.verifiedAt.slice(0, 10)}`);
+  return { ...delivery, address: now.address, verificationId: now.verificationId };
+}
+
 /** The local part of the Message-ID: how a bounce finds its delivery again. */
 export const deliveryMessageId = (tenantId: string, attemptId: string): string => `agr.${tenantId}.${attemptId}`;
 
@@ -721,7 +745,13 @@ export async function dispatchDeliveries(platform: Platform, where: { tenantId: 
     try {
       const fresh = (ctx.ledger.get(AGREEMENT(where.id))!.state as unknown as SubcontractAgreement).deliveries.find((entry) => entry.deliveryId === delivery.deliveryId)!;
       if (!only && fresh.status !== 'PENDING') continue;
-      await sendOne(platform, ctx, agreement, only ? { ...fresh, address: only.address, verificationId: only.verificationId } : fresh, only?.by ?? SYSTEM_ACTOR);
+      if (only) {
+        await sendOne(platform, ctx, agreement, { ...fresh, address: only.address, verificationId: only.verificationId }, only.by);
+        continue;
+      }
+      // Recipient review before dispatch: the address on record now, verified, or nothing is sent.
+      const reviewed = reviewRecipient(platform, ctx, where.id, fresh);
+      if (reviewed) await sendOne(platform, ctx, agreement, reviewed, SYSTEM_ACTOR);
     } finally {
       sending.delete(lock);
     }
