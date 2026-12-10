@@ -406,6 +406,11 @@ export const PUBLISHED_EVENT_NAMES: Record<string, string> = {
   PACKAGE_GRANT_ACTIVATED: 'construx.subcontract.grant.activated',
   PACKAGE_GRANT_REVOKED: 'construx.subcontract.grant.revoked',
   SPONSORED_SEAT_DEBITED: 'construx.subcontract.seat.debited',
+  // §13.4: the agreement's own four.
+  SUBCONTRACT_AGREEMENT_ISSUED: 'construx.subcontract.agreement.issued',
+  AGREEMENT_SIGNATURE_RECORDED: 'construx.subcontract.agreement.signature_recorded',
+  AGREEMENT_EXECUTED: 'construx.subcontract.agreement.executed',
+  AGREEMENT_DELIVERY_FAILED: 'construx.subcontract.agreement.delivery_failed',
   MEASUREMENT_ACCEPTED: 'construx.evm.measurement.accepted',
   EV_CREDIT_REVERSED: 'construx.evm.acceptance.reversed',
 };

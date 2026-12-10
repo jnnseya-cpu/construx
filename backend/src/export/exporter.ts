@@ -150,6 +150,16 @@ export type DocumentBlock =
    */
   | { kind: 'PHOTOGRAPH'; caption: string; evidenceHash: string; takenOn?: string }
   /**
+   * A place for one person's signature, at a fixed size.
+   *
+   * Fixed so the same document lays out identically before and after it is
+   * signed: the PDF that was issued and the PDF that was executed put every
+   * field on the same page at the same coordinates, and that is checked. The
+   * signature itself is never in the document model — the PDF renderer is
+   * handed it at render time, keyed by `slotId`, for the final rendition only.
+   */
+  | { kind: 'SIGNATURE_FIELD'; slotId: string; label: string; signatory: string; capacity: string }
+  /**
    * A scale drawing: the site, its zones, a north arrow and a scale bar.
    *
    * Coordinates stay in **site metres**, not page units. The renderer applies
@@ -998,6 +1008,8 @@ export class ExportService {
               `<thead><tr>${block.headers.map((h) => `<th>${escape(h)}</th>`).join('')}</tr></thead>` +
               `<tbody>${block.rows.map((r) => `<tr>${r.map((c) => `<td>${escape(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`
             );
+          case 'SIGNATURE_FIELD':
+            return `<section class="signature-field"><h3>${escape(block.label)}</h3><p>${escape(block.signatory)}, ${escape(block.capacity)}</p><p>Signature: ____________________</p></section>`;
           case 'PHOTOGRAPH':
             // The hash, not the image. This renderer produces a self-contained
             // string with no way to serve bytes, and an `<img>` pointing at an

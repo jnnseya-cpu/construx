@@ -2052,6 +2052,28 @@ export const config = {
   },
 
   /**
+   * Subcontract agreements signed in the platform
+   * (`domain/subcoord/agreements.ts`, specification §13).
+   *
+   * - `signingDays`: how long an issued revision stays open for signature
+   *   before it expires and has to be issued again.
+   * - `sessionMinutes`: how long a signing session lives. It is bound to the
+   *   account, the organisation, the authority, the revision and the PDF hash.
+   * - `attachmentMaxBytes`: the largest executed PDF sent as an attachment.
+   *   Above it the e-mail carries the authenticated link to the same PDF, and
+   *   the host is told.
+   * - `sweepMinutes`: how often unfinished finalisations and unsent
+   *   deliveries are picked up again (after a crash, a store outage or a relay
+   *   outage). 0 turns the sweep off.
+   */
+  agreements: {
+    signingDays: num('AGREEMENT_SIGNING_DAYS', 30),
+    sessionMinutes: num('AGREEMENT_SESSION_MINUTES', 15),
+    attachmentMaxBytes: num('AGREEMENT_ATTACHMENT_MAX_BYTES', 10 * 1024 * 1024),
+    sweepMinutes: num('AGREEMENT_SWEEP_MINUTES', 5),
+  },
+
+  /**
    * How a construction duration is estimated from measured works, before a
    * planner builds the real programme.
    *

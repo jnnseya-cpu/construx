@@ -766,6 +766,33 @@ conversion* a few minutes later (`MODEL_CONVERTED`). A refused key reads
 could not do is recorded as failed with Autodesk's own message, and can be sent
 again. Only one of the two credentials set is an advisory at boot.
 
+### Subcontract agreements: signing, finalisation and delivery
+
+Suppliers sign their subcontract agreement in the platform before their work is
+released. What the operator looks after:
+
+- **A mail relay** (`SMTP_HOST`). Without one, organisations' main addresses
+  cannot be verified (`MAIL_NOT_CONFIGURED`), so nothing can be issued for
+  signature; an executed agreement's copies are recorded as FAILED with "No mail
+  relay is configured" and are sent again from the Agreements card once it is.
+  Bounces come in through the newsletter's signed bounce route
+  (`POST /v1/newsletter/bounces/inbound`); a Message-ID beginning `agr.` is an
+  agreement copy and marks only that recipient.
+- **A malware scanner** (`ANTIVIRUS_CLAMD_HOST`). Without one, signature scans are
+  checked as images and rebuilt from their pixels and recorded NOT_SCANNED. With
+  one that is down, a scan is quarantined (PENDING_SCAN) and nothing is signed
+  with it until it has been scanned; the sweep retries.
+- **The sweep** (`AGREEMENT_SWEEP_MINUTES`, primary only): lapsed signing
+  windows, revisions every party has signed whose executed PDF is not yet made
+  (after a crash or a store outage), copies not yet sent, quarantined scans.
+  A revision stuck in FINALISING shows on the coordination exception board with
+  the reason; fix the cause (usually the evidence store) and press *Finalise
+  again*, or wait for the sweep.
+- **Storage.** Signature images live in the evidence store under the namespace
+  `sig_<tenant>` (quarantine: `sigq_<tenant>`), encrypted like everything else
+  and never named by an evidence record. Back them up with the store; deleting
+  them makes finalisation of an unfinished revision fail.
+
 ### Secrets
 
 Injected as environment variables by the platform. Never in the image, never in

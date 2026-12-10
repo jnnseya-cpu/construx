@@ -13,6 +13,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { postUrl } from '../site/article.ts';
 import { publishedPosts } from '../site/blog.ts';
 import { POSTS } from '../site/posts.ts';
+import { recordAgreementBounce } from '../domain/subcoord/agreementsigning.ts';
 
 /**
  * The weekly issue: composing it, sending it, and recording what happened.
@@ -445,6 +446,16 @@ export function recordBounceReport(platform: Platform, raw: Buffer): { messageId
   } catch (error) {
     if (error instanceof NotADeliveryReport) throw new DomainError('BOUNCE_NOT_A_REPORT', error.message, 422);
     throw error;
+  }
+  // An executed subcontract agreement sent to an organisation's main address
+  // (`domain/subcoord/agreementsigning.ts`): recorded against that delivery.
+  if (parsed.messageId?.startsWith('agr.')) {
+    const messageId = parsed.messageId;
+    const outcomes: BounceReportOutcome[] = parsed.failed.map((recipient) => {
+      const result = recordAgreementBounce(platform, messageId, { email: recipient.email, diagnostic: `${recipient.status ? `${recipient.status} ` : ''}${recipient.diagnostic}` });
+      return { email: recipient.email, kind: recipient.kind, status: recipient.status, outcome: result.outcome, detail: result.detail, suppressed: false };
+    });
+    return { messageId, outcomes, ignored: parsed.notFailed };
   }
   const original = parsed.messageId ? platform.ledger.get({ refType: 'NewsletterDelivery', refId: parsed.messageId }) : undefined;
   const pinned = original ? (original.state as unknown as Delivery) : undefined;

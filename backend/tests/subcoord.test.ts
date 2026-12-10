@@ -18,6 +18,7 @@ import * as transfer from '../src/domain/subcoord/transfer.ts';
 import * as commercialPkg from '../src/domain/subcoord/commercial.ts';
 import * as migration from '../src/domain/subcoord/migration.ts';
 import * as preview from '../src/domain/subcoord/preview.ts';
+import * as agreementsMod from '../src/domain/subcoord/agreements.ts';
 import * as procurement from '../src/domain/procurement.ts';
 import * as cost from '../src/engines/cost.ts';
 import * as safety from '../src/engines/safety.ts';
@@ -68,6 +69,20 @@ function makePackage(name: string, code: string, trade: string) {
   const { packageId } = structure.createScopePackage(as('pm'), { name, discipline: trade, scopeOfWorks: `${name} for the substation`, inclusions: [], exclusions: [], acceptanceCriteria: [], estimatedValueMinor: 0, designResponsibility: 'CONTRACTOR' });
   packages.profilePackage(as('pm'), packageId, { code, trade, ownerName: 'Priya Shah (PM)', locations: ['Substation A'] });
   return packageId;
+}
+
+/**
+ * Sign before start (§13): record a subcontract the organisation executed
+ * before the platform, verified against the scope it executes now — what a
+ * migrated project does. The work under test here is the coordination, not
+ * the signing (that is `agreements.test.ts`).
+ */
+async function cover(supplierId: string, packageIds: string[]) {
+  const pdf = Buffer.from(`%PDF-1.4 executed subcontract ${supplierId} ${packageIds.join(',')} ${randomUUID()}`);
+  const evidenceHash = `sha256:${createHash('sha256').update(pdf).digest('hex')}`;
+  await platform.evidence.store(seed.tenantId, evidenceHash, pdf, 'application/pdf');
+  const recorded = agreementsMod.recordExecutedInstrument(platform, as('pm'), { route: 'HISTORIC', evidenceHash, executedOn: iso(-30), note: 'Executed on paper before the project moved to the platform', supplierId, packageIds, form: { name: 'Subcontract', edition: '2016' }, jurisdiction: 'ENGLAND_AND_WALES', executionProfile: 'SIMPLE_CONTRACT', contractSumMinor: 100_000_00, vatBasis: 'Domestic reverse charge', startOn: iso(-30), finishOn: iso(300) }, key());
+  return agreementsMod.verifyExecutedInstrument(platform, ctxOf(commercial), recorded.agreementId, recorded.version, { note: 'Read against the project file: signed by both directors' });
 }
 
 /** A supplier's person, invited on a sponsored seat and accepted. Returns their auth. */
@@ -233,7 +248,7 @@ describe('the lifecycle, re-validated at each step', () => {
     );
   });
 
-  it('refuses an award by the person who put the package up, and to an organisation not executing it', () => {
+  it('refuses an award by the person who put the package up, and to an organisation not executing it', async () => {
     packages.assignScope(as('pm'), { packageId: CIV, scopeKey: 'CIV-DUCT-TEST', role: 'EXECUTE', supplierId: civils, primaryName: 'Dan Hale', from: iso(-1) });
     packages.transitionPackage(as('pm', v('ScopePackage', CIV)), CIV, 'return', { reason: 'Exclusion to be resolved' }, key());
     packages.draftScope(as('pm'), CIV, { basedOn: 1, units: packages.issuedScope(as('pm'), CIV)!.units.map(({ pinned: _pinned, ...unit }) => unit), exclusions: [{ text: 'Duct penetration through the slab', resolvedBy: { kind: 'PACKAGE', packageId: ELE } }] });
@@ -249,12 +264,19 @@ describe('the lifecycle, re-validated at each step', () => {
     );
     const awarded = packages.transitionPackage(ctxOf(commercial, v('ScopePackage', CIV)), CIV, 'award', { supplierId: civils, commitmentReference: 'SC-0042' }, key());
     assert.equal(awarded.lifecycle, 'AWARDED');
+    // No executed agreement yet: the package does not mobilise.
+    assert.throws(
+      () => packages.transitionPackage(as('pm', v('ScopePackage', CIV)), CIV, 'mobilise', {}, key()),
+      (error: { code?: string; fieldErrors?: Array<{ message: string }> }) => error.code === 'TRANSITION_BLOCKED' && error.fieldErrors!.some((item) => item.message.startsWith('AGREEMENT_NOT_EXECUTED')),
+    );
+    await cover(civils, [CIV]);
     packages.transitionPackage(as('pm', v('ScopePackage', CIV)), CIV, 'mobilise', {}, key());
     packages.transitionPackage(as('pm', v('ScopePackage', CIV)), CIV, 'activate', {}, key());
 
     packages.assignScope(as('pm'), { packageId: ELE, scopeKey: 'ELE-PULL', role: 'EXECUTE', supplierId: electrical, primaryName: 'Kim Lowe', from: iso(-1) });
     packages.transitionPackage(as('pm', v('ScopePackage', ELE)), ELE, 'review', {}, key());
     packages.transitionPackage(ctxOf(commercial, v('ScopePackage', ELE)), ELE, 'award', { supplierId: electrical }, key());
+    await cover(electrical, [ELE]);
     packages.transitionPackage(as('pm', v('ScopePackage', ELE)), ELE, 'mobilise', {}, key());
     refused(() => packages.transitionPackage(as('pm', v('ScopePackage', ELE)), ELE, 'close', {}, key()), 'PACKAGE_STATE_CONFLICT');
   });
@@ -415,7 +437,7 @@ describe('the workfront, its stops, and an acceptance reopened', () => {
     assert.equal(faces.releaseStatusNow(as('pm'), faces.releases(as('pm')).find((row) => row.id === release)!), 'RELEASED');
   });
 
-  it('blocks an unstarted release and flags a started one when the predecessor fails acceptance afterwards', () => {
+  it('blocks an unstarted release and flags a started one when the predecessor fails acceptance afterwards', async () => {
     faces.reportWorkStarted(ctxOf(eleLead.auth), release);
     // A second front, released and not started.
     packages.draftScope(as('pm'), ELE, { basedOn: 1, units: [
@@ -424,6 +446,13 @@ describe('the workfront, its stops, and an acceptance reopened', () => {
     ] });
     packages.issueScope(as('pm'), ELE);
     packages.assignScope(as('pm'), { packageId: ELE, scopeKey: 'ELE-JOINT', role: 'EXECUTE', supplierId: electrical, primaryName: 'Kim Lowe', from: iso(-1) });
+    // Scope added after the agreement was executed is not covered by it: that unit alone is blocked (§13.5).
+    assert.throws(
+      () => faces.releaseWorkfront(as('pm'), { packageId: ELE, scopeKeys: ['ELE-PULL', 'ELE-JOINT'], location: 'Trench T1, grid D–F' }, key()),
+      (error: { code?: string; fieldErrors?: Array<{ field: string; message: string }> }) =>
+        error.code === 'RELEASE_BLOCKED' && error.fieldErrors!.length === 1 && error.fieldErrors![0]!.field === 'ELE-JOINT' && error.fieldErrors![0]!.message.startsWith('AGREEMENT_NOT_EXECUTED'),
+    );
+    await cover(electrical, [ELE]);
     const second = faces.releaseWorkfront(as('pm'), { packageId: ELE, scopeKeys: ['ELE-PULL', 'ELE-JOINT'], location: 'Trench T1, grid D–F' }, key()).releaseId;
 
     const reopened = faces.reopenInterface(as('pm', v('TradeInterface', duct)), duct, { reason: 'Failed reinspection: duct 7 crushed by plant' }, key());
@@ -597,6 +626,7 @@ describe('compliance at release, the programme, and impact (phase 1 gaps)', () =
     packages.assignScope(as('pm'), { packageId: TRY, scopeKey: 'TRY-RUN', role: 'EXECUTE', supplierId: electrical, primaryName: 'Kim Lowe', from: iso(-1) });
     packages.transitionPackage(as('pm', v('ScopePackage', TRY)), TRY, 'review', {}, key());
     packages.transitionPackage(ctxOf(commercial, v('ScopePackage', TRY)), TRY, 'award', { supplierId: electrical }, key());
+    await cover(electrical, [TRY]);
     packages.transitionPackage(as('pm', v('ScopePackage', TRY)), TRY, 'mobilise', {}, key());
 
     const bare = board.releaseCheck(as('pm'), TRY, ['TRY-RUN']).findings.map((finding) => finding.code);
@@ -759,7 +789,7 @@ describe('scope that changes shape, and a supplier replaced (phase 1 gaps)', () 
     packages.assignScope(as('pm'), { packageId: CIV, scopeKey: 'CIV-DUCT-ALL', role: 'EXECUTE', supplierId: civils, primaryName: 'Dan Hale', from: new Date().toISOString() });
   });
 
-  it('replaces a supplier part-way through: two people, a cutoff, history kept, grants narrowed', () => {
+  it('replaces a supplier part-way through: two people, a cutoff, history kept, grants narrowed', async () => {
     sponsorship.sponsorSupplierPerson(platform, as('pm'), { supplierId: electrical, name: 'Kim Lowe', email: 'kim@voltline.example', packageIds: [TRY], because: 'Also runs the cable tray package' }, key());
     assert.ok(board.myWork(ctxOf(eleLead.auth)).packages.some((pkg) => pkg.code === 'TRY'));
     refused(() => transfer.proposeTransfer(as('pm'), TRY, { toSupplierId: mechanical, newLead: 'Ola Price', asAt: iso(0), reason: 'short' }), 'FIELD_INVALID');
@@ -779,6 +809,11 @@ describe('scope that changes shape, and a supplier replaced (phase 1 gaps)', () 
     assert.ok(!board.myWork(ctxOf(eleLead.auth)).packages.some((pkg) => pkg.code === 'TRY'), 'the outgoing people lose the package');
     assert.ok(board.myWork(ctxOf(eleLead.auth)).packages.some((pkg) => pkg.code === 'ELE'), 'and keep their others');
     assert.equal((packages.packageOf(as('pm'), TRY).coordination!.awardedSupplierId), mechanical);
+    // The replacement holds no agreement: its work is not released, and the record of what was released before stays (§13.5).
+    assert.ok(board.releaseCheck(as('pm'), TRY, ['TRY-RUN']).findings.some((finding) => finding.code === 'AGREEMENT_NOT_EXECUTED' && finding.message.includes('Airflow Mechanical Ltd')));
+    assert.ok(faces.releases(as('pm')).some((release) => release.packageId === TRY), 'the outgoing firm’s release is still on the record');
+    await cover(mechanical, [TRY]);
+    assert.ok(!board.releaseCheck(as('pm'), TRY, ['TRY-RUN']).findings.some((finding) => finding.code === 'AGREEMENT_NOT_EXECUTED'));
   });
 
   it('transfers from a cutoff earlier than the last restructure, ending what was carried after it', () => {

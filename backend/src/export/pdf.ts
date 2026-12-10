@@ -299,6 +299,11 @@ class Sheet {
     this.#y = y;
   }
 
+  /** Draw a named image XObject at absolute page points, without moving the cursor. */
+  place(name: string, x: number, y: number, width: number, height: number): void {
+    this.#ops.push(`q`, `${width.toFixed(2)} 0 0 ${height.toFixed(2)} ${x.toFixed(2)} ${y.toFixed(2)} cm`, `/${name} Do`, `Q`);
+  }
+
   /**
    * Draw a closed polygon, in absolute page points.
    *
@@ -415,13 +420,81 @@ function hexToRgb(hex: string): [number, number, number] {
 /** A photograph resolved out of the evidence store, ready to place. */
 type PlacedImage = { name: string; image: DecodedImage };
 
+/**
+ * Signing a rendition: what goes in each signature field, and where each field
+ * landed.
+ *
+ * `fills` is keyed by the field's `slotId`: the signatory's own image and the
+ * lines printed under it (name, capacity, the UTC time). `fields` is filled in
+ * by the renderer — page (0 is the cover) and the box in PDF points — so the
+ * caller can check an executed rendition put every field exactly where the
+ * issued one did.
+ */
+export type SignatureFill = { png: Buffer; lines: string[] };
+export type FieldPlacement = { slotId: string; page: number; x: number; y: number; width: number; height: number; filled: boolean };
+export type PdfSigning = { fills?: ReadonlyMap<string, SignatureFill>; fields?: FieldPlacement[] };
+
+/** The signature field's box: the same on every rendition, signed or not. */
+export const SIGNATURE_FIELD_BOX = { height: 124, imageWidth: 240, imageHeight: 60 } as const;
+
 function renderBlock(
   sheet: Sheet,
   block: DocumentBlock,
   accent: [number, number, number],
   photos: Map<string, PlacedImage> = new Map(),
+  signing?: PdfSigning,
 ): void {
   switch (block.kind) {
+    case 'SIGNATURE_FIELD': {
+      // Laid out by absolute position inside a fixed box, so the box, the
+      // image area and the lines under it are in the same place on every
+      // rendition. From the top: label, name and capacity, the signature area
+      // (60pt), then two lines — who signed and when.
+      const box = SIGNATURE_FIELD_BOX;
+      sheet.reserve(box.height + 10);
+      sheet.advance(10);
+      const top = sheet.y;
+      const bottom = top - box.height;
+      const left = MARGIN.left;
+      const right = MARGIN.left + CONTENT_WIDTH;
+      const at = (y: number): void => sheet.advance(sheet.y - y);
+      sheet.polygon(
+        [
+          { x: left, y: top },
+          { x: right, y: top },
+          { x: right, y: bottom },
+          { x: left, y: bottom },
+        ],
+        { stroke: [0.55, 0.55, 0.6], width: 0.8 },
+      );
+      at(top - 16);
+      sheet.text(block.label, { font: 'Helvetica-Bold', size: 10, x: left + 10 });
+      at(top - 29);
+      sheet.text(`${block.signatory}, ${block.capacity}`, { size: 9, x: left + 10, colour: [0.3, 0.3, 0.33] });
+      const areaX = left + 10;
+      const areaY = bottom + 30;
+      const fill = signing?.fills?.get(block.slotId);
+      const placed = photos.get(`signature:${block.slotId}`);
+      if (fill && placed) {
+        const scale = Math.min(box.imageWidth / placed.image.width, box.imageHeight / placed.image.height);
+        const width = placed.image.width * scale;
+        const height = placed.image.height * scale;
+        sheet.place(placed.name, areaX, areaY + (box.imageHeight - height) / 2, width, height);
+      } else {
+        sheet.segment({ x: areaX, y: areaY + 4 }, { x: areaX + box.imageWidth, y: areaY + 4 }, [0.6, 0.6, 0.65], 0.6);
+        at(areaY + 26);
+        sheet.text('Not signed', { size: 8, x: areaX, colour: [0.55, 0.55, 0.58] });
+      }
+      const lines = fill ? fill.lines : ['On execution: the signature, the name, the capacity and the time (UTC).'];
+      lines.slice(0, 2).forEach((line, index) => {
+        at(bottom + 19 - index * 11);
+        sheet.text(line, { size: 8, x: areaX, colour: fill ? [0.1, 0.1, 0.12] : [0.55, 0.55, 0.58] });
+      });
+      at(bottom);
+      signing?.fields?.push({ slotId: block.slotId, page: sheet.pages.length - 1, x: left, y: bottom, width: CONTENT_WIDTH, height: box.height, filled: Boolean(fill && placed) });
+      sheet.advance(8);
+      return;
+    }
     case 'HEADING': {
       const size = block.level === 1 ? 17 : block.level === 2 ? 13 : 11;
       sheet.reserve(size + 18);
@@ -981,7 +1054,7 @@ function renderTable(sheet: Sheet, block: Extract<DocumentBlock, { kind: 'TABLE'
  */
 export type ImageResolver = (evidenceHash: string) => { mime: string; bytes: Buffer } | undefined;
 
-export function renderPdf(document: ExportDocument, resolveImage?: ImageResolver): Uint8Array {
+export function renderPdf(document: ExportDocument, resolveImage?: ImageResolver, signing?: PdfSigning): Uint8Array {
   const accent = hexToRgb(document.branding.primaryColour);
 
   // Resolved once, before anything is drawn, and keyed by hash so a photograph
@@ -1005,6 +1078,14 @@ export function renderPdf(document: ExportDocument, resolveImage?: ImageResolver
         if (!(error instanceof UnsupportedImageError)) throw error;
       }
     }
+  }
+
+  // Signatures, decoded once and embedded like photographs. A signature that
+  // cannot be decoded stops the rendition: an executed agreement missing a
+  // signature it was given is not a document to issue.
+  let signatureCount = 0;
+  for (const [slotId, fill] of signing?.fills ?? []) {
+    photos.set(`signature:${slotId}`, { name: `Sg${signatureCount++}`, image: decodeImage('image/png', fill.png, 'A signature') });
   }
 
   // The client's own mark, if they gave one. A logo that cannot be decoded is a
@@ -1208,7 +1289,7 @@ export function renderPdf(document: ExportDocument, resolveImage?: ImageResolver
   header(sheet);
   void logoRefused;
 
-  for (const block of document.blocks) renderBlock(sheet, block, accent, photos);
+  for (const block of document.blocks) renderBlock(sheet, block, accent, photos, signing);
 
   // The footer goes on afterwards, at a fixed position, so it does not compete
   // with the flow for space.

@@ -40675,3 +40675,151 @@ what the published reference describes; that Autodesk's live answers match it
 is proved the first time a deployment with credentials converts a model.
 Without credentials, Revit files are still read natively for their details,
 links and thumbnail, and Navisworks files are not read.
+
+## 2026-12 Subcontract agreements signed before start (specification v1.1 §13)
+
+Every subcontractor legal entity on a package works under an **executed**
+agreement covering the exact scope it is released to do. Built in
+`backend/src/domain/subcoord/agreements.ts` (records, drafting, findings, issue,
+revisions, the instrument executed outside the platform, coverage and the gate)
+and `agreementsigning.ts` (signatories, signing sessions, the scanned signature,
+the sign command, finalisation, delivery, bounces and the sweep), with
+`domain/orgemail.ts` (an organisation's verified main address) and
+`signing/handwritten.ts` (the scan, checked and rebuilt from its pixels).
+
+- **Records.** `SubcontractAgreement` — one record per revision
+  (`AGR-…-v<n>`), the §13.4 AgreementRevision fields: host, project, supplier,
+  packages, the coverage frozen at issue (package, scope revision, and each unit
+  with a fingerprint of its content), the six summary sections each with content
+  or a reasoned "not applicable", annexes in order of precedence, form,
+  jurisdiction, execution profile, amendments, the commitment and approved
+  Contracts Studio draft it reconciles to, signatory slots, both verified
+  addresses as snapshots, the issued PDF and snapshot hashes, page count and
+  field placements, the signing evidence, finalisation attempts, the final PDF
+  and evidence manifest, deliveries, queries, decline, void and dispute.
+  `AgreementSignatory` (a named authority, independent of seats and grants),
+  `AgreementSigningSession`, `AgreementSignatureArtifact`, `OrganisationEmail`.
+- **Lifecycle.** DRAFT → REVIEW → ISSUED_FOR_SIGNATURE → PARTIALLY_SIGNED →
+  FINALISING → EXECUTED, with DECLINED, VOID, EXPIRED (signing window,
+  `AGREEMENT_SIGNING_DAYS`) and SUPERSEDED. QS/PM draft and submit (award C/U);
+  somebody else with award approval issues (APPROVER_REQUIRED otherwise). Issue
+  re-checks everything: supplier eligible and its company number held; each
+  package awarded to it; issued scope assigned to it; every section decided;
+  price equal to the commitment and to the approved particulars' contract sum;
+  contractor name equal to the registered entity; a CONDITIONS annex; every
+  annex and every authority's evidence held; both main addresses verified;
+  host signatory a contract signatory on the organisation profile and supplier
+  signatories bound; and the execution route electronic.
+- **Execution route.** Electronic for a simple contract under the law of England
+  and Wales or Northern Ireland. A deed, Scotland (a probative document needs a
+  qualified electronic signature) and other jurisdictions go the ALTERNATIVE
+  route: executed outside the platform, the instrument recorded (award U) and
+  verified, once its file is held, by somebody else with award approval. A
+  contract signed before the platform is brought in the same way as HISTORIC,
+  against the exact units the reviewer names.
+- **The PDF.** Rendered by the exporter (branded, hashed, numbered) with a
+  `SIGNATURE_FIELD` block per signatory, laid out in a fixed box; the snapshot
+  it was rendered from is kept. Both are restricted evidence.
+- **Signing.** The signatory opens a session (15 minutes,
+  `AGREEMENT_SESSION_MINUTES`) bound to account, organisation, authority,
+  revision and PDF hash, which needs a second-factor verification within the
+  step-up window (fresh sign-in or `POST /v1/me/step-up`; `STEP_UP_REQUIRED`
+  otherwise — the first route that enforces step-up). The scan (PNG; the browser
+  crops on a canvas and exports PNG, so phone JPEGs arrive as PNG) is read
+  chunk by chunk, malware-scanned where a scanner is configured, rebuilt from
+  its pixels without metadata, Otsu-thresholded and trimmed to the ink, and kept
+  encrypted in the namespace `sig_<tenant>` — never the tenancy's evidence
+  namespace, no evidence record, refused to the generic entity read. A scanner
+  configured and down quarantines the upload (`sigq_<tenant>`) as PENDING_SCAN;
+  the sweep or the signatory's "check again" scans it later. Sign needs
+  `consent: true`, the consent text version, the issued PDF hash, the session
+  and a clean or rebuilt scan, in that order of refusal codes
+  (SIGNING_CONSENT_REQUIRED, AGREEMENT_REVISION_STALE, SIGNATORY_NOT_AUTHORISED,
+  SIGNATURE_ARTIFACT_NOT_FOUND, SCAN_NOT_READY). One signature per slot; a
+  replay with the same key returns the same receipt.
+- **Finalisation.** The last signature makes it FINALISING. The final PDF is
+  rendered from the issued snapshot with each image placed once; pages and every
+  field's position are checked against the issued rendition, annexes still
+  held; stored; only then EXECUTED, with two delivery jobs. A failure stays
+  FINALISING with the reason (`AGREEMENT_FINALISATION_FAILED`, a critical row on
+  the exception board), no release, no e-mail. Started by the sign route,
+  retried by the sweep (`AGREEMENT_SWEEP_MINUTES`, primary only) and by
+  *Finalise again*. In-process lock: one finalisation per revision.
+- **Delivery.** One e-mail to each organisation's verified main address, each
+  with the identical executed PDF, or the authenticated link above
+  `AGREEMENT_ATTACHMENT_MAX_BYTES` (a low row tells the host). Per recipient:
+  SENT, AMBIGUOUS (the relay took it and never answered — reconciled by a person
+  before any resend), FAILED, BOUNCED (from the relay's DSN, matched by
+  Message-ID `agr.<tenant>.<attempt>`). A bounce never touches the execution;
+  only that recipient is sent again, and only once its address is verified
+  after the bounce. A changed address refreshes the recipient snapshot on the
+  record. Never a draft or a one-sided PDF.
+- **The gate.** `releaseFindings` (every release, the release check, the
+  programme read and the board), package mobilise/activate (the awarded
+  supplier holds executed coverage of the package), and `reportWorkStarted`
+  (checked again at the start, so a dispute after release stops it):
+  `AGREEMENT_NOT_EXECUTED` per uncovered unit — none, not yet executed,
+  disputed, or changed since signing. Only the affected units; covered work
+  carries on. A replacement supplier after a transfer is not covered until its
+  own agreement executes.
+- **Main addresses.** The host's from its organisation profile, a supplier's
+  from the supply-chain register (`PUT /v1/suppliers/:id/contact`). Verified by
+  a one-time link (72 h, hash kept) confirmed by a deliberate press on
+  `/v1/organisation-email/verify` (inert on GET, because mail scanners open
+  links). Changing the address unverifies it.
+- **Access.** The host reads agreements with award read at LEGAL_L4; a supplier
+  only where it is a party (a bound signatory, or a commercial grant on a
+  covered package); anybody else gets 404. Agreement PDFs, snapshots, annexes
+  and evidence of authority are restricted evidence types: the generic evidence
+  register and download serve them only to award readers, never to a supplier.
+- **Screens.** Coordination → *Agreements* (draft, check, review, issue,
+  record and verify an instrument, revise, void, answer queries, sign as the
+  host, finalise again, dispute and restore, deliveries with send-again and
+  reconcile, signatories, main addresses). My Work → *Agreements to sign*
+  (read, PDF, annexes, ask, decline, sign). One signing panel for both: file or
+  camera, crop on a canvas, the platform's rebuilt image shown back, the
+  unticked statement whose ticking signs.
+- **Events:** 27 (`SUBCONTRACT_AGREEMENT_*`, `AGREEMENT_*`,
+  `ORGANISATION_EMAIL_*`, `SUPPLIER_CONTACT_UPDATED`); webhooks publish
+  issued, signature recorded, executed and delivery failed.
+- **API paths** are project-scoped (`/v1/projects/:projectId/subcontract-agreements/…`)
+  like every other route here, rather than the specification's proposed
+  `/v1/subcontract-agreements/…` (§13 calls its paths proposed defaults).
+
+**Decided:** executed agreements are kept in the encrypted evidence store,
+linked to the agreement and served by its routes, **not** filed in the CDE.
+The CDE is the design-information register every trade reads, so filing a
+contract there would put one supplier's commercial terms in front of the
+others.
+
+**Tested** (`tests/agreements.test.ts`, 21, plus the coordination suite's
+fixtures moved onto verified historic agreements): every §13.5 scenario —
+start without signing refused while collaboration works; one signature placed
+in the right field with name, capacity and time; a replay returning the same
+receipt; two signatories at once and a crashed worker recovered by the sweep
+into one final PDF and two jobs; terms changed after the first signature
+(superseded, evidence kept, fresh signatures); wrong supplier, revoked
+authority and another person's scan refused with nothing changed; finalisation
+failing (FINALISING, no release, no e-mail, exception row) then recovering; a
+bounce marking one recipient and a resend only after the address is verified
+again, with the same final hash; changed scope blocked unit by unit; a deed
+recorded, refused to its recorder, refused without the file, then verified.
+Also the quarantine path against a scanner that does not answer, the scan
+kept out of the evidence namespace, ambiguous delivery and reconciliation, a
+dispute stopping a released start, and over the wire: session, upload with a
+crop, sign, PDF and annex to a party only, restricted evidence refused to a
+supplier and to a role without award read, the verification page. The SMTP
+relay is a socket that speaks SMTP; the PDFs are the real renderer's.
+
+**Not done:** an advanced or qualified electronic signature (no certificate,
+no trust service) — the electronic route is a simple electronic signature with
+an explicit consent, which is why deeds and Scotland go the alternative route.
+Changing a draft is in the API (`PUT …/revisions/:version`) and not on the
+screen (the screen voids and drafts again). The host's main address is changed
+on the organisation profile, not on this screen.
+
+**Found and not changed (rule 11):** evidence of type `EXECUTED_SUBCONTRACT`
+(procurement's own executed subcontracts) is still served by the generic
+evidence routes to anyone with evidence read, suppliers included. The same
+restriction as the agreement types would close it; it is procurement's record
+and is left for its own change.

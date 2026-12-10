@@ -1,0 +1,755 @@
+import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdtempSync } from 'node:fs';
+import { createServer, type Server as NetServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import { config } from '../src/config.ts';
+import * as invitation from '../src/domain/invitation.ts';
+import * as orgEmail from '../src/domain/orgemail.ts';
+import * as structure from '../src/domain/structure.ts';
+import * as supplychain from '../src/domain/supplychain.ts';
+import * as agreements from '../src/domain/subcoord/agreements.ts';
+import * as signing from '../src/domain/subcoord/agreementsigning.ts';
+import * as board from '../src/domain/subcoord/board.ts';
+import * as faces from '../src/domain/subcoord/interfaces.ts';
+import * as packages from '../src/domain/subcoord/packages.ts';
+import * as sponsorship from '../src/domain/subcoord/sponsorship.ts';
+import type { EngineContext } from '../src/engines/context.ts';
+import { EvidenceStore, hashBytes } from '../src/evidence/store.ts';
+import { setIssuerProfile } from '../src/group/profile.ts';
+import type { AuthContext } from '../src/identity/auth.ts';
+import { recordBounceReport } from '../src/messaging/newsletter.ts';
+import { Platform } from '../src/platform.ts';
+import { authOf, seedDemoProject, type SeedResult } from '../src/seed.ts';
+import { encodeGreyPng } from '../src/signing/handwritten.ts';
+
+/**
+ * Subcontract agreements, signed before start — the release tests of the
+ * specification (§13.5), each against the real records: a package awarded to a
+ * prequalified supplier, both organisations' main addresses verified through a
+ * mail relay that answers like one, the PDF rendered and stored, the
+ * signatures scanned and placed, the executed PDF sent twice.
+ */
+
+let platform: Platform;
+let seed: SeedResult;
+let project: string;
+let commercial: AuthContext;
+let approver: AuthContext;
+let hostSigner: AuthContext;
+let civils: string;
+let voltline: string;
+let PKG: string;
+let sequence = 0;
+const key = () => `ag-key-${++sequence}-${randomUUID()}`;
+// A session signed in with its second factor just now, as a real token carries it (`aat`); a test that needs a stale one says so.
+const ctxOf = (auth: AuthContext, version?: number): EngineContext => platform.context({ authenticatedAt: Date.now(), ...auth }, project, { source: 'WEB', ...(version === undefined ? {} : { expectedVersion: version }) });
+const as = (who: string, version?: number) => ctxOf(seed.users[who]!.auth, version);
+const v = (refType: string, id: string) => platform.ledger.get({ refType, refId: id })!.version;
+const iso = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString();
+const refused = async (fn: () => unknown, code: string) => {
+  await assert.rejects(async () => fn(), (error: { code?: string; message?: string }) => {
+    assert.equal(error.code, code, error.message ?? "");
+    return true;
+  });
+};
+
+// --- A mail relay that answers like one, and keeps what it was given -----------------
+const received: Array<{ to: string; data: string }> = [];
+let relay: NetServer;
+let relayMode: 'OK' | 'DROP_AFTER_DATA' = 'OK';
+const savedSmtp = { ...config.smtp };
+
+function startRelay(): Promise<void> {
+  relay = createServer((socket) => {
+    let dataMode = false;
+    let message = '';
+    let to = '';
+    socket.setEncoding('utf8');
+    socket.write('220 test.construx ESMTP\r\n');
+    socket.on('data', (chunk: string) => {
+      if (dataMode) {
+        message += chunk;
+        if (message.includes('\r\n.\r\n')) {
+          dataMode = false;
+          received.push({ to, data: message.slice(0, message.indexOf('\r\n.\r\n')) });
+          message = '';
+          if (relayMode === 'DROP_AFTER_DATA') {
+            socket.destroy();
+            return;
+          }
+          socket.write('250 2.0.0 Ok: queued as TEST\r\n');
+        }
+        return;
+      }
+      for (const line of chunk.split('\r\n').filter(Boolean)) {
+        const verb = line.split(' ')[0]?.toUpperCase();
+        if (verb === 'EHLO') socket.write('250-test.construx\r\n250 SIZE 40960000\r\n');
+        else if (verb === 'MAIL') socket.write('250 Ok\r\n');
+        else if (verb === 'RCPT') {
+          to = /<([^>]+)>/.exec(line)?.[1] ?? '';
+          socket.write('250 Ok\r\n');
+        } else if (verb === 'DATA') {
+          dataMode = true;
+          socket.write('354 End data with <CR><LF>.<CR><LF>\r\n');
+        } else if (verb === 'QUIT') {
+          socket.write('221 Bye\r\n');
+          socket.end();
+        } else socket.write('502 Unrecognised\r\n');
+      }
+    });
+    socket.on('error', () => {});
+  });
+  return new Promise((resolve) => relay.listen(0, '127.0.0.1', resolve));
+}
+
+/** The verification link sent to an address, confirmed as the mailbox holder would. */
+async function verify(subject: orgEmail.OrgSubject, address: string) {
+  await orgEmail.requestVerification(platform, platform.context(seed.users.pm!.auth, `${seed.tenantId}-governance`, { source: 'WEB' }), subject);
+  const mail = [...received].reverse().find((entry) => entry.to === address)!;
+  const decoded = mail.data.replace(/=\r\n/g, '').replace(/=([0-9A-F]{2})/g, (_m, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+  const token = /token=([^\s]+)/.exec(decoded)![1]!;
+  orgEmail.confirmVerification(platform, decodeURIComponent(token));
+}
+
+/** The PDF attached to a message, as bytes. */
+function attachmentOf(data: string): Buffer | undefined {
+  const part = /Content-Type: application\/pdf[^]*?\r\n\r\n([A-Za-z0-9+/=\r\n]+?)\r\n--/.exec(data);
+  return part ? Buffer.from(part[1]!.replace(/\r\n/g, ''), 'base64') : undefined;
+}
+
+async function held(label: string, contentType = 'application/pdf'): Promise<string> {
+  const bytes = Buffer.from(`%PDF-1.4 ${label} ${randomUUID()}`);
+  const hash = hashBytes(bytes);
+  await platform.evidence.store(seed.tenantId, hash, bytes, contentType);
+  return hash;
+}
+
+/** A handwritten signature, photographed: a dark stroke on uneven paper, with a GPS tag the platform must drop. */
+function signaturePng(seedValue = 0): Buffer {
+  const width = 600;
+  const height = 240;
+  const pixels = new Uint8Array(width * height);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const stroke = Math.abs(y - (120 + 40 * Math.sin((x + seedValue * 13) / 30))) < 3 && x > 100 && x < 500;
+      pixels[y * width + x] = stroke ? 25 : 228 + ((x * 7 + y * 3) % 18);
+    }
+  }
+  return encodeGreyPng(width, height, pixels);
+}
+
+function prequalify(supplierId: string) {
+  return supplychain.prequalifySupplier(as('pm'), supplierId, {
+    packageValueMinor: 1_000_000_00,
+    identity: { companyNumber: '09876543', companyStatus: 'active', incorporatedOn: '2012-01-01', registeredAddress: 'Stafford, United Kingdom', sicCodes: ['43210'], vatNumber: 'GB123456789', utr: '1234567890', cisStatus: 'GROSS' },
+    financial: { turnoverMinorByYear: [24_000_000_00, 22_000_000_00, 20_500_000_00], netAssetsMinor: 6_400_000_00, creditScore: 78, creditAgency: 'Creditsafe', accountsFiledUpToDate: true, accountsMadeUpTo: '2026-03-31' },
+    insurances: [
+      { type: 'PUBLIC_LIABILITY', insurer: 'Aviva', limitMinor: 1_000_000_000, expiresOn: '2027-12-31' },
+      { type: 'EMPLOYERS_LIABILITY', insurer: 'Aviva', limitMinor: 1_000_000_000, expiresOn: '2027-12-31' },
+      { type: 'PROFESSIONAL_INDEMNITY', insurer: 'Hiscox', limitMinor: 500_000_000, expiresOn: '2027-12-31' },
+    ],
+    safetyAccreditations: ['CHAS', 'NICEIC'],
+    qualityAccreditations: ['ISO 9001', 'ISO 45001'],
+    riddorLastThreeYears: 0,
+    ramsCapability: { producesInHouse: true, sampleReviewed: true, sampleAcceptable: true },
+    competenceCards: [{ scheme: 'ECS', holders: 20, earliestExpiry: '2028-01-31' }],
+    training: [{ qualification: 'SMSTS', holders: 2, earliestExpiry: '2029-04-30' }],
+    references: [{ clientName: 'National Grid', projectName: 'Substation B', valueMinor: 2_100_000_00, verified: true, rating: 5, completedOn: '2025-06-02' }],
+    capacity: { maxPackageValueMinor: 9_000_000_00, maxConcurrentPackages: 4, labourByTrade: { ELECTRICAL: 20 }, subcontractedLabourPercent: 10, plant: [], mobilisationDays: 10 },
+    dayRates: [],
+    coverage: { regions: ['West Midlands'], countryCodes: ['GB'], maxTravelMiles: 60, officeLocations: ['Stafford'] },
+    performance: { packagesCompleted: 4, onTimePercent: 90, defectsPerPackage: 0.3, disputes: 0 },
+    complianceConfirmed: true,
+    evidenceHash: createHash('sha256').update(`pqq-${supplierId}`).digest('hex'),
+  } as never);
+}
+
+/** A package with two units the supplier executes, awarded to it. */
+function awardedPackage(code: string, supplierId: string): string {
+  const { packageId } = structure.createScopePackage(as('pm'), { name: `Package ${code}`, discipline: 'Electrical', scopeOfWorks: `${code} works`, inclusions: [], exclusions: [], acceptanceCriteria: [], estimatedValueMinor: 0, designResponsibility: 'CONTRACTOR' });
+  packages.profilePackage(as('pm'), packageId, { code, trade: 'Electrical', ownerName: 'Priya Shah (PM)', locations: ['Substation A'] });
+  packages.draftScope(as('pm'), packageId, { basedOn: 0, units: [
+    { key: `${code}-PULL`, deliverable: 'HV cable pull', location: `Substation A / ${code} trench`, workType: 'INSTALL', acceptanceCriteria: ['Pulled without damage'] },
+    { key: `${code}-JOINT`, deliverable: 'HV joints', location: `Substation A / ${code} trench`, workType: 'INSTALL', acceptanceCriteria: ['Jointed and tested'] },
+  ] });
+  packages.issueScope(as('pm'), packageId);
+  for (const unit of ['PULL', 'JOINT']) packages.assignScope(as('pm'), { packageId, scopeKey: `${code}-${unit}`, role: 'EXECUTE', supplierId, primaryName: 'Kim Lowe', from: iso(-1) });
+  packages.transitionPackage(as('pm', v('ScopePackage', packageId)), packageId, 'review', {}, key());
+  packages.transitionPackage(ctxOf(commercial, v('ScopePackage', packageId)), packageId, 'award', { supplierId }, key());
+  return packageId;
+}
+
+/** A supplier signatory appointed and bound through a signing-only invitation. */
+async function supplierSignatory(supplierId: string, name: string, email: string) {
+  const appointed = await signing.appointSignatory(platform, ctxOf(commercial), { supplierId, name, email, capacity: 'Director', evidenceHash: await held(`authority ${email}`) }, key());
+  assert.equal(appointed.status, 'APPOINTED');
+  const accepted = invitation.acceptInvitation(platform, as('pm'), { invitationId: appointed.invitationId! });
+  assert.deepEqual(signing.bindSignatoryOnAcceptance(as('pm'), appointed.invitationId!, accepted.userId), { signatoryId: appointed.signatoryId });
+  return { signatoryId: appointed.signatoryId, auth: authOf(platform, accepted.userId), userId: accepted.userId };
+}
+
+async function draft(packageIds: string[], supplierId: string, signatoryIds: string[], overrides: Partial<agreements.AgreementDraftInput> = {}) {
+  return agreements.draftAgreement(platform, as('pm'), {
+    supplierId,
+    packageIds,
+    form: { name: 'JCT Design and Build Sub-Contract', edition: '2016' },
+    jurisdiction: 'ENGLAND_AND_WALES',
+    executionProfile: 'SIMPLE_CONTRACT',
+    amendments: ['Schedule of amendments rev B'],
+    contractSumMinor: 250_000_00,
+    vatBasis: 'Domestic reverse charge (CIS)',
+    startOn: iso(7),
+    finishOn: iso(180),
+    sections: {
+      CHANGES: { applicable: true, lines: ['Variations instructed by the contractor’s PM only, valued at the schedule of rates'] },
+      DELIVERY: { applicable: true, lines: ['Site rules v4; CSCS for every operative; test sheets with each joint'] },
+    },
+    annexes: [
+      { title: 'JCT DBSub/C 2016 conditions', kind: 'CONDITIONS', evidenceHash: await held('conditions'), precedence: 1 },
+      { title: 'Schedule of amendments rev B', kind: 'AMENDMENTS', evidenceHash: await held('amendments'), precedence: 2 },
+    ],
+    hostSignatoryUserId: seed.users.owner!.id,
+    hostCapacity: 'Managing Director',
+    supplierSignatoryIds: signatoryIds,
+    ...overrides,
+  }, key());
+}
+
+/** Submitted by one person, issued by another. */
+async function submitAndIssue(agreementId: string, version: number) {
+  const id = `${agreementId}-v${version}`;
+  agreements.reviewAgreement(as('pm', v('SubcontractAgreement', id)), agreementId, version, 'submit', {}, key());
+  return agreements.issueAgreement(platform, ctxOf(commercial, v('SubcontractAgreement', id)), agreementId, version, key());
+}
+
+/** Open a session, upload the scan and sign. */
+async function signAs(auth: AuthContext, agreementId: string, version: number, scanSeed = 0, signKey = key()) {
+  const ctx = ctxOf(auth);
+  const session = signing.openSigningSession(platform, ctx, agreementId, version);
+  const upload = await signing.uploadSignature(platform, ctx, agreementId, version, { sessionId: session.sessionId, bytes: signaturePng(scanSeed) });
+  return { session, upload, receipt: signing.signAgreement(platform, ctxOf(auth), agreementId, version, { signingSessionId: session.sessionId, artifactId: upload.artifactId, issuedPdfHash: session.pdfHash, consentTextVersion: session.consentTextVersion, consent: true }, signKey) };
+}
+
+const revision = (agreementId: string, version: number) => agreements.revisionOf(as('pm'), agreementId, version);
+const blockedFor = (packageId: string, keys: string[]) => board.releaseCheck(as('pm'), packageId, keys).findings.filter((finding) => finding.code === 'AGREEMENT_NOT_EXECUTED');
+
+let civilsSigner: Awaited<ReturnType<typeof supplierSignatory>>;
+let voltSigner: Awaited<ReturnType<typeof supplierSignatory>>;
+
+before(async () => {
+  await startRelay();
+  Object.assign(config.smtp, { host: '127.0.0.1', port: (relay.address() as { port: number }).port, requireTls: false, secure: false, user: '', pass: '' });
+  platform = new Platform(undefined, new EvidenceStore(join(mkdtempSync(join(tmpdir(), 'construx-agreements-')), 'store')));
+  seed = await seedDemoProject(platform);
+  const gov = platform.context(seed.users.admin!.auth, `${seed.tenantId}-governance`, { source: 'WEB' });
+  const portfolioId = String(platform.ledger.listByTenant(seed.tenantId, 'Portfolio')[0]!.state.id);
+  project = structure.createProject(gov, { portfolioId, name: 'Substation C', sectorType: 'ENERGY', assetType: 'Substation', location: { continentCode: 'EU', countryCode: 'GB', city: 'Stafford' }, contractValueMinor: 2_000_000_00, currency: 'GBP', plannedStart: '2026-06-01', plannedCompletion: '2027-12-17', startingPhase: 'CONSTRUCTION', startingPhaseReason: 'Joins on site' }).projectId;
+  commercial = authOf(platform, platform.createUser({ tenantId: seed.tenantId, name: 'Femi Okoro', email: 'commercial-ag@meridian.example', roles: ['COMMERCIAL_MANAGER'] }).id);
+  approver = authOf(platform, platform.createUser({ tenantId: seed.tenantId, name: 'Ada Brooks', email: 'approver-ag@meridian.example', roles: ['COMMERCIAL_MANAGER'] }).id);
+  hostSigner = seed.users.owner!.auth;
+  platform.setModuleGrant({ moduleId: 'SUBCONTRACTOR_COORDINATION', tenantId: seed.tenantId, status: 'ACTIVE', reason: 'Agreements test', decidedBy: seed.users.operator!.id });
+  platform.wallet(seed.tenantId).topUp(1_000_000, 'Agreements test');
+  setIssuerProfile(platform, seed.users.admin!.auth, {
+    issuer: { registeredName: 'Meridian Infrastructure Ltd', registrationNo: '01234567', contact: { phone: '', email: 'contracts@meridian.example', web: '' } },
+    signatories: [{ userId: seed.users.owner!.id, title: 'Managing Director', documents: ['contract'] }],
+  });
+  civils = String(platform.ledger.listByTenant(seed.tenantId, 'Supplier').find((record) => record.state.partyId === 'SUP-NORTHSTONE')!.refId);
+  voltline = supplychain.registerSupplier(as('qs'), { partyId: 'SUP-VOLTLINE-AG', legalName: 'Voltline Electrical Ltd', companyNumber: '07654321', trades: ['ELECTRICAL'], contactName: 'Contracts', contactEmail: 'contracts@voltline.example', countryCode: 'GB' }).supplierId;
+  prequalify(voltline);
+  civilsSigner = await supplierSignatory(civils, 'Dan Hale', 'dan.hale@northstone.example');
+  voltSigner = await supplierSignatory(voltline, 'Kim Lowe', 'kim.lowe@voltline.example');
+  PKG = awardedPackage('AGA', civils);
+});
+
+after(() => {
+  Object.assign(config.smtp, savedSmtp);
+  relay.close();
+});
+
+describe('§13.5 supplier accepts the invitation and tries to start without signing', () => {
+  it('collaborates within its grant, and the start of its work is refused', async () => {
+    const invited = sponsorship.sponsorSupplierPerson(platform, as('pm'), { supplierId: civils, name: 'site lead', email: 'site.lead@northstone.example', packageIds: [PKG], because: 'Runs the package on site for Northstone' }, key());
+    sponsorship.assertAcceptanceFundable(as('pm'), invited.invitationId);
+    const accepted = invitation.acceptInvitation(platform, as('pm'), { invitationId: invited.invitationId });
+    sponsorship.activateSponsoredSeat(as('pm'), invited.invitationId, accepted.userId);
+    const lead = authOf(platform, accepted.userId);
+    // Collaboration: the package is theirs to see.
+    assert.ok(board.myWork(ctxOf(lead)).packages.some((pkg) => pkg.code === 'AGA'));
+    // The package does not mobilise and the work is not released.
+    await refused(() => packages.transitionPackage(as('pm', v('ScopePackage', PKG)), PKG, 'mobilise', {}, key()), 'TRANSITION_BLOCKED');
+    assert.throws(
+      () => packages.transitionPackage(as('pm', v('ScopePackage', PKG)), PKG, 'mobilise', {}, key()),
+      (error: { fieldErrors?: Array<{ message: string }> }) => error.fieldErrors!.some((item) => item.message.startsWith('AGREEMENT_NOT_EXECUTED')),
+    );
+    assert.deepEqual(blockedFor(PKG, ['AGA-PULL', 'AGA-JOINT']).map((finding) => finding.subject).sort(), ['AGA-JOINT', 'AGA-PULL']);
+  });
+});
+
+let AGR = '';
+
+describe('drafting, review and issue', () => {
+  it('refuses to issue until both main addresses are verified, by the person who submitted it, or without conditions', async () => {
+    const drafted = await draft([PKG], civils, [civilsSigner.signatoryId]);
+    AGR = drafted.agreementId;
+    assert.equal(drafted.reference, 'SA-0001');
+    const findings = (await agreements.issueFindings(platform, as('pm'), revision(AGR, 1))).map((finding) => finding.code);
+    assert.ok(findings.includes('RECIPIENT_UNVERIFIED'), findings.join(', '));
+
+    await verify({ kind: 'HOST', tenantId: seed.tenantId }, 'contracts@meridian.example');
+    const civilsAddress = String(platform.ledger.get({ refType: 'Supplier', refId: civils })!.state.contactEmail);
+    await verify({ kind: 'SUPPLIER', tenantId: seed.tenantId, supplierId: civils }, civilsAddress);
+    await verify({ kind: 'SUPPLIER', tenantId: seed.tenantId, supplierId: voltline }, 'contracts@voltline.example');
+    assert.deepEqual(await agreements.issueFindings(platform, as('pm'), revision(AGR, 1)), []);
+
+    agreements.reviewAgreement(as('pm', v('SubcontractAgreement', `${AGR}-v1`)), AGR, 1, 'submit', {}, key());
+    await refused(() => agreements.issueAgreement(platform, as('pm', v('SubcontractAgreement', `${AGR}-v1`)), AGR, 1, key()), 'ISSUE_BLOCKED');
+    const issued = await agreements.issueAgreement(platform, ctxOf(commercial, v('SubcontractAgreement', `${AGR}-v1`)), AGR, 1, key());
+    assert.equal(issued.status, 'ISSUED_FOR_SIGNATURE');
+    const record = revision(AGR, 1);
+    assert.equal(record.slots.length, 2);
+    assert.equal(record.issued!.fields.length, 2);
+    assert.ok(record.issued!.pages >= 2);
+    assert.deepEqual(record.coverage[0]!.units.map((unit) => unit.key).sort(), ['AGA-JOINT', 'AGA-PULL']);
+    assert.equal(record.recipients!.supplier.address, civilsAddress);
+    // The PDF and the snapshot are held, and listed only to somebody who may read awards.
+    assert.ok(await platform.evidence.holds(seed.tenantId, issued.pdfHash));
+    const pdf = await signing.agreementPdf(platform, ctxOf(civilsSigner.auth), AGR, 1, 'issued');
+    assert.equal(hashBytes(pdf.bytes), issued.pdfHash);
+    assert.match(pdf.bytes.subarray(0, 8).toString('latin1'), /^%PDF-/);
+  });
+
+  it('refuses a draft without the conditions of contract, and a deed is routed outside the platform', async () => {
+    const pkg = awardedPackage('AGB', voltline);
+    const noTerms = await draft([pkg], voltline, [voltSigner.signatoryId], { annexes: [{ title: 'Schedule only', kind: 'AMENDMENTS', evidenceHash: await held('schedule'), precedence: 1 }] });
+    const codes = (await agreements.issueFindings(platform, as('pm'), revision(noTerms.agreementId, 1))).map((finding) => finding.code);
+    assert.deepEqual(codes, ['CONDITIONS_MISSING']);
+    agreements.voidAgreement(ctxOf(commercial, v('SubcontractAgreement', `${noTerms.agreementId}-v1`)), noTerms.agreementId, 1, { reason: 'Drafted without the conditions' }, key());
+    assert.equal(revision(noTerms.agreementId, 1).status, 'VOID');
+  });
+});
+
+describe('§13.5 checked consent with a verified scan and the correct revision', () => {
+  it('refuses without consent, on another PDF, without a fresh verification, and with another person’s scan', async () => {
+    const ctx = ctxOf(civilsSigner.auth);
+    const session = signing.openSigningSession(platform, ctx, AGR, 1);
+    assert.match(session.consentText, /I am authorised to sign for Northstone Civils Ltd\. By ticking this box/);
+    const upload = await signing.uploadSignature(platform, ctx, AGR, 1, { sessionId: session.sessionId, bytes: signaturePng() });
+    assert.equal(upload.scanState, 'NOT_SCANNED');
+    assert.match(upload.preview!, /^data:image\/png;base64,/);
+    const base = { signingSessionId: session.sessionId, artifactId: upload.artifactId, issuedPdfHash: session.pdfHash, consentTextVersion: session.consentTextVersion };
+    await refused(() => signing.signAgreement(platform, ctxOf(civilsSigner.auth), AGR, 1, { ...base, consent: false }, key()), 'SIGNING_CONSENT_REQUIRED');
+    await refused(() => signing.signAgreement(platform, ctxOf(civilsSigner.auth), AGR, 1, { ...base, issuedPdfHash: `sha256:${'0'.repeat(64)}`, consent: true }, key()), 'AGREEMENT_REVISION_STALE');
+    await refused(() => signing.signAgreement(platform, ctxOf(civilsSigner.auth), AGR, 1, { ...base, consentTextVersion: 'OLD', consent: true }, key()), 'SIGNING_CONSENT_REQUIRED');
+    const stale = { ...civilsSigner.auth, authenticatedAt: Date.now() - 60 * 60_000, tokenId: `stale-${randomUUID()}` };
+    await refused(() => signing.signAgreement(platform, ctxOf(stale), AGR, 1, { ...base, consent: true }, key()), 'STEP_UP_REQUIRED');
+    // The host signatory's own scan, offered by the supplier: not acknowledged to exist.
+    const hostSession = signing.openSigningSession(platform, ctxOf(hostSigner), AGR, 1);
+    const hostScan = await signing.uploadSignature(platform, ctxOf(hostSigner), AGR, 1, { sessionId: hostSession.sessionId, bytes: signaturePng(3) });
+    await refused(() => signing.signAgreement(platform, ctxOf(civilsSigner.auth), AGR, 1, { ...base, artifactId: hostScan.artifactId, consent: true }, key()), 'SIGNATURE_ARTIFACT_NOT_FOUND');
+    // The wrong supplier's signatory is told there is no such agreement.
+    await refused(() => signing.openSigningSession(platform, ctxOf(voltSigner.auth), AGR, 1), 'AGREEMENT_NOT_FOUND');
+    await refused(() => signing.agreementPdf(platform, ctxOf(voltSigner.auth), AGR, 1, 'issued'), 'AGREEMENT_NOT_FOUND');
+    assert.equal(revision(AGR, 1).signatures.length, 0, 'no refusal placed anything');
+    assert.equal(revision(AGR, 1).status, 'ISSUED_FOR_SIGNATURE');
+  });
+
+  it('places exactly one signature, in the supplier’s field, with name, capacity and time — and a replay returns the same receipt', async () => {
+    const signKey = key();
+    const first = await signAs(civilsSigner.auth, AGR, 1, 0, signKey);
+    assert.equal(first.receipt.status, 'PARTIALLY_SIGNED');
+    assert.equal(first.receipt.slotId, 'SUPPLIER-1');
+    assert.equal(first.receipt.name, 'Dan Hale');
+    assert.equal(first.receipt.capacity, 'Director');
+    // Busy network: the checkbox request arrives again with the same key.
+    const replay = signing.signAgreement(platform, ctxOf(civilsSigner.auth), AGR, 1, { signingSessionId: first.session.sessionId, artifactId: first.upload.artifactId, issuedPdfHash: first.session.pdfHash, consentTextVersion: first.session.consentTextVersion, consent: true }, signKey);
+    assert.equal(replay.replayed, true);
+    assert.equal(replay.receiptId, first.receipt.receiptId);
+    assert.equal(replay.signedAt, first.receipt.signedAt);
+    const record = revision(AGR, 1);
+    assert.equal(record.signatures.length, 1);
+    assert.equal(record.signatures[0]!.party, 'SUPPLIER');
+    assert.equal(record.signatures[0]!.signedPdfBasisHash, record.issued!.pdfHash);
+    assert.equal(record.signatures[0]!.consentTextVersion, agreements.CONSENT_TEXT_VERSION);
+    // A second signature in the same slot under another key is refused.
+    await refused(() => signAs(civilsSigner.auth, AGR, 1, 1), 'SIGNATURE_ALREADY_RECORDED');
+    // The other party's view shows that it was given, never the image.
+    const hostView = signing.agreementView(platform, ctxOf(hostSigner), AGR, 1) as { slots: Array<{ slotId: string; signed: unknown }> };
+    assert.ok(hostView.slots.find((slot) => slot.slotId === 'SUPPLIER-1')!.signed);
+    assert.ok(!JSON.stringify(hostView).includes('base64'));
+    // Not executed yet: still no start.
+    assert.equal(blockedFor(PKG, ['AGA-PULL']).length, 1);
+  });
+});
+
+describe('§13.5 both parties sign but PDF generation fails, then the worker recovers', () => {
+  it('stays FINALISING with the failure on the record — no release, no e-mail — and the sweep executes it once', async () => {
+    const sent = received.length;
+    const last = await signAs(hostSigner, AGR, 1, 5);
+    assert.equal(last.receipt.status, 'FINALISING');
+    const failed = await signing.finaliseAgreement(platform, { tenantId: seed.tenantId, projectId: project, id: `${AGR}-v1` }, { render: () => { throw new Error('PDF worker out of memory'); } });
+    assert.equal(failed.executed, false);
+    const record = revision(AGR, 1);
+    assert.equal(record.status, 'FINALISING');
+    assert.equal(record.finalisation!.lastError, 'PDF worker out of memory');
+    assert.equal(record.deliveries.length, 0);
+    assert.equal(received.length, sent, 'no e-mail for an unexecuted agreement');
+    assert.equal(blockedFor(PKG, ['AGA-PULL']).length, 1, 'no release');
+    assert.ok(board.exceptionBoard(as('pm')).exceptions.some((row) => row.rule === 'AGREEMENT_FINALISATION_FAILED'));
+
+    // The worker crashed before anything else; recovery is the sweep, run twice.
+    await signing.sweepAgreements(platform, { projectId: project });
+    await signing.sweepAgreements(platform, { projectId: project });
+    const executed = revision(AGR, 1);
+    assert.equal(executed.status, 'EXECUTED');
+    assert.equal(executed.signatures.length, 2, 'both signatures persist once');
+    assert.equal(executed.deliveries.length, 2, 'two recipient jobs');
+    assert.ok(executed.deliveries.every((delivery) => delivery.status === 'SENT' && delivery.attempts.length === 1));
+    assert.equal(platform.ledger.list(project, 'EvidenceItem').filter((item) => item.state.type === 'SUBCONTRACT_AGREEMENT_EXECUTED' && item.state.hash === executed.final!.pdfHash).length, 1, 'one final PDF');
+    // Every field filled, where the issued rendition put it.
+    assert.equal(executed.final!.pages, executed.issued!.pages);
+    assert.deepEqual(executed.final!.manifest.signatures.map((entry) => entry.slotId).sort(), ['HOST-1', 'SUPPLIER-1']);
+  });
+
+  it('sends the identical executed PDF to both verified main addresses, and the work is released', async () => {
+    const executed = revision(AGR, 1);
+    const mails = received.filter((entry) => attachmentOf(entry.data)).slice(-2);
+    assert.deepEqual(mails.map((mail) => mail.to).sort(), ['contracts@meridian.example', executed.recipients!.supplier.address].sort());
+    for (const mail of mails) assert.equal(hashBytes(attachmentOf(mail.data)!), executed.final!.pdfHash);
+    const pdf = await signing.agreementPdf(platform, ctxOf(civilsSigner.auth), AGR, 1, 'executed');
+    assert.equal(hashBytes(pdf.bytes), executed.final!.pdfHash);
+    // The two signature images are in the final PDF and not in the issued one.
+    const issued = await signing.agreementPdf(platform, ctxOf(civilsSigner.auth), AGR, 1, 'issued');
+    assert.equal((pdf.bytes.toString('latin1').match(/\/Sg\d+ Do/g) ?? []).length, 2);
+    assert.equal((issued.bytes.toString('latin1').match(/\/Sg\d+ Do/g) ?? []).length, 0);
+    assert.deepEqual(blockedFor(PKG, ['AGA-PULL', 'AGA-JOINT']), []);
+    packages.transitionPackage(as('pm', v('ScopePackage', PKG)), PKG, 'mobilise', {}, key());
+  });
+});
+
+describe('§13.5 final PDF succeeds and one mailbox bounces', () => {
+  it('keeps the execution, marks only that recipient, and resends only it after the address is verified again', async () => {
+    const before = revision(AGR, 1);
+    const supplierDelivery = before.deliveries.find((delivery) => delivery.party === 'SUPPLIER')!;
+    const messageId = supplierDelivery.attempts.at(-1)!.messageId;
+    const dsn = [
+      'From: MAILER-DAEMON@relay.example',
+      'Content-Type: multipart/report; report-type=delivery-status; boundary="b"',
+      'MIME-Version: 1.0',
+      '',
+      '--b',
+      'Content-Type: message/delivery-status',
+      '',
+      'Reporting-MTA: dns; relay.example',
+      '',
+      `Final-Recipient: rfc822; ${supplierDelivery.address}`,
+      'Action: failed',
+      'Status: 5.1.1',
+      'Diagnostic-Code: smtp; 550 5.1.1 mailbox unknown',
+      '',
+      '--b',
+      'Content-Type: text/rfc822-headers',
+      '',
+      `Message-ID: <${messageId}@construxvg.com>`,
+      '',
+      '--b--',
+      '',
+    ].join('\r\n');
+    const report = recordBounceReport(platform, Buffer.from(dsn));
+    assert.equal(report.outcomes[0]!.outcome, 'RECORDED');
+    const bounced = revision(AGR, 1);
+    assert.equal(bounced.status, 'EXECUTED');
+    assert.equal(bounced.deliveries.find((delivery) => delivery.party === 'SUPPLIER')!.status, 'BOUNCED');
+    assert.equal(bounced.deliveries.find((delivery) => delivery.party === 'HOST')!.status, 'SENT');
+    assert.ok(board.exceptionBoard(as('pm')).exceptions.some((row) => row.rule === 'AGREEMENT_DELIVERY_FAILED'));
+
+    // Not before the address is corrected and verified.
+    await refused(() => signing.retryDelivery(platform, as('pm'), AGR, 1, supplierDelivery.deliveryId, { reason: 'Mailbox gone' }), 'RECIPIENT_NOT_CORRECTED');
+    supplychain.updateSupplierContact(platform.context(seed.users.pm!.auth, `${seed.tenantId}-governance`, { source: 'WEB' }), civils, { contactEmail: 'legal@northstone.example' });
+    await refused(() => signing.retryDelivery(platform, as('pm'), AGR, 1, supplierDelivery.deliveryId, { reason: 'Mailbox gone' }), 'RECIPIENT_UNVERIFIED');
+    await verify({ kind: 'SUPPLIER', tenantId: seed.tenantId, supplierId: civils }, 'legal@northstone.example');
+    const hostAttempts = bounced.deliveries.find((delivery) => delivery.party === 'HOST')!.attempts.length;
+    const retried = await signing.retryDelivery(platform, as('pm'), AGR, 1, supplierDelivery.deliveryId, { reason: 'Corrected to the legal mailbox' });
+    assert.equal(retried.status, 'SENT');
+    assert.equal(retried.address, 'legal@northstone.example');
+    const after = revision(AGR, 1);
+    assert.equal(after.deliveries.find((delivery) => delivery.party === 'HOST')!.attempts.length, hostAttempts, 'the other recipient is not sent again');
+    assert.equal(after.recipients!.supplier.address, 'legal@northstone.example', 'the recipient snapshot refreshed on the record');
+    const resent = received.at(-1)!;
+    assert.equal(resent.to, 'legal@northstone.example');
+    assert.equal(hashBytes(attachmentOf(resent.data)!), after.final!.pdfHash, 'the same final hash');
+  });
+
+  it('holds a message the relay took and never confirmed until a person reconciles it', async () => {
+    const supplierDelivery = revision(AGR, 1).deliveries.find((delivery) => delivery.party === 'SUPPLIER')!;
+    relayMode = 'DROP_AFTER_DATA';
+    try {
+      // Bounce it again so it may be retried, then the relay drops the line after the body.
+      const record = revision(AGR, 1);
+      platform.ledger.commit({ tenantId: seed.tenantId, projectId: project, actor: { refType: 'User', refId: 'fixture' }, source: 'SYSTEM', correlationId: `fixture-${randomUUID()}`, eventType: 'AGREEMENT_DELIVERY_FAILED', entity: { refType: 'SubcontractAgreement', refId: record.id }, nextState: { ...(platform.ledger.get({ refType: 'SubcontractAgreement', refId: record.id })!.state), deliveries: record.deliveries.map((delivery) => (delivery.deliveryId === supplierDelivery.deliveryId ? { ...delivery, status: 'FAILED' } : delivery)) } });
+      const outcome = await signing.retryDelivery(platform, as('pm'), AGR, 1, supplierDelivery.deliveryId, { reason: 'Relay outage this morning' });
+      assert.equal(outcome.status, 'AMBIGUOUS');
+    } finally {
+      relayMode = 'OK';
+    }
+    await refused(() => signing.retryDelivery(platform, as('pm'), AGR, 1, supplierDelivery.deliveryId, { reason: 'Try again' }), 'DELIVERY_NEEDS_RECONCILIATION');
+    assert.equal(signing.reconcileDelivery(as('pm'), AGR, 1, supplierDelivery.deliveryId, { decision: 'DELIVERED', reason: 'Northstone confirmed receipt by phone' }).status, 'SENT');
+  });
+});
+
+describe('§13.5 two signatories act concurrently and the worker crashes', () => {
+  it('keeps both signatures once, makes one final PDF and two recipient jobs after recovery', async () => {
+    const pkg = awardedPackage('AGC', voltline);
+    const drafted = await draft([pkg], voltline, [voltSigner.signatoryId]);
+    await submitAndIssue(drafted.agreementId, 1);
+    // Both sign "at once": two commands against the chain, one after the other, nothing finalised (the worker is down).
+    const [a, b] = await Promise.all([signAs(voltSigner.auth, drafted.agreementId, 1, 7), signAs(hostSigner, drafted.agreementId, 1, 8)]);
+    assert.deepEqual([a.receipt.status, b.receipt.status].sort(), ['FINALISING', 'PARTIALLY_SIGNED']);
+    assert.equal(revision(drafted.agreementId, 1).status, 'FINALISING');
+    await Promise.all([signing.sweepAgreements(platform, { projectId: project }), signing.sweepAgreements(platform, { projectId: project })]);
+    const executed = revision(drafted.agreementId, 1);
+    assert.equal(executed.status, 'EXECUTED');
+    assert.equal(executed.signatures.length, 2);
+    assert.equal(executed.deliveries.length, 2);
+    assert.ok(executed.deliveries.every((delivery) => delivery.attempts.length === 1));
+    assert.equal(platform.ledger.list(project, 'EvidenceItem').filter((item) => item.state.type === 'SUBCONTRACT_AGREEMENT_EXECUTED' && item.state.hash === executed.final!.pdfHash).length, 1);
+  });
+});
+
+describe('§13.5 terms change after the first party signs', () => {
+  it('supersedes the pending revision, keeps its evidence, and needs fresh signatures on the replacement', async () => {
+    const pkg = awardedPackage('AGD', voltline);
+    const drafted = await draft([pkg], voltline, [voltSigner.signatoryId]);
+    await submitAndIssue(drafted.agreementId, 1);
+    const first = await signAs(voltSigner.auth, drafted.agreementId, 1, 9);
+    assert.equal(first.receipt.status, 'PARTIALLY_SIGNED');
+    const revised = agreements.reviseAgreement(as('pm', v('SubcontractAgreement', `${drafted.agreementId}-v1`)), drafted.agreementId, 1, { reason: 'Contract sum corrected after a query' }, key());
+    assert.equal(revised.version, 2);
+    const old = revision(drafted.agreementId, 1);
+    assert.equal(old.status, 'SUPERSEDED');
+    assert.equal(old.signatures.length, 1, 'the old evidence is preserved');
+    // Further signing on the inactive revision is blocked.
+    await refused(() => signAs(hostSigner, drafted.agreementId, 1, 10), 'AGREEMENT_REVISION_STALE');
+    const replacement = revision(drafted.agreementId, 2);
+    assert.equal(replacement.status, 'DRAFT');
+    assert.equal(replacement.signatures.length, 0);
+    await submitAndIssue(drafted.agreementId, 2);
+    await signAs(voltSigner.auth, drafted.agreementId, 2, 11);
+    await signAs(hostSigner, drafted.agreementId, 2, 12);
+    assert.equal((await signing.finaliseAgreement(platform, { tenantId: seed.tenantId, projectId: project, id: `${drafted.agreementId}-v2` })).executed, true);
+    assert.equal(revision(drafted.agreementId, 2).status, 'EXECUTED');
+    assert.equal(revision(drafted.agreementId, 1).status, 'SUPERSEDED');
+  });
+});
+
+describe('§13.5 wrong supplier, revoked authority or another person’s scan', () => {
+  it('is denied without exposing the record and without touching the PDF', async () => {
+    const pkg = awardedPackage('AGE', voltline);
+    const second = await supplierSignatory(voltline, 'Sam Price', 'sam.price@voltline.example');
+    const drafted = await draft([pkg], voltline, [second.signatoryId]);
+    await submitAndIssue(drafted.agreementId, 1);
+    const ctx = ctxOf(second.auth);
+    const session = signing.openSigningSession(platform, ctx, drafted.agreementId, 1);
+    const upload = await signing.uploadSignature(platform, ctx, drafted.agreementId, 1, { sessionId: session.sessionId, bytes: signaturePng(13) });
+    const before = revision(drafted.agreementId, 1);
+    signing.revokeSignatory(ctxOf(commercial), second.signatoryId, { reason: 'Left the company last Friday' });
+    await refused(() => signing.signAgreement(platform, ctxOf(second.auth), drafted.agreementId, 1, { signingSessionId: session.sessionId, artifactId: upload.artifactId, issuedPdfHash: session.pdfHash, consentTextVersion: session.consentTextVersion, consent: true }, key()), 'SIGNATORY_NOT_AUTHORISED');
+    // Another supplier's signatory: not acknowledged.
+    await refused(() => signing.signAgreement(platform, ctxOf(civilsSigner.auth), drafted.agreementId, 1, { signingSessionId: session.sessionId, artifactId: upload.artifactId, issuedPdfHash: session.pdfHash, consentTextVersion: session.consentTextVersion, consent: true }, key()), 'AGREEMENT_NOT_FOUND');
+    const after = revision(drafted.agreementId, 1);
+    assert.equal(after.signatures.length, 0);
+    assert.equal(after.issued!.pdfHash, before.issued!.pdfHash);
+    assert.equal(after.status, 'ISSUED_FOR_SIGNATURE');
+    // Issuing with a revoked signatory is refused too.
+    assert.ok((await agreements.issueFindings(platform, as('pm'), after)).some((finding) => finding.code === 'SIGNATORY_NOT_AUTHORISED'));
+  });
+});
+
+describe('§13.5 new package, replacement supplier or changed award scope lacks coverage', () => {
+  it('blocks the start of the changed unit only, keeps the rest released, and keeps the history', async () => {
+    // AGA executed covering both units; change one of them.
+    packages.draftScope(as('pm'), PKG, { basedOn: 1, units: [
+      { key: 'AGA-PULL', deliverable: 'HV cable pull', location: 'Substation A / AGA trench', workType: 'INSTALL', acceptanceCriteria: ['Pulled without damage'] },
+      { key: 'AGA-JOINT', deliverable: 'HV joints and terminations', location: 'Substation A / AGA trench', workType: 'INSTALL', acceptanceCriteria: ['Jointed and tested'] },
+    ] });
+    packages.issueScope(as('pm'), PKG);
+    const blocked = blockedFor(PKG, ['AGA-PULL', 'AGA-JOINT']);
+    assert.deepEqual(blocked.map((finding) => finding.subject), ['AGA-JOINT']);
+    assert.match(blocked[0]!.message, /has changed since SA-0001 revision 1 was executed/);
+    assert.equal(revision(AGR, 1).status, 'EXECUTED', 'the executed terms stay as they were');
+  });
+
+  it('a disputed agreement stops the start of work already released until restored by somebody else', async () => {
+    packages.transitionPackage(as('pm', v('ScopePackage', PKG)), PKG, 'activate', {}, key());
+    const released = faces.releaseWorkfront(as('pm'), { packageId: PKG, scopeKeys: ['AGA-PULL'], location: 'Trench T1' }, key());
+    agreements.disputeCoverage(ctxOf(commercial), AGR, 1, { reason: 'Northstone disputes the retention clause' });
+    await refused(() => faces.reportWorkStarted(as('pm'), released.releaseId), 'AGREEMENT_NOT_EXECUTED');
+    await refused(() => agreements.restoreCoverage(ctxOf(commercial), AGR, 1, { reason: 'Resolved at the meeting' }), 'APPROVER_REQUIRED');
+    agreements.restoreCoverage(ctxOf(approver), AGR, 1, { reason: 'Retention clause agreed in writing' });
+    assert.deepEqual(faces.reportWorkStarted(as('pm'), released.releaseId), { releaseId: released.releaseId, started: true });
+  });
+});
+
+describe('§13.5 deed or another form with unsupported formalities', () => {
+  it('needs the approved alternative route and held evidence before release', async () => {
+    const pkg = awardedPackage('AGF', voltline);
+    const drafted = await draft([pkg], voltline, [voltSigner.signatoryId], { executionProfile: 'DEED' });
+    const codes = (await agreements.issueFindings(platform, as('pm'), revision(drafted.agreementId, 1))).map((finding) => finding.code);
+    assert.deepEqual(codes, ['ROUTE_NOT_ELECTRONIC']);
+    agreements.reviewAgreement(as('pm', v('SubcontractAgreement', `${drafted.agreementId}-v1`)), drafted.agreementId, 1, 'submit', {}, key());
+    await refused(() => agreements.issueAgreement(platform, ctxOf(commercial, v('SubcontractAgreement', `${drafted.agreementId}-v1`)), drafted.agreementId, 1, key()), 'ISSUE_BLOCKED');
+    // Recorded by naming the file (the bytes follow the record), verified by somebody else once the file is held.
+    const deed = Buffer.from(`%PDF-1.4 deed executed ${randomUUID()}`);
+    const evidenceHash = hashBytes(deed);
+    const recorded = agreements.recordExecutedInstrument(platform, as('pm'), { route: 'ALTERNATIVE', agreementId: drafted.agreementId, version: 1, evidenceHash, executedOn: iso(-1), note: 'Executed as a deed, witnessed, delivered on 9 December' }, key());
+    assert.equal(recorded.status, 'REVIEW');
+    assert.equal(blockedFor(pkg, ['AGF-PULL']).length, 1, 'recorded is not executed');
+    await refused(() => agreements.verifyExecutedInstrument(platform, as('pm'), drafted.agreementId, 1, { note: 'I recorded it and I approve it' }), 'APPROVER_REQUIRED');
+    await refused(() => agreements.verifyExecutedInstrument(platform, ctxOf(commercial), drafted.agreementId, 1, { note: 'Nothing to read yet' }), 'INSTRUMENT_NOT_HELD');
+    await platform.evidence.store(seed.tenantId, evidenceHash, deed, 'application/pdf');
+    assert.equal((await agreements.verifyExecutedInstrument(platform, ctxOf(commercial), drafted.agreementId, 1, { note: 'Read the deed: attested and dated' })).status, 'EXECUTED');
+    assert.equal(revision(drafted.agreementId, 1).route, 'ALTERNATIVE');
+    assert.deepEqual(blockedFor(pkg, ['AGF-PULL', 'AGF-JOINT']), []);
+  });
+});
+
+describe('the scanned signature itself', () => {
+  it('quarantines an upload while the scanner is down, refuses to sign with it, and releases it once scanned', async () => {
+    const pkg = awardedPackage('AGG', voltline);
+    const drafted = await draft([pkg], voltline, [voltSigner.signatoryId]);
+    await submitAndIssue(drafted.agreementId, 1);
+    const ctx = ctxOf(voltSigner.auth);
+    const session = signing.openSigningSession(platform, ctx, drafted.agreementId, 1);
+    // A scanner configured at a port nobody answers on.
+    const closed = createServer();
+    await new Promise<void>((resolve) => closed.listen(0, '127.0.0.1', resolve));
+    const port = (closed.address() as { port: number }).port;
+    await new Promise<void>((resolve) => closed.close(() => resolve()));
+    const saved = { host: config.antivirus.host, port: config.antivirus.port };
+    Object.assign(config.antivirus, { host: '127.0.0.1', port });
+    let artifactId = '';
+    try {
+      const upload = await signing.uploadSignature(platform, ctx, drafted.agreementId, 1, { sessionId: session.sessionId, bytes: signaturePng(14) });
+      assert.equal(upload.scanState, 'PENDING_SCAN');
+      assert.equal(upload.preview, undefined);
+      artifactId = upload.artifactId;
+      await refused(() => signing.signAgreement(platform, ctxOf(voltSigner.auth), drafted.agreementId, 1, { signingSessionId: session.sessionId, artifactId, issuedPdfHash: session.pdfHash, consentTextVersion: session.consentTextVersion, consent: true }, key()), 'SCAN_NOT_READY');
+    } finally {
+      Object.assign(config.antivirus, saved);
+    }
+    // The scanner is "back" (here: none configured, so it is rebuilt and recorded as not scanned).
+    const status = await signing.artifactStatus(platform, ctx, drafted.agreementId, 1, artifactId);
+    assert.equal(status.scanState, 'NOT_SCANNED');
+    assert.match(status.preview!, /^data:image\/png/);
+    const receipt = signing.signAgreement(platform, ctxOf(voltSigner.auth), drafted.agreementId, 1, { signingSessionId: session.sessionId, artifactId, issuedPdfHash: session.pdfHash, consentTextVersion: session.consentTextVersion, consent: true }, key());
+    assert.equal(receipt.status, 'PARTIALLY_SIGNED');
+  });
+
+  it('keeps the image out of the evidence namespace, and refuses something that is not a signature', async () => {
+    const record = revision(AGR, 1);
+    const imageHash = record.signatures[0]!.imageHash;
+    assert.equal(await platform.evidence.holds(seed.tenantId, imageHash), false, 'not in the tenancy’s evidence store');
+    assert.equal(await platform.evidence.holds(signing.signatureNamespace(seed.tenantId), imageHash), true);
+    assert.equal(platform.ledger.list(project, 'EvidenceItem').some((item) => item.state.hash === imageHash), false, 'no evidence record names it');
+
+    const pkg = awardedPackage('AGH', voltline);
+    const drafted = await draft([pkg], voltline, [voltSigner.signatoryId]);
+    await submitAndIssue(drafted.agreementId, 1);
+    const session = signing.openSigningSession(platform, ctxOf(voltSigner.auth), drafted.agreementId, 1);
+    await refused(() => signing.uploadSignature(platform, ctxOf(voltSigner.auth), drafted.agreementId, 1, { sessionId: session.sessionId, bytes: encodeGreyPng(200, 100, new Uint8Array(20_000).fill(240)) }), 'SIGNATURE_BLANK');
+    await refused(() => signing.uploadSignature(platform, ctxOf(voltSigner.auth), drafted.agreementId, 1, { sessionId: session.sessionId, bytes: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]) }), 'SIGNATURE_FORMAT');
+  });
+});
+
+describe('a contract executed before the platform', () => {
+  it('is verified by an authorised reviewer against its exact scope, and covers only that', async () => {
+    const pkg = awardedPackage('AGM', voltline);
+    const evidenceHash = await held('historic contract');
+    const recorded = agreements.recordExecutedInstrument(platform, as('pm'), {
+      route: 'HISTORIC', evidenceHash, executedOn: iso(-200), note: 'Signed on paper in May; scanned from the project file',
+      supplierId: voltline, packageIds: [pkg], scopeKeys: { [pkg]: ['AGM-PULL'] },
+      form: { name: 'NEC4 ECS', edition: '2017' }, jurisdiction: 'ENGLAND_AND_WALES', executionProfile: 'SIMPLE_CONTRACT',
+      contractSumMinor: 90_000_00, vatBasis: 'Standard rate', startOn: iso(-200), finishOn: iso(100),
+    }, key());
+    assert.equal(recorded.status, 'REVIEW');
+    assert.equal(blockedFor(pkg, ['AGM-PULL']).length, 1);
+    assert.equal((await agreements.verifyExecutedInstrument(platform, ctxOf(commercial), recorded.agreementId, 1, { note: 'Checked against the signed original' })).status, 'EXECUTED');
+    assert.deepEqual(blockedFor(pkg, ['AGM-PULL', 'AGM-JOINT']).map((finding) => finding.subject), ['AGM-JOINT']);
+    await refused(() => agreements.recordExecutedInstrument(platform, ctxOf(voltSigner.auth), { route: 'HISTORIC', evidenceHash, executedOn: iso(-1), note: 'A supplier cannot record this', supplierId: voltline, packageIds: [pkg], form: { name: 'x', edition: '1' }, jurisdiction: 'ENGLAND_AND_WALES', executionProfile: 'SIMPLE_CONTRACT', contractSumMinor: 1, vatBasis: 'Standard rate', startOn: iso(-1), finishOn: iso(1) }, key()), 'SUPPLIER_SCOPE');
+  });
+});
+
+describe('on the wire', () => {
+  let server: import('node:http').Server;
+  let base: string;
+  before(async () => {
+    const { createGateway } = await import('../src/api/gateway.ts');
+    server = createGateway(platform);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  });
+  after(() => server.close());
+  const token = async (auth: AuthContext) => (await import('../src/identity/auth.ts')).issueTokens({ actorId: auth.actorId, tenantId: auth.tenantId, partyId: auth.partyId, roles: auth.roles, mfaSatisfied: true }).accessToken;
+  const call = async (auth: AuthContext, method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
+    const response = await fetch(`${base}${path.replace(':projectId', project)}`, { method, headers: { Authorization: `Bearer ${await token(auth)}`, ...(body instanceof Buffer ? { 'content-type': 'image/png' } : { 'content-type': 'application/json' }), ...headers }, ...(body === undefined ? {} : { body: body instanceof Buffer ? body : JSON.stringify(body) }) });
+    const type = response.headers.get('content-type') ?? '';
+    return { status: response.status, headers: response.headers, json: type.includes('json') ? ((await response.json()) as Record<string, any>) : {}, bytes: type.includes('json') ? Buffer.alloc(0) : Buffer.from(await response.arrayBuffer()) };
+  };
+
+  it('signs through the routes: session, upload with a crop, sign — and serves the PDF only to a party', async () => {
+    const pkg = awardedPackage('AGW', voltline);
+    const drafted = await draft([pkg], voltline, [voltSigner.signatoryId]);
+    await submitAndIssue(drafted.agreementId, 1);
+    const path = `/v1/projects/:projectId/subcontract-agreements/${drafted.agreementId}/revisions/1`;
+    const mine = await call(voltSigner.auth, 'GET', '/v1/projects/:projectId/my-agreements');
+    assert.equal(mine.status, 200);
+    const listed = (mine.json.agreements as Array<{ agreementId: string; mySlot: { canSign: boolean }; consentText: string }>).find((entry) => entry.agreementId === drafted.agreementId)!;
+    assert.equal(listed.mySlot.canSign, true);
+    assert.match(listed.consentText, /Voltline Electrical Ltd/);
+    const session = await call(voltSigner.auth, 'POST', `${path}/signing-sessions`, {});
+    assert.equal(session.status, 201, JSON.stringify(session.json));
+    const upload = await call(voltSigner.auth, 'POST', `${path}/signature-uploads?sessionId=${session.json.sessionId}&x=50&y=40&w=520&h=170`, signaturePng(21));
+    assert.equal(upload.status, 201, JSON.stringify(upload.json));
+    assert.equal(upload.headers.get('cache-control'), 'no-store');
+    const signed = await call(voltSigner.auth, 'POST', `${path}/sign`, { signingSessionId: session.json.sessionId, artifactId: upload.json.artifactId, issuedPdfHash: session.json.pdfHash, consentTextVersion: session.json.consentTextVersion, consent: true }, { 'Idempotency-Key': key() });
+    assert.equal(signed.status, 201, JSON.stringify(signed.json));
+    assert.equal(signed.json.status, 'PARTIALLY_SIGNED');
+    const unticked = await call(voltSigner.auth, 'POST', `${path}/sign`, { signingSessionId: session.json.sessionId, artifactId: upload.json.artifactId, issuedPdfHash: session.json.pdfHash, consentTextVersion: session.json.consentTextVersion, consent: false }, { 'Idempotency-Key': key() });
+    assert.equal(unticked.status, 422);
+    assert.equal(unticked.json.title, 'SIGNING_CONSENT_REQUIRED');
+
+    const pdf = await call(voltSigner.auth, 'POST', `${path}/document.pdf`, { which: 'issued' });
+    assert.equal(pdf.status, 200);
+    assert.equal(hashBytes(pdf.bytes), revision(drafted.agreementId, 1).issued!.pdfHash);
+    assert.equal((await call(civilsSigner.auth, 'POST', `${path}/document.pdf`, { which: 'issued' })).status, 404, 'another supplier is not told it exists');
+    const annex = await call(voltSigner.auth, 'POST', `${path}/document.pdf`, { which: 'annex', annexId: 'ANX-1' });
+    assert.equal(annex.status, 200, 'the supplier reads the annexes it is signing');
+    assert.equal(hashBytes(annex.bytes), revision(drafted.agreementId, 1).annexes[0]!.evidenceHash);
+    assert.equal((await call(civilsSigner.auth, 'GET', path)).status, 404);
+  });
+
+  it('never serves an agreement through the generic evidence routes to a supplier or a person who may not read awards', async () => {
+    const hash = revision(AGR, 1).issued!.pdfHash;
+    assert.equal((await call(civilsSigner.auth, 'GET', `/v1/evidence/${encodeURIComponent(hash)}`)).status, 404);
+    assert.equal((await call(seed.users.safety!.auth, 'GET', `/v1/evidence/${encodeURIComponent(hash)}`)).status, 403);
+    const register = await call(seed.users.safety!.auth, 'GET', '/v1/projects/:projectId/evidence');
+    if (register.status === 200) {
+      assert.ok(!JSON.stringify(register.json).includes('SUBCONTRACT_AGREEMENT_'), 'not listed');
+    }
+    assert.equal((await call(seed.users.safety!.auth, 'GET', '/v1/projects/:projectId/entities/AgreementSignatureArtifact')).status >= 400, true, 'signature records are not served by the generic read');
+    const awards = await call(commercial, 'GET', '/v1/projects/:projectId/evidence');
+    assert.equal(awards.status, 200);
+    assert.ok(JSON.stringify(awards.json).includes('SUBCONTRACT_AGREEMENT_EXECUTED'));
+  });
+
+  it('asks for a deliberate press on the verification page, and confirms on the post', async () => {
+    const page = await fetch(`${base}/v1/organisation-email/verify?token=abc`);
+    assert.equal(page.status, 200);
+    const html = await page.text();
+    assert.match(html, /<form method="post" action="\/v1\/organisation-email\/verify">/);
+    const bad = await fetch(`${base}/v1/organisation-email/verify`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'token=abc.def' });
+    assert.match(await bad.text(), /Not confirmed/);
+  });
+});

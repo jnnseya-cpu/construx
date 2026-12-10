@@ -148,6 +148,11 @@ describe('what an anonymous caller can obtain', () => {
       'GET /v1/auth/sso/callback',
       'GET /v1/booking/availability',
       'GET /v1/evidence/:hash',
+      // The page an organisation's main-address verification link opens. Inert
+      // on GET (a mail scanner opens every link) and says nothing but what it
+      // asks for; the POST below spends the one-time token. Neither issues a
+      // token or discloses an address to a caller without the link.
+      'GET /v1/organisation-email/verify',
       'GET /v1/signup/account-types',
       // The landing page for the confirmation link in a signup email. Public by
       // necessity — the whole point is that the person has no account yet — and
@@ -201,6 +206,7 @@ describe('what an anonymous caller can obtain', () => {
       // timestamp and raw body under NEWSLETTER_BOUNCE_SECRET is the whole
       // defence, and with no secret set it refuses everything (503).
       'POST /v1/newsletter/bounces/inbound',
+      'POST /v1/organisation-email/verify',
       'POST /v1/requests',
       'POST /v1/signup',
       'POST /v1/signup/verify',

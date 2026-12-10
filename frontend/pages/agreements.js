@@ -1,0 +1,748 @@
+import { api } from '../lib/api.js';
+import { command } from '../lib/command.js';
+import { badge, date, html, humanise, modal, notice, reading, render, statusTone, table, toast } from '../lib/ui.js';
+import { can } from '../app.js';
+
+/**
+ * Subcontract agreements, signed before start (specification §13).
+ *
+ * Two places show them. The host's, inside Coordination (Packages →
+ * Commercial → Agreements): draft, review, issue, revise, verify an instrument
+ * executed outside the platform, follow signatures, finalisation and the two
+ * deliveries, and keep the organisations' main addresses verified. The
+ * supplier's, inside My Work (Agreements to Sign): the summary, the PDF and its
+ * annexes, a query or a refusal, and signing.
+ *
+ * Signing is one panel used by both sides. The signatory photographs or
+ * scans their own handwritten signature; it is cropped here on a canvas — which
+ * also drops whatever the camera wrote into the file — sent once, rebuilt by
+ * the platform, and shown back as it will be placed. Ticking the statement is
+ * the act of signing. Nothing of the scan is kept on the device: no storage,
+ * no cache, the canvas cleared and the object URL revoked when the panel
+ * closes.
+ */
+
+const STATUS_LABEL = {
+  DRAFT: 'Draft',
+  REVIEW: 'In review',
+  ISSUED_FOR_SIGNATURE: 'Out for signature',
+  PARTIALLY_SIGNED: 'Partly signed',
+  FINALISING: 'Finalising',
+  EXECUTED: 'Executed',
+  DECLINED: 'Declined',
+  VOID: 'Void',
+  EXPIRED: 'Expired',
+  SUPERSEDED: 'Superseded',
+};
+const STATUS_TONE = { EXECUTED: 'ok', ISSUED_FOR_SIGNATURE: 'info', PARTIALLY_SIGNED: 'info', FINALISING: 'warn', DRAFT: 'neutral', REVIEW: 'info', DECLINED: 'bad', VOID: 'neutral', EXPIRED: 'bad', SUPERSEDED: 'warn' };
+const statusBadge = (status) => badge(STATUS_LABEL[status] ?? humanise(status), STATUS_TONE[status] ?? statusTone(status));
+const DELIVERY_TONE = { SENT: 'ok', PENDING: 'warn', AMBIGUOUS: 'warn', FAILED: 'bad', BOUNCED: 'bad' };
+const JURISDICTIONS = [
+  { value: 'ENGLAND_AND_WALES', label: 'England and Wales' },
+  { value: 'NORTHERN_IRELAND', label: 'Northern Ireland' },
+  { value: 'SCOTLAND', label: 'Scotland (executed outside the platform)' },
+  { value: 'OTHER', label: 'Another jurisdiction (executed outside the platform)' },
+];
+const PROFILES = [
+  { value: 'SIMPLE_CONTRACT', label: 'Simple contract, signed in the platform' },
+  { value: 'DEED', label: 'Deed (executed outside the platform, then verified)' },
+];
+const lines = (text) => String(text ?? '').split('\n').map((line) => line.trim()).filter(Boolean);
+const short = (hash) => String(hash ?? '').replace(/^sha256:/, '').slice(0, 12);
+
+/** A PDF of this revision, or one of its annexes, to the downloads folder. */
+async function download(projectId, row, which, annexId) {
+  try {
+    await api.download(`/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/document.pdf`, { which, ...(annexId ? { annexId } : {}) });
+  } catch (error) {
+    toast('Could not download', error.message, 'err');
+  }
+}
+
+/** What the revision says, for a person deciding on it. */
+function summaryBlock(view) {
+  return html`
+    <dl class="kv">
+      <dt>Parties</dt><dd>${view.parties.host.legalName} (${view.parties.host.registrationNo || 'no company number'}) and ${view.parties.supplier.legalName} (${view.parties.supplier.registrationNo || 'no company number'})</dd>
+      <dt>Form</dt><dd>${view.form.name}, ${view.form.edition}${view.amendments?.length ? html` — ${view.amendments.join('; ')}` : ''}</dd>
+      <dt>Governing law</dt><dd>${humanise(view.jurisdiction)} · ${view.executionProfile === 'DEED' ? 'a deed' : 'a simple contract'}</dd>
+      <dt>Contract sum</dt><dd>${view.contractSum} · ${view.vatBasis}</dd>
+      <dt>Programme</dt><dd>${date(view.startOn)} to ${date(view.finishOn)}</dd>
+    </dl>
+    <h4>Scope covered</h4>
+    ${table({
+      headers: ['Package', 'Scope revision', 'Units'],
+      rows: view.coverage.map((entry) => [entry.packageCode, String(entry.scopeRevision), entry.units.map((unit) => unit.key).join(', ')]),
+      empty: view.status === 'DRAFT' || view.status === 'REVIEW' ? 'Fixed when it is issued' : 'No scope',
+    })}
+    <h4>Summary</h4>
+    <div class="sub">An aid to review. The terms are the annexes, in their order of precedence.</div>
+    ${view.sections.map((section) => html`<div style="margin-top:6px"><b>${section.title}</b>${section.applicable ? (section.lines.length ? html`<ul>${section.lines.map((line) => html`<li>${line}</li>`)}</ul>` : html`<div class="sub">As set out in the particulars and scope.</div>`) : html`<div class="sub">Not applicable: ${section.reason}</div>`}</div>`)}
+    <h4>Annexes</h4>
+    ${table({ headers: ['Precedence', 'Annex', 'Kind', 'SHA-256'], rows: view.annexes.map((annex) => [String(annex.precedence), annex.title, humanise(annex.kind), html`<span class="mono">${short(annex.evidenceHash)}…</span>`]), empty: 'No annexes' })}
+    <h4>Signatures</h4>
+    ${table({ headers: ['For', 'Signatory', 'Signed'], rows: view.slots.map((slot) => [slot.party === 'HOST' ? view.parties.host.legalName : view.parties.supplier.legalName, `${slot.name}, ${slot.capacity}`, slot.signed ? `${date(slot.signed.signedAt)} (UTC ${slot.signed.signedAt.slice(11, 16)})` : badge('Outstanding', 'warn')]), empty: 'Fixed when it is issued' })}
+    ${view.queries?.length ? html`<h4>Queries</h4>${view.queries.map((query) => html`<div style="margin-top:6px"><b>${date(query.at)}</b> ${query.text}${query.answer ? html`<div class="sub">Answer: ${query.answer}</div>` : html`<div class="sub">${badge('Unanswered', 'warn')}</div>`}</div>`)}` : ''}
+  `;
+}
+
+// --- Step-up ----------------------------------------------------------------------
+
+/** A fresh verification with the second factor: what signing needs within its window. */
+async function stepUp() {
+  const challenge = await api.post('/v1/me/step-up/challenge', {});
+  const answer = await modal({
+    title: 'Verify it is you',
+    submitLabel: 'Verify',
+    fields: [{ name: 'code', label: 'The verification code just sent to you', type: 'text', hint: challenge.devCode ? `Not a production deployment: the code is ${challenge.devCode}.` : 'Signing needs a verification made in the last few minutes.' }],
+  });
+  if (!answer?.code) return false;
+  await api.post('/v1/me/step-up', { challengeId: challenge.challengeId, code: answer.code.trim() });
+  return true;
+}
+
+async function withStepUp(action) {
+  try {
+    return await action();
+  } catch (error) {
+    if (error.title !== 'STEP_UP_REQUIRED' && error.code !== 'STEP_UP_REQUIRED') throw error;
+    if (!(await stepUp())) throw error;
+    return action();
+  }
+}
+
+// --- The signing panel --------------------------------------------------------------
+
+/**
+ * Sign one revision. Resolves true once the signature is recorded.
+ *
+ * The scan is cropped on a canvas and exported as PNG: whatever the camera
+ * wrote into the file (location, device) is not carried into the export, and
+ * the platform rebuilds the image from its pixels again on arrival.
+ */
+export async function signAgreement(projectId, view) {
+  let session;
+  try {
+    session = await withStepUp(() => api.post(`/v1/projects/${projectId}/subcontract-agreements/${view.agreementId}/revisions/${view.version}/signing-sessions`, {}));
+  } catch (error) {
+    toast('Signing could not start', error.message, 'err');
+    return false;
+  }
+  const legalName = view.mySlot.party === 'HOST' ? view.parties.host.legalName : view.parties.supplier.legalName;
+  return new Promise((resolveSigning) => {
+    const host = document.createElement('div');
+    host.className = 'modal-host';
+    host.innerHTML = String(
+      html`<div class="modal" style="max-width:720px">
+        <header><h3>Sign ${view.reference} revision ${view.version}</h3><button data-close aria-label="Close">×</button></header>
+        <div class="body">
+          <p>You sign for <b>${legalName}</b> as <b>${view.mySlot.capacity}</b>. The PDF you are signing has the SHA-256 <span class="mono">${short(session.pdfHash)}…</span>.</p>
+          <div class="actions" style="margin-bottom:10px"><button class="btn quiet sm" data-pdf>Download the PDF you are signing</button></div>
+          <div class="field">
+            <label for="sig-file">Your handwritten signature — sign on plain paper, then photograph or scan it</label>
+            <input id="sig-file" type="file" accept="image/png,image/jpeg,image/webp" capture="environment" data-sig-file>
+            <div class="metric-sub">Drag across the picture to crop to your signature. Without a crop, the platform trims to the ink.</div>
+          </div>
+          <canvas data-sig-canvas width="640" height="240" style="max-width:100%;border:1px solid var(--line);touch-action:none;display:none" aria-label="Your signature photograph, for cropping"></canvas>
+          <div class="actions" data-sig-actions hidden><button class="btn quiet sm" type="button" data-sig-reset>Reset the crop</button><button class="btn sm" type="button" data-sig-use>Use this signature</button></div>
+          <div data-sig-preview></div>
+          <div style="margin-top:12px">
+            <label style="display:flex;gap:10px;align-items:flex-start;cursor:pointer;line-height:1.5">
+              <input type="checkbox" data-sig-consent disabled style="margin-top:4px;width:20px;height:20px;flex:none">
+              <span>${session.consentText}</span>
+            </label>
+            <div class="metric-sub">Ticking the box signs. Statement ${session.consentTextVersion}. Agreement ${view.reference}, revision ${view.version}.</div>
+          </div>
+          <div role="status" aria-live="polite" data-sig-status class="sub"></div>
+        </div>
+        <div class="foot"><button class="btn quiet" data-close>Close</button></div>
+      </div>`,
+    );
+    const $ = (selector) => host.querySelector(selector);
+    const canvas = $('[data-sig-canvas]');
+    const say = (text, tone) => {
+      $('[data-sig-status]').innerHTML = tone ? String(notice(text, tone)) : '';
+      if (!tone) $('[data-sig-status]').textContent = text;
+    };
+    let bitmap = null;
+    let scale = 1;
+    let crop = null;
+    let artifactId = null;
+    let signed = false;
+
+    const draw = () => {
+      if (!bitmap) return;
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      if (crop) {
+        ctx.strokeStyle = '#1f6feb';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(crop.x, crop.y, crop.w, crop.h);
+      }
+    };
+    const clear = () => {
+      if (bitmap?.close) bitmap.close();
+      bitmap = null;
+      canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
+      $('[data-sig-file]').value = '';
+    };
+    const close = () => {
+      clear();
+      host.remove();
+      resolveSigning(signed);
+    };
+
+    $('[data-pdf]').addEventListener('click', () => download(projectId, view, 'issued'));
+    $('[data-sig-file]').addEventListener('change', async (event) => {
+      const file = event.target.files?.[0];
+      if (!file) return;
+      try {
+        bitmap = await createImageBitmap(file);
+      } catch {
+        say('That file could not be read as a picture. Use a PNG or JPEG photograph or scan.', 'bad');
+        return;
+      }
+      scale = Math.min(1, 640 / bitmap.width);
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      canvas.style.display = 'block';
+      $('[data-sig-actions]').hidden = false;
+      crop = null;
+      artifactId = null;
+      $('[data-sig-consent]').disabled = true;
+      render($('[data-sig-preview]'), '');
+      draw();
+      say('');
+    });
+    let start = null;
+    const point = (event) => {
+      const box = canvas.getBoundingClientRect();
+      return { x: ((event.clientX - box.left) / box.width) * canvas.width, y: ((event.clientY - box.top) / box.height) * canvas.height };
+    };
+    canvas.addEventListener('pointerdown', (event) => {
+      start = point(event);
+      canvas.setPointerCapture(event.pointerId);
+    });
+    canvas.addEventListener('pointermove', (event) => {
+      if (!start) return;
+      const now = point(event);
+      crop = { x: Math.min(start.x, now.x), y: Math.min(start.y, now.y), w: Math.abs(now.x - start.x), h: Math.abs(now.y - start.y) };
+      draw();
+    });
+    canvas.addEventListener('pointerup', () => {
+      start = null;
+      if (crop && (crop.w < 8 || crop.h < 8)) crop = null;
+      draw();
+    });
+    $('[data-sig-reset]').addEventListener('click', () => {
+      crop = null;
+      draw();
+    });
+    $('[data-sig-use]').addEventListener('click', async () => {
+      if (!bitmap) return;
+      const button = $('[data-sig-use]');
+      button.disabled = true;
+      say('Checking your signature…');
+      // The chosen region at its own resolution, capped so a phone photograph stays well under the upload limit.
+      const region = crop ? { x: crop.x / scale, y: crop.y / scale, w: crop.w / scale, h: crop.h / scale } : { x: 0, y: 0, w: bitmap.width, h: bitmap.height };
+      const fit = Math.min(1, 2400 / Math.max(region.w, region.h));
+      const out = document.createElement('canvas');
+      out.width = Math.max(1, Math.round(region.w * fit));
+      out.height = Math.max(1, Math.round(region.h * fit));
+      out.getContext('2d').drawImage(bitmap, region.x, region.y, region.w, region.h, 0, 0, out.width, out.height);
+      const blob = await new Promise((done) => out.toBlob(done, 'image/png'));
+      out.width = 0;
+      try {
+        const result = await api.upload(`/v1/projects/${projectId}/subcontract-agreements/${view.agreementId}/revisions/${view.version}/signature-uploads?sessionId=${encodeURIComponent(session.sessionId)}`, blob);
+        artifactId = result.artifactId;
+        if (result.scanState === 'PENDING_SCAN') {
+          render($('[data-sig-preview]'), html`${notice('The malware scanner is not answering. Your upload is held, unused, until it has been scanned.', 'warn')}<button class="btn quiet sm" data-sig-recheck>Check again</button>`);
+          $('[data-sig-recheck]').addEventListener('click', async () => {
+            const status = await api.get(`/v1/projects/${projectId}/subcontract-agreements/${view.agreementId}/revisions/${view.version}/signature-uploads/${encodeURIComponent(artifactId)}`).catch((error) => ({ error }));
+            if (status.error) return say(status.error.message, 'bad');
+            if (status.preview) showPreview(status.preview, status.scanState);
+            else say(status.scanState === 'INFECTED' ? 'The scanner refused that file. Photograph your signature again.' : 'Not scanned yet.', status.scanState === 'INFECTED' ? 'bad' : 'warn');
+          });
+          say('');
+        } else {
+          showPreview(result.preview, result.scanState);
+        }
+      } catch (error) {
+        say(error.message, 'bad');
+      } finally {
+        button.disabled = false;
+      }
+    });
+    function showPreview(preview, scanState) {
+      render(
+        $('[data-sig-preview]'),
+        html`<div style="margin-top:10px"><div class="sub">Your signature as it will be placed in the ${legalName} field:</div>
+          <img src="${preview}" alt="Your signature as it will be placed" style="max-width:100%;max-height:120px;background:#fff;border:1px solid var(--line);padding:6px">
+          <div class="sub">${scanState === 'CLEAN' ? 'Malware-scanned and clean.' : 'No malware scanner is configured on this deployment; the image was rebuilt from its pixels.'}</div></div>`,
+      );
+      $('[data-sig-consent]').disabled = false;
+      say('Tick the statement to sign.');
+    }
+    $('[data-sig-consent]').addEventListener('change', async (event) => {
+      const box = event.target;
+      if (!box.checked || !artifactId) return;
+      box.disabled = true;
+      say('Signing…');
+      const key = crypto.randomUUID();
+      const send = () => api.post(`/v1/projects/${projectId}/subcontract-agreements/${view.agreementId}/revisions/${view.version}/sign`, { signingSessionId: session.sessionId, artifactId, issuedPdfHash: session.pdfHash, consentTextVersion: session.consentTextVersion, consent: true }, { idempotencyKey: key });
+      try {
+        const receipt = await withStepUp(send);
+        signed = true;
+        clear();
+        canvas.style.display = 'none';
+        $('[data-sig-actions]').hidden = true;
+        say(`Signed at ${receipt.signedAt.slice(0, 19).replace('T', ' ')} UTC. ${receipt.finalising ? 'Every party has signed: the executed PDF is being made and will be sent to both organisations.' : 'The agreement waits for the other signatures.'}`, 'ok');
+      } catch (error) {
+        box.checked = false;
+        box.disabled = false;
+        say(`Not signed: ${error.message}`, 'bad');
+      }
+    });
+    host.addEventListener('click', (event) => {
+      if (event.target === host || event.target.closest('[data-close]')) close();
+    });
+    host.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') close();
+    });
+    document.body.append(host);
+    $('[data-close]').focus();
+  });
+}
+
+// --- The supplier's side: Agreements to Sign ----------------------------------------------
+
+export async function supplierAgreements(container, projectId, refresh) {
+  const mine = await api.get(`/v1/projects/${projectId}/my-agreements`).catch((error) => ({ error }));
+  if (mine.error) {
+    render(container, mine.error.status === 403 || mine.error.status === 404 ? '' : notice(`Your agreements could not be read: ${mine.error.message}`, 'bad'));
+    return;
+  }
+  if (!mine.agreements.length) {
+    render(container, '');
+    return;
+  }
+  const open = mine.agreements.filter((view) => view.mySlot?.canSign);
+  render(
+    container,
+    html`<div class="card pad0" style="margin-bottom:14px">
+      <div style="padding:15px 17px 0"><h2>Agreements to sign</h2><div class="sub">Your organisation’s subcontract agreements on this project. Work is released only under an executed agreement covering it. ${open.length ? `${open.length} wait${open.length === 1 ? 's' : ''} for your signature.` : ''}</div></div>
+      ${table({
+        headers: ['Agreement', 'Status', 'Covers', 'Documents', ''],
+        rows: mine.agreements.map((view, index) => [
+          html`${view.reference} revision ${view.version}<div class="sub">${view.form.name} · ${view.contractSum}</div>`,
+          html`${statusBadge(view.status)}${view.mySlot?.signed ? html`<div class="sub">You signed ${date(view.mySlot.signed.signedAt)}</div>` : ''}`,
+          view.coverage.map((entry) => `${entry.packageCode}: ${entry.units.map((unit) => unit.key).join(', ')}`).join('; ') || '—',
+          html`<button class="btn quiet sm" data-a-pdf="${index}" data-which="issued">Agreement PDF</button>${view.final ? html` <button class="btn quiet sm" data-a-pdf="${index}" data-which="executed">Executed PDF</button>` : ''}`,
+          html`<button class="btn quiet sm" data-a-read="${index}">Read</button>${view.mySlot?.canSign ? html` <button class="btn sm" data-a-sign="${index}">Sign</button>` : ''}${view.supplierActions.includes('query') ? html` <button class="btn quiet sm" data-a-query="${index}">Ask</button>` : ''}${view.supplierActions.includes('decline') ? html` <button class="btn quiet sm" data-a-decline="${index}">Decline</button>` : ''}`,
+        ]),
+      })}
+    </div>`,
+  );
+  const at = (attr, button) => mine.agreements[Number(button.dataset[attr])];
+  container.querySelectorAll('[data-a-pdf]').forEach((button) => button.addEventListener('click', () => download(projectId, at('aPdf', button), button.dataset.which)));
+  container.querySelectorAll('[data-a-read]').forEach((button) =>
+    button.addEventListener('click', () => {
+      const view = at('aRead', button);
+      reading({
+        title: `${view.reference} revision ${view.version}`,
+        intent: `${STATUS_LABEL[view.status] ?? humanise(view.status)}. ${view.issued ? `Sign by ${date(view.issued.signBy)}.` : ''}`,
+        content: html`${summaryBlock(view)}<div class="actions" style="margin-top:10px">${view.annexes.map((annex) => html`<button class="btn quiet sm" data-annex="${annex.annexId}">${annex.title}</button>`)}</div>`,
+      });
+      document.querySelectorAll('.modal-host [data-annex]').forEach((annexButton) => annexButton.addEventListener('click', () => download(projectId, view, 'annex', annexButton.dataset.annex)));
+    }),
+  );
+  container.querySelectorAll('[data-a-sign]').forEach((button) =>
+    button.addEventListener('click', async () => {
+      if (await signAgreement(projectId, at('aSign', button))) await refresh();
+    }),
+  );
+  const ask = (view, kind) =>
+    command({
+      title: kind === 'query' ? `Ask about ${view.reference}` : `Decline ${view.reference} revision ${view.version}`,
+      intent: kind === 'query' ? 'The host answers. A change to the terms comes back as a new revision for signature.' : 'The host is told your reasons and revises the agreement or withdraws it. Nothing is signed.',
+      path: kind === 'query' ? `/v1/projects/${projectId}/subcontract-agreements/${view.agreementId}/revisions/${view.version}/query` : `/v1/projects/${projectId}/subcontract-agreements/${view.agreementId}/revisions/${view.version}/decline`,
+      submitLabel: kind === 'query' ? 'Send' : 'Decline',
+      fields: [{ name: kind === 'query' ? 'text' : 'reason', label: kind === 'query' ? 'Your question' : 'Why', type: 'textarea', required: true }],
+    }).then(async (result) => {
+      if (result) {
+        toast(kind === 'query' ? 'Sent to the host' : 'Declined');
+        await refresh();
+      }
+    });
+  container.querySelectorAll('[data-a-query]').forEach((button) => button.addEventListener('click', () => ask(at('aQuery', button), 'query')));
+  container.querySelectorAll('[data-a-decline]').forEach((button) => button.addEventListener('click', () => ask(at('aDecline', button), 'decline')));
+}
+
+// --- The host's side ------------------------------------------------------------------------
+
+/** What the host can do with a revision now, as buttons. */
+function hostActions(row, mayAward, mayDraft, mayUpdate) {
+  const out = [];
+  const add = (action, label, quiet = true) => out.push(html`<button class="btn ${quiet ? 'quiet ' : ''}sm" data-ag="${action}" data-id="${row.id}">${label}</button>`);
+  add('read', 'Read');
+  if (row.issued) add('pdf-issued', 'PDF');
+  if (row.final || row.instrument?.verifiedBy) add('pdf-executed', 'Executed PDF');
+  if (row.status === 'DRAFT' && mayUpdate) add('submit', 'Put up for review');
+  if ((row.status === 'DRAFT' || row.status === 'REVIEW') && row.route !== 'HISTORIC') add('findings', 'Check');
+  if (row.status === 'REVIEW' && mayAward && row.route === 'ELECTRONIC' && !row.instrument) add('issue', 'Issue for signature', false);
+  if (row.status === 'REVIEW' && mayUpdate && row.route !== 'HISTORIC' && !row.instrument) add('instrument', 'Record executed instrument');
+  if (row.status === 'REVIEW' && row.instrument && !row.instrument.verifiedBy && mayAward) add('verify', 'Verify instrument', false);
+  if (row.status === 'REVIEW' && mayAward && !row.instrument) add('return', 'Return');
+  if (row.mySlotCanSign) add('sign', 'Sign', false);
+  if (row.queries.some((query) => !query.answer) && mayUpdate) add('answer', 'Answer query');
+  if (['ISSUED_FOR_SIGNATURE', 'PARTIALLY_SIGNED', 'EXECUTED', 'DECLINED', 'EXPIRED'].includes(row.status) && mayDraft && !row.supersededBy && row.route !== 'HISTORIC') add(`/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/revise`, 'Revise');
+  if (['DRAFT', 'REVIEW', 'ISSUED_FOR_SIGNATURE', 'PARTIALLY_SIGNED', 'DECLINED', 'EXPIRED'].includes(row.status) && mayAward) add(`/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/void`, 'Void');
+  if (row.status === 'FINALISING' && row.finalisation?.lastError && mayUpdate) add('finalise', 'Finalise again', false);
+  if (row.status === 'EXECUTED' && mayAward) add(row.dispute && !row.dispute.restored ? 'restore' : `/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/dispute`, row.dispute && !row.dispute.restored ? 'Restore coverage' : 'Dispute coverage');
+  return out;
+}
+
+export async function hostAgreements(container, projectId, register, refresh) {
+  if (!can('PROCUREMENT_AWARD', 'R')) {
+    render(container, '');
+    return;
+  }
+  const [agreements, signatories, emails] = await Promise.all([
+    api.read(`/v1/projects/${projectId}/subcontract-agreements`, 'PROCUREMENT_AWARD', 'LEGAL_L4').catch((error) => ({ error })),
+    api.read(`/v1/projects/${projectId}/subcontract-signatories`, 'PROCUREMENT_AWARD', 'LEGAL_L4').catch((error) => ({ error })),
+    api.get('/v1/organisation/main-emails').catch((error) => ({ error })),
+  ]);
+  if (agreements?.error || !agreements) {
+    render(container, agreements?.error && agreements.error.status !== 403 ? notice(`Agreements could not be read: ${agreements.error.message}`, 'bad') : '');
+    return;
+  }
+  const mayAward = can('PROCUREMENT_AWARD', 'A');
+  const mayDraft = can('PROCUREMENT_AWARD', 'C');
+  const mayUpdate = can('PROCUREMENT_AWARD', 'U');
+  const people = signatories.error ? [] : signatories.signatories;
+  const supplierName = (id) => register.suppliers.find((supplier) => supplier.id === id)?.name ?? id;
+  const codeOf = (id) => register.packages.find((pkg) => pkg.id === id)?.code ?? id;
+  // Whether the person looking holds the host's slot on a revision, so they can sign here.
+  const me = await Promise.all(
+    agreements.agreements.filter((row) => ['ISSUED_FOR_SIGNATURE', 'PARTIALLY_SIGNED'].includes(row.status)).map((row) => api.get(`/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}`).catch(() => null)),
+  );
+  for (const view of me) {
+    const row = view && agreements.agreements.find((entry) => entry.id === view.id);
+    if (row) row.mySlotCanSign = Boolean(view.mySlot?.canSign);
+  }
+  const deliveries = agreements.agreements.flatMap((row) => row.deliveries.map((delivery) => ({ row, delivery })));
+
+  render(
+    container,
+    html`<div class="card pad0" style="margin-bottom:14px">
+      <div style="padding:15px 17px 0;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">
+        <div><h2>Agreements</h2><div class="sub">Every subcontractor works under an executed agreement covering its scope: until one is executed, its work is not mobilised or released. Signed in the platform by each party’s named signatory, or executed outside it and verified by a second person.</div></div>
+        <div class="actions">
+          ${mayDraft && register.suppliers.length ? html`<button class="btn" data-ag-draft>Draft an agreement</button>` : ''}
+          ${mayAward && register.suppliers.length ? html`<button class="btn quiet" data-ag-appoint>Appoint a signatory</button>` : ''}
+          ${mayUpdate && register.suppliers.length ? html`<button class="btn quiet" data-ag-historic>Record a contract signed before</button>` : ''}
+        </div>
+      </div>
+      ${table({
+        headers: ['Agreement', 'With', 'Covers', 'Status', 'Signatures', ''],
+        rows: agreements.agreements.map((row) => [
+          html`${row.reference} rev ${row.version}<div class="sub">${row.route === 'ELECTRONIC' ? 'Signed in the platform' : row.route === 'ALTERNATIVE' ? 'Executed outside the platform' : 'Signed before the platform'}</div>`,
+          supplierName(row.supplierId),
+          row.coverage.length ? row.coverage.map((entry) => `${entry.packageCode} (${entry.units.length})`).join(', ') : row.packageIds.map(codeOf).join(', '),
+          html`${statusBadge(row.status)}${row.finalisation?.lastError && row.status === 'FINALISING' ? html`<div class="sub">${badge('Not executed', 'bad')} ${row.finalisation.lastError}</div>` : ''}${row.dispute && !row.dispute.restored ? html`<div class="sub">${badge('Disputed', 'bad')} ${row.dispute.reason}</div>` : ''}${row.declined ? html`<div class="sub">${row.declined.reason}</div>` : ''}${row.instrument && !row.instrument.verifiedBy ? html`<div class="sub">${badge('Instrument awaits verification', 'warn')}</div>` : ''}`,
+          row.slots.length ? `${row.slots.filter((slot) => slot.signed).length} of ${row.slots.length}` : '—',
+          html`${hostActions(row, mayAward, mayDraft, mayUpdate)}`,
+        ]),
+        empty: 'No agreements yet',
+      })}
+      ${deliveries.length
+        ? html`<div style="padding:12px 17px 0"><h3>Delivery of executed agreements</h3><div class="sub">Each organisation is sent the identical executed PDF at its verified main address. A failed or bounced copy never changes the execution.</div></div>
+          ${table({
+            headers: ['Agreement', 'To', 'Status', 'Last attempt', ''],
+            rows: deliveries.map(({ row, delivery }) => [
+              `${row.reference} rev ${row.version}`,
+              html`${delivery.legalName}<div class="sub">${delivery.address}</div>`,
+              html`${badge(humanise(delivery.status), DELIVERY_TONE[delivery.status] ?? 'neutral')}${delivery.attached === false ? html`<div class="sub">Sent as a link: over the attachment limit</div>` : ''}${delivery.bounce ? html`<div class="sub">${delivery.bounce.diagnostic}</div>` : ''}`,
+              delivery.lastAttemptAt ? html`${date(delivery.lastAttemptAt)}<div class="sub">${delivery.lastResponse ?? ''}</div>` : '—',
+              mayUpdate && (delivery.status === 'FAILED' || delivery.status === 'BOUNCED')
+                ? html`<button class="btn quiet sm" data-ag-resend="${row.id}" data-delivery="${delivery.deliveryId}">Send again</button>`
+                : mayUpdate && delivery.status === 'AMBIGUOUS'
+                  ? html`<button class="btn quiet sm" data-ag-reconcile="${row.id}" data-delivery="${delivery.deliveryId}">Record whether it arrived</button>`
+                  : '',
+            ]),
+          })}`
+        : ''}
+      <div style="padding:12px 17px 0"><h3>Signatories for suppliers</h3><div class="sub">Who may sign for each supplier, on its evidence of their authority. Separate from seats and package access.</div></div>
+      ${signatories.error
+        ? notice(`Signatories could not be read: ${signatories.error.message}`, 'bad')
+        : table({
+            headers: ['Signatory', 'For', 'Status', ''],
+            rows: people.map((person) => [
+              html`${person.name}<div class="sub">${person.email} · ${person.capacity}</div>`,
+              supplierName(person.supplierId),
+              html`${badge(person.status === 'BOUND' ? 'Can sign' : person.status === 'APPOINTED' ? 'Invitation not accepted' : 'Revoked', person.status === 'BOUND' ? 'ok' : person.status === 'APPOINTED' ? 'warn' : 'neutral')}`,
+              mayAward && person.status !== 'REVOKED' ? html`<button class="btn quiet sm" data-ag-revoke="${person.id}">Revoke</button>` : '',
+            ]),
+            empty: 'No signatories appointed yet',
+          })}
+      <div style="padding:12px 17px 0"><h3>Main e-mail addresses</h3><div class="sub">Executed agreements go to each organisation’s saved main address, and only once a link sent to that exact address has been confirmed.</div></div>
+      ${emails.error
+        ? notice(emails.error.status === 403 ? 'Your role does not read the organisations’ main addresses.' : `Main addresses could not be read: ${emails.error.message}`, emails.error.status === 403 ? 'warn' : 'bad')
+        : table({
+            headers: ['Organisation', 'Main address', 'Verified', ''],
+            rows: [emails.host, ...emails.suppliers.filter((entry) => register.suppliers.some((supplier) => supplier.id === entry.entityId))].map((entry) => [
+              html`${entry.legalName}<div class="sub">${entry.kind === 'HOST' ? 'Your company (organisation profile)' : 'Supplier (supply-chain register)'}</div>`,
+              entry.address ?? html`<span class="sub">None saved</span>`,
+              entry.verified ? badge(`Verified ${date(entry.verifiedAt)}`, 'ok') : entry.pending ? badge(`Link sent, expires ${date(entry.pending.expiresAt)}`, 'warn') : badge('Not verified', 'bad'),
+              html`${mayUpdate && entry.address && !entry.verified ? html`<button class="btn quiet sm" data-ag-verify="${entry.kind === 'HOST' ? '' : entry.entityId}">Send a verification link</button>` : ''}${mayUpdate && entry.kind === 'SUPPLIER' ? html` <button class="btn quiet sm" data-ag-contact="${entry.entityId}">Change</button>` : ''}`,
+            ]),
+          })}
+    </div>`,
+  );
+
+  const rowOf = (id) => agreements.agreements.find((row) => row.id === id);
+  const run = (spec, done) =>
+    command(spec).then(async (result) => {
+      if (result) {
+        toast(done);
+        await refresh();
+      }
+    }).catch((error) => toast(spec.title, error.message, 'err'));
+  const supplierOptions = register.suppliers.map((supplier) => ({ value: supplier.id, label: supplier.name }));
+  const packageOptions = register.packages.filter((pkg) => pkg.code).map((pkg) => ({ value: pkg.id, label: `${pkg.code} — ${pkg.name}` }));
+  const commonFields = [
+    { name: 'supplierId', label: 'Supplier (the registered entity)', type: 'select', required: true, options: supplierOptions },
+    { name: 'packageIds', label: 'Packages covered', type: 'multiselect', required: true, options: packageOptions },
+    { name: 'formName', label: 'Contract form', type: 'text', required: true, placeholder: 'JCT Design and Build Sub-Contract' },
+    { name: 'formEdition', label: 'Edition', type: 'text', required: true, placeholder: '2016' },
+    { name: 'jurisdiction', label: 'Governing law', type: 'select', required: true, options: JURISDICTIONS },
+    { name: 'executionProfile', label: 'Execution', type: 'select', required: true, options: PROFILES },
+    { name: 'contractSumMinor', label: 'Contract sum (pence)', type: 'number', required: true },
+    { name: 'vatBasis', label: 'VAT basis', type: 'text', required: true, placeholder: 'Domestic reverse charge (CIS)' },
+    { name: 'startOn', label: 'Start', type: 'date', required: true },
+    { name: 'finishOn', label: 'Completion', type: 'date', required: true },
+  ];
+
+  container.querySelector('[data-ag-draft]')?.addEventListener('click', () =>
+    run(
+      {
+        title: 'Draft a subcontract agreement',
+        intent: 'Somebody else with award approval issues it, once it has been reviewed. Its scope is fixed from the issued scope when it is issued.',
+        path: `/v1/projects/${projectId}/subcontract-agreements`,
+        submitLabel: 'Draft',
+        fields: [
+          ...commonFields,
+          { name: 'amendments', label: 'Amendments to the form, one per line', type: 'textarea', required: false },
+          { name: 'commitmentId', label: 'Subcontract or order id this agreement prices (checked against its value)', type: 'text', required: false },
+          { name: 'changes', label: 'Changes and risk — what the terms say, one point per line', type: 'textarea', required: true },
+          { name: 'delivery', label: 'Delivery and closeout — what the terms say, one point per line', type: 'textarea', required: true },
+          { name: 'conditionsTitle', label: 'Conditions of contract — title', type: 'text', required: true },
+          { name: 'conditionsHash', label: 'Conditions of contract — the file (first in precedence)', type: 'file', required: true },
+          { name: 'scheduleTitle', label: 'Schedule of amendments or other annex — title', type: 'text', required: false },
+          { name: 'scheduleHash', label: 'That annex — the file (second in precedence)', type: 'file', required: false },
+          { name: 'hostSignatoryUserId', label: 'Signs for your company', type: 'select', required: true, options: agreements.hostSignatories.map((person) => ({ value: person.userId, label: `${person.name}, ${person.title}` })), hint: 'Contract signatories are named on the organisation profile.' },
+          { name: 'hostCapacity', label: 'In the capacity of', type: 'text', required: true, placeholder: 'Director' },
+          { name: 'supplierSignatoryId', label: 'Signs for the supplier', type: 'select', required: true, options: people.filter((person) => person.status !== 'REVOKED').map((person) => ({ value: person.id, label: `${person.name} (${supplierName(person.supplierId)})` })), hint: 'Appoint a signatory first.' },
+        ],
+        transform: (values) => ({
+          supplierId: values.supplierId,
+          packageIds: values.packageIds,
+          form: { name: values.formName, edition: values.formEdition },
+          jurisdiction: values.jurisdiction,
+          executionProfile: values.executionProfile,
+          amendments: lines(values.amendments),
+          ...(values.commitmentId ? { commitmentId: values.commitmentId.trim() } : {}),
+          contractSumMinor: Number(values.contractSumMinor),
+          vatBasis: values.vatBasis,
+          startOn: values.startOn,
+          finishOn: values.finishOn,
+          sections: { CHANGES: { applicable: true, lines: lines(values.changes) }, DELIVERY: { applicable: true, lines: lines(values.delivery) } },
+          annexes: [
+            { title: values.conditionsTitle, kind: 'CONDITIONS', evidenceHash: values.conditionsHash, precedence: 1 },
+            ...(values.scheduleHash ? [{ title: values.scheduleTitle || 'Schedule of amendments', kind: 'AMENDMENTS', evidenceHash: values.scheduleHash, precedence: 2 }] : []),
+          ],
+          hostSignatoryUserId: values.hostSignatoryUserId,
+          hostCapacity: values.hostCapacity,
+          supplierSignatoryIds: [values.supplierSignatoryId],
+        }),
+      },
+      'Agreement drafted',
+    ),
+  );
+
+  container.querySelector('[data-ag-appoint]')?.addEventListener('click', () =>
+    run(
+      {
+        title: 'Appoint a signatory for a supplier',
+        intent: 'A named authority to sign agreements for the supplier, on its evidence. An existing account of the supplier’s is bound at once; anybody else is sent a signing-only invitation.',
+        path: `/v1/projects/${projectId}/subcontract-signatories`,
+        submitLabel: 'Appoint',
+        fields: [
+          { name: 'supplierId', label: 'Supplier', type: 'select', required: true, options: supplierOptions },
+          { name: 'name', label: 'Name', type: 'text', required: true },
+          { name: 'email', label: 'Their own e-mail address', type: 'text', required: true },
+          { name: 'capacity', label: 'Capacity', type: 'text', required: true, placeholder: 'Director' },
+          { name: 'evidenceHash', label: 'Evidence of their authority (board minute, letter of authority)', type: 'file', required: true },
+        ],
+      },
+      'Signatory appointed',
+    ),
+  );
+
+  container.querySelector('[data-ag-historic]')?.addEventListener('click', () =>
+    run(
+      {
+        title: 'Record a contract signed before the platform',
+        intent: 'For a supplier already working under a contract executed on paper. It covers work only once somebody else with award approval has read the file and verified it.',
+        path: `/v1/projects/${projectId}/subcontract-agreements/instruments`,
+        submitLabel: 'Record',
+        fields: [
+          ...commonFields,
+          { name: 'units', label: 'Units it covers, one package per line as CODE: UNIT, UNIT (leave empty for every unit the supplier executes on those packages)', type: 'textarea', required: false },
+          { name: 'executedOn', label: 'Executed on', type: 'date', required: true },
+          { name: 'note', label: 'What you checked', type: 'textarea', required: true },
+          { name: 'evidenceHash', label: 'The executed contract', type: 'file', required: true },
+        ],
+        transform: (values) => {
+          const scopeKeys = {};
+          for (const line of lines(values.units)) {
+            const [code, keys] = line.split(':');
+            const pkg = register.packages.find((entry) => entry.code === String(code ?? '').trim().toUpperCase());
+            if (pkg) scopeKeys[pkg.id] = String(keys ?? '').split(',').map((key) => key.trim().toUpperCase()).filter(Boolean);
+          }
+          return {
+            route: 'HISTORIC',
+            evidenceHash: values.evidenceHash,
+            executedOn: values.executedOn,
+            note: values.note,
+            supplierId: values.supplierId,
+            packageIds: values.packageIds,
+            ...(Object.keys(scopeKeys).length ? { scopeKeys } : {}),
+            form: { name: values.formName, edition: values.formEdition },
+            jurisdiction: values.jurisdiction,
+            executionProfile: values.executionProfile,
+            contractSumMinor: Number(values.contractSumMinor),
+            vatBasis: values.vatBasis,
+            startOn: values.startOn,
+            finishOn: values.finishOn,
+          };
+        },
+      },
+      'Recorded — it covers work once verified',
+    ),
+  );
+
+  container.querySelectorAll('[data-ag]').forEach((button) =>
+    button.addEventListener('click', async () => {
+      const row = rowOf(button.dataset.id);
+      const label = `${row.reference} revision ${row.version}`;
+      const reason = (title, intent, target, submitLabel, done, ifMatch) => run({ title, intent, path: target, submitLabel, fields: [{ name: 'reason', label: 'Why', type: 'textarea', required: true }], ...(ifMatch ? { ifMatch: row.recordVersion } : {}) }, done);
+      switch (button.dataset.ag) {
+        case 'read': {
+          const view = await api.get(`/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}`).catch((error) => ({ error }));
+          if (view.error) return toast('Could not read it', view.error.message, 'err');
+          return reading({ title: label, intent: STATUS_LABEL[view.status] ?? humanise(view.status), content: summaryBlock(view) });
+        }
+        case 'pdf-issued':
+          return download(projectId, row, 'issued');
+        case 'pdf-executed':
+          return download(projectId, row, 'executed');
+        case 'findings': {
+          const found = await api.get(`/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/findings`).catch((error) => ({ error }));
+          if (found.error) return toast('Could not check it', found.error.message, 'err');
+          return reading({
+            title: `Before ${label} is issued`,
+            intent: found.route.route === 'ELECTRONIC' ? 'Signed in the platform.' : `Executed outside the platform: ${found.route.because}`,
+            content: found.findings.length ? html`${found.findings.map((finding) => html`<div style="margin-bottom:8px">${badge(humanise(finding.code), 'bad')} <b>${finding.subject}</b> — ${finding.message}<div class="sub">${finding.remedy}</div></div>`)}` : notice('Nothing stops it being issued.', 'ok'),
+          });
+        }
+        case 'submit':
+          return run({ title: `Put ${label} up for review`, intent: 'Somebody else with award approval issues it.', path: `/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/commands/submit`, submitLabel: 'Put up for review', fields: [], ifMatch: row.recordVersion }, 'In review');
+        case 'return':
+          return reason(`Return ${label} to draft`, 'The drafter changes it and puts it up again.', `/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/commands/return`, 'Return', 'Returned to draft', true);
+        case 'issue':
+          return run({ title: `Issue ${label} for signature`, intent: 'Everything is checked again; the agreement is frozen into one PDF with a field for each signatory, and each signatory can sign.', path: `/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/issue`, submitLabel: 'Issue', fields: [], ifMatch: row.recordVersion }, 'Issued for signature');
+        case 'instrument':
+          return run(
+            {
+              title: `Record ${label} as executed outside the platform`,
+              intent: 'For a deed, or a jurisdiction whose formalities the platform does not apply. It counts once somebody else verifies it.',
+              path: `/v1/projects/${projectId}/subcontract-agreements/instruments`,
+              submitLabel: 'Record',
+              fields: [
+                { name: 'executedOn', label: 'Executed on', type: 'date', required: true },
+                { name: 'note', label: 'How it was executed (witnesses, delivery)', type: 'textarea', required: true },
+                { name: 'evidenceHash', label: 'The executed instrument', type: 'file', required: true },
+              ],
+              transform: (values) => ({ route: 'ALTERNATIVE', agreementId: row.agreementId, version: row.version, evidenceHash: values.evidenceHash, executedOn: values.executedOn, note: values.note }),
+            },
+            'Recorded — it counts once verified',
+          );
+        case 'verify':
+          return run({ title: `Verify the instrument for ${label}`, intent: 'Read the file first (Executed PDF). Verifying says it is the executed instrument for exactly this scope; from then its work can be released.', path: `/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/verify-instrument`, submitLabel: 'Verify', fields: [{ name: 'note', label: 'What you checked', type: 'textarea', required: true }] }, 'Verified — executed');
+        case 'sign': {
+          const view = await api.get(`/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}`).catch((error) => ({ error }));
+          if (view.error) return toast('Could not open it', view.error.message, 'err');
+          if (await signAgreement(projectId, view)) await refresh();
+          return undefined;
+        }
+        case 'answer':
+          return run({
+            title: `Answer a query on ${label}`,
+            intent: 'A change to the terms is made by revising, not in the answer.',
+            path: (values) => `/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/queries/${values.queryId}/answer`,
+            submitLabel: 'Answer',
+            fields: [
+              { name: 'queryId', label: 'Query', type: 'select', required: true, options: row.queries.filter((query) => !query.answer).map((query) => ({ value: query.queryId, label: query.text.slice(0, 90) })) },
+              { name: 'answer', label: 'Answer', type: 'textarea', required: true },
+            ],
+            transform: (values) => ({ answer: values.answer }),
+          }, 'Answered');
+        case 'revise':
+          return reason(`Revise ${label}`, row.status === 'EXECUTED' ? 'A new revision, signed again. This one keeps covering its scope until the new one is executed.' : 'A new revision. This one is withdrawn now, and its signatures are kept on the record.', `/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/revise`, 'Start a new revision', 'New revision started', true);
+        case 'void':
+          return reason(`Void ${label}`, 'It is withdrawn. Its record and any signatures stay.', `/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/void`, 'Void', 'Voided', true);
+        case 'finalise':
+          return run({ title: `Make the executed PDF for ${label} again`, intent: 'Every party has signed. The executed PDF is made from the issued snapshot with the signatures, checked, stored, and sent.', path: `/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/finalise`, submitLabel: 'Finalise', fields: [] }, 'Finalisation ran');
+        case 'dispute':
+          return reason(`Dispute the coverage of ${label}`, 'No work it covers starts until somebody else restores it. The agreement itself is unchanged.', `/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/dispute`, 'Dispute', 'Coverage disputed');
+        case 'restore':
+          return reason(`Restore the coverage of ${label}`, 'Its work can be released again.', `/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/restore`, 'Restore', 'Coverage restored');
+        default:
+          return undefined;
+      }
+    }),
+  );
+  container.querySelectorAll('[data-ag-resend]').forEach((button) =>
+    button.addEventListener('click', () => {
+      const row = rowOf(button.dataset.agResend);
+      run({ title: 'Send this copy again', intent: 'Only this recipient, to the main address verified now. A bounced address is sent again only once it has been corrected or verified again.', path: `/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/deliveries/${button.dataset.delivery}/retry`, submitLabel: 'Send', fields: [{ name: 'reason', label: 'Why', type: 'text', required: true }] }, 'Sent again');
+    }),
+  );
+  container.querySelectorAll('[data-ag-reconcile]').forEach((button) =>
+    button.addEventListener('click', () => {
+      const row = rowOf(button.dataset.agReconcile);
+      run({ title: 'Did it arrive?', intent: 'The relay took the message and never confirmed it. Ask the recipient, then record the answer before anything is sent again.', path: `/v1/projects/${projectId}/subcontract-agreements/${row.agreementId}/revisions/${row.version}/deliveries/${button.dataset.delivery}/reconcile`, submitLabel: 'Record', fields: [{ name: 'decision', label: 'It', type: 'select', required: true, options: [{ value: 'DELIVERED', label: 'Arrived' }, { value: 'NOT_DELIVERED', label: 'Did not arrive' }] }, { name: 'reason', label: 'How you know', type: 'textarea', required: true }] }, 'Recorded');
+    }),
+  );
+  container.querySelectorAll('[data-ag-revoke]').forEach((button) =>
+    button.addEventListener('click', () => run({ title: 'Revoke this signatory', intent: 'Signatures already given stand. None can be given under this authority from now.', path: `/v1/projects/${projectId}/subcontract-signatories/${button.dataset.agRevoke}/revoke`, submitLabel: 'Revoke', fields: [{ name: 'reason', label: 'Why', type: 'textarea', required: true }] }, 'Revoked')),
+  );
+  container.querySelectorAll('[data-ag-verify]').forEach((button) =>
+    button.addEventListener('click', async () => {
+      try {
+        const sent = await api.post('/v1/organisation/main-emails/verify', button.dataset.agVerify ? { supplierId: button.dataset.agVerify } : {});
+        toast('Verification link sent', `To ${sent.address}. It works once and expires ${date(sent.expiresAt)}.`);
+        await refresh();
+      } catch (error) {
+        toast('Not sent', error.message, 'err');
+      }
+    }),
+  );
+  container.querySelectorAll('[data-ag-contact]').forEach((button) =>
+    button.addEventListener('click', () =>
+      run({ title: 'Change the supplier’s main address', intent: 'A changed address is not verified until the link sent to it is confirmed.', path: `/v1/suppliers/${button.dataset.agContact}/contact`, method: 'PUT', submitLabel: 'Save', fields: [{ name: 'contactName', label: 'Contact name', type: 'text', required: false }, { name: 'contactEmail', label: 'Main e-mail address', type: 'text', required: true }], transform: (values) => ({ ...(values.contactName ? { contactName: values.contactName } : {}), contactEmail: values.contactEmail }) }, 'Saved'),
+    ),
+  );
+}

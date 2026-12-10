@@ -2,6 +2,7 @@ import { DomainError, ForbiddenError } from '../../core/errors.ts';
 import { authorise, authoriseAny, registerEvidence, write, type EngineContext } from '../../engines/context.ts';
 import { currentRevision } from '../cde.ts';
 import { payloadHash, replayedCreation, replayedTransition, requireKey, requireVersion, type CommandKey } from '../purchasing/commands.ts';
+import { coverageFindings } from './agreements.ts';
 import { NO_REQUIREMENTS, supplierProblems, workFindings, type Window } from './compliance.ts';
 import { activeLink, linkedProjects, readView } from './crossproject.ts';
 import { requireGrant } from './grants.ts';
@@ -554,9 +555,16 @@ export function releaseFindings(ctx: EngineContext, packageId: string, keys: rea
     for (const problem of supplierProblems(ctx, supplierId, window.to)) {
       findings.push({ code: problem.code, severity: 'HARD', subject: supplierId, message: problem.message, remedy: 'Renew it on the supply-chain register before the work is released.', ids: [supplierId] });
     }
+    // Sign before start (§13): each unit this organisation executes is covered by an executed agreement.
+    findings.push(...coverageFindings(ctx, packageId, supplierId, executingKeys(ctx, packageId, supplierId, keys, at)));
   }
   findings.push(...workFindings(ctx, coordination.code, coordination.releaseRequirements ?? NO_REQUIREMENTS, { window, ...(work?.permitIds ? { permitIds: work.permitIds } : {}), ...(work?.ramsId ? { ramsId: work.ramsId } : {}), ...(work?.operativeIds ? { operativeIds: work.operativeIds } : {}) }));
   return findings;
+}
+
+/** The units among these that an organisation executes on the package now. */
+function executingKeys(ctx: EngineContext, packageId: string, supplierId: string, keys: readonly string[], at: string): string[] {
+  return effectiveAssignments(ctx, at).filter((assignment) => assignment.packageId === packageId && assignment.role === 'EXECUTE' && assignment.supplierId === supplierId && keys.includes(assignment.scopeKey)).map((assignment) => assignment.scopeKey);
 }
 
 export function releaseWorkfront(
@@ -622,6 +630,10 @@ export function reportWorkStarted(ctx: EngineContext, releaseId: string): { rele
   if (release.started) return { releaseId, started: true };
   const now = releaseStatusNow(ctx, release);
   if (now !== 'RELEASED') throw new DomainError('RELEASE_NOT_LIVE', `This workfront is ${now.toLowerCase().replace(/_/g, ' ')}; work cannot start on it.`, 409);
+  // Checked again at the start itself: an agreement disputed, or scope changed, since the release stops the start.
+  const at = new Date().toISOString();
+  const uncovered = [...new Set(release.snapshot.executors.map((executor) => executor.supplierId).filter((id): id is string => Boolean(id)))].flatMap((supplierId) => coverageFindings(ctx, release.packageId, supplierId, executingKeys(ctx, release.packageId, supplierId, release.scopeKeys, at)));
+  if (uncovered.length) throw blocked('AGREEMENT_NOT_EXECUTED', `Work cannot start: ${uncovered.length} unit${uncovered.length === 1 ? ' is' : 's are'} not covered by an executed agreement.`, uncovered);
   const { version: _version, ...state } = release;
   write(ctx, { eventType: 'WORKFRONT_STARTED', entity: { refType: 'WorkfrontRelease', refId: releaseId }, nextState: { ...state, started: true } });
   return { releaseId, started: true };

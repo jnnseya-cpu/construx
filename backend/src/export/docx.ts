@@ -306,6 +306,10 @@ function blockXml(
         )
       );
 
+    case 'SIGNATURE_FIELD':
+      // A Word rendition is a working copy; the signed instrument is the PDF.
+      return para(run(`${block.label} — ${block.signatory}, ${block.capacity}. Signature: ____________________`));
+
     case 'PHOTOGRAPH': {
       const resolved = resolveImage?.(block.evidenceHash);
       if (!resolved) {

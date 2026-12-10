@@ -548,6 +548,80 @@ export function buildMime(input: MimeInput): string {
 }
 
 /**
+ * A transactional message: one person, one purpose, possibly a file.
+ *
+ * Not `buildMime`: that is the newsletter's, with an unsubscribe header and
+ * "bulk" precedence, both wrong on a contract or a verification link — an
+ * executed agreement is not something a recipient unsubscribes from, and a
+ * responder that stays silent on bulk mail should still answer this.
+ *
+ * Attachments are base64 in 76-character lines, as RFC 2045 requires; the
+ * filename is RFC 2231-encoded when it is not plain ASCII. The Message-ID's
+ * local part is the caller's id, so a bounce that quotes it is matched back.
+ */
+export type TransactionalAttachment = { filename: string; contentType: string; bytes: Buffer };
+export type TransactionalMimeInput = {
+  to: string;
+  toName: string;
+  subject: string;
+  text: string;
+  html?: string;
+  messageId: string;
+  attachments?: TransactionalAttachment[];
+};
+
+export function buildTransactionalMime(input: TransactionalMimeInput): string {
+  const mixed = `--=_construx_m_${randomBytes(12).toString('hex')}`;
+  const alternative = `--=_construx_a_${randomBytes(12).toString('hex')}`;
+  const headers = [
+    `From: ${header(config.newsletter.fromName)} <${config.notifications.fromAddress}>`,
+    `To: ${header(input.toName)} <${input.to}>`,
+    `Subject: ${header(input.subject)}`,
+    `Message-ID: <${input.messageId}@construxvg.com>`,
+    `Date: ${new Date().toUTCString()}`,
+    'MIME-Version: 1.0',
+    'Auto-Submitted: auto-generated',
+    `Content-Type: multipart/mixed; boundary="${mixed}"`,
+  ];
+  const textPart = ['Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: quoted-printable', '', quotedPrintable(input.text)];
+  const body: string[] = ['', 'This is a message in MIME format.', '', `--${mixed}`];
+  if (input.html) {
+    body.push(
+      `Content-Type: multipart/alternative; boundary="${alternative}"`,
+      '',
+      `--${alternative}`,
+      ...textPart,
+      '',
+      `--${alternative}`,
+      'Content-Type: text/html; charset=utf-8',
+      'Content-Transfer-Encoding: quoted-printable',
+      '',
+      quotedPrintable(input.html),
+      '',
+      `--${alternative}--`,
+    );
+  } else {
+    body.push(...textPart);
+  }
+  for (const attachment of input.attachments ?? []) {
+    // eslint-disable-next-line no-control-regex -- deliberately matching the ASCII range
+    const plain = /^[\x20-\x7e]*$/.test(attachment.filename) && !/["\\]/.test(attachment.filename);
+    const disposition = plain ? `attachment; filename="${attachment.filename}"` : `attachment; filename*=UTF-8''${encodeURIComponent(attachment.filename)}`;
+    body.push(
+      '',
+      `--${mixed}`,
+      `Content-Type: ${attachment.contentType}; name="${plain ? attachment.filename : 'attachment'}"`,
+      'Content-Transfer-Encoding: base64',
+      `Content-Disposition: ${disposition}`,
+      '',
+      (attachment.bytes.toString('base64').match(/.{1,76}/g) ?? []).join('\r\n'),
+    );
+  }
+  body.push('', `--${mixed}--`, '');
+  return [...headers, ...body].join('\r\n');
+}
+
+/**
  * The page somebody lands on holding a document and nothing else.
  *
  * This is the only screen in the product with no signed-in identity behind it

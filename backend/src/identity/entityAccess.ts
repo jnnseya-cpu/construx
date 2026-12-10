@@ -606,6 +606,16 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   BenchmarkConsent: { area: 'ENTERPRISE_STRUCTURE', sensitivity: 'COMMERCIAL_L3' },
   BidSubmissionPack: { area: 'PROCUREMENT_AWARD', sensitivity: 'COMMERCIAL_L3' },
   Subcontract: { area: 'PROCUREMENT_AWARD', sensitivity: 'LEGAL_L4' },
+  // The agreement a supplier signs (§13): commercial terms and legal evidence.
+  SubcontractAgreement: { area: 'PROCUREMENT_AWARD', sensitivity: 'LEGAL_L4' },
+  AgreementSignatory: { area: 'PROCUREMENT_AWARD', sensitivity: 'LEGAL_L4' },
+  // A signing session, a signature image's record and an address-verification
+  // record (which holds a token hash) are read only through their own routes,
+  // by the person they belong to. Classified to an area no tenant role holds,
+  // as `StepUp` is, so the generic read refuses them to everybody.
+  AgreementSigningSession: { area: 'PLATFORM_ADMINISTRATION' },
+  AgreementSignatureArtifact: { area: 'PLATFORM_ADMINISTRATION' },
+  OrganisationEmail: { area: 'PLATFORM_ADMINISTRATION' },
 
   // A review cycle and its comments are design information: the same area, and
   // the same sensitivity, as the deliverable they are about. A comment naming a

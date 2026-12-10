@@ -1,5 +1,6 @@
 import { api, hashFile } from '../lib/api.js';
 import { command } from '../lib/command.js';
+import { supplierAgreements } from './agreements.js';
 import * as outbox from '../lib/outbox.js';
 import { badge, date, exact, html, humanise, notice, render, statusTone, table, toast } from '../lib/ui.js';
 import { state } from '../app.js';
@@ -65,6 +66,7 @@ export async function mywork(root) {
         </div>
       </div>
       ${work.message ? notice(work.message, 'info') : ''}
+      <div data-agreements></div>
       ${readOnly ? notice('Your access is read-only until the host renews the seat it is funded by. Contractual notices and payment applications are not affected.', 'warn') : ''}
       ${work.grants.length
         ? html`<div class="card pad0" style="margin-bottom:14px">
@@ -228,6 +230,8 @@ export async function mywork(root) {
     `,
   );
 
+  // Agreements to Sign (§13): drawn into its place once the page is up.
+  void supplierAgreements(root.querySelector('[data-agreements]'), projectId, refresh);
   root.querySelectorAll('[data-act]').forEach((button) =>
     button.addEventListener('click', () => {
       const face = faces.get(button.dataset.act);

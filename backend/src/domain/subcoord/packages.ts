@@ -2,6 +2,7 @@ import { DomainError, ForbiddenError } from '../../core/errors.ts';
 import { ulid } from '../../core/ids.ts';
 import { authorise, write, type EngineContext } from '../../engines/context.ts';
 import { currentRevision } from '../cde.ts';
+import { mobilisationFindings } from './agreements.ts';
 import type { ReleaseRequirements } from './compliance.ts';
 import { carryOwnership, type CarryResult, type LineageEntry } from './lineage.ts';
 import { closeoutFindings } from './commercial.ts';
@@ -597,6 +598,8 @@ export function transitionPackage(
   if (['REVIEW', 'AWARDED', 'MOBILISING', 'ACTIVE'].includes(target) && verb !== 'return') {
     findings = target === 'REVIEW' ? reviewFindings(ctx, packageId, at) : scopeFindings(ctx, packageId, undefined, at);
   }
+  // Sign before start (§13): an awarded organisation mobilises only under an executed agreement covering the package.
+  if (target === 'MOBILISING' || target === 'ACTIVE') findings.push(...mobilisationFindings(ctx, packageId, coordination.awardedSupplierId));
   let awardedSupplierId = coordination.awardedSupplierId;
   if (verb === 'award') {
     if (input.supplierId === undefined) throw new DomainError('FIELD_INVALID', 'Award names the executing organisation (supplierId), or null for the host’s own forces.', 422, [{ field: 'supplierId', message: 'Required' }]);

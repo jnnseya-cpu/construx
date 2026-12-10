@@ -454,7 +454,11 @@ import * as inheritance from '../domain/inheritance.ts';
 import * as workstreams from '../lifecycle/workstreams.ts';
 import * as family from '../domain/family.ts';
 import * as subPackages from '../domain/subcoord/packages.ts';
+import * as subShared from '../domain/subcoord/shared.ts';
 import * as subInterfaces from '../domain/subcoord/interfaces.ts';
+import * as subAgreements from '../domain/subcoord/agreements.ts';
+import * as subSigning from '../domain/subcoord/agreementsigning.ts';
+import * as orgEmail from '../domain/orgemail.ts';
 import * as subSponsorship from '../domain/subcoord/sponsorship.ts';
 import * as subBoard from '../domain/subcoord/board.ts';
 import * as subProgramme from '../domain/subcoord/programme.ts';
@@ -7547,7 +7551,9 @@ export const ROUTES: Route[] = [
       subSponsorship.assertAcceptanceFundable(engine, invitationId);
       const accepted = invitation.acceptInvitation(platform, engine, { invitationId });
       const sponsored = subSponsorship.activateSponsoredSeat(engine, invitationId, accepted.userId);
-      return sponsored ? { ...accepted, sponsoredSeat: sponsored } : accepted;
+      // A signing-only invitation binds the authority it carried to the new account.
+      const signatory = subSigning.bindSignatoryOnAcceptance(engine, invitationId, accepted.userId);
+      return { ...accepted, ...(sponsored ? { sponsoredSeat: sponsored } : {}), ...(signatory ? { signatory } : {}) };
     },
   },
   {
@@ -13206,6 +13212,307 @@ export const ROUTES: Route[] = [
     description: 'Report that work has started on a released workfront',
     schema: { type: 'object', properties: {}, additionalProperties: false },
     handler: (platform, ctx) => subInterfaces.reportWorkStarted(projectContext(platform, ctx), ctx.params.releaseId as string),
+  },
+  // ------------------------------------------- subcontract agreements (§13)
+  //
+  // Sign before start. The host drafts, reviews and issues; the parties sign
+  // with their own scanned signature in a step-up session; the platform
+  // finalises one executed PDF and sends it to both verified main addresses.
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/subcontract-agreements',
+    description: 'The project’s subcontract agreements, every revision, with status, coverage, signatures given and deliveries — and who on the organisation profile may sign contracts for the host',
+    handler: (platform, ctx) => {
+      const engine = projectContext(platform, ctx);
+      const register = subAgreements.agreementRegister(engine);
+      const hostSignatories = issuerProfile(platform, engine.tenantId).signatories.filter((entry) => entry.documents.includes('contract')).map((entry) => ({ userId: entry.userId, title: entry.title, name: platform.user(entry.userId).name }));
+      return { ...register, hostSignatories };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/subcontract-agreements',
+    description: 'Draft a subcontract agreement with a supplier for named packages: form, jurisdiction, execution profile, amendments, price, programme, summary sections, annexes and signatories. Needs an Idempotency-Key',
+    schema: { type: 'object', required: ['supplierId', 'packageIds', 'form', 'jurisdiction', 'executionProfile', 'contractSumMinor', 'vatBasis', 'startOn', 'finishOn', 'hostSignatoryUserId', 'hostCapacity', 'supplierSignatoryIds'] },
+    handler: (platform, ctx) => subAgreements.draftAgreement(platform, projectContext(platform, ctx), body(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/subcontract-agreements/instruments',
+    description: 'Record an agreement executed outside the platform, naming the instrument’s file so it can be stored: ALTERNATIVE for a revision whose formalities the platform does not perform (a deed), HISTORIC for a contract executed before the platform, with the exact scope it covers. It counts once somebody else verifies it. Needs an Idempotency-Key',
+    schema: { type: 'object', required: ['route', 'evidenceHash', 'executedOn', 'note'] },
+    handler: (platform, ctx) => subAgreements.recordExecutedInstrument(platform, projectContext(platform, ctx), body(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version',
+    description: 'One agreement revision as the caller may see it: summary, coverage, annexes, signature status (never another party’s signature image), the final PDF and delivery status, and what the caller can do next',
+    handler: (platform, ctx) => subSigning.agreementView(platform, projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version)),
+  },
+  {
+    method: 'PUT',
+    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version',
+    description: 'Change a draft revision. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['supplierId', 'packageIds', 'form', 'jurisdiction', 'executionProfile', 'contractSumMinor', 'vatBasis', 'startOn', 'finishOn', 'hostSignatoryUserId', 'hostCapacity', 'supplierSignatoryIds'] },
+    handler: (platform, ctx) => subAgreements.amendAgreement(platform, projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), body(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/findings',
+    description: 'What would stop this revision being issued now: award, scope, price against the commitment and approved particulars, summary sections, conditions held, verified addresses, signatory authority and execution route',
+    handler: async (platform, ctx) => {
+      const engine = projectContext(platform, ctx);
+      const agreement = subAgreements.revisionOf(engine, ctx.params.agreementId as string, Number(ctx.params.version));
+      if (subAgreements.assertMayRead(engine, agreement) !== 'HOST') throw new ForbiddenError('The host checks an agreement for issue.', 'SUPPLIER_SCOPE');
+      return { findings: await subAgreements.issueFindings(platform, engine, agreement), route: subAgreements.executionRoute(agreement.jurisdiction, agreement.executionProfile) };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/commands/:verb',
+    description: 'Put a draft revision up for review (submit), or return it to draft with a reason (return). Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', properties: { reason: stringField }, additionalProperties: false },
+    handler: (platform, ctx) => {
+      const verb = ctx.params.verb as string;
+      if (verb !== 'submit' && verb !== 'return') throw new NotFoundError(`${verb} is not an agreement command. Use submit or return.`);
+      return subAgreements.reviewAgreement(projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), verb, body(ctx), ctx.idempotencyKey);
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/issue',
+    description: 'Issue the revision approved in review for signature, by somebody other than its submitter: re-checked, frozen into one PDF with a field per signatory, and kept as restricted evidence. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => subAgreements.issueAgreement(platform, projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/revise',
+    description: 'Start the next revision. One out for signature is superseded at once and its signatures kept; an executed one covers until the new one executes. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['reason'], properties: { reason: stringField }, additionalProperties: false },
+    handler: (platform, ctx) => subAgreements.reviseAgreement(projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), body(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/void',
+    description: 'Withdraw a revision that has not executed, with the reason. Needs If-Match and an Idempotency-Key',
+    schema: { type: 'object', required: ['reason'], properties: { reason: stringField }, additionalProperties: false },
+    handler: (platform, ctx) => subAgreements.voidAgreement(projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), body(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/query',
+    description: 'The supplier asks about the terms of a revision out for signature. Needs an Idempotency-Key',
+    schema: { type: 'object', required: ['text'], properties: { text: stringField }, additionalProperties: false },
+    handler: (platform, ctx) => subAgreements.queryAgreement(projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), body(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/queries/:queryId/answer',
+    description: 'The host answers a supplier’s query. A change to the terms is made by revising',
+    schema: { type: 'object', required: ['answer'], properties: { answer: stringField }, additionalProperties: false },
+    handler: (platform, ctx) => subAgreements.answerQuery(projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), ctx.params.queryId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/decline',
+    description: 'The supplier’s signatory declines to sign, with reasons. Needs an Idempotency-Key',
+    schema: { type: 'object', required: ['reason'], properties: { reason: stringField }, additionalProperties: false },
+    handler: (platform, ctx) => subAgreements.declineAgreement(projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), body(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/signing-sessions',
+    description: 'Open a signing session for the caller’s signatory slot: bound to the account, the organisation, the authority, the revision and the PDF hash, and needing a verification within the step-up window',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => subSigning.openSigningSession(platform, projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/signature-uploads',
+    upload: true,
+    maxBytes: 8 * 1024 * 1024,
+    description: 'The signatory’s scanned or photographed handwritten signature (PNG), with the session id and an optional crop (x, y, w, h) in the query. Read as an image, malware-scanned where a scanner is configured, rebuilt from its pixels without metadata, cropped to the ink; the response carries the result once, for preview',
+    handler: async (platform, ctx) => {
+      const q = ctx.query;
+      const crop = q.get('w') ? { x: Number(q.get('x') ?? 0), y: Number(q.get('y') ?? 0), width: Number(q.get('w')), height: Number(q.get('h')) } : undefined;
+      return subSigning.uploadSignature(platform, projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), { sessionId: q.get('sessionId') ?? '', bytes: ctx.rawBody ?? Buffer.alloc(0), ...(ctx.contentType ? { contentType: ctx.contentType } : {}), ...(crop ? { crop } : {}) });
+    },
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/signature-uploads/:artifactId',
+    description: 'Whether the caller’s own upload has been scanned, and its preview once it has',
+    handler: (platform, ctx) => subSigning.artifactStatus(platform, projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), ctx.params.artifactId as string),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/sign',
+    description: 'Sign: consent=true, the consent text version shown, the hash of the PDF reviewed, the session and the scanned signature. One signature per slot; a replay returns the same receipt. Needs an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['signingSessionId', 'artifactId', 'issuedPdfHash', 'consentTextVersion', 'consent'],
+      properties: { signingSessionId: stringField, artifactId: stringField, issuedPdfHash: stringField, consentTextVersion: stringField, consent: { type: 'boolean' } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => {
+      const engine = projectContext(platform, ctx);
+      const receipt = subSigning.signAgreement(platform, engine, ctx.params.agreementId as string, Number(ctx.params.version), body(ctx), ctx.idempotencyKey);
+      // The last signature starts finalisation now; the sweep picks it up if this process stops first.
+      if (receipt.finalising && !receipt.replayed) {
+        const id = `${receipt.agreementId}-v${receipt.version}`;
+        void subSigning.finaliseAgreement(platform, { tenantId: engine.tenantId, projectId: engine.projectId, id })
+          .then((result) => (result.executed ? subSigning.dispatchDeliveries(platform, { tenantId: engine.tenantId, projectId: engine.projectId, id }) : undefined))
+          .catch((error: unknown) => process.stderr.write(`[agreements] finalisation failed: ${error instanceof Error ? error.message : String(error)}\n`));
+      }
+      return receipt;
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/finalise',
+    description: 'Run finalisation again for a revision every party has signed, after the cause of a failure is fixed',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => subSigning.retryFinalisation(platform, projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/document.pdf',
+    binary: true,
+    readOnly: true,
+    description: 'The PDF issued for signature (which: issued), the executed PDF (which: executed) or an annex (which: annex, annexId), for a party to the agreement',
+    schema: { type: 'object', properties: { which: { type: 'string', enum: ['issued', 'executed', 'annex'] }, annexId: stringField }, additionalProperties: false },
+    handler: async (platform, ctx) => {
+      const input = body<{ which?: 'issued' | 'executed' | 'annex'; annexId?: string }>(ctx);
+      const pdf = await subSigning.agreementPdf(platform, projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), input.which ?? 'issued', input.annexId);
+      return { bytes: pdf.bytes, contentType: pdf.contentType, filename: pdf.filename };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/verify-instrument',
+    description: 'Verify a recorded instrument executed outside the platform: the file is held, and somebody other than the person who recorded it confirms it is the executed instrument for exactly this scope. Only then is the agreement executed',
+    schema: { type: 'object', required: ['note'], properties: { note: stringField }, additionalProperties: false },
+    handler: (platform, ctx) => subAgreements.verifyExecutedInstrument(platform, projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/deliveries/:deliveryId/retry',
+    description: 'Send one recipient again — after a failure, or a bounce once its address is verified again. Never the other recipient',
+    schema: { type: 'object', required: ['reason'], properties: { reason: stringField }, additionalProperties: false },
+    handler: (platform, ctx) => subSigning.retryDelivery(platform, projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), ctx.params.deliveryId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/deliveries/:deliveryId/reconcile',
+    description: 'Record whether a message the relay never confirmed arrived, before anything is resent',
+    schema: { type: 'object', required: ['decision', 'reason'], properties: { decision: { type: 'string', enum: ['DELIVERED', 'NOT_DELIVERED'] }, reason: stringField }, additionalProperties: false },
+    handler: (platform, ctx) => subSigning.reconcileDelivery(projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), ctx.params.deliveryId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/dispute',
+    description: 'Mark an executed agreement’s coverage as disputed: its work is not released until it is restored',
+    schema: { type: 'object', required: ['reason'], properties: { reason: stringField }, additionalProperties: false },
+    handler: (platform, ctx) => subAgreements.disputeCoverage(projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/subcontract-agreements/:agreementId/revisions/:version/restore',
+    description: 'Restore disputed coverage, by somebody other than the person who raised the dispute',
+    schema: { type: 'object', required: ['reason'], properties: { reason: stringField }, additionalProperties: false },
+    handler: (platform, ctx) => subAgreements.restoreCoverage(projectContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/subcontract-signatories',
+    description: 'The people appointed to sign agreements for suppliers on this project, and whether each is bound to an account',
+    handler: (platform, ctx) => {
+      const engine = projectContext(platform, ctx);
+      subShared.requireCoordination(engine);
+      if (subShared.isSupplierCaller(engine)) throw new ForbiddenError('The host keeps the register of signatories.', 'SUPPLIER_SCOPE');
+      authorise(engine, 'PROCUREMENT_AWARD', 'R', { dataSensitivity: 'LEGAL_L4' });
+      return { signatories: subAgreements.signatories(engine) };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/subcontract-signatories',
+    description: 'Appoint a person to sign agreements for a supplier, on held evidence of their authority. Bound to their account at once, or when they accept the signing invitation sent to them. Needs an Idempotency-Key',
+    schema: { type: 'object', required: ['supplierId', 'name', 'email', 'capacity', 'evidenceHash'], properties: { supplierId: stringField, name: stringField, email: stringField, capacity: stringField, evidenceHash: stringField }, additionalProperties: false },
+    handler: (platform, ctx) => subSigning.appointSignatory(platform, projectContext(platform, ctx), body(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/subcontract-signatories/:signatoryId/revoke',
+    description: 'End a signatory’s authority. Signatures already given stand',
+    schema: { type: 'object', required: ['reason'], properties: { reason: stringField }, additionalProperties: false },
+    handler: (platform, ctx) => subSigning.revokeSignatory(projectContext(platform, ctx), ctx.params.signatoryId as string, body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/my-agreements',
+    description: 'My Work → Agreements to Sign: the agreements the calling supplier is a party to, with what it can do on each',
+    handler: (platform, ctx) => subSigning.myAgreements(platform, projectContext(platform, ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/organisation/main-emails',
+    description: 'The company’s saved main e-mail address and each supplier’s, and whether each exact address has been verified',
+    handler: (platform, ctx) => {
+      const engine = tenantContext(platform, ctx);
+      authorise(engine, 'PROCUREMENT_AWARD', 'R');
+      const suppliers = platform.ledger.listByTenant(engine.tenantId, 'Supplier');
+      return {
+        host: orgEmail.mainEmailStatus(platform, { kind: 'HOST', tenantId: engine.tenantId }),
+        suppliers: suppliers.map((record) => orgEmail.mainEmailStatus(platform, { kind: 'SUPPLIER', tenantId: engine.tenantId, supplierId: record.refId })),
+      };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/organisation/main-emails/verify',
+    description: 'Send a one-time verification link to the company’s saved main address, or a supplier’s (supplierId)',
+    schema: { type: 'object', properties: { supplierId: stringField }, additionalProperties: false },
+    handler: (platform, ctx) => {
+      const engine = tenantContext(platform, ctx);
+      const supplierId = body<{ supplierId?: string }>(ctx).supplierId;
+      return orgEmail.requestVerification(platform, engine, supplierId ? { kind: 'SUPPLIER', tenantId: engine.tenantId, supplierId } : { kind: 'HOST', tenantId: engine.tenantId });
+    },
+  },
+  {
+    method: 'PUT',
+    pattern: '/v1/suppliers/:supplierId/contact',
+    description: 'Change a supplier’s contact name and main e-mail address. A changed address is unverified until its link is confirmed',
+    schema: { type: 'object', required: ['contactEmail'], properties: { contactName: stringField, contactEmail: stringField }, additionalProperties: false },
+    handler: (platform, ctx) => supplychain.updateSupplierContact(tenantContext(platform, ctx), ctx.params.supplierId as string, body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/organisation-email/verify',
+    public: true,
+    html: true,
+    description: 'The page a verification link opens: it says which address is being confirmed and asks for a deliberate press, because mail scanners open every link',
+    handler: (_platform, ctx) => {
+      const token = ctx.query.get('token') ?? '';
+      return signInPage('Confirm this e-mail address', `<p>Press Confirm to confirm that this mailbox is your organisation’s main e-mail address on CONSTRUX.</p><form method="post" action="/v1/organisation-email/verify"><input type="hidden" name="token" value="${escapeHtml(token)}"><button type="submit" style="font:inherit;padding:.5rem 1rem">Confirm</button></form>`);
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/organisation-email/verify',
+    public: true,
+    html: true,
+    description: 'Confirm a verification link',
+    schema: { type: 'object', properties: { token: { type: 'string', maxLength: 200 } } },
+    handler: (platform, ctx) => {
+      try {
+        const done = orgEmail.confirmVerification(platform, body<{ token?: string }>(ctx).token ?? '');
+        return signInPage('Address confirmed', `<p>${escapeHtml(done.address)} is confirmed as the main e-mail address of ${escapeHtml(done.legalName)}. You can close this page.</p>`);
+      } catch (error) {
+        return signInPage('Not confirmed', `<p>${escapeHtml((error as Error).message)}</p>`);
+      }
+    },
   },
   {
     method: 'POST',
@@ -31517,12 +31824,15 @@ export const ROUTES: Route[] = [
       const engineCtx = projectContext(platform, ctx);
       authorise(engineCtx, 'EVIDENCE_AUDIT', 'R');
 
-      const entries = await evidence.projectRegister(
+      const register = await evidence.projectRegister(
         projectLedger(platform, ctx),
         platform.evidence,
         engineCtx.tenantId,
         engineCtx.projectId,
       );
+      // Agreements are listed only to somebody who may read awards (see RESTRICTED_EVIDENCE_TYPES).
+      const mayReadAgreements = !subShared.isSupplierCaller(engineCtx) && subShared.may(engineCtx, 'PROCUREMENT_AWARD', 'R');
+      const entries = mayReadAgreements ? register : register.filter((entry) => !evidence.RESTRICTED_EVIDENCE_TYPES.has(entry.type));
       return {
         // Said out loud rather than inferred from an empty register: with no
         // store configured every entry is unheld, and a screen showing that
@@ -35415,6 +35725,12 @@ function sessionTenant(platform: Platform, ctx: RequestContext, hash: string): s
 
   const engineCtx = platform.context(actor, record.projectId, engineOptions(ctx));
   authorise(engineCtx, 'EVIDENCE_AUDIT', 'R');
+  // A party's contract is served through the agreement's own routes, which
+  // check the caller is a party; here only to somebody who may read awards.
+  if (evidence.isRestrictedEvidence(record)) {
+    if (subShared.isSupplierCaller(engineCtx)) throw new NotFoundError('No evidence record in this tenancy references that hash');
+    authorise(engineCtx, 'PROCUREMENT_AWARD', 'R', { dataSensitivity: 'LEGAL_L4' });
+  }
   return actor.tenantId;
 }
 

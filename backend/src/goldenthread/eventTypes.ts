@@ -3108,6 +3108,42 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('CROSS_PROJECT_LINK_PROPOSED', 'CrossProjectLink', 'CREATE', 'GOVERNANCE'),
   def('CROSS_PROJECT_LINK_DECIDED', 'CrossProjectLink', 'APPROVE', 'GOVERNANCE'),
   def('CROSS_PROJECT_LINK_REVOKED', 'CrossProjectLink', 'UPDATE', 'GOVERNANCE'),
+  // §13: the subcontract agreement a supplier must have executed before its
+  // scope is released. Drafted and approved by the host, issued as a frozen PDF,
+  // signed by each party's named signatory with their own scanned handwritten
+  // signature and an explicit consent, finalised into one PDF, delivered to
+  // both organisations' verified addresses. Every signature is a person's act.
+  def('SUBCONTRACT_AGREEMENT_DRAFTED', 'SubcontractAgreement', 'CREATE', 'COMMERCIAL', { creates: true }),
+  def('SUBCONTRACT_AGREEMENT_AMENDED', 'SubcontractAgreement', 'UPDATE', 'COMMERCIAL'),
+  def('SUBCONTRACT_AGREEMENT_SUBMITTED', 'SubcontractAgreement', 'UPDATE', 'COMMERCIAL'),
+  def('SUBCONTRACT_AGREEMENT_RETURNED', 'SubcontractAgreement', 'UPDATE', 'COMMERCIAL'),
+  def('SUBCONTRACT_AGREEMENT_ISSUED', 'SubcontractAgreement', 'ISSUE', 'COMMERCIAL', { requiresEvidence: true }),
+  def('SUBCONTRACT_AGREEMENT_REVISED', 'SubcontractAgreement', 'UPDATE', 'COMMERCIAL'),
+  def('SUBCONTRACT_AGREEMENT_VOIDED', 'SubcontractAgreement', 'UPDATE', 'COMMERCIAL'),
+  def('SUBCONTRACT_AGREEMENT_EXPIRED', 'SubcontractAgreement', 'UPDATE', 'COMMERCIAL'),
+  def('SUBCONTRACT_AGREEMENT_QUERIED', 'SubcontractAgreement', 'UPDATE', 'COMMERCIAL'),
+  def('SUBCONTRACT_AGREEMENT_QUERY_ANSWERED', 'SubcontractAgreement', 'UPDATE', 'COMMERCIAL'),
+  def('SUBCONTRACT_AGREEMENT_DECLINED', 'SubcontractAgreement', 'REJECT', 'COMMERCIAL'),
+  def('AGREEMENT_SIGNATORY_APPOINTED', 'AgreementSignatory', 'CREATE', 'GOVERNANCE', { creates: true, requiresEvidence: true }),
+  def('AGREEMENT_SIGNATORY_BOUND', 'AgreementSignatory', 'UPDATE', 'GOVERNANCE'),
+  def('AGREEMENT_SIGNATORY_REVOKED', 'AgreementSignatory', 'UPDATE', 'GOVERNANCE'),
+  def('AGREEMENT_SIGNING_SESSION_OPENED', 'AgreementSigningSession', 'CREATE', 'GOVERNANCE', { creates: true }),
+  def('AGREEMENT_SIGNATURE_ARTIFACT_STORED', 'AgreementSignatureArtifact', 'CREATE', 'GOVERNANCE', { creates: true }),
+  def('AGREEMENT_SIGNATURE_ARTIFACT_SCANNED', 'AgreementSignatureArtifact', 'UPDATE', 'GOVERNANCE'),
+  def('AGREEMENT_SIGNATURE_RECORDED', 'SubcontractAgreement', 'APPROVE', 'COMMERCIAL'),
+  def('AGREEMENT_FINALISATION_FAILED', 'SubcontractAgreement', 'UPDATE', 'COMMERCIAL'),
+  def('AGREEMENT_EXECUTED', 'SubcontractAgreement', 'APPROVE', 'COMMERCIAL', { requiresEvidence: true }),
+  def('AGREEMENT_DELIVERY_ATTEMPTED', 'SubcontractAgreement', 'UPDATE', 'COMMERCIAL'),
+  def('AGREEMENT_DELIVERY_FAILED', 'SubcontractAgreement', 'UPDATE', 'COMMERCIAL'),
+  def('AGREEMENT_DELIVERY_RECONCILED', 'SubcontractAgreement', 'UPDATE', 'COMMERCIAL'),
+  def('AGREEMENT_COVERAGE_DISPUTED', 'SubcontractAgreement', 'UPDATE', 'COMMERCIAL'),
+  def('AGREEMENT_COVERAGE_RESTORED', 'SubcontractAgreement', 'UPDATE', 'COMMERCIAL'),
+  // The verified main address of an organisation — the host company or a
+  // supplier — which executed agreements are sent to. Verified by a one-time
+  // link sent to that exact address; a changed address is unverified again.
+  def('ORGANISATION_EMAIL_VERIFICATION_SENT', 'OrganisationEmail', 'CREATE', 'GOVERNANCE', { creates: true }),
+  def('ORGANISATION_EMAIL_VERIFIED', 'OrganisationEmail', 'APPROVE', 'GOVERNANCE'),
+  def('SUPPLIER_CONTACT_UPDATED', 'Supplier', 'UPDATE', 'PROCUREMENT'),
   def('COORDINATION_RETENTION_POLICY_SET', 'CoordinationRetentionPolicy', 'CREATE', 'GOVERNANCE'),
   def('COORDINATION_LEGAL_HOLD_PLACED', 'CoordinationLegalHold', 'CREATE', 'GOVERNANCE'),
   def('COORDINATION_LEGAL_HOLD_RELEASED', 'CoordinationLegalHold', 'UPDATE', 'GOVERNANCE'),

@@ -1,5 +1,6 @@
 import { api } from '../lib/api.js';
 import { command } from '../lib/command.js';
+import { hostAgreements } from './agreements.js';
 import { badge, date, exact, html, humanise, metric, modal, notice, reading, render, statusTone, table, toast } from '../lib/ui.js';
 import { can, state } from '../app.js';
 
@@ -693,6 +694,7 @@ export async function coordination(root) {
       ${assistCard}
       ${packagesCard}
       ${commercialCard}
+      <div data-agreements></div>
       ${interfacesCard}
       ${workfrontCard}
       ${programmeCard}
@@ -724,6 +726,8 @@ export async function coordination(root) {
       ${estateCard}
     `,
   );
+  // Packages → Commercial → Agreements (§13): drawn into its place once the page is up.
+  void hostAgreements(root.querySelector('[data-agreements]'), projectId, register, refresh);
 
   // --- Who owns this? -------------------------------------------------------------
   root.querySelector('[data-lookup]')?.addEventListener('submit', async (event) => {

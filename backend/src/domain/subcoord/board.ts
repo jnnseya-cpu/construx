@@ -3,6 +3,7 @@ import { currentRevision } from '../cde.ts';
 import { activeLink, allLinks, readView } from './crossproject.ts';
 import type { EngineContext } from '../../engines/context.ts';
 import type { Role } from '../../identity/roles.ts';
+import { agreements } from './agreements.ts';
 import { closeoutFindings, reversalsSinceReview, supplierCommercial } from './commercial.ts';
 import { permitLapsed, supplierExpiries, supplierProblems } from './compliance.ts';
 import { callerGrants, seatWritable, seats, type PackageGrant, type SponsoredSeat } from './grants.ts';
@@ -321,6 +322,34 @@ export function exceptionBoard(ctx: EngineContext, input: { horizonDays?: number
     const affected = review.affected.filter((entry) => entry.supplierId && outstanding.includes(entry.supplierId));
     const packageIds = [...new Set(affected.map((entry) => entry.packageId))];
     rows.push({ id: `IMPACT_ACK_PENDING:${review.id}:${review.version}`, rule: 'IMPACT_ACK_PENDING', severity: affected.some((entry) => entry.started) ? 'HIGH' : 'MEDIUM', package: [...new Set(affected.map((entry) => entry.packageCode))].join(', '), subject: review.id, title: `${outstanding.length} supplier${outstanding.length === 1 ? ' has' : 's have'} not acknowledged a ${review.kind.toLowerCase().replace(/_/g, ' ')}: ${review.reason}`, impact: `${affected.map((entry) => `${entry.packageCode} ${entry.scopeKey}`).join(', ')} may be working to dates that have moved. This is not a contractual notice.`, owner: 'The affected suppliers', dueAt: review.raisedAt, nextAction: 'Acknowledge it, with a revised finish where there is one.', escalateTo: 'Planner', ids: [review.id], routing: route(packageIds, packageIds, ['PLANNER']) });
+  }
+
+  // Subcontract agreements (§13): failed execution and failed dispatch are separate rows, never one.
+  for (const agreement of agreements(ctx)) {
+    const tag = `${agreement.id}:${agreement.version_}`;
+    const pkgs = agreement.packageIds;
+    const label = `${agreement.reference} revision ${agreement.version}`;
+    const pkgCodes = pkgs.map(code).join(', ');
+    if (agreement.status === 'FINALISING' && agreement.finalisation?.lastError) {
+      rows.push({ id: `AGREEMENT_FINALISATION_FAILED:${tag}`, rule: 'AGREEMENT_FINALISATION_FAILED', severity: 'CRITICAL', package: pkgCodes, subject: label, title: `${label} is signed by every party and the executed PDF could not be made: ${agreement.finalisation.lastError}`, impact: 'It is not executed: nothing it covers is released and nothing is sent. The platform tries again.', owner: 'Host commercial lead', dueAt: agreement.finalisation.lastAttemptAt ?? at, nextAction: 'Fix the cause named, then run finalisation again.', escalateTo: 'Platform operator', ids: [agreement.id], routing: route(pkgs, [], ['COMMERCIAL_MANAGER'], ['COMMERCIAL_MANAGER']) });
+    }
+    for (const delivery of agreement.deliveries) {
+      if (delivery.status === 'FAILED' || delivery.status === 'BOUNCED' || delivery.status === 'AMBIGUOUS') {
+        rows.push({ id: `AGREEMENT_DELIVERY_FAILED:${tag}:${delivery.deliveryId}`, rule: 'AGREEMENT_DELIVERY_FAILED', severity: 'HIGH', package: pkgCodes, subject: label, title: `The executed ${label} ${delivery.status === 'BOUNCED' ? 'bounced at' : delivery.status === 'AMBIGUOUS' ? 'may not have reached' : 'was not sent to'} ${delivery.legalName} (${delivery.address})`, impact: 'The agreement stays executed; that organisation has not been sent its copy.', owner: 'Host commercial lead', dueAt: delivery.attempts.at(-1)?.at ?? at, nextAction: delivery.status === 'AMBIGUOUS' ? 'Find out whether it arrived and record it before sending again.' : delivery.status === 'BOUNCED' ? 'Correct and verify the address, then send that copy again.' : 'Send that copy again.', escalateTo: 'Commercial manager', ids: [agreement.id], routing: route(pkgs, [], ['COMMERCIAL_MANAGER'], ['COMMERCIAL_MANAGER']) });
+      } else if (delivery.status === 'SENT' && delivery.attached === false) {
+        rows.push({ id: `AGREEMENT_SENT_AS_LINK:${tag}:${delivery.deliveryId}`, rule: 'AGREEMENT_SENT_AS_LINK', severity: 'LOW', package: pkgCodes, subject: label, title: `${label} was too large to attach for ${delivery.legalName}; the message carried the link to the same PDF`, impact: 'They sign in to download it.', owner: 'Host commercial lead', dueAt: delivery.attempts.at(-1)?.at ?? at, nextAction: 'Make sure they can sign in, or send the PDF through the contract channel.', escalateTo: 'Commercial manager', ids: [agreement.id], routing: route(pkgs, [], [], ['COMMERCIAL_MANAGER']) });
+      }
+    }
+    if (agreement.status === 'DECLINED') {
+      rows.push({ id: `AGREEMENT_DECLINED:${tag}`, rule: 'AGREEMENT_DECLINED', severity: 'HIGH', package: pkgCodes, subject: label, title: `${agreement.parties.supplier.legalName} declined ${label}: ${agreement.declined?.reason ?? ''}`, impact: 'Its work cannot start until an agreement is executed.', owner: 'Host commercial lead', dueAt: agreement.declined?.at ?? at, nextAction: 'Revise the agreement, or void it.', escalateTo: 'Commercial manager', ids: [agreement.id], routing: route(pkgs, [], ['COMMERCIAL_MANAGER'], ['COMMERCIAL_MANAGER']) });
+    }
+    const open = agreement.queries.filter((query) => !query.answer);
+    if (open.length && ['ISSUED_FOR_SIGNATURE', 'PARTIALLY_SIGNED'].includes(agreement.status)) {
+      rows.push({ id: `AGREEMENT_QUERY_OPEN:${tag}`, rule: 'AGREEMENT_QUERY_OPEN', severity: 'MEDIUM', package: pkgCodes, subject: label, title: `${agreement.parties.supplier.legalName} has ${open.length} unanswered quer${open.length === 1 ? 'y' : 'ies'} on ${label}`, impact: 'It may not sign until they are answered.', owner: 'Host commercial lead', dueAt: open[0]!.at, nextAction: 'Answer, or revise the terms.', escalateTo: 'Commercial manager', ids: [agreement.id], routing: route(pkgs, [], [], ['COMMERCIAL_MANAGER']) });
+    }
+    if (agreement.status === 'EXECUTED' && agreement.dispute && !agreement.dispute.restored) {
+      rows.push({ id: `AGREEMENT_DISPUTED:${tag}`, rule: 'AGREEMENT_DISPUTED', severity: 'HIGH', package: pkgCodes, subject: label, title: `${label}'s coverage is disputed: ${agreement.dispute.reason}`, impact: 'No work it covers starts until the coverage is restored.', owner: 'Host commercial lead', dueAt: agreement.dispute.at, nextAction: 'Resolve the dispute; somebody else restores the coverage.', escalateTo: 'Commercial manager', ids: [agreement.id], routing: route(pkgs, [], ['COMMERCIAL_MANAGER'], ['COMMERCIAL_MANAGER']) });
+    }
   }
 
   rows.sort((a, b) => RANK[a.severity] - RANK[b.severity] || a.dueAt.localeCompare(b.dueAt) || a.id.localeCompare(b.id));

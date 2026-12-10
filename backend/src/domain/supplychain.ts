@@ -696,6 +696,31 @@ export function registerSupplier(
   return { supplierId };
 }
 
+/**
+ * Change a supplier's main contact — the address its executed agreements are
+ * sent to. A new address is unverified until a link sent to it is confirmed
+ * (`domain/orgemail.ts`); the record keeps every address it has had.
+ */
+export function updateSupplierContact(ctx: EngineContext, supplierId: string, input: { contactName?: string; contactEmail: string }): { supplierId: string; contactEmail: string } {
+  authorise(ctx, 'PROCUREMENT_AWARD', 'U');
+  const record = ctx.ledger.get({ refType: 'Supplier', refId: supplierId });
+  if (!record || record.state.tenantId !== ctx.tenantId) throw new DomainError('SUPPLIER_NOT_FOUND', 'That organisation is not on the supply-chain register.', 404);
+  const contactEmail = String(input.contactEmail ?? '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail) || contactEmail.length > 200) {
+    throw new DomainError('FIELD_INVALID', 'contactEmail is not an e-mail address.', 422, [{ field: 'contactEmail', message: 'Not an address' }]);
+  }
+  const contactName = input.contactName === undefined ? String(record.state.contactName ?? '') : String(input.contactName).trim();
+  if (contactName.length < 2 || contactName.length > 120) throw new DomainError('FIELD_INVALID', 'contactName must be 2–120 characters.', 422, [{ field: 'contactName', message: 'Between 2 and 120 characters' }]);
+  if (contactEmail === String(record.state.contactEmail ?? '').toLowerCase() && contactName === String(record.state.contactName ?? '')) return { supplierId, contactEmail };
+  write(ctx, {
+    projectId: registerProject(ctx),
+    eventType: 'SUPPLIER_CONTACT_UPDATED',
+    entity: { refType: 'Supplier', refId: supplierId },
+    nextState: { ...record.state, contactName, contactEmail, contactUpdatedAt: new Date().toISOString(), contactUpdatedBy: ctx.auth.actorId },
+  });
+  return { supplierId, contactEmail };
+}
+
 export function prequalifySupplier(
   ctx: EngineContext,
   supplierId: string,
