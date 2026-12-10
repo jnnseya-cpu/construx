@@ -435,7 +435,7 @@ type PlacedImage = { name: string; image: DecodedImage };
  * one (a qualified signature, which is the signature file itself) carries
  * `mark` in the image area instead — a statement, never a drawn signature.
  */
-export type SignatureFill = { png?: Buffer; mark?: string; lines: string[] };
+export type SignatureFill = { png?: Buffer; mark?: string; lines: string[]; /** A witness's attestation, in the field's right-hand column. */ witness?: string[] };
 export type FieldPlacement = { slotId: string; page: number; x: number; y: number; width: number; height: number; filled: boolean };
 export type PdfSigning = { fills?: ReadonlyMap<string, SignatureFill>; fields?: FieldPlacement[] };
 
@@ -498,6 +498,17 @@ function renderBlock(
         at(bottom + 19 - index * 11);
         sheet.text(line, { size: 8, x: areaX, colour: fill ? [0.1, 0.1, 0.12] : [0.55, 0.55, 0.58] });
       });
+      if (block.witnessed) {
+        // The attesting witness, in the right-hand column: who, where from, and that they attest.
+        const witnessX = left + 290;
+        at(top - 16);
+        sheet.text('Witness', { font: 'Helvetica-Bold', size: 9, x: witnessX });
+        const witnessLines = fill?.witness ?? ['Signed in the presence of a witness,', 'who attests here: name, address', 'and occupation.'];
+        witnessLines.slice(0, 6).forEach((line, index) => {
+          at(top - 30 - index * 11);
+          sheet.text(line, { size: 8, x: witnessX, colour: fill?.witness ? [0.1, 0.1, 0.12] : [0.55, 0.55, 0.58] });
+        });
+      }
       at(bottom);
       signing?.fields?.push({ slotId: block.slotId, page: sheet.pages.length - 1, x: left, y: bottom, width: CONTENT_WIDTH, height: box.height, filled: Boolean(fill && (placed || !fill.png)) });
       sheet.advance(8);

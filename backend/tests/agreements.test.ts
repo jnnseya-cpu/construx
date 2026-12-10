@@ -802,7 +802,7 @@ describe('qualified electronic signatures, made with each signatory’s own trus
     const codes = async () => (await agreements.issueFindings(platform, as('pm'), revision(drafted.agreementId, 1))).map((finding) => finding.code);
     assert.deepEqual(await codes(), [], 'electronic under Scots law with qualified signatures');
     assert.equal(agreements.executionRoute('SCOTLAND', 'SIMPLE_CONTRACT', 'ADVANCED').route, 'ALTERNATIVE');
-    assert.equal(agreements.executionRoute('ENGLAND_AND_WALES', 'DEED', 'QUALIFIED').route, 'ALTERNATIVE', 'a deed still needs its witness');
+    assert.equal(agreements.executionRoute('ENGLAND_AND_WALES', 'DEED', 'QUALIFIED').route, 'ELECTRONIC', 'a deed under English law is executed in the platform with qualified signatures');
     const trusted = platform.qualifiedTrust;
     try {
       Object.assign(platform, { qualifiedTrust: new QualifiedTrust('', async () => Buffer.alloc(0)) });
@@ -1018,6 +1018,127 @@ describe('qualified electronic signatures, made with each signatory’s own trus
     } finally {
       Object.assign(platform, { qualifiedTrust: trusted });
     }
+  });
+});
+
+describe('a deed executed in the platform (Companies Act 2006 s44)', () => {
+  it('takes the route the law of its jurisdiction allows, and an execution s44 recognises', () => {
+    const route = (jurisdiction: agreements.Jurisdiction, level: agreements.SignatureLevel) => agreements.executionRoute(jurisdiction, 'DEED', level).route;
+    assert.equal(route('ENGLAND_AND_WALES', 'SIMPLE'), 'ALTERNATIVE', 'a consent tick does not execute a deed here');
+    assert.equal(route('ENGLAND_AND_WALES', 'ADVANCED'), 'ELECTRONIC');
+    assert.equal(route('ENGLAND_AND_WALES', 'QUALIFIED'), 'ELECTRONIC');
+    assert.equal(route('NORTHERN_IRELAND', 'QUALIFIED'), 'ALTERNATIVE');
+    assert.equal(route('SCOTLAND', 'QUALIFIED'), 'ALTERNATIVE');
+    const parties = { host: { legalName: 'Meridian' }, supplier: { legalName: 'Voltline' } } as agreements.SubcontractAgreement['parties'];
+    const codes = (people: Array<{ party: 'HOST' | 'SUPPLIER'; name: string; capacity: string }>) => agreements.deedFindings({ reference: 'SA-X', parties }, people).map((finding) => finding.subject);
+    assert.deepEqual(codes([{ party: 'HOST', name: 'A', capacity: 'Managing Director' }, { party: 'SUPPLIER', name: 'B', capacity: 'Director' }]), [], 'a director each, witnessed');
+    assert.deepEqual(codes([{ party: 'HOST', name: 'A', capacity: 'Director' }, { party: 'HOST', name: 'C', capacity: 'Company Secretary' }, { party: 'SUPPLIER', name: 'B', capacity: 'Director' }]), [], 'two authorised signatories');
+    assert.deepEqual(codes([{ party: 'HOST', name: 'A', capacity: 'Contracts Manager' }, { party: 'SUPPLIER', name: 'B', capacity: 'Director' }]), ['Meridian'], 'alone, not a director');
+    assert.deepEqual(codes([{ party: 'HOST', name: 'A', capacity: 'Director' }, { party: 'HOST', name: 'C', capacity: 'Estimator' }, { party: 'SUPPLIER', name: 'B', capacity: 'Director' }]), ['Meridian'], 'two, one not an officer');
+    assert.deepEqual(codes([{ party: 'HOST', name: 'A', capacity: 'Director' }, { party: 'HOST', name: 'a', capacity: 'Director' }, { party: 'SUPPLIER', name: 'B', capacity: 'Director' }]), ['Meridian'], 'the same person twice');
+    assert.deepEqual(codes([{ party: 'HOST', name: 'A', capacity: 'Director' }, { party: 'SUPPLIER', name: 'B', capacity: 'Director' }, { party: 'SUPPLIER', name: 'C', capacity: 'Director' }, { party: 'SUPPLIER', name: 'D', capacity: 'Director' }]), ['Voltline'], 'three');
+  });
+
+  it('is executed by two authorised signatories for one company and a director with an attesting witness for the other, and delivered on execution', async () => {
+    setIssuerProfile(platform, seed.users.admin!.auth, {
+      signatories: [
+        { userId: seed.users.owner!.id, title: 'Managing Director', documents: ['contract'] },
+        { userId: approver.actorId, title: 'Company Secretary', documents: ['contract'] },
+      ],
+    });
+    const pkg = awardedPackage('AGI', voltline);
+    const drafted = await draft([pkg], voltline, [voltSigner.signatoryId], { executionProfile: 'DEED', signatureLevel: 'QUALIFIED', hostSecondSignatoryUserId: approver.actorId, hostSecondCapacity: 'Company Secretary' });
+    const id = drafted.agreementId;
+    assert.deepEqual((await agreements.issueFindings(platform, as('pm'), revision(id, 1))).map((finding) => finding.code), []);
+    await submitAndIssue(id, 1);
+    const issuedRevision = revision(id, 1);
+    assert.deepEqual(issuedRevision.slots.map((slot) => [slot.slotId, Boolean(slot.witnessed)]), [['HOST-1', false], ['HOST-2', false], ['SUPPLIER-1', true]]);
+    const issued = (await signing.agreementPdf(platform, ctxOf(voltSigner.auth), id, 1, 'issued')).bytes;
+    assert.ok(issued.toString('latin1').includes('THIS AGREEMENT IS EXECUTED AS A DEED'), 'the deed says so on its face');
+    assert.ok(issued.toString('latin1').includes('Executed as a deed by Voltline Electrical Ltd acting by'));
+    const sign = async (auth: AuthContext, name: string) => {
+      const sessionId = signing.openSigningSession(platform, ctxOf(auth), id, 1).sessionId;
+      const result = await signing.signQualified(platform, ctxOf(auth), id, 1, { signingSessionId: sessionId, bytes: qtsp.sign(issued, qtsp.issue(name)) }, key());
+      return { sessionId, result };
+    };
+    assert.equal((await sign(hostSigner, platform.user(hostSigner.actorId).name)).result.status, 'PARTIALLY_SIGNED');
+    assert.equal((await sign(approver, 'Ada Brooks')).result.status, 'PARTIALLY_SIGNED');
+    const kim = await sign(voltSigner.auth, 'Kim Lowe');
+    assert.equal(kim.result.status, 'PARTIALLY_SIGNED', 'every field is signed, and the witness has not attested');
+    assert.equal((await signing.finaliseAgreement(platform, { tenantId: seed.tenantId, projectId: project, id: `${id}-v1` })).executed, false);
+
+    const witness = { signingSessionId: kim.sessionId, name: 'Sam Patel', address: '4 Mill Lane, Stafford ST16 2AB', occupation: 'Site engineer', declaration: true };
+    assert.throws(() => signing.attestWitness(platform, ctxOf(voltSigner.auth), id, 1, { ...witness, declaration: false }, key()), (error: { code?: string }) => error.code === 'WITNESS_DECLARATION_REQUIRED');
+    assert.throws(() => signing.attestWitness(platform, ctxOf(voltSigner.auth), id, 1, { ...witness, name: 'kim lowe' }, key()), (error: { code?: string }) => error.code === 'WITNESS_IS_A_SIGNATORY');
+    assert.throws(() => signing.attestWitness(platform, ctxOf(hostSigner), id, 1, witness, key()), (error: { code?: string }) => error.code === 'WITNESS_NOT_NEEDED', 'the host signed by two, with no witness');
+    // Only in the session the signature was made in (once signed, no other session opens for it).
+    assert.throws(() => signing.openSigningSession(platform, ctxOf(voltSigner.auth), id, 1));
+    assert.throws(() => signing.attestWitness(platform, ctxOf(voltSigner.auth), id, 1, { ...witness, signingSessionId: 'AGS-NOT-THIS' }, key()), (error: { code?: string }) => error.code === 'SIGNING_SESSION_INVALID');
+    const attestKey = key();
+    const attested = signing.attestWitness(platform, ctxOf(voltSigner.auth), id, 1, witness, attestKey);
+    assert.equal(attested.status, 'FINALISING');
+    assert.equal(signing.attestWitness(platform, ctxOf(voltSigner.auth), id, 1, witness, attestKey).replayed, true);
+    assert.throws(() => signing.attestWitness(platform, ctxOf(voltSigner.auth), id, 1, witness, key()), (error: { code?: string }) => error.code === 'WITNESS_ALREADY_RECORDED' || error.code === 'AGREEMENT_REVISION_STALE');
+    const recorded = revision(id, 1).signatures.find((entry) => entry.slotId === 'SUPPLIER-1')!.witness!;
+    assert.equal(recorded.name, 'Sam Patel');
+    assert.match(recorded.declaration, /was physically present with Kim Lowe when they signed this deed for Voltline Electrical Ltd/);
+
+    assert.equal((await signing.finaliseAgreement(platform, { tenantId: seed.tenantId, projectId: project, id: `${id}-v1` })).executed, true);
+    const executed = revision(id, 1);
+    assert.ok(executed.final!.deed, 'delivered on execution');
+    assert.equal(executed.final!.deed!.deliveredAt, executed.final!.executedAt);
+    const pdf = (await signing.agreementPdf(platform, ctxOf(voltSigner.auth), id, 1, 'executed')).bytes.toString('latin1');
+    assert.ok(pdf.includes('Attested by Sam Patel'));
+    assert.ok(pdf.includes('Presence declared by the witness'));
+    assert.equal((pdf.match(/Qualified electronic signature/g) ?? []).length, 3);
+  });
+
+  it('refuses a second host signatory on a simple contract, and on a deed one not on the organisation profile', async () => {
+    const simple = await draft([awardedPackage('AHB', voltline)], voltline, [voltSigner.signatoryId], { hostSecondSignatoryUserId: approver.actorId, hostSecondCapacity: 'Company Secretary' });
+    assert.ok((await agreements.issueFindings(platform, as('pm'), revision(simple.agreementId, 1))).some((finding) => finding.code === 'SECOND_SIGNATORY_NOT_NEEDED'));
+    await refused(() => draft([awardedPackage('AHC', voltline)], voltline, [voltSigner.signatoryId], { hostSecondSignatoryUserId: seed.users.owner!.id, hostSecondCapacity: 'Director' }), 'FIELD_INVALID');
+    const deed = await draft([awardedPackage('AHD', voltline)], voltline, [voltSigner.signatoryId], { executionProfile: 'DEED', signatureLevel: 'QUALIFIED', hostSecondSignatoryUserId: commercial.actorId, hostSecondCapacity: 'Director' });
+    assert.ok((await agreements.issueFindings(platform, as('pm'), revision(deed.agreementId, 1))).some((finding) => finding.code === 'SIGNATORY_NOT_AUTHORISED' && finding.subject === commercial.actorId));
+  });
+});
+
+describe('Scots law: the statutory test applied to the facts recorded', () => {
+  it('sets the least signature from the facts, with the provision it rests on', () => {
+    const facts = (writingRequired: boolean, selfProvingRequired: boolean, registrationIntended: boolean) => ({ writingRequired, selfProvingRequired, registrationIntended, recordedBy: 'u', recordedAt: iso(0) });
+    assert.equal(agreements.scotsRequirement(undefined).level, 'QUALIFIED', 'nothing recorded: the strictest');
+    assert.match(agreements.scotsRequirement(undefined).because, /not recorded/);
+    assert.equal(agreements.scotsRequirement(facts(false, false, false)).level, 'SIMPLE');
+    assert.match(agreements.scotsRequirement(facts(false, false, false)).because, /s1\(1\)/);
+    assert.equal(agreements.scotsRequirement(facts(true, false, false)).level, 'ADVANCED');
+    assert.match(agreements.scotsRequirement(facts(true, false, false)).because, /s9B.*reg 2/);
+    assert.equal(agreements.scotsRequirement(facts(false, true, false)).level, 'QUALIFIED');
+    assert.match(agreements.scotsRequirement(facts(false, true, false)).because, /s9C.*reg 3/);
+    assert.equal(agreements.scotsRequirement(facts(false, false, true)).level, 'QUALIFIED');
+    assert.match(agreements.scotsRequirement(facts(false, false, true)).because, /Books of Council and Session/);
+    const route = (level: agreements.SignatureLevel, recorded?: ReturnType<typeof facts>) => agreements.executionRoute('SCOTLAND', 'SIMPLE_CONTRACT', level, recorded);
+    assert.equal(route('SIMPLE', facts(false, false, false)).route, 'ELECTRONIC');
+    assert.equal(route('SIMPLE', facts(true, false, false)).route, 'ALTERNATIVE');
+    assert.equal(route('ADVANCED', facts(true, false, false)).route, 'ELECTRONIC');
+    assert.equal(route('ADVANCED', facts(false, true, false)).route, 'ALTERNATIVE');
+    assert.equal(route('QUALIFIED', facts(false, false, true)).route, 'ELECTRONIC');
+    assert.equal(route('ADVANCED').route, 'ALTERNATIVE');
+  });
+
+  it('records the facts as the drafter’s, applies them at issue, and drops them when a later draft does not state them', async () => {
+    const drafted = await draft([awardedPackage('AHE', voltline)], voltline, [voltSigner.signatoryId], { jurisdiction: 'SCOTLAND', scotsLaw: { writingRequired: false, selfProvingRequired: false, registrationIntended: false } });
+    const id = drafted.agreementId;
+    const first = revision(id, 1);
+    assert.equal(first.scotsLaw!.recordedBy, as('pm').auth.actorId);
+    assert.deepEqual((await agreements.issueFindings(platform, as('pm'), first)).map((finding) => finding.code), [], 'an ordinary Scottish subcontract, signed simply');
+    const view = signing.agreementView(platform, ctxOf(commercial), id, 1) as { scotsRequirement: { level: string } };
+    assert.equal(view.scotsRequirement.level, 'SIMPLE');
+    await refused(() => draft([awardedPackage('AHF', voltline)], voltline, [voltSigner.signatoryId], { jurisdiction: 'SCOTLAND', scotsLaw: { writingRequired: 'no' as never, selfProvingRequired: false, registrationIntended: false } }), 'FIELD_INVALID');
+    // Amended without the facts: the strictest applies again.
+    const { scotsLaw: _facts, ...rest } = first;
+    void _facts;
+    agreements.amendAgreement(platform, as('pm', v('SubcontractAgreement', `${id}-v1`)), id, 1, { ...rest, packageIds: first.packageIds, annexes: first.annexes.map(({ title, kind, evidenceHash, precedence }) => ({ title, kind, evidenceHash, precedence })), sections: first.sections } as unknown as agreements.AgreementDraftInput, key());
+    assert.equal(revision(id, 1).scotsLaw, undefined);
+    assert.ok((await agreements.issueFindings(platform, as('pm'), revision(id, 1))).some((finding) => finding.code === 'ROUTE_NOT_ELECTRONIC' && /not recorded/.test(finding.message)));
   });
 });
 

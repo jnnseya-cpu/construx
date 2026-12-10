@@ -158,7 +158,7 @@ export type DocumentBlock =
    * signature itself is never in the document model — the PDF renderer is
    * handed it at render time, keyed by `slotId`, for the final rendition only.
    */
-  | { kind: 'SIGNATURE_FIELD'; slotId: string; label: string; signatory: string; capacity: string }
+  | { kind: 'SIGNATURE_FIELD'; slotId: string; label: string; signatory: string; capacity: string; witnessed?: boolean }
   /**
    * A scale drawing: the site, its zones, a north arrow and a scale bar.
    *

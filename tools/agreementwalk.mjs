@@ -478,6 +478,67 @@ try {
     bad('qualified signatures inside the PDF', error instanceof Error ? error.message.split('\n')[0] : error);
   }
 
+  // A deed under English law, each company executing by a director whose signature a witness attests on screen.
+  try {
+    const { packageId: deedPackage } = structure.createScopePackage(ctxOf(pm), { name: 'Walk ducts east', discipline: 'Civils', scopeOfWorks: 'x', inclusions: [], exclusions: [], acceptanceCriteria: [], estimatedValueMinor: 0, designResponsibility: 'CONTRACTOR' });
+    packages.profilePackage(ctxOf(pm), deedPackage, { code: 'WLD', trade: 'Civils', ownerName: 'Priya', locations: ['East site'] });
+    packages.draftScope(ctxOf(pm), deedPackage, { basedOn: 0, units: [{ key: 'WLD-DUCT', deliverable: 'Duct run east', location: 'East site / walk', workType: 'INSTALL', acceptanceCriteria: ['Mandrel'] }] });
+    packages.issueScope(ctxOf(pm), deedPackage);
+    packages.assignScope(ctxOf(pm), { packageId: deedPackage, scopeKey: 'WLD-DUCT', role: 'EXECUTE', supplierId: civils, primaryName: 'Dan', from: new Date(Date.now() - 86400000).toISOString() });
+    packages.transitionPackage(ctxOf(pm, v('ScopePackage', deedPackage)), deedPackage, 'review', {}, key());
+    packages.transitionPackage(ctxOf(commercial, v('ScopePackage', deedPackage)), deedPackage, 'award', { supplierId: civils }, key());
+    const d = agreements.draftAgreement(platform, ctxOf(pm), { supplierId: civils, packageIds: [deedPackage], form: { name: 'JCT DBSub/C', edition: '2016' }, jurisdiction: 'ENGLAND_AND_WALES', executionProfile: 'DEED', signatureLevel: 'QUALIFIED', contractSumMinor: 40_000_00, vatBasis: 'Reverse charge', startOn: '2027-02-01', finishOn: '2027-07-30', sections: { CHANGES: { applicable: true, lines: ['Variations by instruction'] }, DELIVERY: { applicable: true, lines: ['Site rules v4'] } }, annexes: [{ title: 'Conditions', kind: 'CONDITIONS', evidenceHash: await held('d-conditions'), precedence: 1 }], hostSignatoryUserId: seed.users.owner.id, hostCapacity: 'Managing Director', supplierSignatoryIds: [appointed.signatoryId] }, key());
+    agreements.reviewAgreement(ctxOf(pm, v('SubcontractAgreement', `${d.agreementId}-v1`)), d.agreementId, 1, 'submit', {}, key());
+    await agreements.issueAgreement(platform, ctxOf(commercial, v('SubcontractAgreement', `${d.agreementId}-v1`)), d.agreementId, 1, key());
+    const dRef = agreements.revisionOf(ctxOf(pm), d.agreementId, 1).reference;
+    const dir = mkdtempSync(join(tmpdir(), 'agwalk-deed-'));
+    /** Sign the issued PDF with the person's own certificate, then the witness attests on the same screen. */
+    const signAndWitness = async (who, certificate, label, witnessName) => {
+      await who.page.waitForSelector('.modal-host [data-qes-file]', { timeout: 20000 });
+      const [pdf] = await Promise.all([who.page.waitForEvent('download', { timeout: 20000 }), who.page.click('.modal-host [data-pdf]')]);
+      const issued = readFileSync(await pdf.path());
+      if (!issued.toString('latin1').includes('THIS AGREEMENT IS EXECUTED AS A DEED')) throw new Error('the issued PDF does not say it is a deed');
+      writeFileSync(join(dir, `${label}.p7s`), qtsp.sign(issued, certificate));
+      await who.page.setInputFiles('.modal-host [data-qes-file]', join(dir, `${label}.p7s`));
+      await who.page.waitForSelector('.modal-host >> text=Your witness attests it now', { timeout: 20000 });
+      await who.page.fill('.modal-host [data-w-name]', witnessName);
+      await who.page.fill('.modal-host [data-w-address]', '4 Mill Lane, Stafford ST16 2AB');
+      await who.page.fill('.modal-host [data-w-occupation]', 'Site engineer');
+      const declared = await who.page.locator('.modal-host [data-w-text]').innerText();
+      if (!declared.includes(`I, ${witnessName}, was physically present`)) throw new Error(`declaration reads: ${declared}`);
+      await who.page.check('.modal-host [data-w-declare]');
+      try {
+        await who.page.waitForSelector('.modal-host >> text=Attested at', { timeout: 20000 });
+      } catch {
+        throw new Error(`the witness step said: ${await who.page.locator('.modal-host [data-w-status]').innerText()}`);
+      }
+    };
+    const sd = await asUser(accepted.userId);
+    await sd.page.goto(`${base}/app/mywork`, { waitUntil: 'domcontentloaded' });
+    await sd.page.waitForSelector(`tr:has-text("${dRef}") [data-a-sign]`, { timeout: 30000 });
+    await sd.page.click(`tr:has-text("${dRef}") [data-a-sign]`);
+    await signAndWitness(sd, qtsp.issue('Dan Hale'), 'dan-deed', 'Sam Patel');
+    const supplierWitness = agreements.revisionOf(ctxOf(pm), d.agreementId, 1).signatures[0]?.witness;
+    if (supplierWitness?.name !== 'Sam Patel') throw new Error('the supplier’s witness was not recorded');
+    ok('a deed: the supplier’s director signs, and the witness attests on the same screen');
+    await sd.page.click('.modal-host [data-close]');
+    if (sd.errors.length) throw new Error(sd.errors.join(' | '));
+    await sd.context.close();
+    const od = await asUser(seed.users.owner.id);
+    await od.page.goto(`${base}/app/coordination`, { waitUntil: 'domcontentloaded' });
+    await od.page.waitForSelector(`tr:has-text("${dRef}") [data-ag="sign"]`, { timeout: 40000 });
+    await od.page.click(`tr:has-text("${dRef}") [data-ag="sign"]`);
+    await signAndWitness(od, qtsp.issue(platform.user(seed.users.owner.id).name), 'owner-deed', 'Jo Reed');
+    for (let i = 0; i < 40 && agreements.revisionOf(ctxOf(pm), d.agreementId, 1).status !== 'EXECUTED'; i++) await new Promise((r) => setTimeout(r, 250));
+    const deed = agreements.revisionOf(ctxOf(pm), d.agreementId, 1);
+    if (deed.status !== 'EXECUTED' || !deed.final?.deed) throw new Error(`${deed.status} ${JSON.stringify(deed.final?.deed)}`);
+    ok('the host’s director signs with a witness; the deed is executed and recorded as delivered on execution');
+    if (od.errors.length) throw new Error(od.errors.join(' | '));
+    await od.context.close();
+  } catch (error) {
+    bad('a deed executed in the platform', error instanceof Error ? error.message.split('\n')[0] : error);
+  }
+
   // Narrow viewport: the panel reflows.
   const m = await asUser(accepted.userId);
   await m.page.setViewportSize({ width: 360, height: 760 });

@@ -13442,6 +13442,31 @@ export const ROUTES: Route[] = [
   },
   {
     method: 'POST',
+    pattern: '/v1/subcontract-agreements/:agreementId/revisions/:version/witness-attestations',
+    // A deed signed by one director: the witness, present, attests in the signatory's own session.
+    guest: 'SCOPED',
+    description: 'A witness attests a deed signature just made (Companies Act 2006 s44(2)(b)), in the signatory’s own live signing session: the witness’s name, address and occupation, and the declaration ticked. The witness is not a signatory. Needs an Idempotency-Key',
+    schema: {
+      type: 'object',
+      required: ['signingSessionId', 'name', 'address', 'declaration'],
+      properties: { signingSessionId: stringField, name: stringField, address: stringField, occupation: stringField, declaration: { type: 'boolean' } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => {
+      const engine = agreementContext(platform, ctx);
+      const receipt = subSigning.attestWitness(platform, engine, ctx.params.agreementId as string, Number(ctx.params.version), body(ctx), ctx.idempotencyKey);
+      // The attestation that completes execution starts finalisation, as the last signature does.
+      if (receipt.finalising && !receipt.replayed) {
+        const id = `${receipt.agreementId}-v${receipt.version}`;
+        void subSigning.finaliseAgreement(platform, { tenantId: engine.tenantId, projectId: engine.projectId, id })
+          .then((result) => (result.executed ? subSigning.dispatchDeliveries(platform, { tenantId: engine.tenantId, projectId: engine.projectId, id }) : undefined))
+          .catch((error: unknown) => process.stderr.write(`[agreements] finalisation failed: ${error instanceof Error ? error.message : String(error)}\n`));
+      }
+      return receipt;
+    },
+  },
+  {
+    method: 'POST',
     pattern: '/v1/subcontract-agreements/:agreementId/revisions/:version/sign',
     // The specification's own path (§13.4). The project is the agreement's; the
     // membership gate and every project check run on it as on any project route.

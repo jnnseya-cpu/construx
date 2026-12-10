@@ -546,10 +546,75 @@ export function signAgreement(platform: Platform, ctx: EngineContext, agreementI
     ...(passkey ? { passkey } : {}),
   };
   const signatures = [...agreement.signatures, evidence];
-  const complete = agreement.slots.every((candidate) => signatures.some((entry) => entry.slotId === candidate.slotId));
-  const status: AgreementStatus = complete ? 'FINALISING' : 'PARTIALLY_SIGNED';
+  const status: AgreementStatus = executionComplete(agreement, signatures) ? 'FINALISING' : 'PARTIALLY_SIGNED';
   commit(ctx, agreement, { eventType: 'AGREEMENT_SIGNATURE_RECORDED' }, { signatures }, status, 'sign', `${slot.name} signed for ${legalName}${level === 'ADVANCED' ? ' (advanced, by passkey)' : ''}`, undefined, { key, hash });
   return receipt(agreement, evidence, status, false);
+}
+
+/**
+ * Whether every party has executed: every field signed, and every witnessed
+ * signature attested by its witness.
+ */
+export function executionComplete(agreement: SubcontractAgreement, signatures: SigningEvidence[]): boolean {
+  return agreement.slots.every((slot) => {
+    const signed = signatures.find((entry) => entry.slotId === slot.slotId);
+    return Boolean(signed && (!slot.witnessed || signed.witness));
+  });
+}
+
+export type WitnessInput = { signingSessionId: string; name: string; address: string; occupation?: string; declaration: boolean };
+
+/** What the witness declares, word for word. */
+export const witnessDeclaration = (witness: string, signatory: string, legalName: string): string =>
+  `I, ${witness}, was physically present with ${signatory} when they signed this deed for ${legalName}, and I attest their signature. I am not a party to this deed and I am not signing it for any party.`;
+
+/**
+ * The witness attests a deed signature (Companies Act 2006 s44(2)(b)): in the
+ * signatory's own signing session, still live, straight after the signature,
+ * with the witness present to read and accept the declaration. The witness
+ * is a person other than every signatory; the platform records who they say
+ * they are and what they declared — it does not and cannot see that they
+ * were in the room, and the record says so.
+ */
+export function attestWitness(platform: Platform, ctx: EngineContext, agreementId: string, version: number, input: WitnessInput, idempotencyKey: string | undefined): SignatureReceipt {
+  requireCoordination(ctx);
+  const key = requireKey(idempotencyKey);
+  const hash = payloadHash('agreement.witness', { agreementId, version, input });
+  const agreement = revisionOf(ctx, agreementId, version);
+  if (agreement.commands[key]) {
+    if (agreement.commands[key] !== hash) throw new DomainError('IDEMPOTENCY_CONFLICT', 'That Idempotency-Key was already used for a different request. Use a new key for a new request.', 409);
+    const done = agreement.signatures.find((entry) => entry.userId === ctx.auth.actorId && entry.witness);
+    if (done) return receipt(agreement, done, agreement.status, true);
+  }
+  if (input?.declaration !== true) throw new DomainError('WITNESS_DECLARATION_REQUIRED', 'The witness reads the declaration and ticks it: that is the attestation.', 422, [{ field: 'declaration', message: 'Must be ticked' }]);
+  const slot = agreement.slots.find((candidate) => candidate.userId === ctx.auth.actorId && candidate.witnessed);
+  if (!slot) throw new DomainError('WITNESS_NOT_NEEDED', 'None of your signatures on this revision is one a witness attests.', 409);
+  const signed = agreement.signatures.find((entry) => entry.slotId === slot.slotId);
+  if (!signed) throw new DomainError('WITNESS_BEFORE_SIGNATURE', 'Sign first: the witness attests a signature they saw made.', 409);
+  if (signed.witness) throw new DomainError('WITNESS_ALREADY_RECORDED', `${signed.witness.name} attested this signature at ${signed.witness.attestedAt}.`, 409);
+  if (!SIGNABLE.includes(agreement.status)) throw new DomainError('AGREEMENT_REVISION_STALE', `Revision ${agreement.version} is ${agreement.status.toLowerCase().replace(/_/g, ' ')}.`, 412);
+  let session: SigningSession;
+  try {
+    session = liveSession(ctx, agreement, slot, input.signingSessionId);
+  } catch (error) {
+    if (error instanceof DomainError && error.code === 'SIGNING_SESSION_EXPIRED') {
+      throw new DomainError('WITNESS_TOO_LATE', 'The witness attests within the session the signature was made in, and it has closed. Without the attestation this execution is incomplete: the host revises the agreement and it is signed again with the witness present.', 409);
+    }
+    throw error;
+  }
+  if (session.id !== signed.sessionId) throw new DomainError('WITNESS_SESSION_MISMATCH', 'The witness attests in the session the signature was made in, straight after it. That session is not this one.', 409);
+  const name = text(input.name, 'name', 3, 160);
+  const address = text(input.address, 'address', 10, 400);
+  const occupation = input.occupation ? text(input.occupation, 'occupation', 2, 160) : undefined;
+  if (agreement.slots.some((candidate) => comparableName(candidate.name) === comparableName(name))) {
+    throw new DomainError('WITNESS_IS_A_SIGNATORY', 'The witness is a signatory to this deed. A witness is somebody else.', 422, [{ field: 'name', message: 'A signatory' }]);
+  }
+  const legalName = slot.party === 'HOST' ? agreement.parties.host.legalName : agreement.parties.supplier.legalName;
+  const witness = { name, address, ...(occupation ? { occupation } : {}), declaration: witnessDeclaration(name, slot.name, legalName), attestedAt: new Date().toISOString(), sessionId: session.id, recordedBy: ctx.auth.actorId };
+  const signatures = agreement.signatures.map((entry) => (entry.slotId === slot.slotId ? { ...entry, witness } : entry));
+  const status: AgreementStatus = executionComplete(agreement, signatures) ? 'FINALISING' : 'PARTIALLY_SIGNED';
+  commit(ctx, agreement, { eventType: 'AGREEMENT_SIGNATURE_RECORDED' }, { signatures }, status, 'witness', `${name} attested ${slot.name}’s signature for ${legalName}`, undefined, { key, hash });
+  return receipt(agreement, { ...signed, witness }, status, false);
 }
 
 /**
@@ -712,8 +777,7 @@ export async function signQualified(platform: Platform, ctx: EngineContext, agre
     },
   };
   const signatures = [...current.signatures, evidence];
-  const complete = current.slots.every((candidate) => signatures.some((entry) => entry.slotId === candidate.slotId));
-  const status: AgreementStatus = complete ? 'FINALISING' : 'PARTIALLY_SIGNED';
+  const status: AgreementStatus = executionComplete(current, signatures) ? 'FINALISING' : 'PARTIALLY_SIGNED';
   const signedPdf = signedInside ? { signedPdf: { hash: signedInside.pdfHash, bytes: input.bytes.length, signatures: (current.signedPdf?.signatures ?? 0) + 1 } } : {};
   commit(ctx, current, { eventType: 'AGREEMENT_SIGNATURE_RECORDED' }, { signatures, ...signedPdf }, status, 'sign', `${slot.name} signed for ${legalName} (qualified${signedInside ? ', inside the PDF' : ''}, certificate from ${verified.signer.issuer})`, [evidenceRef], { key, hash });
   return receipt(current, evidence, status, false);
@@ -783,6 +847,13 @@ async function keepValidationData(platform: Platform, tenantId: string, kept: { 
     chainHashes: await Promise.all(kept.chainDer.map((der) => store(der, 'application/pkix-cert'))),
     revocation: await Promise.all(kept.revocation.map(async (answer) => ({ kind: answer.evidence.kind, url: answer.evidence.url, hash: await store(answer.bytes, answer.evidence.kind === 'OCSP' ? 'application/ocsp-response' : 'application/pkix-crl') }))),
   };
+}
+
+/** The witness's attestation, for the right-hand column of a witnessed field. */
+function witnessLines(entry: SigningEvidence): { witness?: string[] } {
+  if (!entry.witness) return {};
+  const address = entry.witness.address.length > 46 ? `${entry.witness.address.slice(0, 45)}…` : entry.witness.address;
+  return { witness: [`Attested by ${entry.witness.name}`, ...(entry.witness.occupation ? [entry.witness.occupation] : []), address, `${entry.witness.attestedAt.slice(0, 19).replace('T', ' ')} UTC`, 'Presence declared by the witness'] };
 }
 
 /** The kept revocation answers of a qualified signature, as bytes. */
@@ -888,14 +959,15 @@ export async function finaliseAgreement(platform: Platform, where: { tenantId: s
             if (!signedHead || !signedHead.subarray(0, own.length).equals(own)) throw new Error(`${entry.name}’s signature is not in the signed PDF as it now stands.`);
           } else qualified.push({ cms, revocation: await keptRevocation(platform, where.tenantId, entry.qualified) });
           const service = /CN=([^,]+)/.exec(entry.qualified.signer.issuer)?.[1] ?? entry.qualified.signer.issuer;
-          fills.set(entry.slotId, { mark: 'Qualified electronic signature', lines: [`Signed by ${entry.name}, ${entry.capacity}`, `${entry.signedAt.slice(0, 19).replace('T', ' ')} UTC · certificate from ${service}`] });
+          fills.set(entry.slotId, { mark: 'Qualified electronic signature', lines: [`Signed by ${entry.name}, ${entry.capacity}`, `${entry.signedAt.slice(0, 19).replace('T', ' ')} UTC · certificate from ${service}`], ...witnessLines(entry) });
           continue;
         }
         if (!entry.imageHash) throw new Error(`${entry.name}’s signature has no image to place.`);
         const image = await platform.evidence.fetch(signatureNamespace(where.tenantId), entry.imageHash);
-        fills.set(entry.slotId, { png: image.bytes, lines: [`Signed by ${entry.name}, ${entry.capacity}`, `${entry.signedAt.slice(0, 19).replace('T', ' ')} UTC · consent ${entry.consentTextVersion}${entry.level === 'ADVANCED' ? ' · advanced, confirmed by passkey' : ''}`] });
+        fills.set(entry.slotId, { png: image.bytes, lines: [`Signed by ${entry.name}, ${entry.capacity}`, `${entry.signedAt.slice(0, 19).replace('T', ' ')} UTC · consent ${entry.consentTextVersion}${entry.level === 'ADVANCED' ? ' · advanced, confirmed by passkey' : ''}`], ...witnessLines(entry) });
       }
       if (agreement.slots.some((slot) => !fills.has(slot.slotId))) throw new Error('A signature is missing.');
+      if (!executionComplete(agreement, agreement.signatures)) throw new Error('A witnessed signature has not been attested.');
       for (const annex of agreement.annexes) {
         if (!(await platform.evidence.holds(where.tenantId, annex.evidenceHash))) throw new Error(`Annex “${annex.title}” is no longer held.`);
       }
@@ -965,6 +1037,7 @@ export async function finaliseAgreement(platform: Platform, where: { tenantId: s
           },
           ...(seal ? { seal } : {}),
           ...(container ? { container } : {}),
+          ...(current.executionProfile === 'DEED' ? { deed: { deliveredAt: at, statement: `Delivered as a deed by ${current.parties.host.legalName} and ${current.parties.supplier.legalName} on ${at.slice(0, 10)}, the date the last party executed it, as its face states.` } } : {}),
         },
         deliveries,
         finalisation: { attempts: (current.finalisation?.attempts ?? 0) + 1, lastAttemptAt: at },
@@ -1212,7 +1285,7 @@ export function agreementView(platform: Platform, ctx: EngineContext, agreementI
   const legalName = slot ? (slot.party === 'HOST' ? agreement.parties.host.legalName : agreement.parties.supplier.legalName) : undefined;
   return {
     ...summaryOf(agreement, viewer),
-    mySlot: slot ? { slotId: slot.slotId, party: slot.party, name: slot.name, capacity: slot.capacity, signed: signed ? { signedAt: signed.signedAt } : null, authorityCurrent: authorityCurrent(platform, ctx, agreement, slot), canSign: !signed && SIGNABLE.includes(agreement.status) && authorityCurrent(platform, ctx, agreement, slot), hasPasskey: passkeysFor(ctx.auth.actorId).length > 0 } : null,
+    mySlot: slot ? { slotId: slot.slotId, party: slot.party, name: slot.name, capacity: slot.capacity, witnessed: Boolean(slot.witnessed), signed: signed ? { signedAt: signed.signedAt, sessionId: signed.sessionId, witnessed: Boolean(signed.witness) } : null, authorityCurrent: authorityCurrent(platform, ctx, agreement, slot), canSign: !signed && SIGNABLE.includes(agreement.status) && authorityCurrent(platform, ctx, agreement, slot), hasPasskey: passkeysFor(ctx.auth.actorId).length > 0 } : null,
     ...(slot && legalName ? { consentText: consentText(legalName), consentTextVersion: agreement.issued?.consentTextVersion ?? CONSENT_TEXT_VERSION } : {}),
     supplierActions: viewer === 'SUPPLIER' && SIGNABLE.includes(agreement.status) ? ['query', ...(slot ? ['decline', 'sign'] : [])] : [],
   };

@@ -40711,10 +40711,12 @@ the sign command, finalisation, delivery, bounces and the sweep), with
   host signatory a contract signatory on the organisation profile and supplier
   signatories bound; and the execution route electronic.
 - **Execution route.** Electronic for a simple contract under the law of England
-  and Wales or Northern Ireland, and under Scots law when it is drafted for
-  qualified signatures (a probative document needs one; see below). A deed,
-  Scotland without qualified signatures, and other jurisdictions go the
-  ALTERNATIVE route: executed outside the platform, the instrument recorded (award U) and
+  and Wales or Northern Ireland; for a **deed under the law of England and
+  Wales** drafted for advanced or qualified signatures (below); and under Scots
+  law when the signature level meets what **the statutory test applied to the
+  facts recorded** requires (below). A deed at the simple level, a Northern
+  Irish or Scottish deed, a Scottish contract below its required level, and
+  other jurisdictions go the ALTERNATIVE route: executed outside the platform, the instrument recorded (award U) and
   verified, once its file is held, by somebody else with award approval. A
   contract signed before the platform is brought in the same way as HISTORIC,
   against the exact units the reviewer names.
@@ -41106,11 +41108,70 @@ byte ranges; it is filed, sent and downloaded the same way. A signature inside
 a PDF cannot have a time-stamp added, so where an authority is configured the
 token taken on receipt is kept beside it, and re-validation reads it as at
 that time-stamp.
-**Scotland:** a simple contract drafted for qualified signatures goes the
-electronic route; without them it stays the alternative route. Deeds stay the
-alternative route at every level (a witness is a formality the platform does
-not perform). Issue needs a trusted service (`QUALIFIED_TRUST_UNCONFIGURED`);
-readiness lists the services trusted.
+**Scotland — the statutory test applied to recorded facts.** The drafter
+records three answers on a Scottish agreement (`scotsLaw`, kept with who
+recorded them and when): is writing required (a category of s1(2) of the
+Requirements of Writing (Scotland) Act 1995 — land, a gratuitous unilateral
+obligation outside business, a trust); must it be self-proving; is it to be
+registered in the Books of Council and Session. The platform applies the
+statute (`scotsRequirement`): no writing required — any electronic signature
+(s1(1)); writing required — advanced (s9B; Electronic Documents (Scotland)
+Regulations 2014 reg 2); self-proving or registration — qualified (s9C, s9G;
+reg 3); nothing recorded — the strictest, qualified. A revision below its
+level is not issued (`ROUTE_NOT_ELECTRONIC`, quoting the provision). The
+agreement's summary shows the answers, the level and the reason. A later
+draft that does not state the answers drops them. Whether the answers are
+right for a contract is the drafter's judgement, recorded as theirs; the
+platform does not make it. Issue needs a trusted service when qualified
+(`QUALIFIED_TRUST_UNCONFIGURED`); readiness lists the services trusted.
+
+**Deeds executed in the platform (England and Wales, Companies Act 2006
+s44).** A deed drafted for advanced or qualified signatures is issued and
+executed electronically. Each company executes either by **two authorised
+signatories** (s44(2)(a): directors, the secretary — or an LLP's members — a
+second host signatory is named on the draft, a second supplier signatory
+appointed) or by **one director whose signature a witness attests**
+(s44(2)(b)); issue refuses anything else (`DEED_EXECUTION_INVALID`: a lone
+signatory who is not a director, a pair where one is not an officer or both
+are the same person, three), and a second host signatory on anything but a
+deed (`SECOND_SIGNATORY_NOT_NEEDED`); the second host signatory must be a
+contract signatory on the organisation profile. The issued PDF says on its
+face that it is executed as a deed and when it is delivered ("delivered as a
+deed by each party on the date on which the last party executes it"), and
+each field reads "Executed as a deed by … acting by". **The witness** attests
+in the signatory's own signing session, straight after the signature
+(`POST …/revisions/:version/witness-attestations`): name, address, occupation
+and a declaration word for word ("I … was physically present with … when they
+signed this deed … I am not a party …"); the witness may not be a signatory;
+another session, or a closed one (`WITNESS_TOO_LATE`), is refused. A
+witnessed signature without its attestation does not complete execution:
+the revision stays partly signed and finalisation refuses it; the
+attestation that completes it starts finalisation. Both signing panels show
+the witness step, and *Witness attests* reopens it while the session lasts.
+The executed PDF carries the attestation in the field ("Attested by …",
+"Presence declared by the witness"), and the record keeps delivery
+(`final.deed`: delivered on the execution date). The platform records what
+the witness declares; it cannot see who is in the room, and the record says
+so.
+
+**Tested (deeds, Scots law):** `tests/agreements.test.ts` — the route for a
+deed at each level and jurisdiction; the s44 findings for one director, two
+officers, a non-director alone, a non-officer pair, the same person twice and
+three; a deed executed with two authorised signatories for the host (the
+second on the profile) and a director with a witness for the supplier: the
+slots, the deed wording on the issued PDF, every field signed and still not
+complete until the witness attests, finalisation refused meanwhile, the
+witness refused without the declaration, when a signatory, for the host (who
+needs none) and in another session, a replay returning the receipt, the
+declaration recorded word for word, executed with delivery recorded and the
+attestation in the executed PDF; a second host signatory refused on a simple
+contract, as the same person, and when not on the profile; the Scots
+requirement for each combination of facts with its provision, the routes
+that follow, the facts recorded as the drafter's, a non-boolean answer
+refused, and the strictest applied again after a draft drops them.
+`tools/agreementwalk.mjs`: a deed in the browser — each director signs with a
+qualified signature, the witness fills in the step on the same screen, the
+declaration reads with their name, and the deed is executed and delivered.
 
 **Tested (inside the PDF):** `tests/pdfsignature.test.ts` (7) against PDFs
 **signed by pyHanko**, an independent PAdES signer (`tests/fixtures/pades`,
@@ -41210,7 +41271,11 @@ fills form fields or adds comments is refused. A seal key in a file is never a
 qualified seal; one at a trust service is qualified only when its certificate
 says so, and the remote signing has been tested against a CSC service written
 in the test, not against a production trust service's — the first live seal
-is what proves a provider's API reads as specified. Deeds still go the alternative route. Whether a qualified signature
-is required for a particular Scottish subcontract is a legal judgement the
-platform does not make for the user.
+is what proves a provider's API reads as specified. Deeds in the platform are
+English-law deeds by companies; a deed by an individual or partnership, and a
+Northern Irish deed, still go the alternative route, and the platform does not
+verify a witness's identity or presence — only records the declaration. For a
+Scottish subcontract the platform applies the statute to the facts the drafter
+records; whether those facts are true of the contract remains the drafter's
+legal judgement, and the record says it is theirs.
 

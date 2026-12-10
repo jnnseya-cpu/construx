@@ -54,6 +54,7 @@ const LEVELS = [
   { value: 'QUALIFIED', label: 'Qualified: each signatory signs the issued PDF with their own qualified trust service and uploads the signature' },
 ];
 const lines = (text) => String(text ?? '').split('\n').map((line) => line.trim()).filter(Boolean);
+const YES_NO = [{ value: '', label: 'Not answered' }, { value: 'false', label: 'No' }, { value: 'true', label: 'Yes' }];
 const short = (hash) => String(hash ?? '').replace(/^sha256:/, '').slice(0, 12);
 
 /** A PDF of this revision, or one of its annexes, to the downloads folder. */
@@ -173,7 +174,9 @@ function summaryBlock(view) {
     <dl class="kv">
       <dt>Parties</dt><dd>${view.parties.host.legalName} (${view.parties.host.registrationNo || 'no company number'}) and ${view.parties.supplier.legalName} (${view.parties.supplier.registrationNo || 'no company number'})</dd>
       <dt>Form</dt><dd>${view.form.name}, ${view.form.edition}${view.amendments?.length ? html` — ${view.amendments.join('; ')}` : ''}</dd>
-      <dt>Governing law</dt><dd>${humanise(view.jurisdiction)} · ${view.executionProfile === 'DEED' ? 'a deed' : 'a simple contract'}</dd>
+      <dt>Governing law</dt><dd>${humanise(view.jurisdiction)} · ${view.executionProfile === 'DEED' ? 'a deed, executed under s44 of the Companies Act 2006 and delivered on execution' : 'a simple contract'}</dd>
+      ${view.scotsRequirement ? html`<dt>Scots law</dt><dd>${view.scotsLaw ? `Recorded: writing ${view.scotsLaw.writingRequired ? 'required' : 'not required'}; self-proving ${view.scotsLaw.selfProvingRequired ? 'needed' : 'not needed'}; registration in the Books of Council and Session ${view.scotsLaw.registrationIntended ? 'intended' : 'not intended'}.` : 'Nothing recorded.'} Least signature: ${view.scotsRequirement.level.toLowerCase()}. ${view.scotsRequirement.because}</dd>` : ''}
+      ${view.final?.deed ? html`<dt>Delivered</dt><dd>${view.final.deed.statement}</dd>` : ''}
       <dt>Contract sum</dt><dd>${view.contractSum} · ${view.vatBasis}</dd>
       <dt>Programme</dt><dd>${date(view.startOn)} to ${date(view.finishOn)}</dd>
       <dt>Signatures</dt><dd>${view.signatureLevel === 'QUALIFIED' ? 'Qualified electronic signatures: each signatory signs the issued PDF with their own qualified trust service; the platform checks each one' : view.signatureLevel === 'ADVANCED' ? 'Advanced electronic signatures: each signatory confirms with their own passkey, and the executed PDF is sealed' : 'Simple electronic signatures: a scanned signature placed by an explicit consent'}</dd>
@@ -192,7 +195,7 @@ function summaryBlock(view) {
     <h4>Annexes</h4>
     ${table({ headers: ['Precedence', 'Annex', 'Kind', 'SHA-256'], rows: view.annexes.map((annex) => [String(annex.precedence), annex.title, humanise(annex.kind), html`<span class="mono">${short(annex.evidenceHash)}…</span>`]), empty: 'No annexes' })}
     <h4>Signatures</h4>
-    ${table({ headers: ['For', 'Signatory', 'Signed'], rows: view.slots.map((slot) => [slot.party === 'HOST' ? view.parties.host.legalName : view.parties.supplier.legalName, `${slot.name}, ${slot.capacity}`, slot.signed ? `${date(slot.signed.signedAt)} (UTC ${slot.signed.signedAt.slice(11, 16)})${slot.signed.level === 'ADVANCED' ? ' · confirmed by passkey' : slot.signed.level === 'QUALIFIED' ? ` · qualified, certificate from ${slot.signed.qualified?.issuer ?? 'a trusted service'}` : ''}` : badge('Outstanding', 'warn')]), empty: 'Fixed when it is issued' })}
+    ${table({ headers: ['For', 'Signatory', 'Signed'], rows: view.slots.map((slot) => [slot.party === 'HOST' ? view.parties.host.legalName : view.parties.supplier.legalName, `${slot.name}, ${slot.capacity}`, slot.signed ? `${date(slot.signed.signedAt)} (UTC ${slot.signed.signedAt.slice(11, 16)})${slot.signed.level === 'ADVANCED' ? ' · confirmed by passkey' : slot.signed.level === 'QUALIFIED' ? ` · qualified, certificate from ${slot.signed.qualified?.issuer ?? 'a trusted service'}` : ''}${slot.witnessed ? (slot.signed.witness ? ` · attested by ${slot.signed.witness.name}` : ' · awaiting the witness') : ''}` : badge('Outstanding', 'warn')]), empty: 'Fixed when it is issued' })}
     ${view.queries?.length ? html`<h4>Queries</h4>${view.queries.map((query) => html`<div style="margin-top:6px"><b>${date(query.at)}</b> ${query.text}${query.answer ? html`<div class="sub">Answer: ${query.answer}</div>` : html`<div class="sub">${badge('Unanswered', 'warn')}</div>`}</div>`)}` : ''}
   `;
 }
@@ -473,7 +476,8 @@ export async function signAgreement(projectId, view) {
         clear();
         canvas.style.display = 'none';
         $('[data-sig-actions]').hidden = true;
-        say(`Signed at ${receipt.signedAt.slice(0, 19).replace('T', ' ')} UTC. ${receipt.finalising ? 'Every party has signed: the executed PDF is being made and will be sent to both organisations.' : 'The agreement waits for the other signatures.'}`, 'ok');
+        say(`Signed at ${receipt.signedAt.slice(0, 19).replace('T', ' ')} UTC. ${view.mySlot.witnessed ? 'Your witness attests it now, below.' : receipt.finalising ? 'Every party has signed: the executed PDF is being made and will be sent to both organisations.' : 'The agreement waits for the other signatures.'}`, 'ok');
+        if (view.mySlot.witnessed) witnessStep(host.querySelector('.body'), view, session.sessionId);
       } catch (error) {
         box.checked = false;
         box.disabled = false;
@@ -488,6 +492,78 @@ export async function signAgreement(projectId, view) {
     });
     document.body.append(host);
     $('[data-close]').focus();
+  });
+}
+
+/** The witness step on its own, for a signature made and not yet attested while its session is still open. */
+function openWitnessStep(view, refresh) {
+  const host = document.createElement('div');
+  host.className = 'modal-host';
+  host.innerHTML = String(html`<div class="modal" role="dialog" aria-modal="true" aria-labelledby="w-title" style="max-width:640px"><header><h3 id="w-title">${view.reference} revision ${view.version}: the witness attests</h3><button data-close aria-label="Close">×</button></header><div class="body"></div><div class="foot"><button class="btn quiet" data-close>Close</button></div></div>`);
+  const close = () => {
+    host.remove();
+    void refresh?.();
+  };
+  host.addEventListener('click', (event) => {
+    if (event.target === host || event.target.closest('[data-close]')) close();
+  });
+  host.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') close();
+  });
+  document.body.append(host);
+  witnessStep(host.querySelector('.body'), view, view.mySlot.signed.sessionId);
+}
+
+/**
+ * A deed signed by one director: the witness, who was present, attests on this
+ * screen straight after the signature, in the same signing session. The
+ * witness types their own details and ticks the declaration; the platform
+ * records what the witness declares and cannot see who is in the room.
+ */
+function witnessStep(body, view, sessionId) {
+  const legalName = view.mySlot.party === 'HOST' ? view.parties.host.legalName : view.parties.supplier.legalName;
+  const section = document.createElement('div');
+  section.style.marginTop = '14px';
+  section.innerHTML = String(html`<h4>The witness attests your signature</h4>
+    <div class="sub">This deed is signed for ${legalName} by you alone, so the witness who watched you sign attests it now, on this screen, before anyone else signs. Hand the device to the witness.</div>
+    <div class="field"><label for="w-name">Witness’s full name</label><input id="w-name" type="text" autocomplete="off" data-w-name></div>
+    <div class="field"><label for="w-address">Witness’s address</label><input id="w-address" type="text" autocomplete="off" data-w-address></div>
+    <div class="field"><label for="w-occupation">Witness’s occupation (optional)</label><input id="w-occupation" type="text" autocomplete="off" data-w-occupation></div>
+    <label style="display:flex;gap:10px;align-items:flex-start;cursor:pointer;line-height:1.5">
+      <input type="checkbox" data-w-declare style="margin-top:4px;width:20px;height:20px;flex:none">
+      <span data-w-text></span>
+    </label>
+    <div class="metric-sub">Ticking the box attests. The witness is somebody other than every signatory.</div>
+    <div role="status" aria-live="polite" data-w-status class="sub"></div>`);
+  body.append(section);
+  const $ = (selector) => section.querySelector(selector);
+  const declaration = () => `I, ${$('[data-w-name]').value.trim() || '[the witness’s name]'}, was physically present with ${view.mySlot.name} when they signed this deed for ${legalName}, and I attest their signature. I am not a party to this deed and I am not signing it for any party.`;
+  const showText = () => {
+    $('[data-w-text]').textContent = declaration();
+  };
+  showText();
+  $('[data-w-name]').addEventListener('input', showText);
+  $('[data-w-name]').focus();
+  const say = (text, tone) => render($('[data-w-status]'), notice(text, tone));
+  const key = crypto.randomUUID();
+  $('[data-w-declare]').addEventListener('change', async (event) => {
+    if (!event.target.checked) return;
+    event.target.disabled = true;
+    try {
+      const receipt = await api.post(
+        `/v1/subcontract-agreements/${view.agreementId}/revisions/${view.version}/witness-attestations`,
+        { signingSessionId: sessionId, name: $('[data-w-name]').value.trim(), address: $('[data-w-address]').value.trim(), ...($('[data-w-occupation]').value.trim() ? { occupation: $('[data-w-occupation]').value.trim() } : {}), declaration: true },
+        { idempotencyKey: key },
+      );
+      section.querySelectorAll('input').forEach((input) => {
+        input.disabled = true;
+      });
+      say(`Attested at ${new Date().toISOString().slice(0, 19).replace('T', ' ')} UTC. ${receipt.finalising ? 'Every party has executed: the deed is being made and will be sent to both organisations.' : 'The deed waits for the other party.'}`, 'ok');
+    } catch (error) {
+      event.target.checked = false;
+      event.target.disabled = false;
+      say(`Not attested: ${error.message}`, 'bad');
+    }
   });
 }
 
@@ -551,7 +627,8 @@ async function signQualified(projectId, view) {
       try {
         const receipt = await withStepUp(() => api.upload(`/v1/subcontract-agreements/${view.agreementId}/revisions/${view.version}/qualified-signatures?sessionId=${encodeURIComponent(session.sessionId)}`, file));
         signed = true;
-        say(`Signed at ${receipt.signedAt.slice(0, 19).replace('T', ' ')} UTC with your qualified signature. ${receipt.finalising ? 'Every party has signed: the executed PDF and the signed instrument are being made and will be sent to both organisations.' : 'The agreement waits for the other signatures.'}`, 'ok');
+        say(`Signed at ${receipt.signedAt.slice(0, 19).replace('T', ' ')} UTC with your qualified signature. ${view.mySlot.witnessed ? 'Your witness attests it now, below.' : receipt.finalising ? 'Every party has signed: the executed PDF and the signed instrument are being made and will be sent to both organisations.' : 'The agreement waits for the other signatures.'}`, 'ok');
+        if (view.mySlot.witnessed) witnessStep(host.querySelector('.body'), view, session.sessionId);
       } catch (error) {
         event.target.disabled = false;
         event.target.value = '';
@@ -593,7 +670,7 @@ export async function supplierAgreements(container, projectId, refresh) {
           html`${statusBadge(view.status)}${view.mySlot?.signed ? html`<div class="sub">You signed ${date(view.mySlot.signed.signedAt)}</div>` : ''}${filedLine(view)}`,
           view.coverage.map((entry) => `${entry.packageCode}: ${entry.units.map((unit) => unit.key).join(', ')}`).join('; ') || '—',
           html`<button class="btn quiet sm" data-a-pdf="${index}" data-which="issued">Agreement PDF</button>${view.final ? html` <button class="btn quiet sm" data-a-pdf="${index}" data-which="executed">Executed PDF</button>` : ''}${view.final?.container ? html` <button class="btn quiet sm" data-a-pdf="${index}" data-which="container">${view.final.container.contentType === 'application/pdf' ? 'Signed PDF' : 'Signature container'}</button>` : ''}`,
-          html`<button class="btn quiet sm" data-a-read="${index}">Read</button>${view.signatureLevel === 'QUALIFIED' && view.slots.some((slot) => slot.signed) ? html` <button class="btn quiet sm" data-a-validate="${index}">Validate signatures</button>` : ''}${view.mySlot?.canSign ? html` <button class="btn sm" data-a-sign="${index}">Sign</button>` : ''}${view.supplierActions.includes('query') ? html` <button class="btn quiet sm" data-a-query="${index}">Ask</button>` : ''}${view.supplierActions.includes('decline') ? html` <button class="btn quiet sm" data-a-decline="${index}">Decline</button>` : ''}`,
+          html`<button class="btn quiet sm" data-a-read="${index}">Read</button>${view.signatureLevel === 'QUALIFIED' && view.slots.some((slot) => slot.signed) ? html` <button class="btn quiet sm" data-a-validate="${index}">Validate signatures</button>` : ''}${view.mySlot?.canSign ? html` <button class="btn sm" data-a-sign="${index}">Sign</button>` : ''}${view.mySlot?.witnessed && view.mySlot.signed && !view.mySlot.signed.witnessed ? html` <button class="btn sm" data-a-witness="${index}">Witness attests</button>` : ''}${view.supplierActions.includes('query') ? html` <button class="btn quiet sm" data-a-query="${index}">Ask</button>` : ''}${view.supplierActions.includes('decline') ? html` <button class="btn quiet sm" data-a-decline="${index}">Decline</button>` : ''}`,
         ]),
       })}
     </div>`,
@@ -630,6 +707,7 @@ export async function supplierAgreements(container, projectId, refresh) {
         await refresh();
       }
     });
+  container.querySelectorAll('[data-a-witness]').forEach((button) => button.addEventListener('click', () => openWitnessStep(at('aWitness', button), refresh)));
   container.querySelectorAll('[data-a-validate]').forEach((button) =>
     button.addEventListener('click', () => {
       const view = at('aValidate', button);
@@ -659,6 +737,7 @@ function hostActions(row, mayAward, mayDraft, mayUpdate) {
   if (row.status === 'REVIEW' && row.instrument && !row.instrument.verifiedBy && mayAward) add('verify', 'Verify instrument', false);
   if (row.status === 'REVIEW' && mayAward && !row.instrument) add('return', 'Return');
   if (row.mySlotCanSign) add('sign', 'Sign', false);
+  if (row.myWitnessDue) add('witness', 'Witness attests', false);
   if (row.queries.some((query) => !query.answer) && mayUpdate) add('answer', 'Answer query');
   if (['ISSUED_FOR_SIGNATURE', 'PARTIALLY_SIGNED', 'EXECUTED', 'DECLINED', 'EXPIRED'].includes(row.status) && mayDraft && !row.supersededBy && row.route !== 'HISTORIC') add('revise', 'Revise');
   if (['DRAFT', 'REVIEW', 'ISSUED_FOR_SIGNATURE', 'PARTIALLY_SIGNED', 'DECLINED', 'EXPIRED'].includes(row.status) && mayAward) add('void', 'Void');
@@ -695,7 +774,10 @@ export async function hostAgreements(container, projectId, register, refresh) {
   );
   for (const view of me) {
     const row = view && agreements.agreements.find((entry) => entry.id === view.id);
-    if (row) row.mySlotCanSign = Boolean(view.mySlot?.canSign);
+    if (row) {
+      row.mySlotCanSign = Boolean(view.mySlot?.canSign);
+      row.myWitnessDue = Boolean(view.mySlot?.witnessed && view.mySlot.signed && !view.mySlot.signed.witnessed);
+    }
   }
   const deliveries = agreements.agreements.flatMap((row) => row.deliveries.map((delivery) => ({ row, delivery })));
 
@@ -812,6 +894,12 @@ export async function hostAgreements(container, projectId, register, refresh) {
       { name: 'hostSignatoryUserId', label: 'Signs for your company', type: 'select', required: true, value: row?.hostSignatoryUserId ?? '', options: agreements.hostSignatories.map((person) => ({ value: person.userId, label: `${person.name}, ${person.title}` })), hint: 'Contract signatories are named on the organisation profile.' },
       { name: 'hostCapacity', label: 'In the capacity of', type: 'text', required: true, placeholder: 'Director', value: row?.hostCapacity ?? '' },
       { name: 'supplierSignatoryId', label: 'Signs for the supplier', type: 'select', required: true, value: row?.supplierSignatoryIds[0] ?? '', options: people.filter((person) => person.status !== 'REVOKED').map((person) => ({ value: person.id, label: `${person.name} (${supplierName(person.supplierId)})` })), hint: 'Appoint a signatory first.' },
+      { name: 'hostSecondSignatoryUserId', label: 'A deed only: a second authorised signatory for your company', type: 'select', required: false, value: row?.hostSecondSignatoryUserId ?? '', options: [{ value: '', label: 'None — one director signs, with a witness' }, ...agreements.hostSignatories.map((person) => ({ value: person.userId, label: `${person.name}, ${person.title}` }))], hint: 'A company executes a deed by two authorised signatories (directors or the secretary), or by one director whose signature a witness attests (Companies Act 2006 s44(2)).' },
+      { name: 'hostSecondCapacity', label: 'The second signatory’s capacity', type: 'text', required: false, placeholder: 'Company Secretary', value: row?.hostSecondCapacity ?? '' },
+      { name: 'supplierSecondSignatoryId', label: 'A deed only: a second authorised signatory for the supplier', type: 'select', required: false, value: row?.supplierSignatoryIds[1] ?? '', options: [{ value: '', label: 'None — one director signs, with a witness' }, ...people.filter((person) => person.status !== 'REVOKED').map((person) => ({ value: person.id, label: `${person.name} (${supplierName(person.supplierId)})` }))] },
+      { name: 'scotsWriting', label: 'Scots law only: is writing required (Requirements of Writing (Scotland) Act 1995 s1(2): land, a gratuitous obligation outside business, a trust)?', type: 'select', required: false, value: row?.scotsLaw ? String(row.scotsLaw.writingRequired) : '', options: YES_NO },
+      { name: 'scotsSelfProving', label: 'Scots law only: must it be self-proving?', type: 'select', required: false, value: row?.scotsLaw ? String(row.scotsLaw.selfProvingRequired) : '', options: YES_NO },
+      { name: 'scotsRegistration', label: 'Scots law only: will it be registered in the Books of Council and Session?', type: 'select', required: false, value: row?.scotsLaw ? String(row.scotsLaw.registrationIntended) : '', options: YES_NO, hint: 'Your answers decide the least signature Scots law accepts; left unanswered, the strictest (qualified) applies. Whether they are right for this contract is your call, recorded as yours.' },
     ];
   };
   const draftBody = (row) => (values) => {
@@ -840,7 +928,11 @@ export async function hostAgreements(container, projectId, register, refresh) {
       ],
       hostSignatoryUserId: values.hostSignatoryUserId,
       hostCapacity: values.hostCapacity,
-      supplierSignatoryIds: [values.supplierSignatoryId],
+      ...(values.hostSecondSignatoryUserId ? { hostSecondSignatoryUserId: values.hostSecondSignatoryUserId, hostSecondCapacity: values.hostSecondCapacity } : {}),
+      supplierSignatoryIds: [values.supplierSignatoryId, ...(values.supplierSecondSignatoryId && values.supplierSecondSignatoryId !== values.supplierSignatoryId ? [values.supplierSecondSignatoryId] : [])],
+      ...(values.jurisdiction === 'SCOTLAND' && values.scotsWriting && values.scotsSelfProving && values.scotsRegistration
+        ? { scotsLaw: { writingRequired: values.scotsWriting === 'true', selfProvingRequired: values.scotsSelfProving === 'true', registrationIntended: values.scotsRegistration === 'true' } }
+        : {}),
     };
   };
 
@@ -987,6 +1079,11 @@ export async function hostAgreements(container, projectId, register, refresh) {
           );
         case 'verify':
           return run({ title: `Verify the instrument for ${label}`, intent: 'Read the file first (Executed PDF). Verifying says it is the executed instrument for exactly this scope; from then its work can be released.', path: `/v1/subcontract-agreements/${row.agreementId}/revisions/${row.version}/verify-instrument`, submitLabel: 'Verify', fields: [{ name: 'note', label: 'What you checked', type: 'textarea', required: true }] }, 'Verified — executed');
+        case 'witness': {
+          const view = await api.get(`/v1/subcontract-agreements/${row.agreementId}/revisions/${row.version}`).catch((error) => ({ error }));
+          if (view.error) return toast('Could not open it', view.error.message, 'err');
+          return openWitnessStep(view, refresh);
+        }
         case 'sign': {
           const view = await api.get(`/v1/subcontract-agreements/${row.agreementId}/revisions/${row.version}`).catch((error) => ({ error }));
           if (view.error) return toast('Could not open it', view.error.message, 'err');

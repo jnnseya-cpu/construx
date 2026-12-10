@@ -102,7 +102,35 @@ export type AgreementSection = { applicable: boolean; lines: string[]; reason?: 
 export type AgreementAnnex = { annexId: string; title: string; kind: AnnexKind; evidenceHash: string; precedence: number };
 export type CoveredPackage = { packageId: string; packageCode: string; scopeRevisionId: string; scopeRevision: number; units: Array<{ key: string; fingerprint: string }> };
 export type SlotAuthority = { kind: 'HOST_PROFILE'; profileVersion: number } | { kind: 'SUPPLIER_SIGNATORY'; signatoryId: string; version: number };
-export type SignatorySlot = { slotId: string; party: 'HOST' | 'SUPPLIER'; userId: string; name: string; capacity: string; authority: SlotAuthority };
+export type SignatorySlot = {
+  slotId: string;
+  party: 'HOST' | 'SUPPLIER';
+  userId: string;
+  name: string;
+  capacity: string;
+  authority: SlotAuthority;
+  /** A deed executed by one director in the presence of a witness who attests (Companies Act 2006 s44(2)(b)). */
+  witnessed?: boolean;
+};
+
+/** A witness's attestation, as the record keeps it: what the witness declared, when, in which session. */
+export type WitnessAttestation = { name: string; address: string; occupation?: string; declaration: string; attestedAt: string; sessionId: string; recordedBy: string };
+
+/**
+ * The facts the Scots-law test turns on, as the drafter records them: the
+ * platform applies the statute to them; whether they are true is the
+ * drafter's call, recorded as theirs.
+ */
+export type ScotsLawFacts = {
+  /** Writing is required: the contract is in a category of s1(2) of the Requirements of Writing (Scotland) Act 1995. */
+  writingRequired: boolean;
+  /** The parties need it self-proving (probative), e.g. for summary diligence. */
+  selfProvingRequired: boolean;
+  /** It is to be registered in the Books of Council and Session. */
+  registrationIntended: boolean;
+  recordedBy: string;
+  recordedAt: string;
+};
 
 /** One signature, as the record keeps it: who, for whom, under what authority, on what, with which image. */
 export type SigningEvidence = {
@@ -116,6 +144,8 @@ export type SigningEvidence = {
   consentTextVersion: string;
   consentText: string;
   signedPdfBasisHash: string;
+  /** For a witnessed deed signature: the witness's attestation, recorded in the signing session. */
+  witness?: WitnessAttestation;
   /** The scanned signature placed in the field; absent for a qualified signature, which is the signature itself. */
   artifactId?: string;
   imageHash?: string;
@@ -209,7 +239,12 @@ export type SubcontractAgreement = {
   annexes: AgreementAnnex[];
   hostSignatoryUserId: string;
   hostCapacity: string;
+  /** A deed's second authorised signatory for the host (s44(2)(a)): a director or the secretary. */
+  hostSecondSignatoryUserId?: string;
+  hostSecondCapacity?: string;
   supplierSignatoryIds: string[];
+  /** Scots law only: the facts the minimum signature is decided on. */
+  scotsLaw?: ScotsLawFacts;
   slots: SignatorySlot[];
   recipients?: { host: VerifiedAddress; supplier: VerifiedAddress };
   issued?: {
@@ -237,6 +272,8 @@ export type SubcontractAgreement = {
     manifest: { issuedPdfHash: string; snapshotHash: string; annexes: Array<{ title: string; kind: AnnexKind; hash: string }>; signatures: Array<{ slotId: string; imageHash?: string; cmsHash?: string; signedAt: string }> };
     /** For qualified signatures: the ASiC-S container — the issued PDF and every signature over it, as one signature file. */
     container?: { hash: string; bytes: number; filename: string; contentType?: string };
+    /** A deed: delivered by each party as a deed on execution, as its face says. */
+    deed?: { deliveredAt: string; statement: string };
     /** The platform's seal on the executed PDF, where one is configured (`signing/pades.ts`). */
     seal?: { subject: string; issuer: string; selfSigned: boolean; fingerprint256: string; sealedAt: string; qualified?: boolean; device?: 'FILE' | 'REMOTE'; timestampedAt?: string };
   };
@@ -376,6 +413,9 @@ export type AgreementDraftInput = {
   hostSignatoryUserId: string;
   hostCapacity: string;
   supplierSignatoryIds: string[];
+  hostSecondSignatoryUserId?: string;
+  hostSecondCapacity?: string;
+  scotsLaw?: { writingRequired: boolean; selfProvingRequired: boolean; registrationIntended: boolean };
 };
 
 const HASH = /^sha256:[0-9a-f]{64}$/;
@@ -445,7 +485,30 @@ function normaliseDraft(ctx: EngineContext, input: AgreementDraftInput) {
     annexes,
     hostSignatoryUserId: text(input.hostSignatoryUserId, 'hostSignatoryUserId', 1, 120),
     hostCapacity: text(input.hostCapacity, 'hostCapacity', 2, 120),
+    ...secondHostSignatory(input),
     supplierSignatoryIds,
+    ...(input.jurisdiction === 'SCOTLAND' && input.scotsLaw ? { scotsLaw: scotsFacts(ctx, input.scotsLaw) } : {}),
+  };
+}
+
+function secondHostSignatory(input: AgreementDraftInput): { hostSecondSignatoryUserId?: string; hostSecondCapacity?: string } {
+  if (input.hostSecondSignatoryUserId === undefined || input.hostSecondSignatoryUserId === '') return {};
+  const userId = text(input.hostSecondSignatoryUserId, 'hostSecondSignatoryUserId', 1, 120);
+  if (userId === input.hostSignatoryUserId) throw new DomainError('FIELD_INVALID', 'The second signatory is another person: two authorised signatories are two people.', 422, [{ field: 'hostSecondSignatoryUserId', message: 'The same person' }]);
+  return { hostSecondSignatoryUserId: userId, hostSecondCapacity: text(input.hostSecondCapacity, 'hostSecondCapacity', 2, 120) };
+}
+
+function scotsFacts(ctx: EngineContext, input: NonNullable<AgreementDraftInput['scotsLaw']>): ScotsLawFacts {
+  const yes = (value: unknown, field: string): boolean => {
+    if (typeof value !== 'boolean') throw new DomainError('FIELD_INVALID', `scotsLaw.${field} is yes or no.`, 422, [{ field: `scotsLaw.${field}`, message: 'Yes or no' }]);
+    return value;
+  };
+  return {
+    writingRequired: yes(input.writingRequired, 'writingRequired'),
+    selfProvingRequired: yes(input.selfProvingRequired, 'selfProvingRequired'),
+    registrationIntended: yes(input.registrationIntended, 'registrationIntended'),
+    recordedBy: ctx.auth.actorId,
+    recordedAt: new Date().toISOString(),
   };
 }
 
@@ -555,7 +618,8 @@ export function amendAgreement(platform: Platform, ctx: EngineContext, agreement
   const fields = normaliseDraft(ctx, input);
   if (fields.supplierId !== agreement.supplierId) throw new DomainError('AGREEMENT_PARTY_FIXED', 'The supplier an agreement is with does not change. Draft a new agreement for another organisation.', 409, [{ field: 'supplierId', message: 'Fixed' }]);
   const links = linksFor(ctx, input);
-  const { contractDraft: _d, commitment: _c, ...kept } = strip(agreement);
+  // What the new draft does not name is dropped, not kept from the old one.
+  const { contractDraft: _d, commitment: _c, hostSecondSignatoryUserId: _h, hostSecondCapacity: _hc, scotsLaw: _s, ...kept } = strip(agreement);
   const next: SubcontractAgreement = {
     ...kept,
     ...fields,
@@ -572,19 +636,76 @@ export function amendAgreement(platform: Platform, ctx: EngineContext, agreement
 
 // --- Findings -------------------------------------------------------------------
 
+const LEVEL_RANK: Record<SignatureLevel, number> = { SIMPLE: 0, ADVANCED: 1, QUALIFIED: 2 };
+
+/**
+ * The least signature Scots law accepts for this contract, from the facts the
+ * drafter recorded. A contract needs no writing unless it is in a category of
+ * s1(2) of the Requirements of Writing (Scotland) Act 1995 (s1(1)); an
+ * electronic document that needs writing is valid with an advanced electronic
+ * signature (s9B; Electronic Documents (Scotland) Regulations 2014, reg 2);
+ * one presumed to be the granter's — self-proving, and so registrable in the
+ * Books of Council and Session — needs a qualified electronic signature (s9C,
+ * s9G; reg 3). With nothing recorded, the strictest applies.
+ */
+export function scotsRequirement(facts?: Pick<ScotsLawFacts, 'writingRequired' | 'selfProvingRequired' | 'registrationIntended'>): { level: SignatureLevel; because: string } {
+  if (!facts) return { level: 'QUALIFIED', because: 'Whether writing is required, or a self-proving document or registration in the Books of Council and Session is needed, is not recorded, so the strictest is applied: a self-proving electronic document needs a qualified electronic signature (Requirements of Writing (Scotland) Act 1995 s9C; Electronic Documents (Scotland) Regulations 2014 reg 3).' };
+  if (facts.registrationIntended) return { level: 'QUALIFIED', because: 'It is to be registered in the Books of Council and Session, which takes a self-proving document, and an electronic one is self-proving only with a qualified electronic signature (Requirements of Writing (Scotland) Act 1995 s9C and s9G; Electronic Documents (Scotland) Regulations 2014 reg 3).' };
+  if (facts.selfProvingRequired) return { level: 'QUALIFIED', because: 'It must be self-proving, and an electronic document is presumed to be the granter’s only with a qualified electronic signature (Requirements of Writing (Scotland) Act 1995 s9C; Electronic Documents (Scotland) Regulations 2014 reg 3).' };
+  if (facts.writingRequired) return { level: 'ADVANCED', because: 'Writing is required (Requirements of Writing (Scotland) Act 1995 s1(2)), and an electronic document that needs writing is valid with an advanced electronic signature (s9B; Electronic Documents (Scotland) Regulations 2014 reg 2).' };
+  return { level: 'SIMPLE', because: 'No writing is required for this contract (Requirements of Writing (Scotland) Act 1995 s1(1)): it may be made in any form, so an electronic signature of any level executes it.' };
+}
+
 /**
  * Which execution route a form takes. The platform performs a simple contract
  * signed electronically under the law of England and Wales or Northern
- * Ireland, where an electronic signature with the intention to authenticate
- * satisfies the formality. It does not perform a deed (attestation by a
- * witness, delivery) or apply another jurisdiction's formalities — those are
- * executed outside it and the instrument is recorded with its evidence.
+ * Ireland; a deed under the law of England and Wales executed by companies
+ * with advanced or qualified signatures (s44 Companies Act 2006: two
+ * authorised signatories, or a director with an attesting witness), delivered
+ * on execution; and a Scottish contract signed at the level Scots law requires
+ * for the facts recorded. Anything else — a Northern Irish or Scottish deed,
+ * another jurisdiction — is executed outside it and the instrument recorded
+ * with its evidence.
  */
-export function executionRoute(jurisdiction: Jurisdiction, profile: ExecutionProfile, level: SignatureLevel = 'SIMPLE'): { route: 'ELECTRONIC' } | { route: 'ALTERNATIVE'; because: string } {
-  if (profile === 'DEED') return { route: 'ALTERNATIVE', because: 'A deed needs its signature witnessed and attested and the deed delivered; the platform does not perform those formalities.' };
-  if (jurisdiction === 'SCOTLAND' && level !== 'QUALIFIED') return { route: 'ALTERNATIVE', because: 'Under Scots law a probative electronic document needs a qualified electronic signature. Draft it for qualified signatures, made with each signatory’s own trust service, or execute it outside the platform.' };
+export function executionRoute(jurisdiction: Jurisdiction, profile: ExecutionProfile, level: SignatureLevel = 'SIMPLE', scots?: ScotsLawFacts): { route: 'ELECTRONIC' } | { route: 'ALTERNATIVE'; because: string } {
   if (jurisdiction === 'OTHER') return { route: 'ALTERNATIVE', because: 'The platform applies no execution rules for this jurisdiction.' };
+  if (profile === 'DEED') {
+    if (jurisdiction === 'SCOTLAND') return { route: 'ALTERNATIVE', because: 'Scots law has no English-style deed: draft it as a contract — with the facts that decide the signature it needs — or execute it outside the platform.' };
+    if (jurisdiction === 'NORTHERN_IRELAND') return { route: 'ALTERNATIVE', because: 'The platform does not apply Northern Ireland’s formalities for deeds; execute it outside the platform.' };
+    if (level === 'SIMPLE') return { route: 'ALTERNATIVE', because: 'A deed executed in the platform is signed with advanced or qualified signatures, so each signatory is identified beyond a consent tick. Draft it at one of those levels, or execute it outside the platform.' };
+    return { route: 'ELECTRONIC' };
+  }
+  if (jurisdiction === 'SCOTLAND') {
+    const needed = scotsRequirement(scots);
+    if (LEVEL_RANK[level] < LEVEL_RANK[needed.level]) return { route: 'ALTERNATIVE', because: `${needed.because} Draft it for ${needed.level.toLowerCase()} signatures, or execute it outside the platform.` };
+  }
   return { route: 'ELECTRONIC' };
+}
+
+/** Officer words in a signatory's stated capacity: who may sign for a company under s44 (and an LLP's members). */
+const OFFICER = /\b(director|secretary|member)\b/i;
+const DIRECTOR = /\bdirector\b/i;
+
+/**
+ * A deed's execution by each company party (Companies Act 2006 s44): by two
+ * authorised signatories — directors, the secretary, an LLP's members — or by
+ * one director whose signature a witness attests. Checked on the signatories
+ * the draft names, so a revision is not issued with an execution the Act
+ * does not recognise.
+ */
+export function deedFindings(agreement: Pick<SubcontractAgreement, 'reference' | 'parties'>, people: Array<{ party: 'HOST' | 'SUPPLIER'; name: string; capacity: string }>): Finding[] {
+  const findings: Finding[] = [];
+  for (const party of ['HOST', 'SUPPLIER'] as const) {
+    const legalName = party === 'HOST' ? agreement.parties.host.legalName : agreement.parties.supplier.legalName;
+    const mine = people.filter((person) => person.party === party);
+    if (mine.length > 2) findings.push(finding('DEED_EXECUTION_INVALID', legalName, `${legalName} has ${mine.length} signatories; a company executes a deed by two authorised signatories, or by one director with a witness (Companies Act 2006 s44(2)).`, 'Name one director, or two authorised signatories.'));
+    if (mine.length === 1 && !DIRECTOR.test(mine[0]!.capacity)) findings.push(finding('DEED_EXECUTION_INVALID', legalName, `${mine[0]!.name} signs alone as “${mine[0]!.capacity}”; signing alone, with a witness, takes a director (Companies Act 2006 s44(2)(b)).`, 'Name a director, or add a second authorised signatory.'));
+    if (mine.length === 2) {
+      for (const person of mine) if (!OFFICER.test(person.capacity)) findings.push(finding('DEED_EXECUTION_INVALID', legalName, `${person.name} signs as “${person.capacity}”; a deed signed by two is signed by authorised signatories — directors or the secretary (Companies Act 2006 s44(2)(a), (3)).`, 'State the capacity as Director or Company Secretary, or name someone who holds one.'));
+      if (mine[0]!.name.trim().toLowerCase() === mine[1]!.name.trim().toLowerCase()) findings.push(finding('DEED_EXECUTION_INVALID', legalName, 'The two signatories are the same person.', 'Name two people.'));
+    }
+  }
+  return findings;
 }
 
 /** The units of each package this supplier executes, as the issued scope holds them now. */
@@ -616,8 +737,21 @@ export function money(minor: number, currency: string): string {
  */
 export async function issueFindings(platform: Platform, ctx: EngineContext, agreement: SubcontractAgreement, at = new Date().toISOString()): Promise<Finding[]> {
   const findings: Finding[] = [];
-  const route = executionRoute(agreement.jurisdiction, agreement.executionProfile, levelOf(agreement));
+  const route = executionRoute(agreement.jurisdiction, agreement.executionProfile, levelOf(agreement), agreement.scotsLaw);
   if (route.route === 'ALTERNATIVE') findings.push(finding('ROUTE_NOT_ELECTRONIC', agreement.reference, route.because, 'Execute it outside the platform and record the executed instrument with its evidence.'));
+  if (route.route === 'ELECTRONIC' && agreement.executionProfile === 'DEED') {
+    const hostName = (userId: string) => platform.user(userId)?.name ?? userId;
+    findings.push(...deedFindings(agreement, [
+      { party: 'HOST', name: hostName(agreement.hostSignatoryUserId), capacity: agreement.hostCapacity },
+      ...(agreement.hostSecondSignatoryUserId ? [{ party: 'HOST' as const, name: hostName(agreement.hostSecondSignatoryUserId), capacity: agreement.hostSecondCapacity ?? '' }] : []),
+      ...agreement.supplierSignatoryIds.map((id) => {
+        const entry = signatories(ctx).find((candidate) => candidate.id === id);
+        return { party: 'SUPPLIER' as const, name: entry?.name ?? id, capacity: entry?.capacity ?? '' };
+      }),
+    ]));
+  } else if (agreement.hostSecondSignatoryUserId) {
+    findings.push(finding('SECOND_SIGNATORY_NOT_NEEDED', agreement.reference, 'A second signatory for the host is for a deed executed by two authorised signatories; this is not one.', 'Remove the second signatory.'));
+  }
 
   const supplier = ctx.ledger.get({ refType: 'Supplier', refId: agreement.supplierId });
   if (!supplier || supplier.state.status === 'SUSPENDED' || supplier.state.status === 'DO_NOT_USE') {
@@ -728,11 +862,13 @@ function advancedFindings(platform: Platform, ctx: EngineContext, agreement: Sub
 }
 
 /** Whether each named signatory's authority is current. */
-export function authorityFindings(platform: Platform, ctx: EngineContext, agreement: Pick<SubcontractAgreement, 'hostSignatoryUserId' | 'supplierSignatoryIds' | 'supplierId' | 'reference'>): Finding[] {
+export function authorityFindings(platform: Platform, ctx: EngineContext, agreement: Pick<SubcontractAgreement, 'hostSignatoryUserId' | 'hostSecondSignatoryUserId' | 'supplierSignatoryIds' | 'supplierId' | 'reference'>): Finding[] {
   const findings: Finding[] = [];
   const profile = issuerProfile(platform, ctx.tenantId);
-  if (!profile.signatories.some((entry) => entry.userId === agreement.hostSignatoryUserId && entry.documents.includes('contract'))) {
-    findings.push(finding('SIGNATORY_NOT_AUTHORISED', agreement.hostSignatoryUserId, 'That person is not a signatory for contracts on the company’s organisation profile.', 'Name a contract signatory from the organisation profile, or add them there.'));
+  for (const userId of [agreement.hostSignatoryUserId, ...(agreement.hostSecondSignatoryUserId ? [agreement.hostSecondSignatoryUserId] : [])]) {
+    if (!profile.signatories.some((entry) => entry.userId === userId && entry.documents.includes('contract'))) {
+      findings.push(finding('SIGNATORY_NOT_AUTHORISED', userId, 'That person is not a signatory for contracts on the company’s organisation profile.', 'Name a contract signatory from the organisation profile, or add them there.'));
+    }
   }
   for (const id of agreement.supplierSignatoryIds) {
     const entry = signatories(ctx).find((candidate) => candidate.id === id);
@@ -830,11 +966,15 @@ export function agreementBlocks(agreement: SubcontractAgreement, projectName: st
   blocks.push(
     { kind: 'HEADING', level: 2, text: 'Annexes, in order of precedence' },
     { kind: 'TABLE', headers: ['Precedence', 'Annex', 'Kind', 'SHA-256'], rows: agreement.annexes.map((annex) => [String(annex.precedence), annex.title, annex.kind.toLowerCase(), annex.evidenceHash.replace(/^sha256:/, '')]) },
-    { kind: 'HEADING', level: 2, text: 'Execution' },
-    { kind: 'PARAGRAPH', text: 'Each party signs by placing the scanned handwritten signature of its authorised signatory in its field, with the signatory’s explicit consent to this exact revision. The executed agreement is this document with every field filled.' },
+    { kind: 'HEADING', level: 2, text: agreement.executionProfile === 'DEED' ? 'Execution as a deed' : 'Execution' },
+    ...(agreement.executionProfile === 'DEED'
+      ? [{ kind: 'PARAGRAPH' as const, text: 'THIS AGREEMENT IS EXECUTED AS A DEED. Each party executes it under section 44 of the Companies Act 2006, by two authorised signatories or by a director in the presence of a witness who attests the signature, each signing with an advanced or qualified electronic signature. It is delivered as a deed by each party on the date on which the last party executes it, which the executed copy states.' }]
+      : [{ kind: 'PARAGRAPH' as const, text: 'Each party signs by placing the scanned handwritten signature of its authorised signatory in its field, with the signatory’s explicit consent to this exact revision. The executed agreement is this document with every field filled.' }]),
   );
   for (const slot of agreement.slots) {
-    blocks.push({ kind: 'SIGNATURE_FIELD', slotId: slot.slotId, label: `Signed for ${slot.party === 'HOST' ? agreement.parties.host.legalName : agreement.parties.supplier.legalName}`, signatory: slot.name, capacity: slot.capacity });
+    const legalName = slot.party === 'HOST' ? agreement.parties.host.legalName : agreement.parties.supplier.legalName;
+    const label = agreement.executionProfile === 'DEED' ? `Executed as a deed by ${legalName} acting by` : `Signed for ${legalName}`;
+    blocks.push({ kind: 'SIGNATURE_FIELD', slotId: slot.slotId, label, signatory: slot.name, capacity: slot.witnessed ? `${slot.capacity}, in the presence of the witness` : slot.capacity, ...(slot.witnessed ? { witnessed: true } : {}) });
   }
   return blocks;
 }
@@ -881,13 +1021,18 @@ export async function issueAgreement(platform: Platform, ctx: EngineContext, agr
   const supplierAddress = verifiedAddress(platform, { kind: 'SUPPLIER', tenantId: ctx.tenantId, supplierId: before.supplierId }) as VerifiedAddress;
   const profile = issuerProfile(platform, ctx.tenantId);
   const hostUser = platform.user(before.hostSignatoryUserId);
+  const secondHost = before.hostSecondSignatoryUserId ? platform.user(before.hostSecondSignatoryUserId) : undefined;
+  const deed = before.executionProfile === 'DEED';
   const slots: SignatorySlot[] = [
     { slotId: 'HOST-1', party: 'HOST', userId: hostUser.id, name: hostUser.name, capacity: before.hostCapacity, authority: { kind: 'HOST_PROFILE', profileVersion: profile.version } },
+    ...(secondHost ? [{ slotId: 'HOST-2', party: 'HOST' as const, userId: secondHost.id, name: secondHost.name, capacity: before.hostSecondCapacity ?? '', authority: { kind: 'HOST_PROFILE' as const, profileVersion: profile.version } }] : []),
     ...before.supplierSignatoryIds.map((id, index) => {
       const entry = signatories(ctx).find((candidate) => candidate.id === id)!;
       return { slotId: `SUPPLIER-${index + 1}`, party: 'SUPPLIER' as const, userId: entry.userId!, name: entry.name, capacity: entry.capacity, authority: { kind: 'SUPPLIER_SIGNATORY' as const, signatoryId: entry.id, version: ctx.ledger.get({ refType: 'AgreementSignatory', refId: entry.id })!.version } };
     }),
   ];
+  // A deed: a party with one signatory executes by a director with an attesting witness (s44(2)(b)).
+  if (deed) for (const slot of slots) if (slots.filter((other) => other.party === slot.party).length === 1) slot.witnessed = true;
   const frozen: SubcontractAgreement = {
     ...strip(before),
     parties: { host: hostParty(platform, ctx.tenantId), supplier: supplierParty(ctx, before.supplierId) },
@@ -1163,7 +1308,7 @@ export function recordExecutedInstrument(platform: Platform, ctx: EngineContext,
     const agreement = revisionOf(ctx, input.agreementId, Number(input.version));
     if (replayedTransition(agreement.commands, key, hash)) return { agreementId: agreement.agreementId, version: agreement.version, status: agreement.status, replayed: true };
     if (agreement.status !== 'REVIEW') throw new DomainError('AGREEMENT_STATE_CONFLICT', `Revision ${agreement.version} is ${agreement.status}; the executed instrument is recorded against a revision approved in review.`, 409);
-    if (executionRoute(agreement.jurisdiction, agreement.executionProfile, levelOf(agreement)).route === 'ELECTRONIC') throw new DomainError('ROUTE_ELECTRONIC', 'This form is executed in the platform. Issue it for signature.', 409);
+    if (executionRoute(agreement.jurisdiction, agreement.executionProfile, levelOf(agreement), agreement.scotsLaw).route === 'ELECTRONIC') throw new DomainError('ROUTE_ELECTRONIC', 'This form is executed in the platform. Issue it for signature.', 409);
     if (agreement.instrument && !agreement.instrument.verifiedBy) throw new DomainError('INSTRUMENT_RECORDED', 'An instrument is already recorded and waiting to be verified.', 409);
     move(ctx, agreement, { eventType: 'SUBCONTRACT_AGREEMENT_AMENDED' }, { route: 'ALTERNATIVE', instrument: instrumentOf(AGREEMENT(agreement.id), agreement.reference) }, 'REVIEW', 'record-instrument', { key, hash }, note);
     return { agreementId: agreement.agreementId, version: agreement.version, status: 'REVIEW', replayed: false };
@@ -1452,6 +1597,7 @@ export function summaryOf(agreement: SubcontractAgreement & { version_: number }
     jurisdiction: agreement.jurisdiction,
     executionProfile: agreement.executionProfile,
     signatureLevel: levelOf(agreement),
+    ...(agreement.jurisdiction === 'SCOTLAND' ? { scotsLaw: agreement.scotsLaw ?? null, scotsRequirement: scotsRequirement(agreement.scotsLaw) } : {}),
     // How the qualified signatures so far were made, which is how the rest are made.
     qualifiedMode: agreement.signedPdf ? 'INSIDE_PDF' : agreement.signatures.some((entry) => entry.qualified) ? 'DETACHED' : null,
     amendments: agreement.amendments,
@@ -1467,10 +1613,10 @@ export function summaryOf(agreement: SubcontractAgreement & { version_: number }
     annexes: agreement.annexes,
     slots: agreement.slots.map((slot) => {
       const signed = agreement.signatures.find((entry) => entry.slotId === slot.slotId);
-      return { ...slot, signed: signed ? { name: signed.name, capacity: signed.capacity, signedAt: signed.signedAt, level: signed.level ?? 'SIMPLE', ...(signed.qualified ? { qualified: { signer: signed.qualified.signer.subject, issuer: signed.qualified.signer.issuer, verifiedAt: signed.qualified.verifiedAt } } : {}) } : null };
+      return { ...slot, signed: signed ? { name: signed.name, capacity: signed.capacity, signedAt: signed.signedAt, level: signed.level ?? 'SIMPLE', ...(signed.qualified ? { qualified: { signer: signed.qualified.signer.subject, issuer: signed.qualified.signer.issuer, verifiedAt: signed.qualified.verifiedAt } } : {}), ...(signed.witness ? { witness: { name: signed.witness.name, attestedAt: signed.witness.attestedAt } } : {}) } : null };
     }),
     issued: agreement.issued ? { pdfHash: agreement.issued.pdfHash, pages: agreement.issued.pages, issuedAt: agreement.issued.issuedAt, signBy: agreement.issued.signBy, consentTextVersion: agreement.issued.consentTextVersion } : null,
-    final: agreement.final ? { pdfHash: agreement.final.pdfHash, pages: agreement.final.pages, executedAt: agreement.final.executedAt, seal: agreement.final.seal ?? null, container: agreement.final.container ?? null } : null,
+    final: agreement.final ? { pdfHash: agreement.final.pdfHash, pages: agreement.final.pages, executedAt: agreement.final.executedAt, seal: agreement.final.seal ?? null, container: agreement.final.container ?? null, deed: agreement.final.deed ?? null } : null,
     instrument: agreement.instrument ?? null,
     filed: agreement.filed ?? null,
     finalisation: agreement.finalisation ?? null,
@@ -1482,7 +1628,7 @@ export function summaryOf(agreement: SubcontractAgreement & { version_: number }
     supersedes: agreement.supersedes ?? null,
     supersededBy: agreement.supersededBy ?? null,
     history: viewer === 'HOST' ? agreement.history : agreement.history.map(({ at, action, from, to }) => ({ at, action, from, to })),
-    ...(viewer === 'HOST' ? { contractDraft: agreement.contractDraft ?? null, commitment: agreement.commitment ?? null, submittedBy: agreement.submittedBy ?? null, hostSignatoryUserId: agreement.hostSignatoryUserId, hostCapacity: agreement.hostCapacity, supplierSignatoryIds: agreement.supplierSignatoryIds } : {}),
+    ...(viewer === 'HOST' ? { contractDraft: agreement.contractDraft ?? null, commitment: agreement.commitment ?? null, submittedBy: agreement.submittedBy ?? null, hostSignatoryUserId: agreement.hostSignatoryUserId, hostCapacity: agreement.hostCapacity, hostSecondSignatoryUserId: agreement.hostSecondSignatoryUserId ?? null, hostSecondCapacity: agreement.hostSecondCapacity ?? null, supplierSignatoryIds: agreement.supplierSignatoryIds } : {}),
   };
 }
 
