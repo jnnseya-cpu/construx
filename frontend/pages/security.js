@@ -783,7 +783,7 @@ function tenancyView(tenancy) {
  * stop trying.
  */
 async function addPasskey(root) {
-  if (!window.PublicKeyCredential || !navigator.credentials?.create) {
+  if (!passkeysSupported()) {
     toast(
       'This browser cannot hold a passkey',
       'Passkeys need a secure origin (https, or localhost) and a browser with WebAuthn. Everything else on this page still works.',
@@ -796,48 +796,63 @@ async function addPasskey(root) {
   if (!label) return;
 
   try {
-    const options = await api.post('/v1/me/passkeys/register/begin', {});
-    const credential = await navigator.credentials.create({
-      publicKey: {
-        ...options,
-        challenge: fromBase64Url(options.challenge),
-        user: { ...options.user, id: fromBase64Url(options.user.id) },
-        excludeCredentials: options.excludeCredentials.map((entry) => ({ ...entry, id: fromBase64Url(entry.id) })),
-      },
-    });
-    if (!credential) {
+    if (!(await registerPasskey(label))) {
       toast('Nothing was registered', 'The browser returned no credential. Nothing has changed.', 'warn');
       return;
     }
-
-    await api.post('/v1/me/passkeys/register/complete', {
-      label,
-      credentialId: toBase64Url(credential.rawId),
-      clientDataJSON: toBase64Url(credential.response.clientDataJSON),
-      attestationObject: toBase64Url(credential.response.attestationObject),
-    });
     toast('Passkey added', `"${label}" can now sign you in without a code.`, 'ok');
     security(root);
   } catch (error) {
-    // The browser's own refusals, named. `NotAllowedError` is what both a
-    // cancellation and a timeout produce, and telling somebody their key failed
-    // when they simply pressed Escape is how a feature gets a reputation.
-    const named =
-      error?.name === 'NotAllowedError'
-        ? 'The request was cancelled or timed out. Nothing has changed.'
-        : error?.name === 'InvalidStateError'
-          ? 'This authenticator already holds a passkey for this account.'
-          : error?.name === 'SecurityError'
-            ? 'The browser refused because this page is not on a secure origin it recognises.'
-            : (error?.problem?.detail ?? error?.message ?? 'The browser refused the request.');
-    toast('Passkey not added', named, 'bad');
+    toast('Passkey not added', passkeyRefusal(error), 'bad');
   }
 }
 
-const fromBase64Url = (value) =>
+/** Whether this browser, on this origin, can hold a passkey at all. */
+export const passkeysSupported = () => Boolean(window.PublicKeyCredential && navigator.credentials?.create && navigator.credentials?.get);
+
+/**
+ * Register a passkey on this account from this device. Resolves the stored
+ * passkey, or null where the browser returned no credential.
+ */
+export async function registerPasskey(label) {
+  const options = await api.post('/v1/me/passkeys/register/begin', {});
+  const credential = await navigator.credentials.create({
+    publicKey: {
+      ...options,
+      challenge: fromBase64Url(options.challenge),
+      user: { ...options.user, id: fromBase64Url(options.user.id) },
+      excludeCredentials: options.excludeCredentials.map((entry) => ({ ...entry, id: fromBase64Url(entry.id) })),
+    },
+  });
+  if (!credential) return null;
+  const stored = await api.post('/v1/me/passkeys/register/complete', {
+    label,
+    credentialId: toBase64Url(credential.rawId),
+    clientDataJSON: toBase64Url(credential.response.clientDataJSON),
+    attestationObject: toBase64Url(credential.response.attestationObject),
+  });
+  return stored.passkey;
+}
+
+/**
+ * The browser's own refusals, named. `NotAllowedError` is what both a
+ * cancellation and a timeout produce, and telling somebody their key failed
+ * when they simply pressed Escape is how a feature gets a reputation.
+ */
+export function passkeyRefusal(error) {
+  return error?.name === 'NotAllowedError'
+    ? 'The request was cancelled or timed out. Nothing has changed.'
+    : error?.name === 'InvalidStateError'
+      ? 'This authenticator already holds a passkey for this account.'
+      : error?.name === 'SecurityError'
+        ? 'The browser refused because this page is not on a secure origin it recognises.'
+        : (error?.problem?.detail ?? error?.message ?? 'The browser refused the request.');
+}
+
+export const fromBase64Url = (value) =>
   Uint8Array.from(atob(String(value).replace(/-/g, '+').replace(/_/g, '/')), (character) => character.charCodeAt(0));
 
-const toBase64Url = (buffer) =>
+export const toBase64Url = (buffer) =>
   btoa(String.fromCharCode(...new Uint8Array(buffer))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
 export const _internals = { humanSignal, fromBase64Url, toBase64Url };

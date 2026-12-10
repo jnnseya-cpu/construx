@@ -792,6 +792,29 @@ released. What the operator looks after:
   `sig_<tenant>` (quarantine: `sigq_<tenant>`), encrypted like everything else
   and never named by an evidence record. Back them up with the store; deleting
   them makes finalisation of an unfinished revision fail.
+- **The seal** (`AGREEMENT_SEAL_KEY_PEM`, `AGREEMENT_SEAL_CERT_PEM`). With both
+  set, every executed PDF carries a PAdES seal any PDF reader checks; an
+  agreement drafted for *advanced* signatures cannot be issued without it.
+  Readiness shows the subject, the expiry and the SHA-256 fingerprint, and
+  DEGRADED when the key and certificate do not match, cannot be read or have
+  lapsed (finalisation then fails with the reason, and *Finalise again* works
+  once it is fixed). Either a certificate for an electronic seal from a trust
+  service — the seal is then the operating company's and readers recognise it —
+  or a self-signed one, which a reader shows as "issuer not trusted" and is
+  checked by the fingerprint published to customers:
+
+      openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+        -keyout seal.key -out seal.crt -days 1825 \
+        -subj "/CN=<company> agreement seal/O=<company>"
+
+  Set the two variables from those files (`\n` for newlines is accepted). Renew
+  before the expiry readiness shows; executed PDFs already sealed stay valid.
+  The key in a file is not a qualified signature creation device, so the seal is
+  never a *qualified* electronic seal, whatever certificate it uses.
+- **Passkeys for advanced signatures.** The relying party is `PUBLIC_BASE_URL`'s
+  host (or `AUTH_PASSKEY_RP_ID`): a signatory's passkey works only on that host,
+  so changing it means signatories add their passkeys again before they can sign
+  an advanced agreement.
 
 ### Secrets
 

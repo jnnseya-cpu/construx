@@ -1,3 +1,5 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { canonicalize } from '../../core/canonical.ts';
 import { DomainError, ForbiddenError } from '../../core/errors.ts';
 import { ulid } from '../../core/ids.ts';
 import { authorise, registerEvidence, write, type EngineContext } from '../../engines/context.ts';
@@ -8,12 +10,14 @@ import type { ExportDocument } from '../../export/exporter.ts';
 import type { FieldPlacement, SignatureFill } from '../../export/pdf.ts';
 import { issuerProfile } from '../../group/profile.ts';
 import type { AuthContext } from '../../identity/auth.ts';
+import { beginBoundAssertion, checkBoundEvidence, passkeysFor, verifyBoundAssertion, type AssertionInput, type BoundAssertionOptions } from '../../identity/passkeys.ts';
 import { stepUpSatisfied } from '../../identity/risk.ts';
 import { scopesForRoles } from '../../identity/scopes.ts';
 import { buildTransactionalMime } from '../../messaging/render.ts';
 import { sendMail } from '../../messaging/smtp.ts';
 import type { Platform } from '../../platform.ts';
 import { normaliseSignature, SIGNATURE_IMAGE, SignatureImageError, type Crop } from '../../signing/handwritten.ts';
+import { verifySeal } from '../../signing/pades.ts';
 import { inviteToProject } from '../invitation.ts';
 import { verifiedAddress } from '../orgemail.ts';
 import { payloadHash, replayedCreation, requireKey } from '../purchasing/commands.ts';
@@ -37,6 +41,7 @@ import {
   type SubcontractAgreement,
   expireLapsed,
   fileContract,
+  levelOf,
 } from './agreements.ts';
 import { isSupplierCaller, requireCoordination, states, text } from './shared.ts';
 
@@ -463,7 +468,15 @@ export async function artifactStatus(platform: Platform, ctx: EngineContext, agr
 
 // --- The sign command ----------------------------------------------------------------
 
-export type SignInput = { signingSessionId: string; artifactId: string; issuedPdfHash: string; consentTextVersion: string; consent: boolean };
+export type SignInput = {
+  signingSessionId: string;
+  artifactId: string;
+  issuedPdfHash: string;
+  consentTextVersion: string;
+  consent: boolean;
+  /** For an advanced signature: the passkey assertion over the binding `signatureChallenge` returned. */
+  passkey?: AssertionInput & { binding: string };
+};
 export type SignatureReceipt = { receiptId: string; agreementId: string; version: number; slotId: string; name: string; capacity: string; signedAt: string; status: AgreementStatus; finalising: boolean; replayed: boolean };
 
 const receipt = (agreement: SubcontractAgreement, evidence: SigningEvidence, status: AgreementStatus, replayed: boolean): SignatureReceipt => ({
@@ -497,6 +510,53 @@ export function signAgreement(platform: Platform, ctx: EngineContext, agreementI
     if (agreement.commands[key] !== hash) throw new DomainError('IDEMPOTENCY_CONFLICT', 'That Idempotency-Key was already used for a different request. Use a new key for a new request.', 409);
     return receipt(agreement, prior, agreement.status, true);
   }
+  const { slot, session, how, artifact, legalName } = readyToSign(platform, ctx, agreement, input);
+  const level = levelOf(agreement);
+  let passkey: SigningEvidence['passkey'];
+  if (level === 'ADVANCED') {
+    // Last, because verifying spends the challenge: nothing after it can refuse.
+    if (!input.passkey) throw new DomainError('PASSKEY_SIGNATURE_REQUIRED', 'This agreement is signed with an advanced signature: confirm it with your passkey.', 422, [{ field: 'passkey', message: 'Required' }]);
+    const expected = signingBinding(agreement, slot, legalName, artifact.imageHash!, session.id, ctx.auth.actorId, bindingNonce(input.passkey.binding));
+    if (input.passkey.binding !== expected) throw new DomainError('PASSKEY_BINDING_MISMATCH', 'Your passkey confirmed a different signature from this one. Start the signature again.', 422, [{ field: 'passkey', message: 'For another signature' }]);
+    passkey = verifyBoundAssertion(input.passkey, { actorId: ctx.auth.actorId, binding: expected });
+  }
+  const evidence: SigningEvidence = {
+    slotId: slot.slotId,
+    party: slot.party,
+    userId: ctx.auth.actorId,
+    actingOrgId: session.actingOrgId,
+    name: slot.name,
+    capacity: slot.capacity,
+    authority: slot.authority,
+    consentTextVersion: agreement.issued!.consentTextVersion,
+    consentText: consentText(legalName),
+    signedPdfBasisHash: agreement.issued!.pdfHash,
+    artifactId: artifact.id,
+    imageHash: artifact.imageHash!,
+    sessionId: session.id,
+    signedAt: new Date().toISOString(),
+    stepUp: how,
+    correlationId: ctx.correlationId,
+    commandKey: key,
+    level,
+    ...(passkey ? { passkey } : {}),
+  };
+  const signatures = [...agreement.signatures, evidence];
+  const complete = agreement.slots.every((candidate) => signatures.some((entry) => entry.slotId === candidate.slotId));
+  const status: AgreementStatus = complete ? 'FINALISING' : 'PARTIALLY_SIGNED';
+  commit(ctx, agreement, { eventType: 'AGREEMENT_SIGNATURE_RECORDED' }, { signatures }, status, 'sign', `${slot.name} signed for ${legalName}${level === 'ADVANCED' ? ' (advanced, by passkey)' : ''}`, undefined, { key, hash });
+  return receipt(agreement, evidence, status, false);
+}
+
+/**
+ * Everything that must be true before a signature is placed or a passkey is
+ * asked to confirm one: the caller's slot, the revision open for signature
+ * within its window, the issued PDF the caller read, no signature already in
+ * the slot, a live session, the caller's own scanned and clean upload, and the
+ * current consent statement.
+ */
+function readyToSign(platform: Platform, ctx: EngineContext, agreement: SubcontractAgreement & { version_: number }, input: Pick<SignInput, 'signingSessionId' | 'artifactId' | 'issuedPdfHash' | 'consentTextVersion'>) {
+  const version = agreement.version;
   const slot = callerSlot(platform, ctx, agreement);
   if (!SIGNABLE.includes(agreement.status) || !agreement.issued) {
     throw new DomainError('AGREEMENT_REVISION_STALE', `Revision ${version} is ${agreement.status.toLowerCase().replace(/_/g, ' ')}; it is not open for signature.${agreement.supersededBy ? ' A newer revision replaces it.' : ''}`, 412);
@@ -521,30 +581,55 @@ export function signAgreement(platform: Platform, ctx: EngineContext, agreementI
     throw new DomainError('SIGNING_CONSENT_REQUIRED', 'The consent statement has changed since you read it. Read it again and tick it.', 422, [{ field: 'consentTextVersion', message: 'Not the current statement' }]);
   }
   const legalName = slot.party === 'HOST' ? agreement.parties.host.legalName : agreement.parties.supplier.legalName;
-  const evidence: SigningEvidence = {
+  return { slot, session, how, artifact, legalName };
+}
+
+/**
+ * The exact statement a signatory's passkey signs for an advanced signature:
+ * this revision, this field, the issued PDF by its hash, the consent statement
+ * by its version and hash, the scan by its hash, the session and the person —
+ * and a server nonce, so no two statements are alike. Canonical JSON, so it is
+ * the same text whoever composes it.
+ */
+function signingBinding(agreement: SubcontractAgreement, slot: SignatorySlot, legalName: string, imageHash: string, sessionId: string, userId: string, nonce: string): string {
+  return canonicalize({
+    purpose: 'Sign subcontract agreement',
+    agreementRevisionId: agreement.id,
+    reference: agreement.reference,
+    revision: agreement.version,
     slotId: slot.slotId,
-    party: slot.party,
-    userId: ctx.auth.actorId,
-    actingOrgId: session.actingOrgId,
-    name: slot.name,
-    capacity: slot.capacity,
-    authority: slot.authority,
-    consentTextVersion: agreement.issued.consentTextVersion,
-    consentText: consentText(legalName),
-    signedPdfBasisHash: agreement.issued.pdfHash,
-    artifactId: artifact.id,
-    imageHash: artifact.imageHash,
-    sessionId: session.id,
-    signedAt: new Date().toISOString(),
-    stepUp: how,
-    correlationId: ctx.correlationId,
-    commandKey: key,
-  };
-  const signatures = [...agreement.signatures, evidence];
-  const complete = agreement.slots.every((candidate) => signatures.some((entry) => entry.slotId === candidate.slotId));
-  const status: AgreementStatus = complete ? 'FINALISING' : 'PARTIALLY_SIGNED';
-  commit(ctx, agreement, { eventType: 'AGREEMENT_SIGNATURE_RECORDED' }, { signatures }, status, 'sign', `${slot.name} signed for ${legalName}`, undefined, { key, hash });
-  return receipt(agreement, evidence, status, false);
+    signsFor: legalName,
+    signatoryUserId: userId,
+    issuedPdfHash: agreement.issued!.pdfHash,
+    consentTextVersion: agreement.issued!.consentTextVersion,
+    consentTextHash: `sha256:${createHash('sha256').update(consentText(legalName), 'utf8').digest('hex')}`,
+    imageHash,
+    signingSessionId: sessionId,
+    nonce,
+  });
+}
+
+function bindingNonce(binding: unknown): string {
+  try {
+    const nonce = (JSON.parse(String(binding)) as { nonce?: unknown }).nonce;
+    return typeof nonce === 'string' ? nonce : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Ask the signatory's passkey to confirm an advanced signature: every check
+ * signing makes, then a challenge derived from the binding. The browser hands
+ * the options to the authenticator and sends the assertion with the signature.
+ */
+export function signatureChallenge(platform: Platform, ctx: EngineContext, agreementId: string, version: number, input: Pick<SignInput, 'signingSessionId' | 'artifactId' | 'issuedPdfHash' | 'consentTextVersion'>): { binding: string; publicKey: BoundAssertionOptions } {
+  requireCoordination(ctx);
+  const agreement = revisionOf(ctx, agreementId, version);
+  const { slot, session, artifact, legalName } = readyToSign(platform, ctx, agreement, input);
+  if (levelOf(agreement) !== 'ADVANCED') throw new DomainError('PASSKEY_NOT_USED', 'This agreement is signed with a simple electronic signature; no passkey confirmation is asked for.', 409);
+  const binding = signingBinding(agreement, slot, legalName, artifact.imageHash!, session.id, ctx.auth.actorId, randomBytes(16).toString('base64url'));
+  return { binding, publicKey: beginBoundAssertion(ctx.auth.actorId, binding) };
 }
 
 // --- Finalisation ---------------------------------------------------------------------
@@ -581,10 +666,13 @@ export async function finaliseAgreement(platform: Platform, where: { tenantId: s
     try {
       const snapshotHeld = await platform.evidence.fetch(where.tenantId, agreement.issued.snapshotHash);
       const snapshot = JSON.parse(snapshotHeld.bytes.toString('utf8')) as ExportDocument;
+      const level = levelOf(agreement);
       const fills = new Map<string, SignatureFill>();
       for (const entry of agreement.signatures) {
+        // An advanced signature is checked again from its own evidence before it is placed.
+        if (level === 'ADVANCED' && !(entry.passkey && checkBoundEvidence(entry.passkey))) throw new Error(`${entry.name}’s passkey confirmation does not verify.`);
         const image = await platform.evidence.fetch(signatureNamespace(where.tenantId), entry.imageHash);
-        fills.set(entry.slotId, { png: image.bytes, lines: [`Signed by ${entry.name}, ${entry.capacity}`, `${entry.signedAt.slice(0, 19).replace('T', ' ')} UTC · consent ${entry.consentTextVersion}`] });
+        fills.set(entry.slotId, { png: image.bytes, lines: [`Signed by ${entry.name}, ${entry.capacity}`, `${entry.signedAt.slice(0, 19).replace('T', ' ')} UTC · consent ${entry.consentTextVersion}${entry.level === 'ADVANCED' ? ' · advanced, confirmed by passkey' : ''}`] });
       }
       if (agreement.slots.some((slot) => !fills.has(slot.slotId))) throw new Error('A signature is missing.');
       for (const annex of agreement.annexes) {
@@ -594,8 +682,20 @@ export async function finaliseAgreement(platform: Platform, where: { tenantId: s
       if (rendition.pages !== agreement.issued.pages) throw new Error(`The executed rendition has ${rendition.pages} pages; the issued one has ${agreement.issued.pages}.`);
       if (!placementsEqual(rendition.fields, agreement.issued.fields)) throw new Error('A signature field is not where the issued rendition put it.');
       if (rendition.fields.some((field) => !field.filled)) throw new Error('A signature field was left empty.');
-      const pdfHash = hashBytes(rendition.pdf);
-      await platform.evidence.store(where.tenantId, pdfHash, rendition.pdf, 'application/pdf');
+      // Sealed where a seal is configured, and always for advanced signatures;
+      // the seal is checked as a reader would check it before anything is kept.
+      let pdf = rendition.pdf;
+      let seal: NonNullable<SubcontractAgreement['final']>['seal'];
+      if (platform.seal.configured || level === 'ADVANCED') {
+        const sealedAt = new Date();
+        const described = platform.seal.describe();
+        pdf = platform.seal.seal(rendition.pdf, { name: agreement.parties.host.legalName, reason: `${agreement.reference} revision ${agreement.version}, executed`, at: sealedAt });
+        const check = verifySeal(pdf);
+        if (!check.valid || check.fingerprint256 !== described.fingerprint256) throw new Error('The seal on the executed PDF does not verify.');
+        seal = { subject: described.subject, issuer: described.issuer, selfSigned: described.selfSigned, fingerprint256: described.fingerprint256, sealedAt: sealedAt.toISOString() };
+      }
+      const pdfHash = hashBytes(pdf);
+      await platform.evidence.store(where.tenantId, pdfHash, pdf, 'application/pdf');
 
       // Re-read after the store: recorded only if it is still waiting for this.
       const now = ctx.ledger.get(AGREEMENT(where.id))!;
@@ -612,7 +712,7 @@ export async function finaliseAgreement(platform: Platform, where: { tenantId: s
         filed,
         final: {
           pdfHash,
-          bytes: rendition.pdf.length,
+          bytes: pdf.length,
           pages: rendition.pages,
           executedAt: at,
           renditionVersion: 1,
@@ -622,6 +722,7 @@ export async function finaliseAgreement(platform: Platform, where: { tenantId: s
             annexes: current.annexes.map((annex) => ({ title: annex.title, kind: annex.kind, hash: annex.evidenceHash })),
             signatures: current.signatures.map((entry) => ({ slotId: entry.slotId, imageHash: entry.imageHash, signedAt: entry.signedAt })),
           },
+          ...(seal ? { seal } : {}),
         },
         deliveries,
         finalisation: { attempts: (current.finalisation?.attempts ?? 0) + 1, lastAttemptAt: at },
@@ -853,7 +954,7 @@ export function agreementView(platform: Platform, ctx: EngineContext, agreementI
   const legalName = slot ? (slot.party === 'HOST' ? agreement.parties.host.legalName : agreement.parties.supplier.legalName) : undefined;
   return {
     ...summaryOf(agreement, viewer),
-    mySlot: slot ? { slotId: slot.slotId, party: slot.party, name: slot.name, capacity: slot.capacity, signed: signed ? { signedAt: signed.signedAt } : null, authorityCurrent: authorityCurrent(platform, ctx, agreement, slot), canSign: !signed && SIGNABLE.includes(agreement.status) && authorityCurrent(platform, ctx, agreement, slot) } : null,
+    mySlot: slot ? { slotId: slot.slotId, party: slot.party, name: slot.name, capacity: slot.capacity, signed: signed ? { signedAt: signed.signedAt } : null, authorityCurrent: authorityCurrent(platform, ctx, agreement, slot), canSign: !signed && SIGNABLE.includes(agreement.status) && authorityCurrent(platform, ctx, agreement, slot), hasPasskey: passkeysFor(ctx.auth.actorId).length > 0 } : null,
     ...(slot && legalName ? { consentText: consentText(legalName), consentTextVersion: agreement.issued?.consentTextVersion ?? CONSENT_TEXT_VERSION } : {}),
     supplierActions: viewer === 'SUPPLIER' && SIGNABLE.includes(agreement.status) ? ['query', ...(slot ? ['decline', 'sign'] : [])] : [],
   };

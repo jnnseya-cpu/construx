@@ -13400,15 +13400,42 @@ export const ROUTES: Route[] = [
   },
   {
     method: 'POST',
+    pattern: '/v1/subcontract-agreements/:agreementId/revisions/:version/sign-challenge',
+    // The specification's own path (§13.4). The project is the agreement's; the
+    // membership gate and every project check run on it as on any project route.
+    guest: 'SCOPED',
+    description: 'For an advanced signature: every check signing makes, then the exact statement your passkey signs (the binding) and the WebAuthn options to sign it with. Send the assertion with the signature',
+    schema: {
+      type: 'object',
+      required: ['signingSessionId', 'artifactId', 'issuedPdfHash', 'consentTextVersion'],
+      properties: { signingSessionId: stringField, artifactId: stringField, issuedPdfHash: stringField, consentTextVersion: stringField },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => subSigning.signatureChallenge(platform, agreementContext(platform, ctx), ctx.params.agreementId as string, Number(ctx.params.version), body(ctx)),
+  },
+  {
+    method: 'POST',
     pattern: '/v1/subcontract-agreements/:agreementId/revisions/:version/sign',
     // The specification's own path (§13.4). The project is the agreement's; the
     // membership gate and every project check run on it as on any project route.
     guest: 'SCOPED',
-    description: 'Sign: consent=true, the consent text version shown, the hash of the PDF reviewed, the session and the scanned signature. One signature per slot; a replay returns the same receipt. Needs an Idempotency-Key',
+    description: 'Sign: consent=true, the consent text version shown, the hash of the PDF reviewed, the session and the scanned signature — and, for an advanced signature, the passkey assertion over the binding sign-challenge returned. One signature per slot; a replay returns the same receipt. Needs an Idempotency-Key',
     schema: {
       type: 'object',
       required: ['signingSessionId', 'artifactId', 'issuedPdfHash', 'consentTextVersion', 'consent'],
-      properties: { signingSessionId: stringField, artifactId: stringField, issuedPdfHash: stringField, consentTextVersion: stringField, consent: { type: 'boolean' } },
+      properties: {
+        signingSessionId: stringField,
+        artifactId: stringField,
+        issuedPdfHash: stringField,
+        consentTextVersion: stringField,
+        consent: { type: 'boolean' },
+        passkey: {
+          type: 'object',
+          required: ['binding', 'credentialId', 'clientDataJSON', 'authenticatorData', 'signature'],
+          properties: { binding: stringField, credentialId: stringField, clientDataJSON: stringField, authenticatorData: stringField, signature: stringField },
+          additionalProperties: false,
+        },
+      },
       additionalProperties: false,
     },
     handler: (platform, ctx) => {

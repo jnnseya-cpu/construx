@@ -2,6 +2,7 @@ import { api } from '../lib/api.js';
 import { command } from '../lib/command.js';
 import { badge, date, html, humanise, modal, notice, reading, render, statusTone, table, toast } from '../lib/ui.js';
 import { can, hasModule } from '../app.js';
+import { fromBase64Url, passkeyRefusal, passkeysSupported, registerPasskey, toBase64Url } from './security.js';
 
 /**
  * Subcontract agreements, signed before start (specification §13).
@@ -46,6 +47,10 @@ const JURISDICTIONS = [
 const PROFILES = [
   { value: 'SIMPLE_CONTRACT', label: 'Simple contract, signed in the platform' },
   { value: 'DEED', label: 'Deed (executed outside the platform, then verified)' },
+];
+const LEVELS = [
+  { value: 'SIMPLE', label: 'Simple: scanned signature and consent, after a fresh verification' },
+  { value: 'ADVANCED', label: 'Advanced: as simple, confirmed by each signatory’s own passkey, and the executed PDF sealed' },
 ];
 const lines = (text) => String(text ?? '').split('\n').map((line) => line.trim()).filter(Boolean);
 const short = (hash) => String(hash ?? '').replace(/^sha256:/, '').slice(0, 12);
@@ -112,6 +117,8 @@ function summaryBlock(view) {
       <dt>Governing law</dt><dd>${humanise(view.jurisdiction)} · ${view.executionProfile === 'DEED' ? 'a deed' : 'a simple contract'}</dd>
       <dt>Contract sum</dt><dd>${view.contractSum} · ${view.vatBasis}</dd>
       <dt>Programme</dt><dd>${date(view.startOn)} to ${date(view.finishOn)}</dd>
+      <dt>Signatures</dt><dd>${view.signatureLevel === 'ADVANCED' ? 'Advanced electronic signatures: each signatory confirms with their own passkey, and the executed PDF is sealed' : 'Simple electronic signatures: a scanned signature placed by an explicit consent'}</dd>
+      ${view.final?.seal ? html`<dt>Seal</dt><dd>The executed PDF is sealed by ${view.final.seal.subject}${view.final.seal.selfSigned ? ' (self-signed: compare the fingerprint)' : `, certified by ${view.final.seal.issuer}`}. SHA-256 fingerprint <span class="mono">${view.final.seal.fingerprint256}</span>. Any PDF reader can check the seal; any change to the file breaks it.</dd>` : ''}
     </dl>
     <h4>Scope covered</h4>
     ${table({
@@ -125,7 +132,7 @@ function summaryBlock(view) {
     <h4>Annexes</h4>
     ${table({ headers: ['Precedence', 'Annex', 'Kind', 'SHA-256'], rows: view.annexes.map((annex) => [String(annex.precedence), annex.title, humanise(annex.kind), html`<span class="mono">${short(annex.evidenceHash)}…</span>`]), empty: 'No annexes' })}
     <h4>Signatures</h4>
-    ${table({ headers: ['For', 'Signatory', 'Signed'], rows: view.slots.map((slot) => [slot.party === 'HOST' ? view.parties.host.legalName : view.parties.supplier.legalName, `${slot.name}, ${slot.capacity}`, slot.signed ? `${date(slot.signed.signedAt)} (UTC ${slot.signed.signedAt.slice(11, 16)})` : badge('Outstanding', 'warn')]), empty: 'Fixed when it is issued' })}
+    ${table({ headers: ['For', 'Signatory', 'Signed'], rows: view.slots.map((slot) => [slot.party === 'HOST' ? view.parties.host.legalName : view.parties.supplier.legalName, `${slot.name}, ${slot.capacity}`, slot.signed ? `${date(slot.signed.signedAt)} (UTC ${slot.signed.signedAt.slice(11, 16)})${slot.signed.level === 'ADVANCED' ? ' · confirmed by passkey' : ''}` : badge('Outstanding', 'warn')]), empty: 'Fixed when it is issued' })}
     ${view.queries?.length ? html`<h4>Queries</h4>${view.queries.map((query) => html`<div style="margin-top:6px"><b>${date(query.at)}</b> ${query.text}${query.answer ? html`<div class="sub">Answer: ${query.answer}</div>` : html`<div class="sub">${badge('Unanswered', 'warn')}</div>`}</div>`)}` : ''}
   `;
 }
@@ -173,6 +180,8 @@ export async function signAgreement(projectId, view) {
     return false;
   }
   const legalName = view.mySlot.party === 'HOST' ? view.parties.host.legalName : view.parties.supplier.legalName;
+  const advanced = view.signatureLevel === 'ADVANCED';
+  let hasPasskey = Boolean(view.mySlot.hasPasskey);
   return new Promise((resolveSigning) => {
     const host = document.createElement('div');
     host.className = 'modal-host';
@@ -190,6 +199,10 @@ export async function signAgreement(projectId, view) {
           <canvas data-sig-canvas width="640" height="240" style="max-width:100%;border:1px solid var(--line);touch-action:none;display:none" aria-label="Your signature photograph, for cropping"></canvas>
           <div class="actions" data-sig-actions hidden><button class="btn quiet sm" type="button" data-sig-reset>Reset the crop</button><button class="btn sm" type="button" data-sig-use>Use this signature</button></div>
           <div data-sig-preview></div>
+          ${advanced ? html`<div style="margin-top:12px" data-sig-advanced>
+            <div class="sub">An advanced electronic signature: when you tick the statement, your device asks for your PIN, fingerprint or face, and your own passkey confirms exactly this signature.</div>
+            <div data-sig-passkey></div>
+          </div>` : ''}
           <div style="margin-top:12px">
             <label style="display:flex;gap:10px;align-items:flex-start;cursor:pointer;line-height:1.5">
               <input type="checkbox" data-sig-consent disabled style="margin-top:4px;width:20px;height:20px;flex:none">
@@ -213,6 +226,35 @@ export async function signAgreement(projectId, view) {
     let crop = null;
     let artifactId = null;
     let signed = false;
+
+    // An advanced signature needs a passkey on this account; one can be added here, from this device.
+    const showPasskeyState = () => {
+      const slot = $('[data-sig-passkey]');
+      if (!slot) return;
+      if (!passkeysSupported()) {
+        render(slot, notice('This browser cannot hold a passkey (it needs https and WebAuthn), so it cannot make this signature. Open the agreement on a device that can.', 'bad'));
+        return;
+      }
+      // A passkey lives on the device that made it: one held on another device is no use here, so one can be added.
+      render(
+        slot,
+        hasPasskey
+          ? html`<div class="sub">${badge('Passkey ready', 'ok')} Your passkey is on another device? <button class="btn quiet sm" type="button" data-sig-add-passkey>Add one on this device</button></div>`
+          : html`${notice('Your account has no passkey yet. Add one on this device; it takes a moment and is also how you can sign in without a code.', 'warn')}<button class="btn quiet sm" type="button" data-sig-add-passkey>Add a passkey on this device</button>`,
+      );
+      $('[data-sig-add-passkey]').addEventListener('click', async () => {
+        try {
+          if (await registerPasskey('Added while signing an agreement')) {
+            hasPasskey = true;
+            showPasskeyState();
+            say('Passkey added on this device.', 'ok');
+          }
+        } catch (error) {
+          say(`No passkey added: ${passkeyRefusal(error)}`, 'bad');
+        }
+      });
+    };
+    if (advanced) showPasskeyState();
 
     const draw = () => {
       if (!bitmap) return;
@@ -332,10 +374,39 @@ export async function signAgreement(projectId, view) {
       const box = event.target;
       if (!box.checked || !artifactId) return;
       box.disabled = true;
-      say('Signing…');
       const key = crypto.randomUUID();
-      const send = () => api.post(`/v1/subcontract-agreements/${view.agreementId}/revisions/${view.version}/sign`, { signingSessionId: session.sessionId, artifactId, issuedPdfHash: session.pdfHash, consentTextVersion: session.consentTextVersion, consent: true }, { idempotencyKey: key });
+      const basis = { signingSessionId: session.sessionId, artifactId, issuedPdfHash: session.pdfHash, consentTextVersion: session.consentTextVersion };
       try {
+        let passkey;
+        if (advanced) {
+          if (!hasPasskey || !passkeysSupported()) throw new Error('Add a passkey on this device first.');
+          say('Confirm with your passkey…');
+          const challenge = await withStepUp(() => api.post(`/v1/subcontract-agreements/${view.agreementId}/revisions/${view.version}/sign-challenge`, basis));
+          let credential;
+          try {
+            credential = await navigator.credentials.get({
+              publicKey: {
+                challenge: fromBase64Url(challenge.publicKey.challenge),
+                rpId: challenge.publicKey.rpId,
+                timeout: challenge.publicKey.timeout,
+                userVerification: 'required',
+                allowCredentials: challenge.publicKey.allowCredentials.map((entry) => ({ type: 'public-key', id: fromBase64Url(entry.id) })),
+              },
+            });
+          } catch (error) {
+            throw new Error(passkeyRefusal(error));
+          }
+          if (!credential) throw new Error('The browser returned no passkey answer. Nothing was signed.');
+          passkey = {
+            binding: challenge.binding,
+            credentialId: toBase64Url(credential.rawId),
+            clientDataJSON: toBase64Url(credential.response.clientDataJSON),
+            authenticatorData: toBase64Url(credential.response.authenticatorData),
+            signature: toBase64Url(credential.response.signature),
+          };
+        }
+        say('Signing…');
+        const send = () => api.post(`/v1/subcontract-agreements/${view.agreementId}/revisions/${view.version}/sign`, { ...basis, consent: true, ...(passkey ? { passkey } : {}) }, { idempotencyKey: key });
         const receipt = await withStepUp(send);
         signed = true;
         clear();
@@ -579,6 +650,7 @@ export async function hostAgreements(container, projectId, register, refresh) {
     const schedule = row?.annexes.find((annex) => annex.kind !== 'CONDITIONS');
     return [
       ...commonFields.map((field) => ({ ...field, ...(row ? { value: { supplierId: row.supplierId, packageIds: row.packageIds, formName: row.form.name, formEdition: row.form.edition, jurisdiction: row.jurisdiction, executionProfile: row.executionProfile, contractSumMinor: row.contractSumMinor, vatBasis: row.vatBasis, startOn: row.startOn, finishOn: row.finishOn }[field.name] } : {}) })),
+      { name: 'signatureLevel', label: 'Electronic signature', type: 'select', required: true, value: row?.signatureLevel ?? 'SIMPLE', options: LEVELS, hint: 'Advanced needs every signatory to have a passkey on their account. Neither is a qualified electronic signature.' },
       { name: 'amendments', label: 'Amendments to the form, one per line', type: 'textarea', required: false, value: row?.amendments.join('\n') ?? '' },
       ...(approvedDrafts.length ? [{ name: 'contractDraftId', label: 'Approved contract particulars (Contracts Studio) it must agree with', type: 'select', required: false, value: row?.contractDraft?.draftId ?? '', options: [{ value: '', label: 'None' }, ...approvedDrafts.map((draft) => ({ value: draft.id, label: `${draft.reference} — ${draft.title}` }))] }] : []),
       { name: 'commitmentId', label: 'Subcontract or order id this agreement prices (checked against its value)', type: 'text', required: false, value: row?.commitment?.contractId ?? '' },
@@ -604,6 +676,7 @@ export async function hostAgreements(container, projectId, register, refresh) {
       form: { name: values.formName, edition: values.formEdition },
       jurisdiction: values.jurisdiction,
       executionProfile: values.executionProfile,
+      signatureLevel: values.signatureLevel || 'SIMPLE',
       amendments: lines(values.amendments),
       ...(values.contractDraftId ? { contractDraftId: values.contractDraftId } : {}),
       ...(values.commitmentId ? { commitmentId: values.commitmentId.trim() } : {}),

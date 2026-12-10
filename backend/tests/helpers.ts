@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { createHash, createSign, generateKeyPairSync, randomBytes, sign as signWith, X509Certificate } from 'node:crypto';
 import { currentCodeFor, useAuthenticatorClock } from '../src/identity/authenticators.ts';
+import { relyingParty } from '../src/identity/passkeys.ts';
+import * as der from '../src/signing/der.ts';
 import { totp } from '../src/identity/totp.ts';
 
 /**
@@ -242,4 +245,157 @@ export async function completeSignIn(base: string, verified: Record<string, unkn
   });
   assert.ok(confirmed.accessToken, `enrolment was not confirmed: ${JSON.stringify(confirmed)}`);
   return String(confirmed.accessToken);
+}
+
+// --- WebAuthn ------------------------------------------------------------------
+
+/**
+ * A working passkey authenticator, built out of `node:crypto`.
+ *
+ * Everything a real one produces: a P-256 (or RSA) key pair, CBOR-encoded
+ * attested credential data, and signatures over the exact bytes WebAuthn
+ * defines. Give each simulated device its own `credentialId` when a test holds
+ * several.
+ */
+export function authenticator(options: { rpId?: string; algorithm?: 'ES256' | 'RS256'; credentialId?: string } = {}) {
+  const rpId = options.rpId ?? relyingParty().id;
+  const algorithm = options.algorithm ?? 'ES256';
+  const pair =
+    algorithm === 'ES256'
+      ? generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+      : generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const credentialId = Buffer.from(options.credentialId ?? 'credential-id-0123456789abcdef01');
+
+  // The public key as COSE, which is what the authenticator actually returns.
+  const cose = (() => {
+    if (algorithm === 'ES256') {
+      const raw = pair.publicKey.export({ format: 'der', type: 'spki' }) as Buffer;
+      // The uncompressed point is the last 65 bytes of a P-256 SPKI.
+      const point = raw.subarray(raw.length - 65);
+      return cborMap([
+        [1, 2],
+        [3, -7],
+        [-1, 1],
+        [-2, point.subarray(1, 33)],
+        [-3, point.subarray(33, 65)],
+      ]);
+    }
+    const jwk = pair.publicKey.export({ format: 'jwk' }) as { n: string; e: string };
+    return cborMap([
+      [1, 3],
+      [3, -257],
+      [-1, Buffer.from(jwk.n, 'base64url')],
+      [-2, Buffer.from(jwk.e, 'base64url')],
+    ]);
+  })();
+
+  const authData = (flags: number, signCount: number, attested: boolean) => {
+    const head = Buffer.concat([
+      createHash('sha256').update(rpId).digest(),
+      Buffer.from([flags]),
+      (() => {
+        const counter = Buffer.alloc(4);
+        counter.writeUInt32BE(signCount);
+        return counter;
+      })(),
+    ]);
+    if (!attested) return head;
+    const idLength = Buffer.alloc(2);
+    idLength.writeUInt16BE(credentialId.length);
+    return Buffer.concat([head, Buffer.alloc(16), idLength, credentialId, cose]);
+  };
+
+  const clientData = (type: string, challenge: string, origin = relyingParty().origin) =>
+    Buffer.from(JSON.stringify({ type, challenge, origin })).toString('base64url');
+
+  return {
+    credentialId: credentialId.toString('base64url'),
+    register(challenge: string, { flags = 0x45, signCount = 0 } = {}) {
+      return {
+        credentialId: credentialId.toString('base64url'),
+        clientDataJSON: clientData('webauthn.create', challenge),
+        attestationObject: cborMap([
+          ['fmt', 'none'],
+          ['attStmt', new Map()],
+          ['authData', authData(flags, signCount, true)],
+        ]).toString('base64url'),
+      };
+    },
+    assert(challenge: string, { flags = 0x05, signCount = 1, origin, type = 'webauthn.get' } = {} as never) {
+      const data = authData(flags, signCount, false);
+      const client = clientData(type, challenge, origin);
+      const signed = Buffer.concat([data, createHash('sha256').update(Buffer.from(client, 'base64url')).digest()]);
+      const signature =
+        algorithm === 'ES256'
+          ? signWith('sha256', signed, { key: pair.privateKey, dsaEncoding: 'der' })
+          : createSign('sha256').update(signed).sign(pair.privateKey);
+      return {
+        credentialId: credentialId.toString('base64url'),
+        clientDataJSON: client,
+        authenticatorData: data.toString('base64url'),
+        signature: signature.toString('base64url'),
+      };
+    },
+  };
+}
+
+/** Minimal CBOR *encoder*, for the test authenticator only. */
+export function cborMap(entries: Array<[unknown, unknown]> | Map<unknown, unknown>): Buffer {
+  const list = entries instanceof Map ? [...entries.entries()] : entries;
+  return Buffer.concat([head(5, list.length), ...list.flatMap(([key, value]) => [encode(key), encode(value)])]);
+}
+
+function head(major: number, argument: number): Buffer {
+  if (argument < 24) return Buffer.from([(major << 5) | argument]);
+  if (argument < 256) return Buffer.from([(major << 5) | 24, argument]);
+  if (argument < 65536) return Buffer.from([(major << 5) | 25, argument >> 8, argument & 0xff]);
+  const out = Buffer.alloc(5);
+  out[0] = (major << 5) | 26;
+  out.writeUInt32BE(argument, 1);
+  return out;
+}
+
+function encode(value: unknown): Buffer {
+  if (typeof value === 'number') {
+    return value >= 0 ? head(0, value) : head(1, -1 - value);
+  }
+  if (typeof value === 'string') return Buffer.concat([head(3, Buffer.byteLength(value)), Buffer.from(value)]);
+  if (value instanceof Uint8Array) return Buffer.concat([head(2, value.length), Buffer.from(value)]);
+  if (value instanceof Map) return cborMap(value);
+  throw new Error(`the test encoder cannot encode ${typeof value}`);
+}
+
+// --- Seal certificates -----------------------------------------------------------
+
+/**
+ * A key and a self-signed X.509 certificate for the agreement seal, built with
+ * the platform's own DER writer and checked by `node:crypto` on the way out —
+ * so the seal can be tested without openssl on the machine.
+ */
+export function sealIdentity(options: { keyType?: 'ec' | 'rsa'; commonName?: string; validFrom?: Date; validTo?: Date } = {}): { keyPem: string; certPem: string } {
+  const ec = (options.keyType ?? 'ec') === 'ec';
+  const pair = ec ? generateKeyPairSync('ec', { namedCurve: 'prime256v1' }) : generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const name = der.sequence(
+    der.setOf(der.sequence(der.objectId('2.5.4.10'), der.utf8('Meridian Infrastructure Ltd'))),
+    der.setOf(der.sequence(der.objectId('2.5.4.3'), der.utf8(options.commonName ?? 'Meridian agreement seal'))),
+  );
+  const algorithm = ec ? der.sequence(der.objectId('1.2.840.10045.4.3.2')) : der.sequence(der.objectId('1.2.840.113549.1.1.11'), der.NULL);
+  const tbs = der.sequence(
+    der.context(0, der.integer(2)),
+    der.unsignedInteger(randomBytes(8)),
+    algorithm,
+    name,
+    der.sequence(der.time(options.validFrom ?? new Date(Date.now() - 86_400_000)), der.time(options.validTo ?? new Date(Date.now() + 365 * 86_400_000))),
+    name,
+    pair.publicKey.export({ type: 'spki', format: 'der' }) as Buffer,
+  );
+  const signature = ec ? signWith('sha256', tbs, { key: pair.privateKey, dsaEncoding: 'der' }) : signWith('sha256', tbs, pair.privateKey);
+  const certificate = der.sequence(tbs, algorithm, der.bitString(signature));
+  const parsed = new X509Certificate(certificate);
+  assert.ok(parsed.verify(parsed.publicKey), 'the test certificate signs itself');
+  const body = certificate.toString('base64').replace(/.{64}/g, '$&\n');
+  return {
+    keyPem: pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+    certPem: `-----BEGIN CERTIFICATE-----\n${body}${body.endsWith('\n') ? '' : '\n'}-----END CERTIFICATE-----\n`,
+  };
 }

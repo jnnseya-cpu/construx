@@ -335,7 +335,14 @@ export function passkeysForTenant(tenantId: string): PasskeyRecord[] {
 
 // --- Challenges --------------------------------------------------------------
 
-type Challenge = { challenge: string; actorId?: string; ceremony: 'create' | 'get'; expiresAt: number };
+type Challenge = {
+  challenge: string;
+  actorId?: string;
+  ceremony: 'create' | 'get';
+  expiresAt: number;
+  /** For a signature over a transaction: the exact text the challenge was derived from. */
+  binding?: string;
+};
 
 const challenges = new Map<string, Challenge>();
 
@@ -632,8 +639,25 @@ export type AssertionResult = {
  */
 export function verifyAssertion(input: AssertionInput, now = new Date()): AssertionResult {
   const clientData = readClientData(input.clientDataJSON, 'webauthn.get');
-  spendChallenge(clientData.challenge, 'get');
+  const held = spendChallenge(clientData.challenge, 'get');
+  // A challenge issued for a transaction signs that transaction, not a sign-in.
+  if (held.binding !== undefined) throw new DomainError('PASSKEY_CEREMONY_MISMATCH', 'That challenge was issued for a signature, not a sign-in', 401);
+  const { passkey, authData } = checkAssertion(input, now);
+  return {
+    actorId: passkey.actorId,
+    tenantId: passkey.tenantId,
+    passkeyId: passkey.id,
+    label: passkey.label,
+    userVerified: authData.userVerified,
+  };
+}
 
+/**
+ * The checks every assertion passes once its challenge is spent: a registered,
+ * unrevoked credential, this relying party, a person present, a signature by
+ * the registered key, and a counter that moved. Records the use.
+ */
+function checkAssertion(input: AssertionInput, now: Date): { passkey: PasskeyRecord; authData: AuthenticatorData } {
   const passkey = store.get(input.credentialId);
   // One answer for an unknown credential and a revoked one, so nobody can
   // enumerate which credentials this platform holds.
@@ -669,14 +693,121 @@ export function verifyAssertion(input: AssertionInput, now = new Date()): Assert
   }
 
   store.put({ ...passkey, signCount: authData.signCount, lastUsedAt: now.toISOString(), userVerified: authData.userVerified });
+  return { passkey, authData };
+}
 
+// --- A signature over a transaction ------------------------------------------
+
+/**
+ * Ask a person's own passkey to sign one transaction.
+ *
+ * The challenge is not random here: it is the SHA-256 of `binding`, a text the
+ * caller composes naming exactly what is being agreed to (and a server nonce,
+ * so no two are alike). So the assertion the authenticator returns is a
+ * signature, by a key that never leaves the person's device and is released
+ * only after it verifies them (a PIN or a biometric), over that text — and
+ * anybody holding the text, the assertion and the public key can check it
+ * later without this server.
+ *
+ * Only the person's own credentials are offered, and user verification is
+ * required, not preferred: "sole control" is the point of the ceremony.
+ */
+export type BoundAssertionOptions = {
+  challenge: string;
+  rpId: string;
+  timeout: number;
+  userVerification: 'required';
+  allowCredentials: Array<{ type: 'public-key'; id: string }>;
+};
+
+export function beginBoundAssertion(actorId: string, binding: string): BoundAssertionOptions {
+  const held = passkeysFor(actorId);
+  if (held.length === 0) {
+    throw new DomainError('PASSKEY_REQUIRED', 'This needs a signature by your own passkey, and your account has none. Add one under Security, then sign.', 409);
+  }
+  const challenge = createHash('sha256').update(binding, 'utf8').digest('base64url');
+  challenges.set(challenge, { challenge, actorId, ceremony: 'get', expiresAt: Date.now() + CHALLENGE_TTL_MS, binding });
   return {
-    actorId: passkey.actorId,
-    tenantId: passkey.tenantId,
-    passkeyId: passkey.id,
-    label: passkey.label,
-    userVerified: authData.userVerified,
+    challenge,
+    rpId: relyingParty().id,
+    timeout: CHALLENGE_TTL_MS,
+    userVerification: 'required',
+    allowCredentials: held.map((passkey) => ({ type: 'public-key', id: passkey.credentialId })),
   };
+}
+
+/** What a bound assertion leaves on the record: enough to check it again without this server. */
+export type BoundAssertionEvidence = {
+  passkeyId: string;
+  credentialId: string;
+  /** SPKI DER, base64. */
+  publicKey: string;
+  algorithm: PasskeyAlgorithm;
+  binding: string;
+  challenge: string;
+  clientDataJSON: string;
+  authenticatorData: string;
+  signature: string;
+  userVerified: true;
+  signCount: number;
+};
+
+/**
+ * Verify an assertion over the transaction `binding` names, by this person.
+ * Refused unless the challenge was issued for exactly that binding and person,
+ * the credential is theirs, and the authenticator verified them.
+ */
+export function verifyBoundAssertion(input: AssertionInput, expected: { actorId: string; binding: string }, now = new Date()): BoundAssertionEvidence {
+  const clientData = readClientData(input.clientDataJSON, 'webauthn.get');
+  const held = spendChallenge(clientData.challenge, 'get');
+  if (held.binding !== expected.binding || held.actorId !== expected.actorId) {
+    throw new DomainError('PASSKEY_BINDING_MISMATCH', 'That passkey signature was made for something else. Start the signature again.', 401);
+  }
+  const registered = store.get(input.credentialId);
+  if (!registered || registered.revokedAt || registered.actorId !== expected.actorId) {
+    throw new DomainError('PASSKEY_UNKNOWN', 'That passkey is not registered to you here', 401);
+  }
+  const { passkey, authData } = checkAssertion(input, now);
+  if (!authData.userVerified) {
+    throw new DomainError('PASSKEY_USER_NOT_VERIFIED', 'The authenticator did not verify you (no PIN or biometric), so this is not a signature under your sole control.', 401);
+  }
+  return {
+    passkeyId: passkey.id,
+    credentialId: passkey.credentialId,
+    publicKey: passkey.publicKey,
+    algorithm: passkey.algorithm,
+    binding: expected.binding,
+    challenge: held.challenge,
+    clientDataJSON: input.clientDataJSON,
+    authenticatorData: input.authenticatorData,
+    signature: input.signature,
+    userVerified: true,
+    signCount: authData.signCount,
+  };
+}
+
+/**
+ * Check recorded evidence again, from itself alone: the challenge is the hash
+ * of the binding, the client data is a `webauthn.get` over that challenge, the
+ * authenticator verified the person, and the signature verifies under the
+ * recorded public key.
+ */
+export function checkBoundEvidence(evidence: BoundAssertionEvidence): boolean {
+  try {
+    if (createHash('sha256').update(evidence.binding, 'utf8').digest('base64url') !== evidence.challenge) return false;
+    const client = JSON.parse(Buffer.from(evidence.clientDataJSON, 'base64url').toString('utf8')) as ClientData;
+    if (client.type !== 'webauthn.get' || client.challenge !== evidence.challenge) return false;
+    const authDataBytes = Buffer.from(evidence.authenticatorData, 'base64url');
+    if (!parseAuthenticatorData(authDataBytes).userVerified) return false;
+    const signed = Buffer.concat([authDataBytes, createHash('sha256').update(Buffer.from(evidence.clientDataJSON, 'base64url')).digest()]);
+    const key = createPublicKey({ key: Buffer.from(evidence.publicKey, 'base64'), format: 'der', type: 'spki' });
+    const signature = Buffer.from(evidence.signature, 'base64url');
+    return evidence.algorithm === 'ES256'
+      ? verifySignature('sha256', signed, { key, dsaEncoding: 'der' }, signature)
+      : createVerify('sha256').update(signed).verify(key, signature);
+  } catch {
+    return false;
+  }
 }
 
 /** Revoke a passkey. Same refusal for missing and someone else's. */

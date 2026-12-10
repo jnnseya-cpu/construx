@@ -2065,12 +2065,21 @@ export const config = {
    * - `sweepMinutes`: how often unfinished finalisations and unsent
    *   deliveries are picked up again (after a crash, a store outage or a relay
    *   outage). 0 turns the sweep off.
+   * - `sealKeyPem` / `sealCertPem`: the key (EC P-256 or RSA, PKCS8 or SEC1
+   *   PEM) and certificate (PEM, the seal's own first, then any intermediates)
+   *   the executed PDF is sealed with (`signing/pades.ts`). Both unset means no
+   *   seal, and an agreement that asks for advanced signatures cannot be issued.
+   *   A certificate for an electronic seal from a trust service makes the seal
+   *   the operating company's; a self-signed one is checked by its fingerprint.
+   *   `\n` is expanded, as for `SIGNING_PRIVATE_KEY_PEM`.
    */
   agreements: {
     signingDays: num('AGREEMENT_SIGNING_DAYS', 30),
     sessionMinutes: num('AGREEMENT_SESSION_MINUTES', 15),
     attachmentMaxBytes: num('AGREEMENT_ATTACHMENT_MAX_BYTES', 10 * 1024 * 1024),
     sweepMinutes: num('AGREEMENT_SWEEP_MINUTES', 5),
+    sealKeyPem: str('AGREEMENT_SEAL_KEY_PEM', '').replace(/\\n/g, '\n'),
+    sealCertPem: str('AGREEMENT_SEAL_CERT_PEM', '').replace(/\\n/g, '\n'),
   },
 
   /**

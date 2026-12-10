@@ -2,6 +2,7 @@ import { assertProductionSafety, config, environmentReport, isProduction, isPubl
 import { lastSelfReach } from '../ops/selfreach.ts';
 import * as conversions from '../site/conversions.ts';
 import { signingPosition } from '../identity/secrets.ts';
+import { AgreementSeal } from '../signing/pades.ts';
 import { parseTrustedProxies } from './clientaddress.ts';
 
 /**
@@ -92,6 +93,31 @@ function pair(
     detail: state === 'CONFIGURED' ? wired : state === 'DEGRADED' ? half : absent,
     env,
   };
+}
+
+/**
+ * The seal on executed agreements. Configured and unreadable, mismatched or
+ * expired is DEGRADED, not CONFIGURED: finalisation would fail on it.
+ */
+function agreementSeal(now: Date) {
+  const seal = new AgreementSeal();
+  const base = { key: 'agreements.seal', label: 'Seal on executed agreements', critical: false, env: ['AGREEMENT_SEAL_KEY_PEM', 'AGREEMENT_SEAL_CERT_PEM'] };
+  if (!seal.configured) {
+    return { ...base, state: 'NOT_SET' as const, detail: 'No seal key and certificate. Executed agreements are kept and their hashes are on the ledger, but the PDF carries no digital seal a reader can check, and an agreement cannot be issued for advanced signatures.' };
+  }
+  try {
+    const described = seal.describe();
+    if (now.toISOString() > described.validTo || now.toISOString() < described.validFrom) {
+      return { ...base, state: 'DEGRADED' as const, detail: `The seal certificate is valid from ${described.validFrom} to ${described.validTo}; finalisation is refused outside that.` };
+    }
+    return {
+      ...base,
+      state: 'CONFIGURED' as const,
+      detail: `Executed agreements are sealed (PAdES) by ${described.subject}, ${described.selfSigned ? 'a self-signed certificate checked by its fingerprint' : `issued by ${described.issuer}`}, until ${described.validTo.slice(0, 10)}. SHA-256 fingerprint ${described.fingerprint256}.`,
+    };
+  } catch (error) {
+    return { ...base, state: 'DEGRADED' as const, detail: `The seal is configured and cannot be used: ${error instanceof Error ? error.message : String(error)}` };
+  }
 }
 
 export function readiness(now = new Date()): Readiness {
@@ -263,6 +289,7 @@ export function readiness(now = new Date()): Readiness {
           : 'An Ed25519 key is loaded. The platform can witness a signature and the witness survives a restart.',
       env: ['SIGNING_PRIVATE_KEY_PEM'],
     },
+    agreementSeal(now),
     {
       key: 'transport.trustedProxies',
       label: 'Client address behind a proxy',

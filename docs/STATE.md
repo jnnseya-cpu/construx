@@ -40795,7 +40795,7 @@ the sign command, finalisation, delivery, bounces and the sweep), with
 - **API paths** follow §13's: everything about one revision sits at
   `/v1/subcontract-agreements/:agreementId/revisions/:version/…` (review,
   issue, revise, void, query, answer, decline, dispute, restore, the signing
-  session, the scan upload, sign, retry finalisation, the deliveries, the
+  session, the scan upload, the passkey challenge, sign, retry finalisation, the deliveries, the
   executed instrument, the PDFs and the view). The path names no project, so
   `agreementContext` looks the agreement up, refuses one of another tenant as
   not found, and then runs the same `projectContext` every project route runs
@@ -40825,7 +40825,7 @@ the sign command, finalisation, delivery, bounces and the sweep), with
   the CDE shows *Contracts in the CDE* to an award reader, with the executed
   PDF; each agreement row says when it was filed.
 
-**Tested** (`tests/agreements.test.ts`, 29, plus the coordination suite's
+**Tested** (`tests/agreements.test.ts`, 33, plus the coordination suite's
 fixtures moved onto verified historic agreements): every §13.5 scenario —
 start without signing refused while collaboration works; one signature placed
 in the right field with name, capacity and time; a replay returning the same
@@ -40864,7 +40864,82 @@ reflow at 360px. It found two defects the unit tests
 could not (a stale variable that stopped the card drawing, and the clearance
 that hid it from the commercial manager).
 
-**Not done:** an advanced or qualified electronic signature (no certificate,
-no trust service) — the electronic route is a simple electronic signature with
-an explicit consent, which is why deeds and Scotland go the alternative route.
+**Advanced electronic signatures and the seal.** An agreement is drafted for
+SIMPLE or ADVANCED signatures (`signatureLevel`, default SIMPLE; agreements
+from before carry none and are SIMPLE).
+
+- **The seal** (`signing/pades.ts`, `signing/der.ts`). With
+  `AGREEMENT_SEAL_KEY_PEM` and `AGREEMENT_SEAL_CERT_PEM` set (EC P-256 or RSA),
+  every executed PDF is sealed before it is kept: a PAdES baseline B-B
+  signature (`/ETSI.CAdES.detached`) added as an incremental update, a CMS
+  SignedData over the byte ranges with content type, message digest and signing
+  certificate as signed attributes. Finalisation checks the seal as a reader
+  would before it stores anything; a configured seal that fails (mismatched,
+  unreadable, lapsed) fails finalisation with the reason. The seal's subject,
+  issuer and fingerprint are on the record and the agreement's view. Readiness
+  reports it (NOT_SET, CONFIGURED with the fingerprint, DEGRADED). Zero
+  dependencies: the DER writer and reader are the platform's own.
+- **The signatory's passkey.** For ADVANCED, signing asks
+  (`POST …/revisions/:version/sign-challenge`) for every check signing makes,
+  then a challenge that is the SHA-256 of a canonical *binding*: this revision,
+  the slot, the party signed for, the person, the issued PDF's hash, the consent
+  statement's version and hash, the scan's hash, the session and a server
+  nonce. Only the person's own passkeys are offered, user verification is
+  *required*. The sign command carries the assertion and the binding; the
+  server re-composes the binding from what is being signed, refuses any other
+  (`PASSKEY_BINDING_MISMATCH`), another person's key (`PASSKEY_UNKNOWN`), an
+  authenticator that did not verify the person (`PASSKEY_USER_NOT_VERIFIED`),
+  a replay, and a missing answer (`PASSKEY_SIGNATURE_REQUIRED`). The evidence
+  kept — public key, binding, challenge, client data, authenticator data,
+  signature — re-verifies from itself alone (`checkBoundEvidence`), and
+  finalisation checks it again before placing the signature. A sign-in
+  challenge never signs a transaction and the reverse. The field's line says
+  "advanced, confirmed by passkey".
+- **Issue** of an ADVANCED revision is refused until every signatory holds a
+  passkey (`SIGNATORY_NO_PASSKEY`) and the seal is configured
+  (`SEAL_UNCONFIGURED`). On screen: the level is chosen on the drafting form;
+  the signing panel says the signature is advanced, offers *Add a passkey on
+  this device* (also where the person's passkey is on another device), and
+  after the tick asks the device for the PIN or biometric.
+
+What this is and is not, plainly. With ADVANCED, the signature is uniquely
+linked to and identifies the signatory (a key registered to their account,
+which was bound to their appointed authority), is made with data under their
+sole control (a passkey that leaves no device, released only after user
+verification), and is linked to the data so any change is detectable (the
+binding names the issued PDF's hash; the seal covers the executed PDF) — the
+four properties of an advanced electronic signature in UK and EU eIDAS. It is
+**not** a qualified electronic signature: that needs a qualified certificate
+issued to each signatory by a qualified trust service provider and a qualified
+signature creation device, and neither is built. Nor is the seal a qualified
+electronic seal whatever certificate it is given, because its key is a file on
+the server rather than in a qualified device.
+
+**Tested:** `tests/pades.test.ts` (6) — EC and RSA seals that cover the whole
+file and verify by the module, by an independent reading of the byte ranges
+and the message digest, and by `openssl cms -verify` where openssl is on the
+machine (it is on the CI runners); any changed byte and anything appended
+fail; an Ed25519 key, a certificate for another key, an unreadable one and a
+lapsed one refused; readiness. `tests/security.test.ts` (3 more) — the bound
+assertion: the challenge derived from the binding, evidence re-verifying alone
+and failing for another binding, refusals without user verification, for
+another binding or person, on replay, across sign-in and signature, for
+another person's passkey, and with no passkey at all. `tests/agreements.test.ts`
+(33) — issue blocked without passkeys and without the seal; each refusal at
+signing recording nothing; an advanced agreement signed by both parties'
+passkeys, executed, sealed, both fields saying how; the routes, including the
+challenge refused to another supplier and a malformed answer refused by the
+schema; and every executed PDF in the suite sealed and verified.
+`tools/agreementwalk.mjs` drives it in Chromium with a virtual platform
+authenticator: both signatories add a passkey under Security, the agreement
+is then issued, each signs with the passkey verifying them, and the executed
+PDF's seal verifies. The seal also verified as *Signature is Valid, Total
+document signed* by poppler's `pdfsig` here (not on CI, which lacks it).
+
+**Not done:** qualified electronic signatures and a qualified seal (no
+qualified trust service, no qualified signature creation device). So deeds
+(which need a witness) and Scotland (where a self-proving document needs a
+qualified signature) still go the alternative route; whether an advanced
+signature is enough for a particular Scottish subcontract is a legal judgement
+the platform does not make for the user.
 

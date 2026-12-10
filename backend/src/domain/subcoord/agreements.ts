@@ -8,6 +8,7 @@ import type { DocumentBlock, ExportDocument } from '../../export/exporter.ts';
 import { renderPdf, type FieldPlacement } from '../../export/pdf.ts';
 import type { EntityRef } from '../../goldenthread/types.ts';
 import { issuerProfile } from '../../group/profile.ts';
+import { passkeysFor, type BoundAssertionEvidence } from '../../identity/passkeys.ts';
 import { notify } from '../../notifications/notify.ts';
 import { PLATFORM_BRANDING } from '../../notifications/render.ts';
 import type { Platform } from '../../platform.ts';
@@ -75,6 +76,19 @@ export type AnnexKind = (typeof ANNEX_KINDS)[number];
 
 /** The version of the consent statement a signature is given under. A change to the wording is a new version. */
 export const CONSENT_TEXT_VERSION = 'AGREEMENT-CONSENT-1';
+
+/**
+ * How the signatories sign. SIMPLE: the scanned signature placed by an
+ * explicit consent, after a fresh sign-in or step-up. ADVANCED: the same, and
+ * each signatory's own passkey — a key that never leaves their device and is
+ * released only after it verifies them — signs a statement naming the issued
+ * PDF's hash, their field, the consent text and their scan; and the executed
+ * PDF carries the platform's seal, so any later change is detectable from the
+ * file alone. Neither is a qualified electronic signature.
+ */
+export const SIGNATURE_LEVELS = ['SIMPLE', 'ADVANCED'] as const;
+export type SignatureLevel = (typeof SIGNATURE_LEVELS)[number];
+export const levelOf = (agreement: Pick<SubcontractAgreement, 'signatureLevel'>): SignatureLevel => agreement.signatureLevel ?? 'SIMPLE';
 export function consentText(legalName: string): string {
   return `I have reviewed this agreement and its listed annexes. I am authorised to sign for ${legalName}. By ticking this box, I agree to the terms and authorise CONSTRUX to place my scanned handwritten signature on this exact agreement revision.`;
 }
@@ -105,6 +119,10 @@ export type SigningEvidence = {
   stepUp: 'FRESH_SIGN_IN' | 'STEP_UP';
   correlationId: string;
   commandKey: string;
+  /** Absent on signatures recorded before levels existed, which were SIMPLE. */
+  level?: SignatureLevel;
+  /** For an advanced signature: the signatory's passkey assertion over `passkey.binding`, checkable without this server. */
+  passkey?: BoundAssertionEvidence;
 };
 
 export type DeliveryStatus = 'PENDING' | 'SENT' | 'AMBIGUOUS' | 'FAILED' | 'BOUNCED';
@@ -139,6 +157,8 @@ export type SubcontractAgreement = {
   form: { name: string; edition: string };
   jurisdiction: Jurisdiction;
   executionProfile: ExecutionProfile;
+  /** Absent on agreements drafted before levels existed, which were SIMPLE. */
+  signatureLevel?: SignatureLevel;
   amendments: string[];
   contractDraft?: { draftId: string; reference: string; revisionHash: string };
   commitment?: { contractId: string; reference: string; valueMinor: number };
@@ -179,6 +199,8 @@ export type SubcontractAgreement = {
     executedAt: string;
     renditionVersion: number;
     manifest: { issuedPdfHash: string; snapshotHash: string; annexes: Array<{ title: string; kind: AnnexKind; hash: string }>; signatures: Array<{ slotId: string; imageHash: string; signedAt: string }> };
+    /** The platform's seal on the executed PDF, where one is configured (`signing/pades.ts`). */
+    seal?: { subject: string; issuer: string; selfSigned: boolean; fingerprint256: string; sealedAt: string };
   };
   /** Where the executed revision is filed in the CDE's contracts area. */
   filed?: { containerId: string; filedAt: string };
@@ -302,6 +324,7 @@ export type AgreementDraftInput = {
   form: { name: string; edition: string };
   jurisdiction: Jurisdiction;
   executionProfile: ExecutionProfile;
+  signatureLevel?: SignatureLevel;
   amendments?: string[];
   contractDraftId?: string;
   commitmentId?: string;
@@ -329,6 +352,8 @@ function normaliseDraft(ctx: EngineContext, input: AgreementDraftInput) {
   for (const packageId of packageIds) coordinationOf(packageOf(ctx, packageId));
   if (!(JURISDICTIONS as readonly string[]).includes(input.jurisdiction)) throw new DomainError('FIELD_INVALID', `jurisdiction is one of ${JURISDICTIONS.join(', ')}.`, 422, [{ field: 'jurisdiction', message: 'Unknown' }]);
   if (!(EXECUTION_PROFILES as readonly string[]).includes(input.executionProfile)) throw new DomainError('FIELD_INVALID', `executionProfile is one of ${EXECUTION_PROFILES.join(', ')}.`, 422, [{ field: 'executionProfile', message: 'Unknown' }]);
+  const signatureLevel = input.signatureLevel ?? 'SIMPLE';
+  if (!(SIGNATURE_LEVELS as readonly string[]).includes(signatureLevel)) throw new DomainError('FIELD_INVALID', `signatureLevel is one of ${SIGNATURE_LEVELS.join(', ')}.`, 422, [{ field: 'signatureLevel', message: 'Unknown' }]);
   const sum = Number(input.contractSumMinor);
   if (!Number.isSafeInteger(sum) || sum <= 0) throw new DomainError('FIELD_INVALID', 'contractSumMinor is the contract sum in minor units, above zero.', 422, [{ field: 'contractSumMinor', message: 'A positive whole number' }]);
   const startOn = DATE(input.startOn, 'startOn');
@@ -371,6 +396,7 @@ function normaliseDraft(ctx: EngineContext, input: AgreementDraftInput) {
     form: { name: text(input.form?.name, 'form.name', 2, 160), edition: text(input.form?.edition, 'form.edition', 1, 60) },
     jurisdiction: input.jurisdiction,
     executionProfile: input.executionProfile,
+    signatureLevel,
     amendments: (input.amendments ?? []).map((line, index) => text(line, `amendments[${index}]`, 2, 500)),
     contractSumMinor: sum,
     currency,
@@ -627,6 +653,35 @@ export async function issueFindings(platform: Platform, ctx: EngineContext, agre
     if (entry && !(await platform.evidence.holds(ctx.tenantId, entry.evidenceHash))) {
       findings.push(finding('SIGNATORY_EVIDENCE_NOT_HELD', entry.name, `The evidence of ${entry.name}’s authority is named and its file is not held.`, 'Upload the evidence of authority.', [id]));
     }
+  }
+  if (levelOf(agreement) === 'ADVANCED') findings.push(...advancedFindings(platform, ctx, agreement));
+  return findings;
+}
+
+/**
+ * What an advanced signature needs before anybody is asked for one: the seal
+ * the executed PDF will carry, and a passkey on every signatory's account —
+ * found now, not by a signatory at the moment of signing.
+ */
+function advancedFindings(platform: Platform, ctx: EngineContext, agreement: SubcontractAgreement): Finding[] {
+  const findings: Finding[] = [];
+  if (!platform.seal.available) {
+    findings.push(finding('SEAL_UNCONFIGURED', agreement.reference, 'Advanced signatures are completed by the platform’s seal on the executed PDF, and this deployment has no seal key and certificate configured.', 'Ask the operator to configure AGREEMENT_SEAL_KEY_PEM and AGREEMENT_SEAL_CERT_PEM, or draft it for simple electronic signatures.'));
+  }
+  const people: Array<{ userId: string; name: string }> = [{ userId: agreement.hostSignatoryUserId, name: agreement.hostSignatoryUserId }];
+  for (const id of agreement.supplierSignatoryIds) {
+    const entry = signatories(ctx).find((candidate) => candidate.id === id);
+    if (entry?.status === 'BOUND' && entry.userId) people.push({ userId: entry.userId, name: entry.name });
+  }
+  for (const person of people) {
+    if (passkeysFor(person.userId).length > 0) continue;
+    let name = person.name;
+    try {
+      name = platform.user(person.userId).name;
+    } catch {
+      // A host signatory who is not a user is already a SIGNATORY_NOT_AUTHORISED finding.
+    }
+    findings.push(finding('SIGNATORY_NO_PASSKEY', name, `${name} has no passkey, and an advanced signature is made with the signatory’s own passkey.`, 'They add a passkey under Security (it takes a minute), then issue.', [person.userId]));
   }
   return findings;
 }
@@ -1161,7 +1216,7 @@ export async function verifyExecutedInstrument(platform: Platform, ctx: EngineCo
   const at = new Date().toISOString();
   let coverage = agreement.coverage;
   if (agreement.route === 'ALTERNATIVE') {
-    const findings = (await issueFindings(platform, ctx, agreement, at)).filter((entry) => !['ROUTE_NOT_ELECTRONIC', 'SIGNATORY_NOT_AUTHORISED', 'SIGNATORY_EVIDENCE_NOT_HELD', 'RECIPIENT_UNVERIFIED'].includes(entry.code));
+    const findings = (await issueFindings(platform, ctx, agreement, at)).filter((entry) => !['ROUTE_NOT_ELECTRONIC', 'SIGNATORY_NOT_AUTHORISED', 'SIGNATORY_EVIDENCE_NOT_HELD', 'RECIPIENT_UNVERIFIED', 'SEAL_UNCONFIGURED', 'SIGNATORY_NO_PASSKEY'].includes(entry.code));
     if (findings.length) throw blocked('INSTRUMENT_BLOCKED', `Revision ${version} cannot be recorded as executed: ${findings.length} blocking finding${findings.length === 1 ? '' : 's'}.`, findings);
     coverage = coverageNow(ctx, agreement.supplierId, agreement.packageIds, at);
   }
@@ -1352,6 +1407,7 @@ export function summaryOf(agreement: SubcontractAgreement & { version_: number }
     form: agreement.form,
     jurisdiction: agreement.jurisdiction,
     executionProfile: agreement.executionProfile,
+    signatureLevel: levelOf(agreement),
     amendments: agreement.amendments,
     contractSum: money(agreement.contractSumMinor, agreement.currency),
     contractSumMinor: agreement.contractSumMinor,
@@ -1365,10 +1421,10 @@ export function summaryOf(agreement: SubcontractAgreement & { version_: number }
     annexes: agreement.annexes,
     slots: agreement.slots.map((slot) => {
       const signed = agreement.signatures.find((entry) => entry.slotId === slot.slotId);
-      return { ...slot, signed: signed ? { name: signed.name, capacity: signed.capacity, signedAt: signed.signedAt } : null };
+      return { ...slot, signed: signed ? { name: signed.name, capacity: signed.capacity, signedAt: signed.signedAt, level: signed.level ?? 'SIMPLE' } : null };
     }),
     issued: agreement.issued ? { pdfHash: agreement.issued.pdfHash, pages: agreement.issued.pages, issuedAt: agreement.issued.issuedAt, signBy: agreement.issued.signBy, consentTextVersion: agreement.issued.consentTextVersion } : null,
-    final: agreement.final ? { pdfHash: agreement.final.pdfHash, pages: agreement.final.pages, executedAt: agreement.final.executedAt } : null,
+    final: agreement.final ? { pdfHash: agreement.final.pdfHash, pages: agreement.final.pages, executedAt: agreement.final.executedAt, seal: agreement.final.seal ?? null } : null,
     instrument: agreement.instrument ?? null,
     filed: agreement.filed ?? null,
     finalisation: agreement.finalisation ?? null,

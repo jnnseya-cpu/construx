@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { createHash, createSign, generateKeyPairSync, sign as signWith } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import type { Server } from 'node:http';
 import { after, before, beforeEach, describe, it } from 'node:test';
-import { throwsCode } from './helpers.ts';
+import { authenticator, cborMap, throwsCode } from './helpers.ts';
 import { config } from '../src/config.ts';
 import {
   checkBinding,
@@ -26,7 +26,9 @@ import {
 } from '../src/identity/risk.ts';
 import {
   beginAuthentication,
+  beginBoundAssertion,
   beginRegistration,
+  checkBoundEvidence,
   completeRegistration,
   decodeCbor,
   parseAuthenticatorData,
@@ -36,6 +38,7 @@ import {
   resetPasskeys,
   revokePasskey,
   verifyAssertion,
+  verifyBoundAssertion,
 } from '../src/identity/passkeys.ts';
 import { clearFailures, recordFailure } from '../src/identity/lockout.ts';
 import { createGateway } from '../src/api/gateway.ts';
@@ -355,122 +358,9 @@ describe('risk-based step-up', () => {
 
 // ────────────────────────────────────────────────────────────── passkeys ───
 
-/**
- * A working authenticator, built out of `node:crypto`.
- *
- * Everything a real one produces: a P-256 key pair, CBOR-encoded attested
- * credential data, and ECDSA signatures over the exact bytes WebAuthn defines.
- * Every negative test below takes a ceremony this produces and changes one
- * thing, so each refusal is a real attack rather than a malformed blob.
- */
-function authenticator(options: { rpId?: string; algorithm?: 'ES256' | 'RS256' } = {}) {
-  const rpId = options.rpId ?? relyingParty().id;
-  const algorithm = options.algorithm ?? 'ES256';
-  const pair =
-    algorithm === 'ES256'
-      ? generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
-      : generateKeyPairSync('rsa', { modulusLength: 2048 });
-  const credentialId = Buffer.from('credential-id-0123456789abcdef01');
-
-  // The public key as COSE, which is what the authenticator actually returns.
-  const cose = (() => {
-    if (algorithm === 'ES256') {
-      const raw = pair.publicKey.export({ format: 'der', type: 'spki' }) as Buffer;
-      // The uncompressed point is the last 65 bytes of a P-256 SPKI.
-      const point = raw.subarray(raw.length - 65);
-      return cborMap([
-        [1, 2],
-        [3, -7],
-        [-1, 1],
-        [-2, point.subarray(1, 33)],
-        [-3, point.subarray(33, 65)],
-      ]);
-    }
-    const jwk = pair.publicKey.export({ format: 'jwk' }) as { n: string; e: string };
-    return cborMap([
-      [1, 3],
-      [3, -257],
-      [-1, Buffer.from(jwk.n, 'base64url')],
-      [-2, Buffer.from(jwk.e, 'base64url')],
-    ]);
-  })();
-
-  const authData = (flags: number, signCount: number, attested: boolean) => {
-    const head = Buffer.concat([
-      createHash('sha256').update(rpId).digest(),
-      Buffer.from([flags]),
-      (() => {
-        const counter = Buffer.alloc(4);
-        counter.writeUInt32BE(signCount);
-        return counter;
-      })(),
-    ]);
-    if (!attested) return head;
-    const idLength = Buffer.alloc(2);
-    idLength.writeUInt16BE(credentialId.length);
-    return Buffer.concat([head, Buffer.alloc(16), idLength, credentialId, cose]);
-  };
-
-  const clientData = (type: string, challenge: string, origin = relyingParty().origin) =>
-    Buffer.from(JSON.stringify({ type, challenge, origin })).toString('base64url');
-
-  return {
-    credentialId: credentialId.toString('base64url'),
-    register(challenge: string, { flags = 0x45, signCount = 0 } = {}) {
-      return {
-        credentialId: credentialId.toString('base64url'),
-        clientDataJSON: clientData('webauthn.create', challenge),
-        attestationObject: cborMap([
-          ['fmt', 'none'],
-          ['attStmt', new Map()],
-          ['authData', authData(flags, signCount, true)],
-        ]).toString('base64url'),
-      };
-    },
-    assert(challenge: string, { flags = 0x05, signCount = 1, origin, type = 'webauthn.get' } = {} as never) {
-      const data = authData(flags, signCount, false);
-      const client = clientData(type, challenge, origin);
-      const signed = Buffer.concat([data, createHash('sha256').update(Buffer.from(client, 'base64url')).digest()]);
-      const signature =
-        algorithm === 'ES256'
-          ? signWith('sha256', signed, { key: pair.privateKey, dsaEncoding: 'der' })
-          : createSign('sha256').update(signed).sign(pair.privateKey);
-      return {
-        credentialId: credentialId.toString('base64url'),
-        clientDataJSON: client,
-        authenticatorData: data.toString('base64url'),
-        signature: signature.toString('base64url'),
-      };
-    },
-  };
-}
-
-/** Minimal CBOR *encoder*, for the test authenticator only. */
-function cborMap(entries: Array<[unknown, unknown]> | Map<unknown, unknown>): Buffer {
-  const list = entries instanceof Map ? [...entries.entries()] : entries;
-  return Buffer.concat([head(5, list.length), ...list.flatMap(([key, value]) => [encode(key), encode(value)])]);
-}
-
-function head(major: number, argument: number): Buffer {
-  if (argument < 24) return Buffer.from([(major << 5) | argument]);
-  if (argument < 256) return Buffer.from([(major << 5) | 24, argument]);
-  if (argument < 65536) return Buffer.from([(major << 5) | 25, argument >> 8, argument & 0xff]);
-  const out = Buffer.alloc(5);
-  out[0] = (major << 5) | 26;
-  out.writeUInt32BE(argument, 1);
-  return out;
-}
-
-function encode(value: unknown): Buffer {
-  if (typeof value === 'number') {
-    return value >= 0 ? head(0, value) : head(1, -1 - value);
-  }
-  if (typeof value === 'string') return Buffer.concat([head(3, Buffer.byteLength(value)), Buffer.from(value)]);
-  if (value instanceof Uint8Array) return Buffer.concat([head(2, value.length), Buffer.from(value)]);
-  if (value instanceof Map) return cborMap(value);
-  throw new Error(`the test encoder cannot encode ${typeof value}`);
-}
-
+// The authenticator these tests drive is `authenticator()` in helpers.ts: a
+// working one built out of `node:crypto`, so each refusal below is a real
+// ceremony with one thing changed rather than a malformed blob.
 describe('the CBOR decoder', () => {
   it('reads the shapes WebAuthn uses', () => {
     const encoded = cborMap([
@@ -744,6 +634,54 @@ describe('passkey authentication', () => {
     revokePasskey({ passkeyId: held.id, actorId: ACTOR, by: ACTOR });
     assert.equal(passkeysFor(ACTOR).length, 0);
     throwsCode(() => revokePasskey({ passkeyId: held.id, actorId: ACTOR, by: ACTOR }), 'PASSKEY_NOT_FOUND');
+  });
+});
+
+describe('a passkey signature over a transaction', () => {
+  const enrol = (actorId = ACTOR, credentialId?: string) => {
+    const key = authenticator(credentialId ? { credentialId } : {});
+    completeRegistration({ actorId, tenantId: TENANT, label: 'Touch ID', ...key.register(beginRegistration({ actorId, email: `${actorId}@example.com`, displayName: 'Person' }).challenge) });
+    return key;
+  };
+  const binding = (what: string) => JSON.stringify({ purpose: 'Sign', what, nonce: Math.random().toString(36) });
+
+  it('signs exactly the binding, by the person, with user verification — and the record checks again on its own', () => {
+    const key = enrol();
+    const text = binding('SA-0001 revision 1');
+    const options = beginBoundAssertion(ACTOR, text);
+    assert.equal(options.userVerification, 'required');
+    assert.deepEqual(options.allowCredentials.map((entry) => entry.id), [key.credentialId]);
+    assert.equal(options.challenge, createHash('sha256').update(text).digest('base64url'), 'the challenge is derived from the binding');
+    const evidence = verifyBoundAssertion(key.assert(options.challenge, { signCount: 2 } as never), { actorId: ACTOR, binding: text });
+    assert.equal(evidence.binding, text);
+    assert.equal(checkBoundEvidence(evidence), true);
+    assert.equal(checkBoundEvidence({ ...evidence, binding: binding('another agreement') }), false, 'another statement does not verify');
+    assert.equal(checkBoundEvidence({ ...evidence, signature: key.assert(options.challenge, { signCount: 3 } as never).signature.replace(/^./, 'A') }), false);
+  });
+
+  it('refuses without user verification, for another binding or person, on replay, and as a sign-in', () => {
+    const key = enrol();
+    const first = binding('one');
+    throwsCode(() => verifyBoundAssertion(key.assert(beginBoundAssertion(ACTOR, first).challenge, { flags: 0x01, signCount: 2 } as never), { actorId: ACTOR, binding: first }), 'PASSKEY_USER_NOT_VERIFIED');
+    const second = binding('two');
+    throwsCode(() => verifyBoundAssertion(key.assert(beginBoundAssertion(ACTOR, second).challenge, { signCount: 3 } as never), { actorId: ACTOR, binding: binding('three') }), 'PASSKEY_BINDING_MISMATCH');
+    const fourth = binding('four');
+    throwsCode(() => verifyBoundAssertion(key.assert(beginBoundAssertion(ACTOR, fourth).challenge, { signCount: 4 } as never), { actorId: 'someone-else', binding: fourth }), 'PASSKEY_BINDING_MISMATCH');
+    const fifth = binding('five');
+    const assertion = key.assert(beginBoundAssertion(ACTOR, fifth).challenge, { signCount: 5 } as never);
+    verifyBoundAssertion(assertion, { actorId: ACTOR, binding: fifth });
+    throwsCode(() => verifyBoundAssertion(assertion, { actorId: ACTOR, binding: fifth }), 'PASSKEY_CHALLENGE_UNKNOWN');
+    // A transaction's challenge never signs anybody in, and a sign-in's never signs a transaction.
+    throwsCode(() => verifyAssertion(key.assert(beginBoundAssertion(ACTOR, binding('six')).challenge, { signCount: 6 } as never)), 'PASSKEY_CEREMONY_MISMATCH');
+    throwsCode(() => verifyBoundAssertion(key.assert(beginAuthentication().challenge, { signCount: 7 } as never), { actorId: ACTOR, binding: binding('seven') }), 'PASSKEY_BINDING_MISMATCH');
+  });
+
+  it('refuses another person’s passkey, and asks for one where the account has none', () => {
+    const other = enrol('01OTHER0000000000000000000', 'credential-of-another-person-01');
+    enrol();
+    const text = binding('mine');
+    throwsCode(() => verifyBoundAssertion(other.assert(beginBoundAssertion(ACTOR, text).challenge, { signCount: 2 } as never), { actorId: ACTOR, binding: text }), 'PASSKEY_UNKNOWN');
+    throwsCode(() => beginBoundAssertion('01NOBODY000000000000000000', binding('x')), 'PASSKEY_REQUIRED');
   });
 });
 

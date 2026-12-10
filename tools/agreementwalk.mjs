@@ -47,6 +47,9 @@ const { issueTokens } = await import('../backend/src/identity/auth.ts');
 const { Platform } = await import('../backend/src/platform.ts');
 const { authOf, seedDemoProject } = await import('../backend/src/seed.ts');
 const { encodeGreyPng } = await import('../backend/src/signing/handwritten.ts');
+const { AgreementSeal, verifySeal } = await import('../backend/src/signing/pades.ts');
+const { passkeysFor } = await import('../backend/src/identity/passkeys.ts');
+const { sealIdentity } = await import('../backend/tests/helpers.ts');
 const SHOTS = process.env.WALK_SHOTS;
 
 const received = [];
@@ -69,7 +72,9 @@ const relay = createServer((socket) => {
 await new Promise((r) => relay.listen(0, '127.0.0.1', r));
 Object.assign(config.smtp, { host: '127.0.0.1', port: relay.address().port, requireTls: false, secure: false, user: '', pass: '' });
 
-const platform = new Platform(undefined, new EvidenceStore(join(mkdtempSync(join(tmpdir(), 'agwalk-')), 'store')));
+// Sealed, as a deployment with AGREEMENT_SEAL_KEY_PEM and AGREEMENT_SEAL_CERT_PEM is.
+const sealKeys = sealIdentity();
+const platform = new Platform(undefined, new EvidenceStore(join(mkdtempSync(join(tmpdir(), 'agwalk-')), 'store')), undefined, new AgreementSeal(sealKeys.keyPem, sealKeys.certPem));
 const seed = await seedDemoProject(platform);
 const gov = platform.context(seed.users.admin.auth, `${seed.tenantId}-governance`, { source: 'WEB' });
 const portfolioId = String(platform.ledger.listByTenant(seed.tenantId, 'Portfolio')[0].state.id);
@@ -103,13 +108,15 @@ const accepted = invitation.acceptInvitation(platform, ctxOf(pm), { invitationId
 signing.bindSignatoryOnAcceptance(ctxOf(pm), appointed.invitationId, accepted.userId);
 await verify({ kind: 'HOST', tenantId: seed.tenantId }, 'contracts@meridian.example');
 await verify({ kind: 'SUPPLIER', tenantId: seed.tenantId, supplierId: civils }, String(platform.ledger.get({ refType: 'Supplier', refId: civils }).state.contactEmail));
-const drafted = agreements.draftAgreement(platform, ctxOf(pm), { supplierId: civils, packageIds: [packageId], form: { name: 'JCT DBSub/C', edition: '2016' }, jurisdiction: 'ENGLAND_AND_WALES', executionProfile: 'SIMPLE_CONTRACT', contractSumMinor: 120_000_00, vatBasis: 'Reverse charge', startOn: '2027-01-04', finishOn: '2027-06-30', sections: { CHANGES: { applicable: true, lines: ['Variations by PM instruction'] }, DELIVERY: { applicable: true, lines: ['Site rules v4'] } }, annexes: [{ title: 'Conditions', kind: 'CONDITIONS', evidenceHash: await held('conditions'), precedence: 1 }], hostSignatoryUserId: seed.users.owner.id, hostCapacity: 'Managing Director', supplierSignatoryIds: [appointed.signatoryId] }, key());
+const drafted = agreements.draftAgreement(platform, ctxOf(pm), { supplierId: civils, packageIds: [packageId], form: { name: 'JCT DBSub/C', edition: '2016' }, jurisdiction: 'ENGLAND_AND_WALES', executionProfile: 'SIMPLE_CONTRACT', signatureLevel: 'ADVANCED', contractSumMinor: 120_000_00, vatBasis: 'Reverse charge', startOn: '2027-01-04', finishOn: '2027-06-30', sections: { CHANGES: { applicable: true, lines: ['Variations by PM instruction'] }, DELIVERY: { applicable: true, lines: ['Site rules v4'] } }, annexes: [{ title: 'Conditions', kind: 'CONDITIONS', evidenceHash: await held('conditions'), precedence: 1 }], hostSignatoryUserId: seed.users.owner.id, hostCapacity: 'Managing Director', supplierSignatoryIds: [appointed.signatoryId] }, key());
 agreements.reviewAgreement(ctxOf(pm, v('SubcontractAgreement', `${drafted.agreementId}-v1`)), drafted.agreementId, 1, 'submit', {}, key());
-await agreements.issueAgreement(platform, ctxOf(commercial, v('SubcontractAgreement', `${drafted.agreementId}-v1`)), drafted.agreementId, 1, key());
+// Issued once both signatories have a passkey, which they add in the browser below.
 
 const server = createGateway(platform);
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const base = `http://127.0.0.1:${server.address().port}`;
+// localhost rather than the address: a passkey's relying party is a host name, never an IP address.
+const base = `http://localhost:${server.address().port}`;
+config.publicBaseUrl = base;
 
 // A photographed signature: dark stroke on grey paper, written as a file the browser picks.
 const w = 900, h = 360; const px = new Uint8Array(w * h);
@@ -128,15 +135,37 @@ async function asUser(userId) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   await context.addInitScript(([s]) => { try { localStorage.setItem('construx.session', s); } catch {} }, [JSON.stringify({ accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, user: { id: user.id, name: user.name, email: user.email, roles: user.roles, tenantId: user.tenantId, partyId: user.partyId }, projectId: project, projectClosed: false })]);
   const page = await context.newPage();
+  // The person's device: a platform authenticator that verifies them (as a fingerprint or PIN would).
+  const cdp = await context.newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   return { page, context, errors };
 }
 
+/** Security → Add a passkey, as the person, on their device. */
+async function addPasskey(who, userId, label) {
+  await who.page.goto(`${base}/app/security`, { waitUntil: 'domcontentloaded' });
+  await who.page.waitForSelector('[data-passkey]', { timeout: 30000 });
+  who.page.once('dialog', (dialog) => dialog.accept(label));
+  await who.page.click('[data-passkey]');
+  for (let i = 0; i < 40 && passkeysFor(userId).length === 0; i++) await new Promise((r) => setTimeout(r, 250));
+  return passkeysFor(userId).length === 1;
+}
+
 try {
-  // Supplier signatory: My Work → Agreements to sign → Sign.
+  // Advanced signatures: each signatory first adds a passkey on their own device; then the agreement can be issued.
   const s = await asUser(accepted.userId);
+  const o = await asUser(seed.users.owner.id);
+  const blocked = (await agreements.issueFindings(platform, ctxOf(commercial), agreements.revisionOf(ctxOf(pm), drafted.agreementId, 1))).filter((finding) => finding.code === 'SIGNATORY_NO_PASSKEY').length;
+  if (blocked === 2) ok('an advanced agreement cannot be issued while its signatories have no passkey'); else bad('passkey findings', String(blocked));
+  if (await addPasskey(s, accepted.userId, 'Dan’s phone')) ok('the supplier signatory adds a passkey under Security'); else bad('supplier passkey', 'none registered');
+  if (await addPasskey(o, seed.users.owner.id, 'Office laptop')) ok('the host signatory adds a passkey under Security'); else bad('host passkey', 'none registered');
+  await agreements.issueAgreement(platform, ctxOf(commercial, v('SubcontractAgreement', `${drafted.agreementId}-v1`)), drafted.agreementId, 1, key());
+
+  // Supplier signatory: My Work → Agreements to sign → Sign.
   await s.page.goto(`${base}/app/mywork`, { waitUntil: 'domcontentloaded' });
   await s.page.waitForSelector('text=Agreements to sign', { timeout: 30000 });
   ok('the supplier signatory sees Agreements to sign');
@@ -148,6 +177,8 @@ try {
   await s.page.click('[data-a-sign]');
   await s.page.waitForSelector('.modal-host [data-sig-file]');
   ok('the signing panel opens on a step-up-fresh session');
+  await s.page.waitForSelector('.modal-host >> text=Passkey ready', { timeout: 10000 });
+  ok('the panel says the signature is advanced and the passkey is ready');
   await s.page.setInputFiles('.modal-host [data-sig-file]', sigFile);
   await s.page.waitForSelector('.modal-host [data-sig-canvas]', { state: 'visible' });
   const box = (await s.page.locator('.modal-host [data-sig-canvas]').boundingBox());
@@ -167,6 +198,7 @@ try {
   ok('ticking the statement signs, with a timestamped acknowledgement');
   const record = agreements.revisionOf(ctxOf(pm), drafted.agreementId, 1);
   if (record.status === 'PARTIALLY_SIGNED' && record.signatures.length === 1 && record.signatures[0].party === 'SUPPLIER') ok('the record holds one supplier signature'); else bad('record', `${record.status} ${record.signatures.length}`);
+  if (record.signatures[0]?.level === 'ADVANCED' && record.signatures[0].passkey?.userVerified && JSON.parse(record.signatures[0].passkey.binding).imageHash === record.signatures[0].imageHash) ok('the browser’s passkey confirmed exactly this signature, with the person verified'); else bad('advanced evidence', JSON.stringify(record.signatures[0]?.level));
   const storage = await s.page.evaluate(() => JSON.stringify({ local: Object.keys(localStorage), session: Object.keys(sessionStorage) }));
   if (/sig|signature/i.test(storage)) bad('nothing of the scan kept in storage', storage); else ok('nothing of the scan is kept in browser storage');
   await s.page.click('.modal-host [data-close]');
@@ -174,7 +206,6 @@ try {
   await s.context.close();
 
   // Host signatory: Coordination → Agreements → Sign; then finalisation and delivery.
-  const o = await asUser(seed.users.owner.id);
   await o.page.goto(`${base}/app/coordination`, { waitUntil: 'domcontentloaded' });
   await o.page.waitForSelector('h2:has-text("Agreements")', { timeout: 40000 });
   ok('the host sees the Agreements card');
@@ -190,6 +221,9 @@ try {
   for (let i = 0; i < 40; i++) { if (agreements.revisionOf(ctxOf(pm), drafted.agreementId, 1).status === 'EXECUTED' && agreements.revisionOf(ctxOf(pm), drafted.agreementId, 1).deliveries.every((d) => d.status !== 'PENDING')) break; await new Promise((r) => setTimeout(r, 250)); }
   const executed = agreements.revisionOf(ctxOf(pm), drafted.agreementId, 1);
   if (executed.status === 'EXECUTED' && executed.deliveries.length === 2 && executed.deliveries.every((d) => d.status === 'SENT')) ok('finalised by the sign route and both copies sent'); else bad('executed', `${executed.status} ${JSON.stringify(executed.deliveries.map((d) => d.status))}`);
+  const executedPdf = await signing.agreementPdf(platform, ctxOf(pm), drafted.agreementId, 1, 'executed');
+  const sealCheck = verifySeal(executedPdf.bytes);
+  if (sealCheck.valid && sealCheck.fingerprint256 === executed.final?.seal?.fingerprint256 && executed.signatures.every((entry) => entry.level === 'ADVANCED')) ok('both signed by passkey, and the executed PDF carries a seal that verifies'); else bad('sealed and advanced', JSON.stringify(sealCheck));
   await o.page.click('.modal-host [data-close]');
   await o.page.waitForTimeout(1500);
   await o.page.reload({ waitUntil: 'domcontentloaded' });

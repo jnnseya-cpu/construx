@@ -25,6 +25,9 @@ import { entriesByCodePrefix } from '../src/notifications/outbox.ts';
 import { Platform } from '../src/platform.ts';
 import { authOf, seedDemoProject, type SeedResult } from '../src/seed.ts';
 import { encodeGreyPng } from '../src/signing/handwritten.ts';
+import { AgreementSeal, verifySeal } from '../src/signing/pades.ts';
+import { beginRegistration, checkBoundEvidence, completeRegistration } from '../src/identity/passkeys.ts';
+import { authenticator, sealIdentity } from './helpers.ts';
 
 /**
  * Subcontract agreements, signed before start — the release tests of the
@@ -244,7 +247,8 @@ let voltSigner: Awaited<ReturnType<typeof supplierSignatory>>;
 before(async () => {
   await startRelay();
   Object.assign(config.smtp, { host: '127.0.0.1', port: (relay.address() as { port: number }).port, requireTls: false, secure: false, user: '', pass: '' });
-  platform = new Platform(undefined, new EvidenceStore(join(mkdtempSync(join(tmpdir(), 'construx-agreements-')), 'store')));
+  const seal = sealIdentity();
+  platform = new Platform(undefined, new EvidenceStore(join(mkdtempSync(join(tmpdir(), 'construx-agreements-')), 'store')), undefined, new AgreementSeal(seal.keyPem, seal.certPem));
   seed = await seedDemoProject(platform);
   const gov = platform.context(seed.users.admin!.auth, `${seed.tenantId}-governance`, { source: 'WEB' });
   const portfolioId = String(platform.ledger.listByTenant(seed.tenantId, 'Portfolio')[0]!.state.id);
@@ -422,6 +426,11 @@ describe('§13.5 both parties sign but PDF generation fails, then the worker rec
     for (const mail of mails) assert.equal(hashBytes(attachmentOf(mail.data)!), executed.final!.pdfHash);
     const pdf = await signing.agreementPdf(platform, ctxOf(civilsSigner.auth), AGR, 1, 'executed');
     assert.equal(hashBytes(pdf.bytes), executed.final!.pdfHash);
+    // Sealed, as every executed PDF is where a seal is configured, and the seal checks from the file alone.
+    const sealCheck = verifySeal(pdf.bytes);
+    assert.equal(sealCheck.valid, true, JSON.stringify(sealCheck));
+    assert.equal(sealCheck.fingerprint256, executed.final!.seal!.fingerprint256);
+    assert.equal(executed.final!.seal!.selfSigned, true);
     // The two signature images are in the final PDF and not in the issued one.
     const issued = await signing.agreementPdf(platform, ctxOf(civilsSigner.auth), AGR, 1, 'issued');
     assert.equal((pdf.bytes.toString('latin1').match(/\/Sg\d+ Do/g) ?? []).length, 2);
@@ -677,6 +686,96 @@ describe('the CDE’s contracts area', () => {
   });
 });
 
+describe('advanced electronic signatures', () => {
+  let counter = 10;
+  const devices = new Map<string, ReturnType<typeof authenticator>>();
+  const enrol = (auth: AuthContext) => {
+    const key = authenticator({ credentialId: `credential-${auth.actorId}`.padEnd(32, '0') });
+    const user = platform.user(auth.actorId);
+    completeRegistration({ actorId: auth.actorId, tenantId: auth.tenantId, label: 'Phone', ...key.register(beginRegistration({ actorId: auth.actorId, email: user.email, displayName: user.name }).challenge) });
+    devices.set(auth.actorId, key);
+  };
+  /** Session, scan, the passkey challenge, the authenticator's answer (optionally changed), and the signature. */
+  async function signAdvanced(auth: AuthContext, agreementId: string, version: number, options: { flags?: number; device?: string; binding?: (text: string) => string; passkey?: boolean } = {}) {
+    const ctx = ctxOf(auth);
+    const session = signing.openSigningSession(platform, ctx, agreementId, version);
+    const upload = await signing.uploadSignature(platform, ctx, agreementId, version, { sessionId: session.sessionId, bytes: signaturePng(counter) });
+    const basis = { signingSessionId: session.sessionId, artifactId: upload.artifactId, issuedPdfHash: session.pdfHash, consentTextVersion: session.consentTextVersion };
+    const challenge = signing.signatureChallenge(platform, ctx, agreementId, version, basis);
+    counter += 1;
+    const assertion = devices.get(options.device ?? auth.actorId)!.assert(challenge.publicKey.challenge, { signCount: counter, ...(options.flags === undefined ? {} : { flags: options.flags }) } as never);
+    const passkey = options.passkey === false ? {} : { passkey: { ...assertion, binding: options.binding ? options.binding(challenge.binding) : challenge.binding } };
+    return { challenge, receipt: () => signing.signAgreement(platform, ctxOf(auth), agreementId, version, { ...basis, consent: true, ...passkey }, key()) };
+  }
+
+  it('cannot be issued until every signatory holds a passkey, and the seal is configured', async () => {
+    const pkg = awardedPackage('AGV', voltline);
+    const drafted = await draft([pkg], voltline, [voltSigner.signatoryId], { signatureLevel: 'ADVANCED' });
+    assert.equal(revision(drafted.agreementId, 1).signatureLevel, 'ADVANCED');
+    const codes = async () => (await agreements.issueFindings(platform, as('pm'), revision(drafted.agreementId, 1))).map((finding) => finding.code);
+    assert.deepEqual((await codes()).filter((code) => code === 'SIGNATORY_NO_PASSKEY').length, 2, 'the host and the supplier signatory');
+    enrol(hostSigner);
+    enrol(voltSigner.auth);
+    assert.deepEqual(await codes(), []);
+    const configured = platform.seal;
+    try {
+      Object.assign(platform, { seal: new AgreementSeal('', '') });
+      assert.ok((await codes()).includes('SEAL_UNCONFIGURED'));
+    } finally {
+      Object.assign(platform, { seal: configured });
+    }
+    await assert.rejects(() => draft([pkg], voltline, [voltSigner.signatoryId], { signatureLevel: 'QUALIFIED' as never }), (error: { code?: string }) => error.code === 'FIELD_INVALID');
+  });
+
+  it('is signed only with the signatory’s own passkey, verified by PIN or biometric, over this exact signature', async () => {
+    const pkg = awardedPackage('AGX', voltline);
+    const drafted = await draft([pkg], voltline, [voltSigner.signatoryId], { signatureLevel: 'ADVANCED' });
+    const id = drafted.agreementId;
+    await submitAndIssue(id, 1);
+    // No passkey answer at all.
+    await refused(async () => (await signAdvanced(voltSigner.auth, id, 1, { passkey: false })).receipt(), 'PASSKEY_SIGNATURE_REQUIRED');
+    // The authenticator did not verify the person.
+    await refused(async () => (await signAdvanced(voltSigner.auth, id, 1, { flags: 0x01 })).receipt(), 'PASSKEY_USER_NOT_VERIFIED');
+    // A statement naming another scan than the one being placed.
+    await refused(async () => (await signAdvanced(voltSigner.auth, id, 1, { binding: (text) => text.replace(/"imageHash":"sha256:[0-9a-f]+"/, `"imageHash":"sha256:${'0'.repeat(64)}"`) })).receipt(), 'PASSKEY_BINDING_MISMATCH');
+    // Somebody else's passkey.
+    await refused(async () => (await signAdvanced(voltSigner.auth, id, 1, { device: hostSigner.actorId })).receipt(), 'PASSKEY_UNKNOWN');
+    assert.equal(revision(id, 1).signatures.length, 0, 'nothing was recorded by any refusal');
+
+    const supplier = await signAdvanced(voltSigner.auth, id, 1);
+    const binding = JSON.parse(supplier.challenge.binding) as Record<string, unknown>;
+    assert.equal(binding.issuedPdfHash, revision(id, 1).issued!.pdfHash);
+    assert.equal(binding.slotId, 'SUPPLIER-1');
+    assert.equal(binding.signsFor, 'Voltline Electrical Ltd');
+    const receipt = supplier.receipt();
+    assert.equal(receipt.status, 'PARTIALLY_SIGNED');
+    const evidence = revision(id, 1).signatures[0]!;
+    assert.equal(evidence.level, 'ADVANCED');
+    assert.equal(evidence.passkey!.binding, supplier.challenge.binding);
+    assert.equal(checkBoundEvidence(evidence.passkey!), true, 'the record checks again from itself');
+    assert.equal(JSON.parse(evidence.passkey!.binding).imageHash, evidence.imageHash);
+
+    await (await signAdvanced(hostSigner, id, 1)).receipt();
+    assert.equal((await signing.finaliseAgreement(platform, { tenantId: seed.tenantId, projectId: project, id: `${id}-v1` })).executed, true);
+    const executed = revision(id, 1);
+    assert.equal(executed.status, 'EXECUTED');
+    const pdf = await signing.agreementPdf(platform, ctxOf(voltSigner.auth), id, 1, 'executed');
+    assert.equal(verifySeal(pdf.bytes).valid, true, 'the executed PDF is sealed');
+    assert.equal((pdf.bytes.toString('latin1').match(/advanced, confirmed by passkey/g) ?? []).length, 2, 'each field says how it was signed');
+    const view = signing.agreementView(platform, ctxOf(commercial), id, 1) as { signatureLevel: string; slots: Array<{ signed: { level: string } }>; final: { seal: { fingerprint256: string } } };
+    assert.equal(view.signatureLevel, 'ADVANCED');
+    assert.ok(view.slots.every((slot) => slot.signed.level === 'ADVANCED'));
+    assert.equal(view.final.seal.fingerprint256, platform.seal.describe().fingerprint256);
+  });
+
+  it('is not asked of a simple agreement', async () => {
+    const pkg = awardedPackage('AGY', voltline);
+    const drafted = await draft([pkg], voltline, [voltSigner.signatoryId]);
+    await submitAndIssue(drafted.agreementId, 1);
+    await refused(() => signAdvanced(voltSigner.auth, drafted.agreementId, 1), 'PASSKEY_NOT_USED');
+  });
+});
+
 describe('the scanned signature itself', () => {
   it('quarantines an upload while the scanner is down, refuses to sign with it, and releases it once scanned', async () => {
     const pkg = awardedPackage('AGG', voltline);
@@ -854,6 +953,29 @@ describe('on the wire', () => {
     // The specification's paths: an agreement that does not exist, or is another tenancy's, is not there.
     assert.equal((await call(voltSigner.auth, 'GET', '/v1/subcontract-agreements/AGR-NOPE/revisions/1')).status, 404);
     assert.equal((await call(seed.users.pm!.auth, 'GET', path)).status, 200, 'the host reads it at the same path');
+  });
+
+  it('signs an advanced agreement through the routes: the challenge, the passkey answer, then the signature', async () => {
+    const pkg = awardedPackage('AGP', voltline);
+    const drafted = await draft([pkg], voltline, [voltSigner.signatoryId], { signatureLevel: 'ADVANCED' });
+    await submitAndIssue(drafted.agreementId, 1);
+    const path = `/v1/subcontract-agreements/${drafted.agreementId}/revisions/1`;
+    const session = await call(voltSigner.auth, 'POST', `${path}/signing-sessions`, {});
+    const upload = await call(voltSigner.auth, 'POST', `${path}/signature-uploads?sessionId=${session.json.sessionId}`, signaturePng(41));
+    const basis = { signingSessionId: session.json.sessionId, artifactId: upload.json.artifactId, issuedPdfHash: session.json.pdfHash, consentTextVersion: session.json.consentTextVersion };
+    const challenge = await call(voltSigner.auth, 'POST', `${path}/sign-challenge`, basis);
+    assert.equal(challenge.status, 201, JSON.stringify(challenge.json));
+    assert.equal(challenge.json.publicKey.userVerification, 'required');
+    assert.equal((await call(civilsSigner.auth, 'POST', `${path}/sign-challenge`, basis)).status, 404, 'another supplier is not told it exists');
+    const device = authenticator({ credentialId: `credential-${voltSigner.auth.actorId}`.padEnd(32, '0') });
+    // The device registered for this signatory in the advanced block above signs here too; a fresh one is refused.
+    const stranger = device.assert(challenge.json.publicKey.challenge, { signCount: 99 } as never);
+    const refusedSign = await call(voltSigner.auth, 'POST', `${path}/sign`, { ...basis, consent: true, passkey: { ...stranger, binding: challenge.json.binding } }, { 'Idempotency-Key': key() });
+    assert.equal(refusedSign.status, 401, 'an authenticator that does not hold the registered key does not sign');
+    const again = await call(voltSigner.auth, 'POST', `${path}/sign-challenge`, basis);
+    const malformed = await call(voltSigner.auth, 'POST', `${path}/sign`, { ...basis, consent: true, passkey: { binding: again.json.binding } }, { 'Idempotency-Key': key() });
+    assert.equal(malformed.status, 400, 'a passkey answer missing its parts is refused by the schema');
+    assert.equal(revision(drafted.agreementId, 1).signatures.length, 0);
   });
 
   it('never serves an agreement through the generic evidence routes to a supplier or a person who may not read awards', async () => {
