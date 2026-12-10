@@ -124,13 +124,13 @@ describe('a qualified signature made elsewhere, over the issued PDF', () => {
     const saved = config.agreements.qualifiedTrustPem;
     try {
       const entry = () => readiness().capabilities.find((capability) => capability.key === 'agreements.qualifiedTrust')!;
-      config.agreements.qualifiedTrustPem = '';
+      Object.assign(config.agreements, { qualifiedTrustPem: '' });
       assert.equal(entry().state, 'NOT_SET');
-      config.agreements.qualifiedTrustPem = qualifiedTrustService({ commonName: 'Readiness QTSP CA' }).anchorPem;
+      Object.assign(config.agreements, { qualifiedTrustPem: qualifiedTrustService({ commonName: 'Readiness QTSP CA' }).anchorPem });
       assert.equal(entry().state, 'CONFIGURED');
       assert.match(entry().detail, /Readiness QTSP CA/);
     } finally {
-      config.agreements.qualifiedTrustPem = saved;
+      Object.assign(config.agreements, { qualifiedTrustPem: saved });
     }
   });
 
