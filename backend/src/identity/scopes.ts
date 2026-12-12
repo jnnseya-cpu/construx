@@ -32,6 +32,7 @@ export type Scope =
   | 'handover:read'
   | 'handover:write'
   | 'audit:read'
+  | 'audit:write'
   | 'ai:execute'
   | 'billing:read'
   | 'billing:write'
@@ -81,7 +82,8 @@ const AREA_SCOPES: Record<CapabilityArea, { read: Scope; write: Scope }> = {
   QUALITY_COMMISSIONING: { read: 'field:read', write: 'field:write' },
   BIM_TWIN: { read: 'bim:read', write: 'bim:write' },
   HANDOVER_OM: { read: 'handover:read', write: 'handover:write' },
-  EVIDENCE_AUDIT: { read: 'audit:read', write: 'audit:read' },
+  // Exporting is writing: a key that may only read the audit trail may not export it.
+  EVIDENCE_AUDIT: { read: 'audit:read', write: 'audit:write' },
   AI_EXECUTION: { read: 'ai:execute', write: 'ai:execute' },
   BILLING_ACU: { read: 'billing:read', write: 'billing:write' },
   SITE_SERVICES: { read: 'siteservices:read', write: 'siteservices:write' },

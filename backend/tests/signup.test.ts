@@ -1,3 +1,4 @@
+import { rateLimiter } from '../src/api/middleware.ts';
 import assert from 'node:assert/strict';
 import type { Server } from 'node:http';
 import { after, before, beforeEach, describe, it } from 'node:test';
@@ -30,6 +31,9 @@ let server: Server;
 let base: string;
 
 async function call(method: string, path: string, body?: unknown) {
+  // Every test here signs up afresh, far past the per-address budget a
+  // stranger is held to; the limit itself is tested in securityaudit.test.ts.
+  rateLimiter.reset();
   const res = await fetch(`${base}${path}`, {
     method,
     headers: body === undefined ? {} : { 'content-type': 'application/json' },
@@ -499,10 +503,17 @@ describe('signing in does not reveal who has an account', () => {
     }
   });
 
-  it('issues a different decoy each time, so repeats cannot be correlated', async () => {
+  it('answers repeats the way a real account does: the same id, a fresh challenge', async () => {
+    // A real account answers with its own id every time. A decoy that changed
+    // on every call — and was stamped with the moment it was made — was the
+    // tell, so the decoy is now as stable as an account and as old as one.
+    const known = await call('POST', '/v1/auth/login', { email: 'known@northgate.example' });
+    const knownAgain = await call('POST', '/v1/auth/login', { email: 'known@northgate.example' });
     const a = await call('POST', '/v1/auth/login', { email: 'nobody@nowhere.example' });
     const b = await call('POST', '/v1/auth/login', { email: 'nobody@nowhere.example' });
-    assert.notEqual(a.body.actorId, b.body.actorId, 'a stable decoy id is itself the answer');
+    assert.equal(known.body.actorId, knownAgain.body.actorId);
+    assert.equal(a.body.actorId, b.body.actorId, 'a decoy behaves as an account does');
+    assert.notEqual(a.body.actorId, (await call('POST', '/v1/auth/login', { email: 'other@nowhere.example' })).body.actorId);
     assert.notEqual(a.body.challengeId, b.body.challengeId);
   });
 });

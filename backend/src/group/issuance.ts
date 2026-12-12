@@ -357,6 +357,9 @@ export function approveDocument(platform: Platform, actor: AuthContext, document
  * a named signatory or an administrator — never by everyone who can export.
  */
 function assertMayDecide(platform: Platform, actor: AuthContext, documentType: string, signatoryNamed: boolean): void {
+  // A decision is a person's, signatory or not: a key a signatory issued could
+  // otherwise approve in their name.
+  if (actor.apiKey) throw new ForbiddenError('A document is approved or sent back by a person signed in, never an API key', 'API_KEY_NOT_ALLOWED');
   if (signatoryNamed) return;
   const user = platform.user(actor.actorId);
   if (actor.apiKey || (!user.roles.includes('ENTERPRISE_ADMIN') && !user.roles.includes('OWNER'))) {

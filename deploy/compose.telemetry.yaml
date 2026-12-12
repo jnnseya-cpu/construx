@@ -44,15 +44,15 @@ services:
       # The service name compose gives the container below, on the shared
       # network. Not a host, not an IP: a container's address changes on every
       # recreate and the name does not.
-      OPS_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
       # How often the queue is drained. The default is fine; named here because
       # a deployment that shipped telemetry once an hour would report an
       # incident after it was over.
-      OPS_OTLP_INTERVAL_SECONDS: ${OPS_OTLP_INTERVAL_SECONDS:-30}
+      OTEL_EXPORT_INTERVAL_SECONDS: ${OTEL_EXPORT_INTERVAL_SECONDS:-30}
       # The collector below needs no credential — it is unreachable from
       # outside the compose network. A hosted collector does, and this is where
       # it goes, out of .env and never in this file.
-      OPS_OTLP_HEADERS: ${OPS_OTLP_HEADERS:-}
+      OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
     depends_on:
       # Only that it has started. The platform queues telemetry it cannot ship
       # and reports the queue, so a collector that is slow to come up costs

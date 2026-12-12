@@ -216,18 +216,22 @@ function decode(stream: Extract<PdfValue, { t: 'stream' }>): Buffer {
   const filter = stream.dict.get('Filter');
   const filters = filter?.t === 'arr' ? filter.v.map(nameOf) : filter ? [nameOf(filter)] : [];
   let data = stream.data;
+  // One filter, and a bounded output. Chained Flate turned a 2 KB upload into a
+  // gigabyte in memory.
+  if (filters.length > 1) refuse('A stream applies more than one filter, which this platform does not read in a signature’s update.');
   for (const name of filters) {
     if (name !== 'FlateDecode') refuse(`A stream uses ${name ?? 'an unknown filter'}, which this platform does not read in a signature’s update.`);
     try {
-      data = inflateSync(data);
+      data = inflateSync(data, { maxOutputLength: MAX_DECODED_STREAM });
     } catch {
-      refuse('A compressed stream does not decompress.');
+      refuse('A compressed stream does not decompress within the size this platform reads.');
     }
   }
   const parms = dictOf(stream.dict.get('DecodeParms'));
   const predictor = numOf(parms?.get('Predictor')) ?? 1;
   if (predictor >= 10) {
     const columns = numOf(parms?.get('Columns')) ?? 1;
+    if (!Number.isInteger(columns) || columns < 1 || columns > 4096) refuse('A stream declares an implausible row width.');
     const rows: Buffer[] = [];
     let previous = Buffer.alloc(columns);
     for (let at = 0; at + columns < data.length + 1 && at < data.length; at += columns + 1) {
@@ -267,8 +271,15 @@ function xrefSectionAt(pdf: Buffer, offset: number): XrefSection {
     for (;;) {
       const word = lexer.peekWord();
       if (word === 'trailer') break;
-      const first = Number(lexer.word());
-      const count = Number(lexer.word());
+      // Every pass must consume a subsection header of digits. An empty word or
+      // a delimiter read as `Number('') === 0`, the cursor never moved, and the
+      // loop ran for ever on a file any signatory could upload.
+      const before = lexer.pos;
+      const firstWord = lexer.word();
+      const countWord = lexer.word();
+      if (lexer.pos === before || !/^\d+$/.test(firstWord) || !/^\d+$/.test(countWord)) refuse('A cross-reference table is malformed.');
+      const first = Number(firstWord);
+      const count = Number(countWord);
       if (!Number.isInteger(first) || !Number.isInteger(count) || count < 0 || count > 1_000_000) refuse('A cross-reference table is malformed.');
       for (let i = 0; i < count; i += 1) {
         const at = Number(lexer.word());
@@ -388,6 +399,7 @@ class ReaderView {
       const stream = host as Extract<PdfValue, { t: 'stream' }>;
       const data = decode(stream);
       const count = numOf(stream.dict.get('N')) ?? 0;
+      if (!Number.isInteger(count) || count < 0 || count > 100_000) refuse('An object stream declares an implausible number of objects.');
       const first = numOf(stream.dict.get('First')) ?? 0;
       const header = new Lexer(data, 0, first);
       const pairs: Array<[number, number]> = [];
@@ -693,3 +705,6 @@ export function signedRange(pdf: Buffer, byteRange: [number, number, number, num
 
 /** Whether bytes are a PDF (as opposed to a detached CMS). */
 export const isPdf = (bytes: Buffer): boolean => bytes.subarray(0, 1024).includes('%PDF-', 0, 'latin1');
+
+/** The most one stream may decompress to. A signature's own update is small; this is generous. */
+const MAX_DECODED_STREAM = 32 * 1024 * 1024;

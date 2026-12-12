@@ -1,4 +1,4 @@
-import { DomainError, ForbiddenError } from '../core/errors.ts';
+import { DomainError, ForbiddenError, NotFoundError } from '../core/errors.ts';
 import { governs } from '../identity/auth.ts';
 import { ulid } from '../core/ids.ts';
 import { authorise, currentPhase, write, type EngineContext } from '../engines/context.ts';
@@ -501,7 +501,13 @@ export function acceptInvitation(
       'NOT_WORKING_ON_PROJECT',
     );
   }
-  const record = ctx.ledger.require({ refType: 'ProjectInvitation', refId: input.invitationId });
+  const record = ctx.ledger.get({ refType: 'ProjectInvitation', refId: input.invitationId });
+  // This project's invitation, or no invitation. Checked before anything is
+  // created: the ledger refused the write afterwards, but only after an active
+  // identity had been minted in the other company and had taken a seat.
+  if (!record || record.tenantId !== ctx.tenantId || record.projectId !== ctx.projectId) {
+    throw new NotFoundError(`No invitation ${input.invitationId} on this project`);
+  }
 
   if (record.state.status !== 'PENDING') {
     throw new DomainError('INVITATION_NOT_PENDING', `That invitation is ${String(record.state.status).toLowerCase()}`, 409);

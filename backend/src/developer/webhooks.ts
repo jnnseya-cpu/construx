@@ -1,10 +1,14 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { config } from '../config.ts';
 import { DomainError } from '../core/errors.ts';
 import { ulid } from '../core/ids.ts';
 import { authorise, write, type EngineContext } from '../engines/context.ts';
 import { lookupEventType } from '../goldenthread/eventTypes.ts';
 import type { GoldenThreadEvent } from '../goldenthread/types.ts';
 import type { KeyMode } from './keys.ts';
+import { openValue, sealValue, type SealedValue } from '../identity/secrets.ts';
+import { isIP } from 'node:net';
+import { egressRequest, isPublicAddress } from '../core/egress.ts';
 
 /**
  * Telling an integrator that something happened.
@@ -57,8 +61,14 @@ export type Subscription = {
   mode: KeyMode;
   /** Golden Thread event codes. Empty means every event this tenancy produces. */
   eventTypes: string[];
-  /** Shown once at creation, then held for signing. Never returned by a read. */
-  secret: string;
+  /**
+   * Shown once at creation, then held for signing — encrypted (`sealedSecret`).
+   * `secret` is the plain form subscriptions made before that were stored in,
+   * read so they keep signing, and replaced with the sealed form the next time
+   * the subscription is written. Never returned by a read.
+   */
+  secret?: string;
+  sealedSecret?: SealedValue;
   createdBy: string;
   createdAt: string;
   active: boolean;
@@ -123,7 +133,7 @@ function subscriptionsOf(ctx: EngineContext): Subscription[] {
 export function subscribe(
   ctx: EngineContext,
   input: { name: string; url: string; eventTypes?: string[]; mode?: KeyMode },
-): { subscription: Omit<Subscription, 'secret'>; secret: string } {
+): { subscription: Omit<Subscription, 'secret' | 'sealedSecret'>; secret: string } {
   authorise(ctx, 'ENTERPRISE_STRUCTURE', 'G');
 
   assertDeliverableUrl(input.url);
@@ -151,7 +161,10 @@ export function subscribe(
     url: input.url,
     mode: input.mode ?? 'LIVE',
     eventTypes: [...(input.eventTypes ?? [])],
-    secret,
+    // Encrypted at rest. In plain text it was readable by anybody who could
+    // read the company's records, who could then forge deliveries to the
+    // customer's own systems.
+    sealedSecret: sealValue('webhook-secret', secret),
     createdBy: ctx.auth.actorId,
     createdAt: new Date().toISOString(),
     active: true,
@@ -164,7 +177,7 @@ export function subscribe(
     nextState: subscription as unknown as Record<string, unknown>,
   });
 
-  const { secret: _held, ...published } = subscription;
+  const { secret: _plain, sealedSecret: _held, ...published } = subscription;
   return { subscription: published, secret };
 }
 
@@ -193,9 +206,9 @@ export function unsubscribe(ctx: EngineContext, input: { subscriptionId: string;
 }
 
 /** Every subscription, with the signing secret withheld from every read. */
-export function subscriptionRegister(ctx: EngineContext): Array<Omit<Subscription, 'secret'>> {
+export function subscriptionRegister(ctx: EngineContext): Array<Omit<Subscription, 'secret' | 'sealedSecret'>> {
   authorise(ctx, 'ENTERPRISE_STRUCTURE', 'R');
-  return subscriptionsOf(ctx).map(({ secret: _withheld, ...rest }) => rest);
+  return subscriptionsOf(ctx).map(({ secret: _withheld, sealedSecret: _sealed, ...rest }) => rest);
 }
 
 /**
@@ -206,11 +219,9 @@ export function subscriptionRegister(ctx: EngineContext): Array<Omit<Subscriptio
  * only, no credentials in the URL, and no address that resolves inside the
  * deployment.
  *
- * Hostname-based rather than resolution-based, and that limit is stated rather
- * than hidden: a name that resolves to a private address at delivery time is not
- * caught here. Closing that properly needs resolution at connect time with the
- * resolved address checked before the socket is used, which belongs in the
- * egress layer rather than in a validator.
+ * The early answer, on the name and on an address literal in any form. The
+ * address a name resolves to is checked at connect time by the egress layer
+ * (`core/egress.ts`), where it is the address actually used.
  */
 export function assertDeliverableUrl(raw: string): URL {
   let url: URL;
@@ -233,8 +244,9 @@ export function assertDeliverableUrl(raw: string): URL {
     );
   }
 
-  const host = url.hostname.toLowerCase();
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
   const forbidden =
+    (isIP(host) !== 0 && !isPublicAddress(host)) ||
     host === 'localhost' ||
     host === '::1' ||
     host.endsWith('.localhost') ||
@@ -540,11 +552,11 @@ export async function attempt(
   const timestamp = Math.floor(Date.now() / 1000);
 
   try {
-    const response = await fetch(subscription.url, {
+    const response = await egressRequest(subscription.url, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'x-construx-signature': sign(subscription.secret, delivery.body, timestamp),
+        'x-construx-signature': sign(signingSecretOf(subscription), delivery.body, timestamp),
         // Stable across retries, so a receiver can make an at-least-once feed
         // exactly-once on their side.
         'x-construx-delivery-id': delivery.id,
@@ -552,13 +564,18 @@ export async function attempt(
         'user-agent': 'CONSTRUX-Webhooks/1',
       },
       body: delivery.body,
-      signal: AbortSignal.timeout(timeoutMs),
+      timeoutMs,
+      maxBytes: 64 * 1024,
+      // This machine, outside production only — a receiver under test. A
+      // subscription can never name it: `assertDeliverableUrl` refuses it.
+      allowLoopback: config.env !== 'production',
     });
 
     // Any 2xx is acceptance. A receiver that answers 302 has not accepted
     // anything, and following it would post a signed payload somewhere the
-    // subscription never named.
-    if (response.ok) return { deliveryId: delivery.id, delivered: true, status: response.status };
+    // subscription never named — `fetch` did follow it, which is why this goes
+    // through the egress check, which never does.
+    if (response.status >= 200 && response.status < 300) return { deliveryId: delivery.id, delivered: true, status: response.status };
 
     return {
       deliveryId: delivery.id,
@@ -623,8 +640,11 @@ export function recordDelivery(
   const failures = input.outcome.delivered ? 0 : input.subscription.consecutiveFailures + 1;
   const shouldDisable = failures >= FAILURES_BEFORE_DISABLE;
 
+  const { secret: legacyPlain, ...held } = input.subscription;
   const subscription: Subscription = {
-    ...input.subscription,
+    ...held,
+    // A subscription from before secrets were sealed is sealed now.
+    ...(legacyPlain !== undefined && held.sealedSecret === undefined ? { sealedSecret: sealValue('webhook-secret', legacyPlain) } : {}),
     consecutiveFailures: failures,
     lastDeliveryAt: input.outcome.delivered ? now : input.subscription.lastDeliveryAt,
     lastFailureReason: input.outcome.delivered ? undefined : input.outcome.error,
@@ -797,4 +817,16 @@ export function replay(
     });
   }
   return { queued: batch.length, through: batch.at(-1)?.timestamp ?? null, more: events.length > batch.length };
+}
+
+/** The secret a delivery is signed with, from the sealed form or a legacy plain one. */
+export function signingSecretOf(subscription: Pick<Subscription, 'secret' | 'sealedSecret'>): string {
+  if (subscription.sealedSecret) {
+    return openValue('webhook-secret', subscription.sealedSecret, {
+      code: 'WEBHOOK_SECRET_UNREADABLE',
+      message: 'This subscription’s signing secret was sealed under a platform secret that is no longer kept. Subscribe the endpoint again.',
+    });
+  }
+  if (subscription.secret) return subscription.secret;
+  throw new DomainError('WEBHOOK_SECRET_UNREADABLE', 'This subscription holds no signing secret. Subscribe the endpoint again.', 409);
 }

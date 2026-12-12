@@ -284,16 +284,49 @@ export const rateLimiter = new RateLimiter();
 const ROUTE_GROUP_LIMITS: Record<string, { max: number; burst: number }> = {
   auth: { max: 20, burst: 5 },
   ai: { max: 100, burst: 20 },
+  // Anonymous commands that send mail to an address the caller names or write
+  // to the permanent record: sign-up, account requests, demo bookings, the
+  // verification pages. Each was held only to the general thousand a minute,
+  // which is a mail cannon and a way to fill the journal's volume.
+  outbound: { max: 30, burst: 10 },
   default: { max: config.rateLimit.max, burst: config.rateLimit.burst },
 };
 
+/** Anonymous commands held to the `outbound` budget. Provider webhooks are not among them. */
+const OUTBOUND = /^\/(v1\/signup|v1\/requests|v1\/booking|demo|exposure|verify|verify-document|v1\/verify\/document|v1\/organisation-email\/verify|unsubscribe|v1\/agreement-seal\/verify)(\/|$)/;
+
+/**
+ * The address a budget is kept for. An IPv6 client is given a whole /64 by
+ * its provider, so per-address buckets were per-client unlimited: the first
+ * four groups are the client.
+ */
+export function rateLimitAddress(remote: string): string {
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(remote);
+  if (mapped) return mapped[1]!;
+  if (!remote.includes(':')) return remote;
+  const [head = '', tail = ''] = remote.toLowerCase().split('::');
+  const left = head ? head.split(':') : [];
+  const right = remote.includes('::') && tail ? tail.split(':') : [];
+  const groups = remote.includes('::') ? [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right] : left;
+  return `${groups.slice(0, 4).map((group) => group.replace(/^0+(?=.)/, '')).join(':')}::/64`;
+}
+
 export async function applyRateLimit(ctx: RequestContext, remoteAddress: string): Promise<void> {
-  const group = ctx.path.startsWith('/v1/auth') ? 'auth' : ctx.path.includes('/ai/') ? 'ai' : 'default';
+  const group = ctx.path.startsWith('/v1/auth')
+    ? 'auth'
+    : ctx.path.includes('/ai/')
+      ? 'ai'
+      : !ctx.auth && ctx.method !== 'GET' && OUTBOUND.test(ctx.path)
+        ? 'outbound'
+        : 'default';
   const limits = ROUTE_GROUP_LIMITS[group] ?? ROUTE_GROUP_LIMITS.default;
 
+  // Per route for the outbound group, so a page that verifies and then books is
+  // not charged twice against one budget.
+  const bucket = group === 'outbound' ? `${group}:${ctx.path.split('/').slice(0, 3).join('/')}` : group;
   const key = ctx.auth
-    ? `rl:${ctx.auth.tenantId}:${ctx.auth.actorId}:${group}`
-    : `rl:ip:${remoteAddress}:${group}`;
+    ? `rl:${ctx.auth.tenantId}:${ctx.auth.actorId}:${bucket}`
+    : `rl:ip:${rateLimitAddress(remoteAddress)}:${bucket}`;
 
   // One await, and it resolves synchronously when no shared store is attached —
   // which is every test and every single-process deployment, so the local path
@@ -422,6 +455,7 @@ export function authenticate(req: IncomingMessage, ctx: RequestContext, routeIsP
   const binding = checkBinding({
     tokenDeviceId: ctx.auth!.deviceId,
     tokenId: ctx.auth!.tokenId,
+    tokenActorId: ctx.auth!.actorId,
     presentedDeviceId: header(req, 'x-device-id'),
     presentedProof: header(req, 'x-device-proof'),
     remote: ctx.remote,

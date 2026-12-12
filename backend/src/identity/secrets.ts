@@ -1,5 +1,6 @@
-import { createHash, createHmac, hkdfSync, timingSafeEqual } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto';
 import { config } from '../config.ts';
+import { DomainError } from '../core/errors.ts';
 
 /**
  * One secret, many keys, each with a name.
@@ -42,7 +43,7 @@ import { config } from '../config.ts';
  * would change every key they hold.
  */
 
-export type Purpose = 'session' | 'evidence-link' | 'export-tag' | 'unsubscribe' | 'signup-link' | 'offline-pack' | 'idp-secret';
+export type Purpose = 'session' | 'evidence-link' | 'export-tag' | 'unsubscribe' | 'signup-link' | 'offline-pack' | 'idp-secret' | 'decoy' | 'webhook-secret';
 
 /**
  * How each purpose signed before keys were derived, so what is out there still
@@ -188,4 +189,30 @@ export function signingPosition(): SigningPosition {
 export function resetSigningTallies(): void {
   legacyAccepted = 0;
   previousAccepted = 0;
+}
+
+/** A value encrypted at rest under a key derived from the platform secret, naming which one. */
+export type SealedValue = { kid: string; iv: string; tag: string; data: string };
+
+/**
+ * Encrypt a credential the platform must use again — an identity provider's
+ * client secret, a webhook's signing secret — so the record holds ciphertext
+ * and a reader of the record holds nothing usable. AES-256-GCM under a key
+ * derived for the purpose, so one purpose's ciphertext never opens as another's.
+ */
+export function sealValue(purpose: Purpose, plain: string): SealedValue {
+  const secret = currentSecret();
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', deriveKey(purpose, secret), iv);
+  const data = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+  return { kid: keyId(secret), iv: iv.toString('base64url'), tag: cipher.getAuthTag().toString('base64url'), data: data.toString('base64url') };
+}
+
+/** The plain value, under whichever kept secret sealed it. */
+export function openValue(purpose: Purpose, sealed: SealedValue, unreadable: { code: string; message: string }): string {
+  const secret = [currentSecret(), ...previousSecrets()].find((candidate) => keyId(candidate) === sealed.kid);
+  if (!secret) throw new DomainError(unreadable.code, unreadable.message, 409);
+  const decipher = createDecipheriv('aes-256-gcm', deriveKey(purpose, secret), Buffer.from(sealed.iv, 'base64url'));
+  decipher.setAuthTag(Buffer.from(sealed.tag, 'base64url'));
+  return Buffer.concat([decipher.update(Buffer.from(sealed.data, 'base64url')), decipher.final()]).toString('utf8');
 }

@@ -68,11 +68,12 @@ async function send(method: string, path: string, token?: string, payload?: unkn
   return { status: response.status, json };
 }
 
+const BROWSER = 'browser-binding-made-and-kept-by-this-test-tab-000000';
 const ownerToken = () => issueTokens({ actorId: seed.users.owner!.id, tenantId: seed.tenantId, roles: seed.users.owner!.auth.roles, mfaSatisfied: true }).accessToken;
 
 /** Through the provider and back: start, authorise, callback, redeem. */
 async function signIn(providerId: string, person: { email: string; sub: string; amr?: string[] }, tamper: Parameters<typeof authorise>[2] = {}) {
-  const started = await send('POST', '/v1/auth/sso/start', undefined, { providerId });
+  const started = await send('POST', '/v1/auth/sso/start', undefined, { providerId, browser: BROWSER });
   assert.equal(started.status, 200, JSON.stringify(started.json));
   const { code, state } = authorise(started.json.authorizationUrl, person, tamper);
   const callback = await send('GET', `/v1/auth/sso/callback?code=${code}&state=${state}`);
@@ -144,12 +145,16 @@ describe('company sign-on', () => {
   it('signs an existing person in through the provider, once, binding them to the provider’s subject', async () => {
     const done = await signIn(providerId, pm());
     assert.ok(done.redeem, done.callback);
-    const session = await send('POST', '/v1/auth/sso/redeem', undefined, { code: done.redeem });
+    const session = await send('POST', '/v1/auth/sso/redeem', undefined, { code: done.redeem, browser: BROWSER });
     assert.ok(session.status < 300, JSON.stringify(session.json));
     assert.equal(session.json.user.id, seed.users.pm!.id);
     assert.equal(session.json.enrolmentRequired, undefined, 'the provider’s second factor counts');
     assert.equal((await send('GET', '/v1/users/me', session.json.accessToken)).status, 200);
-    assert.equal((await send('POST', '/v1/auth/sso/redeem', undefined, { code: done.redeem })).json.title, 'SSO_CODE_INVALID', 'once only');
+    assert.equal((await send('POST', '/v1/auth/sso/redeem', undefined, { code: done.redeem, browser: BROWSER })).json.title, 'SSO_CODE_INVALID', 'once only');
+    // A finished sign-in sent to somebody else's browser is not theirs to redeem.
+    const forced = await signIn(providerId, pm());
+    assert.equal((await send('POST', '/v1/auth/sso/redeem', undefined, { code: forced.redeem, browser: 'another-browser-that-did-not-start-this-0000' })).json.title, 'SSO_CODE_INVALID', 'redeemed from a browser that did not start it');
+    assert.equal((await send('POST', '/v1/auth/sso/start', undefined, { providerId })).status, 400, 'a sign-in is not started without a binding');
     const replay = await send('GET', `/v1/auth/sso/callback?code=x&state=${done.state}`);
     assert.match(replay.json.html, /not started here/);
   });
@@ -192,7 +197,7 @@ describe('company sign-on', () => {
 
   it('stops when disabled, and the code sign-in returns', async () => {
     await send('POST', `/v1/company/identity-providers/${providerId}/disable`, ownerToken(), {});
-    assert.equal((await send('POST', '/v1/auth/sso/start', undefined, { providerId })).json.title, 'IDP_NOT_FOUND');
+    assert.equal((await send('POST', '/v1/auth/sso/start', undefined, { providerId, browser: BROWSER })).json.title, 'IDP_NOT_FOUND');
     assert.ok((await send('POST', '/v1/auth/login', undefined, { email: pm().email })).json.devCode);
   });
 });

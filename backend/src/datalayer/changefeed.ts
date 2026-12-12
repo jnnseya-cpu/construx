@@ -227,6 +227,11 @@ export function changePage(
         withheld += 1;
         continue;
       }
+    } else {
+      // A type nobody has classified is withheld, as the audit feed withholds
+      // it: the safe direction for a new record type to fail in.
+      withheld += 1;
+      continue;
     }
 
     entries.push({

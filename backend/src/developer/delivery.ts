@@ -3,10 +3,12 @@ import { ulid } from '../core/ids.ts';
 import { scopesForRoles } from '../identity/scopes.ts';
 import type { AuthContext } from '../identity/auth.ts';
 import type { Platform } from '../platform.ts';
+import { egressRequest } from '../core/egress.ts';
 import {
   MAX_ATTEMPTS,
   recordDelivery,
   sign,
+  signingSecretOf,
   type Delivery,
   type DeliveryOutcome,
   type Subscription,
@@ -125,18 +127,16 @@ export type Transport = (input: {
 
 const httpTransport: Transport = async ({ url, body, headers }) => {
   // A receiver that hangs must not hold the drain open behind it. The whole
-  // pass is bounded by the per-attempt timeout times the batch size.
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 10_000);
+  // pass is bounded by the per-attempt timeout times the batch size. Through
+  // the egress check, so the address connected to is a public one and a
+  // redirect is an answer rather than somewhere else to post.
   try {
-    const response = await fetch(url, { method: 'POST', body, headers, signal: controller.signal });
-    return response.ok
+    const response = await egressRequest(url, { method: 'POST', body, headers, timeoutMs: 10_000, maxBytes: 64 * 1024 });
+    return response.status >= 200 && response.status < 300
       ? { ok: true, status: response.status }
       : { ok: false, status: response.status, error: `HTTP ${response.status}` };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
-  } finally {
-    clearTimeout(timer);
   }
 };
 
@@ -197,7 +197,7 @@ export async function drainWebhooks(
           body: delivery.body,
           headers: {
             'content-type': 'application/json',
-            'x-construx-signature': sign(subscription.secret, delivery.body, timestamp),
+            'x-construx-signature': sign(signingSecretOf(subscription), delivery.body, timestamp),
             // Stable across every retry of this event, which is what makes the
             // receiver's side exactly-once achievable — AC-12's "without
             // duplication".

@@ -8,6 +8,14 @@ import type { AIProviderAdapter, ProviderCapability, ProviderRequest, ProviderRe
 import { postJson, type VendorReply } from './transport.ts';
 
 /**
+ * The most any engine call may answer with, on every vendor. Sized for a
+ * structured engine response rather than prose; a schema-shaped answer that
+ * needs more is a sign the engine is asking the wrong question. The wallet
+ * hold is priced on it.
+ */
+export const MAX_OUTPUT_TOKENS = 8_192;
+
+/**
  * Live provider adapters, used when AI_MODE is staging or production.
  *
  * Two rules hold regardless of vendor:
@@ -353,6 +361,8 @@ const OPENAI_ENDPOINT: Endpoint = {
     text: request.responseSchema
       ? { format: { type: 'json_schema', name: 'engine_output', schema: request.responseSchema, strict: false } }
       : { format: { type: 'json_object' } },
+    // The same ceiling on every vendor, because the wallet hold is sized on it.
+    max_output_tokens: MAX_OUTPUT_TOKENS,
   }),
   extract: (response) => {
     const body = response as {
@@ -419,6 +429,7 @@ const GEMINI_ENDPOINT: Endpoint = {
       },
     ],
     generationConfig: {
+      maxOutputTokens: MAX_OUTPUT_TOKENS,
       responseMimeType: 'application/json',
       ...(request.responseSchema ? { responseSchema: geminiSchema(request.responseSchema) } : {}),
     },
@@ -473,7 +484,7 @@ const ANTHROPIC_ENDPOINT: Endpoint = {
     // Required by this API, unlike the other two. Sized for a structured
     // engine response rather than prose; a schema-shaped answer that needs
     // more than this is a sign the engine is asking the wrong question.
-    max_tokens: 8_192,
+    max_tokens: MAX_OUTPUT_TOKENS,
     system:
       'You are a construction domain analysis engine. Respond only with JSON matching the supplied schema. ' +
       'Never invent quantities, dates or costs that are not derivable from the supplied payload.',
@@ -904,13 +915,18 @@ export class RemoteProviderAdapter implements AIProviderAdapter {
     // the ACU hold from the wrong number entirely — the customer would be
     // quoted pennies and charged pounds.
     const inputTokens = requestInputTokens(request);
-    // Assume output is a quarter of input until the call reports otherwise.
-    return priceFor(modelClass, inputTokens, Math.ceil(inputTokens / 4));
+    // The hold is sized on the longest answer the call can return, not on a
+    // guess at the likely one. The guess — a quarter of the input — let a
+    // short prompt asking for a long answer cost many times its hold, and the
+    // settlement charges what the run cost: a wallet of 100 was taken to -472
+    // by calls fired together. Every adapter caps its output at this ceiling,
+    // so no run can cost more than it held.
+    return priceFor(modelClass, inputTokens, MAX_OUTPUT_TOKENS);
   }
 
   /** The rate at a given input size, for cheapest-provider routing. Same basis as the estimate above. */
   costAtTokensMinor(inputTokens: number): number {
-    return priceFor(this.#defaultModelClass(), inputTokens, Math.ceil(inputTokens / 4));
+    return priceFor(this.#defaultModelClass(), inputTokens, MAX_OUTPUT_TOKENS);
   }
 
   async execute(request: ProviderRequest): Promise<ProviderResponse> {

@@ -39,12 +39,16 @@ const tokenFor = (who: string): string => {
 // A real user carrying only a read role — to prove the acceptance guard refuses
 // anyone who does not actually work on the project.
 const viewerTokenFor = (who: string): string => {
+  // A person who is a viewer, in the same company as `who`. A token that only
+  // claimed VIEWER for somebody else's account would be read as that account's
+  // real roles — the gateway takes roles from the account, not the token.
   const auth = seed.users[who]!.auth;
+  const viewer = platform.createUser({ tenantId: auth.tenantId, name: 'Viewer', email: `viewer.${Date.now()}.${Math.random().toString(36).slice(2)}@example.test`, roles: ['VIEWER'] });
   return issueTokens({
-    actorId: auth.actorId,
-    tenantId: auth.tenantId,
+    actorId: viewer.id,
+    tenantId: viewer.tenantId,
     enterpriseId: auth.enterpriseId,
-    roles: ['VIEWER'],
+    roles: viewer.roles,
     mfaSatisfied: true,
   }).accessToken;
 };

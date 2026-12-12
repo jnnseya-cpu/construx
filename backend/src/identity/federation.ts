@@ -7,7 +7,8 @@ import { ulid } from '../core/ids.ts';
 import type { GoldenThreadLedger } from '../goldenthread/ledger.ts';
 import type { Role } from './roles.ts';
 import { authnRequest, readIdpMetadata, signingKey, verifySamlResponse } from './saml.ts';
-import { currentSecret, deriveKey, keyId, previousSecrets } from './secrets.ts';
+import { openValue, sealValue } from './secrets.ts';
+import { egressRequest, type EgressResponse } from '../core/egress.ts';
 
 /**
  * Signing in through a company's own identity provider (OpenID Connect).
@@ -89,19 +90,14 @@ const ALGS = new Set(['RS256', 'PS256', 'ES256']);
 // --- the secret -----------------------------------------------------------------
 
 function sealSecret(plain: string): NonNullable<IdentityProvider['secret']> {
-  const secret = currentSecret();
-  const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', deriveKey('idp-secret', secret), iv);
-  const data = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
-  return { kid: keyId(secret), iv: iv.toString('base64url'), tag: cipher.getAuthTag().toString('base64url'), data: data.toString('base64url') };
+  return sealValue('idp-secret', plain);
 }
 
 function openSecret(sealed: NonNullable<IdentityProvider['secret']>): string {
-  const secret = [currentSecret(), ...previousSecrets()].find((candidate) => keyId(candidate) === sealed.kid);
-  if (!secret) throw new DomainError('IDP_SECRET_UNREADABLE', 'The provider’s client secret was stored under a platform secret that is no longer kept. Enter it again.', 409);
-  const decipher = createDecipheriv('aes-256-gcm', deriveKey('idp-secret', secret), Buffer.from(sealed.iv, 'base64url'));
-  decipher.setAuthTag(Buffer.from(sealed.tag, 'base64url'));
-  return Buffer.concat([decipher.update(Buffer.from(sealed.data, 'base64url')), decipher.final()]).toString('utf8');
+  return openValue('idp-secret', sealed, {
+    code: 'IDP_SECRET_UNREADABLE',
+    message: 'The provider’s client secret was stored under a platform secret that is no longer kept. Enter it again.',
+  });
 }
 
 // --- the provider's published configuration ---------------------------------------
@@ -120,15 +116,19 @@ function acceptableUrl(value: unknown): value is string {
 }
 
 async function getJson(url: string): Promise<Record<string, unknown>> {
-  let response: Response;
+  // Through the egress check: the issuer is an address a company administrator
+  // typed, and the platform fetched it — private networks, cloud metadata and
+  // all — following any redirect. Bounded, too: a document has no business
+  // being larger than this.
+  let response: EgressResponse;
   try {
-    response = await fetch(url, { signal: AbortSignal.timeout(10_000), headers: { accept: 'application/json' } });
+    response = await egressRequest(url, { headers: { accept: 'application/json' }, timeoutMs: 10_000, maxBytes: 1024 * 1024, allowLoopback: !isProduction() });
   } catch (error) {
     throw new DomainError('IDP_UNREACHABLE', `The identity provider could not be reached at ${url}: ${(error as Error).message}`, 502);
   }
-  if (!response.ok) throw new DomainError('IDP_UNREACHABLE', `The identity provider answered ${response.status} at ${url}.`, 502);
+  if (response.status < 200 || response.status >= 300) throw new DomainError('IDP_UNREACHABLE', `The identity provider answered ${response.status} at ${url}.`, 502);
   try {
-    return (await response.json()) as Record<string, unknown>;
+    return JSON.parse(response.body.toString('utf8')) as Record<string, unknown>;
   } catch {
     throw new DomainError('IDP_MALFORMED', `The identity provider did not answer with JSON at ${url}.`, 502);
   }
@@ -210,7 +210,11 @@ export async function configureProvider(
   if (!existing && providers(ledger, actor.tenantId).some((provider) => provider.status === 'ACTIVE')) throw new DomainError('IDP_EXISTS', 'This company already has an identity provider. Change it, or disable it first.', 409);
   const issuer = String(input.issuer ?? '').trim();
   const endpoints = await discover(issuer);
-  const secret = input.clientSecret ? sealSecret(String(input.clientSecret)) : input.clientSecret === '' ? undefined : existing?.secret;
+  // A kept secret stays with the provider it was issued by. Carried over to a
+  // new issuer, it would be sent to whatever token endpoint that issuer names —
+  // a way for an administrator to read back a secret they were never shown.
+  const sameProvider = existing !== undefined && existing.issuer === issuer && existing.clientId === clientId;
+  const secret = input.clientSecret ? sealSecret(String(input.clientSecret)) : input.clientSecret === '' || !sameProvider ? undefined : existing?.secret;
   const provider: IdentityProvider = {
     id: existing?.id ?? ulid(),
     tenantId: actor.tenantId,
@@ -314,12 +318,12 @@ export function guestBindings(ledger: GoldenThreadLedger, tenantId: string, name
 
 // --- the flow -------------------------------------------------------------------
 
-type Pending = { providerId: string; tenantId: string; nonce: string; verifier: string; expires: number; samlRequestId?: string };
+type Pending = { providerId: string; tenantId: string; nonce: string; verifier: string; expires: number; samlRequestId?: string; browser: string };
 const pending = new Map<string, Pending>();
 const PENDING_LIMIT = 10_000;
 const PENDING_MS = 10 * 60_000;
 
-type Ready = { userId: string; tenantId: string; mfaSatisfied: boolean; expires: number };
+type Ready = { userId: string; tenantId: string; mfaSatisfied: boolean; expires: number; browser: string };
 const ready = new Map<string, Ready>();
 const READY_MS = 60_000;
 
@@ -330,7 +334,15 @@ function sweep(now: number): void {
 
 const b64url = (buffer: Buffer) => buffer.toString('base64url');
 
-export function startSignIn(ledger: GoldenThreadLedger, providerId: string, now = Date.now()): { authorizationUrl: string; provider: string } {
+/** The digest a browser's binding value is held as. */
+const bindingOf = (browser: string) => createHash('sha256').update(browser, 'utf8').digest('base64url');
+
+export function startSignIn(ledger: GoldenThreadLedger, providerId: string, now = Date.now(), browser = ''): { authorizationUrl: string; provider: string } {
+  // The sign-in is the browser's that started it. A value it made and kept is
+  // required now, and redeeming the finished sign-in needs it again: otherwise
+  // the one-time code at the end could be sent to anybody, who would be signed
+  // in to the sender's account without knowing it.
+  if (browser.length < 32) throw new DomainError('SSO_BROWSER_REQUIRED', 'This sign-in has to be started from the console, which binds it to this browser.', 422);
   const provider = providerById(ledger, providerId);
   if (!provider || provider.status !== 'ACTIVE') throw new DomainError('IDP_NOT_FOUND', 'That company sign-in link is not, or no longer, in use. Ask your administrator for the current one.', 404);
   sweep(now);
@@ -341,14 +353,14 @@ export function startSignIn(ledger: GoldenThreadLedger, providerId: string, now 
   if (protocolOf(provider) === 'SAML') {
     // The request id is what the assertion must answer; the state comes back as RelayState.
     const requestId = `_${randomBytes(20).toString('hex')}`;
-    pending.set(state, { providerId, tenantId: provider.tenantId, nonce, verifier, expires: now + PENDING_MS, samlRequestId: requestId });
+    pending.set(state, { providerId, tenantId: provider.tenantId, nonce, verifier, expires: now + PENDING_MS, samlRequestId: requestId, browser: bindingOf(browser) });
     const url = new URL(provider.saml!.ssoUrl);
     url.searchParams.set('SAMLRequest', authnRequest({ id: requestId, issueInstant: new Date(now).toISOString(), destination: provider.saml!.ssoUrl, acsUrl: acsUrl(), spEntityId: spEntityId() }));
     url.searchParams.set('RelayState', state);
     return { authorizationUrl: url.toString(), provider: provider.displayName };
   }
   const { clientId, endpoints } = oidcOf(provider);
-  pending.set(state, { providerId, tenantId: provider.tenantId, nonce, verifier, expires: now + PENDING_MS });
+  pending.set(state, { providerId, tenantId: provider.tenantId, nonce, verifier, expires: now + PENDING_MS, browser: bindingOf(browser) });
   const url = new URL(endpoints.authorization);
   url.searchParams.set('response_type', 'code');
   url.searchParams.set('client_id', clientId);
@@ -422,14 +434,19 @@ async function exchange(provider: IdentityProvider, code: string, verifier: stri
   const { clientId, endpoints } = oidcOf(provider);
   const form = new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirectUri(), client_id: clientId, code_verifier: verifier });
   if (provider.secret) form.set('client_secret', openSecret(provider.secret));
-  let response: Response;
+  let response: EgressResponse;
   try {
-    response = await fetch(endpoints.token, { method: 'POST', body: form, headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' }, signal: AbortSignal.timeout(10_000) });
+    response = await egressRequest(endpoints.token, { method: 'POST', body: form.toString(), headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' }, timeoutMs: 10_000, maxBytes: 1024 * 1024, allowLoopback: !isProduction() });
   } catch (error) {
     throw new DomainError('IDP_UNREACHABLE', `The identity provider could not be reached: ${(error as Error).message}`, 502);
   }
-  const document = (await response.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!response.ok || typeof document.id_token !== 'string') throw new DomainError('SSO_EXCHANGE_FAILED', `The provider refused the sign-in${document.error ? `: ${String(document.error)}` : ''}.`, 401);
+  let document: Record<string, unknown> = {};
+  try {
+    document = JSON.parse(response.body.toString('utf8')) as Record<string, unknown>;
+  } catch {
+    document = {};
+  }
+  if (response.status < 200 || response.status >= 300 || typeof document.id_token !== 'string') throw new DomainError('SSO_EXCHANGE_FAILED', `The provider refused the sign-in${document.error ? `: ${String(document.error)}` : ''}.`, 401);
   return document.id_token;
 }
 
@@ -463,7 +480,7 @@ export async function completeSignIn(ledger: GoldenThreadLedger, people: SignInP
   if (!subject) throw new DomainError('SSO_TOKEN_INVALID', 'The sign-in names nobody.', 401);
   if (!email || claims.email_verified === false) throw new DomainError('SSO_EMAIL_UNVERIFIED', 'The provider did not vouch for an e-mail address.', 401);
   const amr = Array.isArray(claims.amr) ? claims.amr.map(String) : [];
-  return admit(ledger, people, provider, { subject, email, providerMfa: amr.some((method) => MFA_AMR.has(method)) }, now);
+  return admit(ledger, people, provider, { subject, email, providerMfa: amr.some((method) => MFA_AMR.has(method)) }, now, started.browser);
 }
 
 /** Assertion ids already accepted, until they expire: a response is accepted once. */
@@ -487,14 +504,14 @@ export function completeSamlSignIn(ledger: GoldenThreadLedger, people: SignInPeo
   const replayKey = `${provider.id}|${identity.assertionId}`;
   if (seenAssertions.has(replayKey)) throw new DomainError('SSO_STATE_UNKNOWN', 'That sign-in response has already been used.', 401);
   seenAssertions.set(replayKey, identity.expiresAt + 120_000);
-  return admit(ledger, people, provider, { subject: identity.subject, email: identity.email, providerMfa: identity.mfa }, now);
+  return admit(ledger, people, provider, { subject: identity.subject, email: identity.email, providerMfa: identity.mfa }, now, started.browser);
 }
 
 /**
  * The provider has vouched for a person: existing people only, held to one
  * identity, with the second factor the provider reports. Shared by both protocols.
  */
-function admit(ledger: GoldenThreadLedger, people: SignInPeople, provider: IdentityProvider, who: { subject: string; email: string; providerMfa: boolean }, now: number): { redeem: string } {
+function admit(ledger: GoldenThreadLedger, people: SignInPeople, provider: IdentityProvider, who: { subject: string; email: string; providerMfa: boolean }, now: number, browser: string): { redeem: string } {
   const { subject, email } = who;
   // The company's own person, or one of its people on a client's project through a linked seat.
   const person: { id: string; status: string; tenantId?: string } | undefined = people.usersOf(provider.tenantId).find((user) => user.email.toLowerCase() === email) ?? people.guestOf?.(email, provider.tenantId);
@@ -510,16 +527,18 @@ function admit(ledger: GoldenThreadLedger, people: SignInPeople, provider: Ident
   }
   const providerMfa = provider.assertsMfa || who.providerMfa;
   const redeem = b64url(randomBytes(32));
-  ready.set(redeem, { userId: person.id, tenantId: person.tenantId ?? provider.tenantId, mfaSatisfied: providerMfa || !people.secondFactorRequiredFor(person.id), expires: now + READY_MS });
+  ready.set(redeem, { userId: person.id, tenantId: person.tenantId ?? provider.tenantId, mfaSatisfied: providerMfa || !people.secondFactorRequiredFor(person.id), expires: now + READY_MS, browser });
   return { redeem };
 }
 
 /** Exchange the one-time code for whose session it is. Once. */
-export function redeem(code: string, now = Date.now()): { userId: string; mfaSatisfied: boolean } {
+export function redeem(code: string, now = Date.now(), browser = ''): { userId: string; mfaSatisfied: boolean } {
   sweep(now);
   const entry = ready.get(code);
   ready.delete(code);
   if (!entry || entry.expires < now) throw new DomainError('SSO_CODE_INVALID', 'That sign-in has already been used or has expired. Start again.', 401);
+  // The same answer as an unknown code: whose sign-in this was is not said.
+  if (entry.browser !== bindingOf(browser)) throw new DomainError('SSO_CODE_INVALID', 'That sign-in has already been used or has expired. Start again.', 401);
   return { userId: entry.userId, mfaSatisfied: entry.mfaSatisfied };
 }
 

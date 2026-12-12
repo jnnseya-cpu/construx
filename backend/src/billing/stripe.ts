@@ -493,6 +493,17 @@ export type ReversedPayment = {
 const REFUND_EVENTS = new Set(['charge.refunded', 'charge.refund.updated']);
 const DISPUTE_EVENTS = new Set(['charge.dispute.created', 'charge.dispute.funds_withdrawn']);
 
+/**
+ * The one spelling of a card payment's reference, for the receipt it settles
+ * into and for the refund or dispute that undoes it. The settlement wrote
+ * `stripe:pi_…` and the reversal looked for the bare `pi_…`, so no refund or
+ * chargeback ever found its payment: the money went back to the card and the
+ * credit stayed in the wallet.
+ */
+export function stripePaymentReference(paymentIntent: string): string {
+  return `stripe:${paymentIntent}`;
+}
+
 export function reversedPayment(event: StripeEvent): ReversedPayment | undefined {
   const refund = REFUND_EVENTS.has(event.type);
   const dispute = DISPUTE_EVENTS.has(event.type);
@@ -515,7 +526,17 @@ export function reversedPayment(event: StripeEvent): ReversedPayment | undefined
   if (currency.toUpperCase() !== BILLING_CURRENCY) {
     throw new DomainError('STRIPE_CURRENCY_MISMATCH', `Stripe reversed ${currency.toUpperCase()} against a platform that prices in ${BILLING_CURRENCY}.`, 400);
   }
-  return { reference, amountMinor, currency: currency.toUpperCase(), kind: refund ? 'REFUND' : 'DISPUTE', eventId: event.id };
+  return {
+    reference: stripePaymentReference(reference),
+    amountMinor,
+    currency: currency.toUpperCase(),
+    kind: refund ? 'REFUND' : 'DISPUTE',
+    // A dispute is one act however many notifications it raises — opened, then
+    // funds withdrawn — so it is recorded once, under the dispute's own id. Keyed
+    // on the event it was recorded twice for a partial dispute, and the second
+    // was refused for a full one and retried by Stripe for days.
+    eventId: dispute && typeof object.id === 'string' ? `dispute:${object.id}` : event.id,
+  };
 }
 
 /** What a paid event says, once it has been verified. */
@@ -592,7 +613,7 @@ export function settledPayment(event: StripeEvent): SettledPayment | undefined {
   // `creditFromPayment` spend one payment once. The session id is the fallback
   // for the free-of-charge case, where there is no intent and no money either.
   const paymentIntent = typeof object.payment_intent === 'string' ? object.payment_intent : undefined;
-  const reference = paymentIntent ? `stripe:${paymentIntent}` : `stripe:session:${String(object.id)}`;
+  const reference = paymentIntent ? stripePaymentReference(paymentIntent) : `stripe:session:${String(object.id)}`;
 
   return {
     reference,

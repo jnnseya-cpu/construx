@@ -14,7 +14,7 @@ import { issueTokens } from '../src/identity/auth.ts';
 import * as federation from '../src/identity/federation.ts';
 import { Platform } from '../src/platform.ts';
 import { authOf, seedDemoProject, type SeedResult } from '../src/seed.ts';
-import { samlProvider } from './samlprovider.ts';
+import { samlProvider, TEST_BROWSER } from './samlprovider.ts';
 
 /**
  * A supplier's person on a host's project signing in through their own
@@ -60,7 +60,7 @@ async function signInAs(email: string): Promise<string> {
 }
 async function sessionFrom(page: string) {
   const code = /#sso-done=([A-Za-z0-9_-]+)/.exec(page)?.[1];
-  return code ? (await send('POST', '/v1/auth/sso/redeem', { code })).json : undefined;
+  return code ? (await send('POST', '/v1/auth/sso/redeem', { code, browser: TEST_BROWSER })).json : undefined;
 }
 
 before(async () => {

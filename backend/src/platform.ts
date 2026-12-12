@@ -1851,6 +1851,8 @@ export class Platform {
     const user = this.#users.get(input.userId);
     if (!user || user.tenantId !== actor.tenantId) throw new NotFoundError(`No user ${input.userId}`);
     if (!input.reason.trim()) throw new DomainError('REASON_REQUIRED', 'Reactivating somebody requires a reason');
+    // Deactivation ends a person's sessions; giving the access back is somebody else's decision.
+    if (input.userId === actor.actorId) throw new ForbiddenError('Nobody can reactivate their own account', 'SELF_REACTIVATION');
     if (user.erasedAt !== undefined) {
       throw new DomainError('ALREADY_ERASED', 'That identity has been erased and cannot be restored', 409);
     }
@@ -4804,6 +4806,12 @@ export class Platform {
         'ACCOUNT_LAYER_SEPARATION',
       );
     }
+
+    // A project of another tenancy is not a project to this caller. Several
+    // reads reached here with nothing else asking, and answered another
+    // company's record — who is accountable for it, among other things.
+    const project = this.ledger.get({ refType: 'Project', refId: projectId });
+    if (project && project.tenantId !== auth.tenantId) throw new NotFoundError(`Project ${projectId} not found`);
 
     // A deactivated identity holds no context. Sign-in already refused it;
     // this closes the token it may still be carrying.

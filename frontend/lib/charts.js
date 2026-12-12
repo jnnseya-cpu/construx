@@ -187,7 +187,11 @@ export const seriesColour = (index) => SERIES[index % SERIES.length];
 /** Resolve a caller's tone name, a raw colour, or an index, to a paint. */
 function paint(value, index = 0) {
   if (value === undefined || value === null || value === '') return seriesColour(index);
-  return TONES[value] ?? String(value);
+  if (TONES[value]) return TONES[value];
+  // A raw colour is written into a `fill="…"` attribute, so only a colour's own
+  // syntax is let through; anything else is the series colour.
+  const colour = String(value);
+  return /^(#[0-9a-f]{3,8}|rgba?\([0-9\s.,%]+\)|var\(--[a-z0-9-]+\))$/i.test(colour) ? colour : seriesColour(index);
 }
 
 /**

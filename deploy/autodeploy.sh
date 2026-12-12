@@ -139,6 +139,34 @@ fi
 
 cd "$APP_DIR"
 
+# ------------------------------------------------------- the script root runs
+
+# This script runs as root. Run from the checkout, it was whatever the last
+# push said it was: one commit to the tracked branch rewrote it and the next
+# tick ran that as root, outside the container. So it runs from a root-owned
+# copy outside the checkout. The first run from the checkout installs that copy
+# and points the unit at it; after that a push changes what is deployed, never
+# what deploys it. A newer script in the checkout is adopted by an operator
+# running `deploy/provision.sh` again, and every run says when one is waiting.
+INSTALLED="${CONSTRUX_DEPLOY_SCRIPT:-/usr/local/lib/construx/autodeploy.sh}"
+SELF="$(readlink -f "$0")"
+case "$SELF" in
+  "$(readlink -f "$APP_DIR")"/*)
+    if [ "$(id -u)" = "0" ] && [ -d /run/systemd/system ]; then
+      install -D -m 0755 -o root -g root "$SELF" "$INSTALLED"
+      mkdir -p /etc/systemd/system/construx-deploy.service.d
+      printf '[Service]\nExecStart=\nExecStart=%s\n' "$INSTALLED" > /etc/systemd/system/construx-deploy.service.d/zz-installed.conf
+      systemctl daemon-reload || true
+      log "installed the deploy script at $INSTALLED; later runs use it rather than the checkout's"
+    fi
+    ;;
+  *)
+    if [ -f deploy/autodeploy.sh ] && ! cmp -s deploy/autodeploy.sh "$SELF"; then
+      log "note: the checkout carries a different deploy script; run deploy/provision.sh to adopt it"
+    fi
+    ;;
+esac
+
 if [ -z "$COMPOSE" ]; then
   log "FAILED: CONSTRUX_FRONT=$(env_value CONSTRUX_FRONT) in .env — it is edge or gateway"
   exit 1
@@ -174,6 +202,30 @@ if [ "$CURRENT" = "$TARGET" ]; then
   # deploys that matter under a thousand that did not happen.
   exit 0
 fi
+
+# --------------------------------------------------------- what may be deployed
+
+# Optional pinning: with an allowed-signers file named, only a commit signed by
+# one of those keys is deployed, so a leaked token or a stray push is not enough.
+SIGNERS="${CONSTRUX_DEPLOY_ALLOWED_SIGNERS:-}"
+if [ -n "$SIGNERS" ]; then
+  if ! git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$SIGNERS" verify-commit "$TARGET" > /dev/null 2>&1; then
+    log "FAILED: $SHORT_TARGET is not signed by a key in $SIGNERS — not deploying"
+    exit 1
+  fi
+fi
+
+# Whatever the commit, the compose files it brings may not reach the host:
+# compose runs as root, so a file asking for a privileged container, the host's
+# namespaces, its devices, the Docker socket or a path outside deploy/ is root
+# on this machine by another door. Read from the commit itself, before any of
+# it is checked out.
+for FILE in $(git ls-tree --name-only "$TARGET" deploy/ | grep -E '^deploy/compose[^/]*\.ya?ml$'); do
+  if git show "$TARGET:$FILE" | grep -nE '^[[:space:]]*(privileged|pid|ipc|uts|network_mode|cap_add|devices|device_cgroup_rules|security_opt|userns_mode|cgroup_parent|sysctls)[[:space:]]*:|docker\.sock|^[[:space:]]*-[[:space:]]*["'"'"']?(/|\.\./|~)[^:]*:|source:[[:space:]]*["'"'"']?(/|\.\./|~)'; then
+    log "FAILED: $FILE at $SHORT_TARGET asks for host privileges (above) — not deploying"
+    exit 1
+  fi
+done
 
 log "deploying $SHORT_TARGET (from $SHORT_CURRENT)"
 

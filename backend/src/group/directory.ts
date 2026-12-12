@@ -411,6 +411,10 @@ export function revokeGroupRole(platform: Platform, actor: AuthContext, groupId:
  * of those asked for.
  */
 export function requireGroupRole(platform: Platform, actor: AuthContext, groupId: string, roles: readonly GroupRoleName[]): GroupRoleName[] {
+  // A group role is a person's, held by their address. A key carries scopes,
+  // not that person's standing across the group, and could otherwise appoint
+  // administrators of every company in it.
+  if (actor.apiKey) throw new ForbiddenError('Group administration is done by a person signed in, never an API key', 'API_KEY_NOT_ALLOWED');
   const user = platform.user(actor.actorId);
   const group = groupOf(platform, groupId);
   const inGroup = group.costCentres.some((centre) => centre.tenantId === user.tenantId);

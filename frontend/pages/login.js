@@ -28,6 +28,10 @@ import { completeSecondFactor, signIn, signInWithCredentials } from '../app.js';
 
 const PHASES = ['Concept', 'Design', 'Tender', 'Construction', 'Commissioning', 'Handover', '30-yr O&M'];
 
+/** The company a switch asked to sign in to, if any. */
+let wanted = null;
+const companyHint = () => (typeof wanted?.tenantId === 'string' ? { tenantId: wanted.tenantId } : {});
+
 export async function login(root) {
   // `/app?as=<email>` — the way in from the demonstration page, where every
   // identity is a card and the card is a link. It is a shortcut through this
@@ -35,6 +39,15 @@ export async function login(root) {
   // verified, and an address the platform will not hand a code for lands back
   // here with the form filled in rather than signed in.
   const shortcut = new URLSearchParams(location.search).get('as');
+  // A company switch that needs its own sign-in leaves the company here. Read
+  // once and removed, so it applies to this sign-in and no later one.
+  wanted = null;
+  try {
+    wanted = JSON.parse(sessionStorage.getItem('construx.signInFor') ?? 'null');
+    sessionStorage.removeItem('construx.signInFor');
+  } catch {
+    wanted = null;
+  }
 
   render(
     root,
@@ -60,12 +73,13 @@ export async function login(root) {
 
       <div class="login-panel">
         <h2>Sign in</h2>
+        ${typeof wanted?.company === 'string' && wanted.company ? html`<div class="notice">Sign in to ${wanted.company} to switch to it.</div>` : ''}
 
         <form id="credentials" novalidate>
           <div class="field">
             <label for="email">Work email</label>
             <input id="email" name="email" type="email" autocomplete="username" required
-              placeholder="you@company.com">
+              placeholder="you@company.com" value="${typeof wanted?.email === 'string' ? wanted.email : ''}">
           </div>
 
           <div class="field" id="code-field" hidden>
@@ -149,7 +163,7 @@ async function signInFromLink(email, resumeAtCode) {
 
   let challenge;
   try {
-    challenge = await api.post('/v1/auth/login', { email }, { anonymous: true });
+    challenge = await api.post('/v1/auth/login', { email, ...companyHint() }, { anonymous: true });
   } catch (error) {
     stopHere(`${error.message} — sign in with an address that has an account, or start a trial.`);
     return;
@@ -295,7 +309,7 @@ function wireCredentials() {
           return;
         }
 
-        askForCode(await api.post('/v1/auth/login', { email }, { anonymous: true }), email);
+        askForCode(await api.post('/v1/auth/login', { email, ...companyHint() }, { anonymous: true }), email);
         return;
       }
 
@@ -350,7 +364,7 @@ function wireCredentials() {
             factor = null;
             factorField.hidden = true;
             codeInput.value = '';
-            askForCode(await api.post('/v1/auth/login', { email }, { anonymous: true }), email);
+            askForCode(await api.post('/v1/auth/login', { email, ...companyHint() }, { anonymous: true }), email);
             codeHint.textContent = `A new code has been sent to ${email}. Codes sent before it no longer work.`;
           } catch (again) {
             fail(String(again.message));

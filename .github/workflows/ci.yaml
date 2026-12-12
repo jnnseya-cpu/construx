@@ -14,6 +14,11 @@ on:
     branches: ['**']
   pull_request:
 
+# Read-only: no job here writes to the repository, so the token it is handed
+# cannot either.
+permissions:
+  contents: read
+
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -229,7 +234,7 @@ jobs:
       # Not project dependencies, by the settled decision; fetched for this job only.
       - name: Browser driver
         run: |
-          npm install --no-save playwright-core @guidepup/virtual-screen-reader@0.33.0
+          npm install --no-save playwright-core@1.65.2 @guidepup/virtual-screen-reader@0.33.0
           npx playwright-core install --with-deps chromium
       - name: Start the demonstration
         run: |

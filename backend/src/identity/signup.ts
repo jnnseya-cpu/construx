@@ -321,7 +321,10 @@ export function register(
   tokenHashes.set(id, hashToken(token));
 
   return {
-    receipt: { ...receipt, registrationId: id, ...(config.env === 'production' ? {} : { devToken: token }) },
+    // The id is in the emailed link, which is where it is needed. Returned only
+    // outside production, with the development token: in production its
+    // presence alone told a stranger the address had no account.
+    receipt: { ...receipt, ...(config.env === 'production' ? {} : { registrationId: id, devToken: token }) },
     outcome: 'NEW',
     registration: record,
     token,

@@ -105,7 +105,9 @@ www.{$CONSTRUX_DOMAIN} {
 		# The platform sets its own CSP and frame policy per response; these
 		# are the ones a gateway is the right place for.
 		X-Content-Type-Options nosniff
-		Referrer-Policy strict-origin-when-cross-origin
+		# The platform's own `no-referrer` wins where it sets one; this fills in
+		# only where it did not (`?` sets a header only when it is absent).
+		?Referrer-Policy no-referrer
 		# Caddy's version, off. It tells an attacker what to look up.
 		-Server
 	}
@@ -114,7 +116,17 @@ www.{$CONSTRUX_DOMAIN} {
 	# collector see the same records rather than two formats of the same thing.
 	log {
 		output stdout
-		format json
+		# Query strings carry one-time tokens — sign-up links, signed evidence
+		# links, sign-on codes, unsubscribe tokens. Kept out of the log, so
+		# `docker logs` is not a second place to collect them.
+		format filter {
+			wrap json
+			fields {
+				request>uri regexp "\?.*$" "?"
+				request>headers>Authorization delete
+				request>headers>Cookie delete
+			}
+		}
 	}
 }
 

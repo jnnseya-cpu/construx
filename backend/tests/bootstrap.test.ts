@@ -27,9 +27,11 @@ import { Platform } from '../src/platform.ts';
 
 let server: Server;
 let base: string;
+let gatewayPlatform: Platform;
 
 before(async () => {
-  server = createGateway(new Platform());
+  gatewayPlatform = new Platform();
+  server = createGateway(gatewayPlatform);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 });
@@ -62,8 +64,10 @@ describe('the first operator is not reachable over the network', () => {
     // An enterprise admin is the most privileged thing a customer can hold, and
     // it must not reach this. The role-escalation audit closed the other door —
     // granting PLATFORM_ADMIN through user creation — and this is the same
-    // prize behind a different one.
-    const platform = new Platform();
+    // prize behind a different one. Created in the platform the gateway
+    // serves: a token for an account it does not hold is refused before this
+    // question is ever asked.
+    const platform = gatewayPlatform;
     const { tenant } = platform.createTenant({
       legalName: 'Acme',
       enterpriseName: 'Acme',

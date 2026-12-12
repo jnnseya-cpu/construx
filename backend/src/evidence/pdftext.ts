@@ -413,13 +413,24 @@ export class PdfFile {
   }
 
   #loadObjects(): void {
-    const header = /(\d+)\s+(\d+)\s+obj\b/g;
+    // Bounded and anchored: `(\d+)\s+(\d+)\s+obj` restarted inside every run
+    // of digits, quadratic on a file of digits. And each object's body stops at
+    // the next object as well as at `endobj`, with both positions remembered:
+    // a file of headers with no `endobj` searched to the end once per header.
+    const header = /(?<!\d)(\d{1,10})\s{1,32}(\d{1,5})\s{1,32}obj\b/g;
+    const ahead = /(?<!\d)\d{1,10}\s{1,32}\d{1,5}\s{1,32}obj\b/g;
+    let nextEndobj = -2;
+    let nextHeader = -2;
     let match: RegExpExecArray | null;
     while ((match = header.exec(this.raw))) {
       const number = Number(match[1]);
       const bodyStart = match.index + match[0].length;
-      let end = this.raw.indexOf('endobj', bodyStart);
-      if (end < 0) end = this.raw.length;
+      if (nextEndobj !== -1 && nextEndobj < bodyStart) nextEndobj = this.raw.indexOf('endobj', bodyStart);
+      if (nextHeader !== -1 && nextHeader < bodyStart) {
+        ahead.lastIndex = bodyStart;
+        nextHeader = ahead.exec(this.raw)?.index ?? -1;
+      }
+      const end = Math.min(nextEndobj < 0 ? this.raw.length : nextEndobj, nextHeader < 0 ? this.raw.length : nextHeader);
       const body = this.raw.slice(bodyStart, end);
       const streamAt = body.search(/(?<![a-z])stream\r?\n/);
       this.#positions.set(number, match.index);

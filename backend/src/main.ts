@@ -7,6 +7,7 @@ import { SharedLimiter } from './api/sharedlimiter.ts';
 import { attachShared as attachSharedLockouts } from './identity/lockout.ts';
 import { SharedLockouts } from './identity/sharedlockouts.ts';
 import { assertProductionSafety, config, isPublishedSecret } from './config.ts';
+import { previousSecrets } from './identity/secrets.ts';
 import { Journal, RecordJournal } from './goldenthread/journal.ts';
 import { readSnapshot, recordBoot, snapshotPath, startSnapshots } from './goldenthread/snapshot.ts';
 import { PostgresLedgerStore, type StorePosition } from './goldenthread/pgstore.ts';
@@ -66,6 +67,11 @@ if (config.env === 'production') {
   const fatal: string[] = [];
   if (isPublishedSecret(config.auth.jwtSecret)) {
     fatal.push('GATEWAY_JWT_SECRET is a published value (the development default or the example placeholder); set a deployment-specific secret, e.g. openssl rand -hex 32');
+  }
+  // A published value kept as the "previous" secret verifies a token anybody can
+  // forge just as the current one would — the rotation would have closed nothing.
+  if (previousSecrets().some((secret) => isPublishedSecret(secret))) {
+    fatal.push('GATEWAY_JWT_SECRET_PREVIOUS holds a published value (the development default or the example placeholder); remove it — anything signed under it would verify');
   }
   if (config.ledger.journalPath === '') {
     fatal.push('LEDGER_JOURNAL_PATH is unset; the record would be lost on the first restart');

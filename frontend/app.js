@@ -1001,6 +1001,29 @@ document.addEventListener('change', async (event) => {
   const tenantId = select.value;
   try {
     const switched = await api.post('/v1/auth/switch-company', { tenantId });
+    if (switched.signInRequired) {
+      // That company's account asks for its own sign-in — its authenticator
+      // app, its identity provider, or an emailed code this session never
+      // entered. Signing out clears the queue on this device, so nothing is
+      // given up silently: queued work goes first.
+      const queued = (await outbox.pending()).length + (await outbox.pendingCommands()).length + (await outbox.pendingFiles()).length;
+      if (queued > 0) {
+        toast('Send your queued work first', `${queued} item${queued === 1 ? ' is' : 's are'} waiting to reach the server. Switching company signs you out of this one.`, 'err');
+        select.value = state.session?.user?.tenantId ?? '';
+        return;
+      }
+      if (!confirm(`${switched.company?.name ?? 'That company'} asks you to sign in to its account. Sign out of this one and sign in there?`)) {
+        select.value = state.session?.user?.tenantId ?? '';
+        return;
+      }
+      try {
+        sessionStorage.setItem('construx.signInFor', JSON.stringify({ tenantId: switched.tenantId, company: switched.company?.name ?? '', email: state.me?.email ?? '' }));
+      } catch {
+        // Storage refused: the sign-in screen still works, for the first company.
+      }
+      await signOut();
+      return;
+    }
     session.set({ accessToken: switched.accessToken, refreshToken: switched.refreshToken, user: switched.user });
     // Everything below the session belongs to the company just left. A full
     // reload rebuilds it from the new session rather than trusting a partial
@@ -1687,11 +1710,31 @@ async function draw() {
   if (sso) {
     history.replaceState(null, '', location.pathname + location.search);
     try {
+      // Bound to this browser: a value made here and kept in this tab, which
+      // the server will only redeem the sign-in against. Without it anybody
+      // could finish a sign-in to their own account and send the link to
+      // somebody else, who would be signed in as them without noticing.
       if (sso[1]) {
-        await establishSession(await api.post('/v1/auth/sso/redeem', { code: sso[2] }, { anonymous: true }));
+        let browser = '';
+        try {
+          browser = sessionStorage.getItem('construx.ssoBrowser') ?? '';
+          sessionStorage.removeItem('construx.ssoBrowser');
+        } catch {
+          browser = '';
+        }
+        if (state.session && !confirm('Replace the account you are signed in with by the one your company sign-on returned?')) return;
+        await establishSession(await api.post('/v1/auth/sso/redeem', { code: sso[2], browser }, { anonymous: true }));
         return;
       }
-      const started = await api.post('/v1/auth/sso/start', { providerId: sso[2] }, { anonymous: true });
+      const browser = Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+      try {
+        sessionStorage.setItem('construx.ssoBrowser', browser);
+      } catch {
+        // Without storage the sign-in cannot be bound, and the server will refuse it.
+      }
+      const started = await api.post('/v1/auth/sso/start', { providerId: sso[2], browser }, { anonymous: true });
+      // Where the link leads is said before the browser goes there.
+      if (!confirm(`Sign in through ${started.provider} at ${new URL(started.authorizationUrl).host}?`)) return;
       location.assign(started.authorizationUrl);
       return;
     } catch (error) {
@@ -1712,7 +1755,27 @@ async function draw() {
   // reason `signOut` drops it: those operations were authorised for the
   // identity leaving, and flushing them under the next one's token would put
   // one person's name on another's record.
-  if (state.session && new URLSearchParams(location.search).has('as')) {
+  // But only when the person in front of the screen says so, and never over
+  // unsent work. A link anybody can send — in an email, in a chat — signed the
+  // holder out and threw away a day's captures that had not reached the server.
+  let switchIdentity = state.session && new URLSearchParams(location.search).has('as');
+  if (switchIdentity) {
+    const queued = (await outbox.pending()).length + (await outbox.pendingCommands()).length + (await outbox.pendingFiles()).length;
+    const strip = () => {
+      const query = new URLSearchParams(location.search);
+      query.delete('as');
+      history.replaceState(null, '', location.pathname + (query.toString() ? `?${query}` : '') + location.hash);
+    };
+    if (queued > 0) {
+      toast('Still signed in', `${queued} item${queued === 1 ? ' is' : 's are'} waiting to reach the server. Send them before signing in as somebody else.`, 'err');
+      strip();
+      switchIdentity = false;
+    } else if (!confirm('This link signs you in as somebody else. Sign out of this account?')) {
+      strip();
+      switchIdentity = false;
+    }
+  }
+  if (switchIdentity) {
     session.clear();
     void outbox.clear();
     state.session = null;
@@ -1995,6 +2058,13 @@ function splashFailed(message) {
 async function resetIfAsked() {
   const asked = new URLSearchParams(window.location.search).get('reset') === '1';
   if (!asked) return false;
+  // Asked of the person, because a link can carry it as easily as the address bar.
+  if (!confirm('Reset this browser: sign out and clear what this site keeps here?')) {
+    const query = new URLSearchParams(window.location.search);
+    query.delete('reset');
+    history.replaceState(null, '', window.location.pathname + (query.toString() ? `?${query}` : '') + window.location.hash);
+    return false;
+  }
 
   // Each in its own guard: a browser with storage blocked, or no service
   // worker support, must still get the rest of the clean-up rather than

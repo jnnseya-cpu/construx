@@ -41284,3 +41284,188 @@ Scottish subcontract the platform applies the statute to the facts the drafter
 records; whether those facts are true of the contract remains the drafter's
 legal judgement, and the record says it is theirs.
 
+
+## 2026-12 Whole-platform security audit — what was found, and what was closed
+
+Five read-only audits, each with its own scope (sign-in and sessions;
+authorisation and tenant isolation; parsers, uploads and outbound requests; the
+web front end and headers; money, secrets and the host), each proving its
+findings with a script against a running platform. Every finding below was
+reproduced, fixed at its root, and has a test that repeats the attack and now
+fails it — `backend/tests/securityaudit.test.ts` unless another file is named.
+
+**Account takeover through company switching (critical).** `switch-company`
+matched accounts by email address, and any company administrator can put any
+address on an account in their own company and sign it in through an identity
+provider they configured. Switching from that account landed in the victim's,
+second factor satisfied — an operator included. A session now records whether
+its sign-in proved the address (an emailed code was entered, `epv` on the
+token); the switch is seamless only then, and only when the other account asks
+nothing more of its own sign-in (no authenticator app, no enforced company
+provider). Otherwise it answers `signInRequired`, and the console signs the
+person in to that company (`frontend/pages/login.js` carries the company to the
+login call). The sign-in clock carries over; a device does not.
+
+**API keys acting as the person who issued them (critical).** A key of any scope
+could register a passkey on its issuer's account and then sign in as them,
+appoint group administrators, switch company, enrol or remove factors. The
+gateway now refuses a key on every `/v1/me/*`, `/v1/auth/*` and
+`/v1/developer/keys*` route by pattern (`PERSON_ONLY_ROUTE`), `requireGroupRole`
+refuses a key, and document approval refuses one whether or not a signatory is
+named.
+
+**The project audit routes skipped the membership gate (critical).** `audit/replay`
+returned every record's full state to anybody signed in — a revoked supplier
+replayed a host's contract; a reader replayed the governance scope's people and
+plain webhook secrets. `replay`, `timeline`, `events`, `lineage`, `graph`,
+`proposals/:id/owners` and `accountable-manager/candidates` now build the
+project context, so tenancy, guest membership and package scope apply; replay
+and timeline withhold the content of any record the entity read would withhold
+(hashes kept, so verification still works). `platform.context` itself now
+refuses another tenancy's project. A test reads `routes.ts` and fails if any
+`:projectId` route skips the context.
+
+**Sessions outlived the account (high).** Refresh copied roles forward and never
+looked at status, so a deactivated person, or one whose role was taken away,
+kept everything. The gateway now binds every request to the account as it is
+(`bindToLiveIdentity`): not ACTIVE, erased or moved means 401 `SESSION_ENDED`;
+roles and scopes are the live ones; a key never exceeds its issuer's live roles
+and dies with its issuer. Refresh re-reads the account, and a session ends
+`GATEWAY_AUTH_SESSION_MAX_DAYS` (30) after its sign-in however often it is
+refreshed. Nobody reactivates themselves. The one exception is the person's own
+erasure request, readable and cancellable inside its grace period.
+
+**Restricted evidence through a signed link (high).** Minting a link applied only
+the evidence-read check; the download applied the agreement restriction too. One
+function (`mayReadEvidenceFile`) now serves both, and the generic
+`entities/EvidenceItem` list hides restricted records from the same people.
+
+**Webhook signing secrets in plain text (high).** Now sealed (AES-256-GCM under a
+key derived for `webhook-secret`; the sealing helper moved from `federation.ts`
+to `identity/secrets.ts`, one implementation for both). A subscription made
+before this is sealed the next time it is written. The generic entity read now
+refuses the credential-bearing types (webhook subscriptions, API keys, identity
+providers, devices, passkeys, authenticators) and the bid-service records whose
+own routes filter per customer.
+
+**One request stopped the server (critical, unauthenticated).** The request URL
+was built from the `Host` header outside the handler, and an unhandled rejection
+is fatal by design. It is built from the path alone, and anything escaping the
+handler is answered 400.
+
+**Hostile files (high, several unauthenticated).** Each reproduced with the
+auditor's input and timed in the test:
+- the public seal check read names with a backtracking expression — now a linear
+  scanner over a bounded dictionary (`pdfLiteral`);
+- the PDF signature reader looped for ever on a cross-reference table that did
+  not advance, and inflated without limit — now refused, with one filter and a
+  32 MB ceiling per stream, and bounded object counts and row widths;
+- SAML attribute duplicates were found by a quadratic scan — now a set, sticky
+  expressions, and 256 attributes per element;
+- the Office reader's tag scanner backtracked, a cell reference could ask for
+  300 million columns, a workbook could name one part a thousand times, and an
+  entry was inflated past the size it declared — now a positional scanner,
+  column XFD as the ceiling, each part once and 255 sheets, and inflation held
+  to the declared size;
+- PDF text loading restarted inside digit runs and searched to the end for every
+  header with no `endobj` — now bounded and remembered;
+- PNG and JPEG decoders allocated whatever the header claimed — now a 50
+  megapixel budget before allocation and inflation held to the image's size;
+- the Revit reader's lazy expressions and the DWG reader's repeated page
+  decompression — now positional, and one 512 MB budget per drawing.
+
+**Outbound requests (medium).** Webhook deliveries, identity-provider discovery
+and the token exchange followed redirects and checked host names as strings:
+`[::1]`, `0.0.0.0`, IPv6 private and link-local ranges, carrier NAT, cloud
+metadata over IPv6 and private DNS names all passed, and a 307 delivered to an
+internal service. `core/egress.ts` now checks the address actually connected to,
+inside the socket's own lookup (so a name cannot change its answer in between),
+never follows a redirect, and bounds the answer. Plain http and loopback only
+outside production, for a receiver under test.
+
+**Refunds and chargebacks were never applied (high).** The settlement recorded
+`stripe:pi_…` and the reversal looked up `pi_…`, so every refund and dispute was
+answered `PAYMENT_UNKNOWN` and the credit stayed in the wallet. One helper
+(`stripePaymentReference`) now spells it for both. A dispute is acted on once,
+under the dispute's id, however many notices it raises. The existing tests had
+created receipts with the bare reference the real path never writes; they now
+use the real one, and a test runs settlement through to refund.
+
+**The prepaid wallet could go negative (medium).** The hold assumed an answer a
+quarter the length of the question, and settlement charges what the run cost.
+Every vendor's output is now capped at `MAX_OUTPUT_TOKENS` (8,192) and the hold
+is priced on that ceiling, so no run costs more than it held.
+
+**The deploy timer ran pushed code as root (high).** It ran the checkout's own
+script, so one push to the tracked branch rewrote what root ran a minute later.
+The script now runs from a root-owned copy at `/usr/local/lib/construx/` (the
+first run from the checkout installs it and points the unit at it;
+`provision.sh` installs it too, and is how a newer one is adopted). Before
+anything is checked out, the target commit's compose files are refused if they
+ask for privileged containers, host namespaces, devices, capabilities, the
+Docker socket or paths outside `deploy/`. Optional: `CONSTRUX_DEPLOY_ALLOWED_SIGNERS`
+names an SSH allowed-signers file and only commits signed by those keys deploy.
+
+**Sign-in hygiene (medium).** Codes offered against a challenge that does not
+exist no longer count towards the lock, so an account cannot be locked by
+strangers. An unknown address is answered with the same id every time, dated
+like an account rather than this instant. Sign-up no longer returns a
+registration id in production. A published `GATEWAY_JWT_SECRET_PREVIOUS` stops
+the boot. A passkey sign-in checks the account is active and that a named device
+is that person's; a device binds only its owner's sessions. Company sign-on is
+bound to the browser that started it (a value made and kept in that tab,
+required to start and to redeem), the console asks before replacing a session
+with one a sign-on returned, and says where a sign-on link leads before going
+there. A client secret is no longer carried over when the issuer or client id
+changes.
+
+**The console (medium).** `/index.html` served the console without its policy; it
+is now the console with the console's headers. A file uploaded as script, markup,
+SVG, CSS or XML is served as bytes. A link carrying `?as=` no longer signs a
+person out without asking, and never while work waits to be sent; `?reset=1`
+asks first. Chart colours accept only a colour's own syntax.
+
+**Smaller.** Anonymous commands that send mail or write the record (`/v1/signup`,
+`/v1/requests`, `/v1/booking`, `/demo`, the verification pages) have a budget of
+their own per route, and an IPv6 client is one budget per /64. The operator's
+readiness screen no longer shows the telemetry header or credentials written
+into a URL. The telemetry overlay set variables the platform never read (its
+test pinned the wrong name); it sets the real ones. The edge strips query
+strings and credentials from its access log and no longer weakens the referrer
+policy (checked with Caddy 2.8.4 itself). Downloads name their file with RFC 6266
+`filename*`. A clamd reply other than `OK` is not clean. A JSON patch through
+`__proto__`, `constructor` or `prototype` is refused. Revocation downloads are
+counted as they arrive. An invitation is checked against the project before an
+identity is created. Records shared with a company are read by people whose role
+reads that kind of record. Unclassified record types are withheld from the change
+feed and from semantic search. Exporting the audit trail needs `audit:write`.
+Field-sync duplicates are per company. CI runs with a read-only token and a
+pinned browser driver.
+
+Tests changed because they asserted the old, unsafe behaviour, each said in the
+file: tokens minted for roles or accounts the platform does not hold (they now
+use real accounts), the decoy that changed on every call (a real account does
+not), and the receipts with a reference the settlement never writes.
+
+**Not closed in this pass**, and why:
+- The access and refresh tokens live in `localStorage`, on the same origin as the
+  marketing site; with analytics configured, a vendor's script could read them.
+  Analytics is off by default. Closing it means a separate origin for the site
+  or a cookie-held refresh token — a decision about the deployment, not a patch.
+- A handful of screens join server-generated text into markup without escaping
+  (`operations.js`, `invoices.js`, `feasibility.js`, `overview.js`, `field.js`,
+  `work.js`). Nothing a tenant writes reaches them today.
+- Refresh-token reuse detection, "sign out everywhere", revocation shared between
+  a primary and its follower, and the cap on sign-ons in progress.
+- TOTP secrets and recovery-code hashes in the credentials scope are no longer
+  reachable through any route, but are not encrypted at rest in the journal.
+- A company identity provider that asserts a second factor satisfies the second
+  factor for its people, including one who enrolled an app of their own.
+- Development codes are returned and the demonstration session allowed whenever
+  `NODE_ENV` is not `production`; every deployment file sets it.
+- The deploy pins commits by signature only when an operator names the keys; it
+  does not yet wait for CI. Actions are pinned by tag, not commit.
+- Files are parsed on the request thread; every parser found is now bounded, but
+  a worker pool with its own limits would contain the class.
+- `TRUSTED_PROXY_CIDRS` is optional in edge mode, so behind the edge every client
+  shares one address for rate limiting.

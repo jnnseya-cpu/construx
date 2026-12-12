@@ -296,10 +296,15 @@ elif [[ ! -d /run/systemd/system ]]; then
 else
   install -m 0644 deploy/construx-deploy.service /etc/systemd/system/construx-deploy.service
   install -m 0644 deploy/construx-deploy.timer /etc/systemd/system/construx-deploy.timer
+  # The deploy script runs as root from a root-owned copy outside the checkout,
+  # so a push changes what is deployed and never what deploys it. Running this
+  # again is how a newer script in the checkout is adopted.
+  install -D -m 0755 -o root -g root deploy/autodeploy.sh /usr/local/lib/construx/autodeploy.sh
+  mkdir -p /etc/systemd/system/construx-deploy.service.d
+  printf '[Service]\nExecStart=\nExecStart=/usr/local/lib/construx/autodeploy.sh\n' > /etc/systemd/system/construx-deploy.service.d/zz-installed.conf
   if [[ "$APP" != "/srv/construx/app" || "$BRANCH" != "claude/ai-agent-construction-os-999410" ]]; then
-    mkdir -p /etc/systemd/system/construx-deploy.service.d
-    printf '[Service]\nEnvironment=CONSTRUX_APP_DIR=%s\nEnvironment=CONSTRUX_DEPLOY_BRANCH=%s\nEnvironment=CONSTRUX_BACKUP_DIR=%s\nWorkingDirectory=%s\nExecStart=\nExecStart=%s/deploy/autodeploy.sh\n' \
-      "$APP" "$BRANCH" "$BACKUPS" "$APP" "$APP" > /etc/systemd/system/construx-deploy.service.d/provision.conf
+    printf '[Service]\nEnvironment=CONSTRUX_APP_DIR=%s\nEnvironment=CONSTRUX_DEPLOY_BRANCH=%s\nEnvironment=CONSTRUX_BACKUP_DIR=%s\nWorkingDirectory=%s\n' \
+      "$APP" "$BRANCH" "$BACKUPS" "$APP" > /etc/systemd/system/construx-deploy.service.d/provision.conf
   fi
   systemctl daemon-reload
   systemctl enable --now construx-deploy.timer > /dev/null 2>&1

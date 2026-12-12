@@ -274,3 +274,36 @@ describe('the running commit is reportable', () => {
     assert.equal(health.commit, 'unknown');
   });
 });
+
+describe('a push changes what is deployed, never what deploys it (security audit)', () => {
+  const policy = /grep -nE '(\^\[\[:space:\]\]\*\(privileged[^\n]*?)'; then/.exec(script)?.[1];
+
+  it('runs from a root-owned copy outside the checkout, installed on its first run', () => {
+    assert.match(script, /INSTALLED="\$\{CONSTRUX_DEPLOY_SCRIPT:-\/usr\/local\/lib\/construx\/autodeploy\.sh\}"/);
+    assert.match(script, /install -D -m 0755 -o root -g root "\$SELF" "\$INSTALLED"/);
+    assert.match(readFileSync(resolve(ROOT, 'deploy/provision.sh'), 'utf8'), /ExecStart=\/usr\/local\/lib\/construx\/autodeploy\.sh/);
+  });
+
+  it('refuses a commit whose compose files reach the host, and passes the ones this repository carries', () => {
+    assert.ok(policy, 'the compose policy is in the script');
+    const pattern = policy!.replace(/'"'"'/g, "'");
+    const hits = (text: string) => {
+      try {
+        return execFileSync('grep', ['-cE', pattern], { input: text }).toString().trim();
+      } catch {
+        return '0';
+      }
+    };
+    for (const name of ['compose.yaml', 'compose.edge.yaml', 'compose.gateway.yaml', 'compose.postgres.yaml', 'compose.telemetry.yaml', 'compose.demo.yaml']) {
+      assert.equal(hits(readFileSync(resolve(ROOT, 'deploy', name), 'utf8')), '0', name);
+    }
+    for (const hostile of ['    privileged: true', '    network_mode: host', '      - /:/host', '      - /var/run/docker.sock:/var/run/docker.sock', '      - ../../etc:/etc', '        source: /root']) {
+      assert.notEqual(hits(`services:\n  x:\n${hostile}\n`), '0', hostile);
+    }
+  });
+
+  it('can be pinned to signed commits', () => {
+    assert.match(script, /CONSTRUX_DEPLOY_ALLOWED_SIGNERS/);
+    assert.match(script, /verify-commit "\$TARGET"/);
+  });
+});

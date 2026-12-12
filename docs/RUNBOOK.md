@@ -112,6 +112,19 @@ fetch → nothing new? exit quietly
       → ready? done.   not ready? put the previous commit back and rebuild.
 ```
 
+**What runs as root is not what was pushed.** The timer runs a root-owned copy
+of the script at `/usr/local/lib/construx/autodeploy.sh`, installed by
+`deploy/provision.sh` (and, on a host provisioned before this, by the first run
+of the checkout's script, which then points the unit at the copy). A push
+changes what is deployed, never the script deploying it; when the checkout
+carries a newer script, every deploy logs *run deploy/provision.sh to adopt it*.
+Before anything is checked out, the commit's `deploy/compose*.yaml` are refused
+if they ask for a privileged container, the host's namespaces, devices,
+capabilities, the Docker socket or a path outside `deploy/`. To deploy only
+signed commits, give the unit `Environment=CONSTRUX_DEPLOY_ALLOWED_SIGNERS=<file>`
+(an SSH allowed-signers file) in a drop-in under
+`/etc/systemd/system/construx-deploy.service.d/`.
+
 **It pulls; nothing pushes to it.** That is the security argument for this shape
 rather than a GitHub Actions deploy. No inbound port is opened, and no machine
 outside this host holds a credential that reaches the Docker socket. An Actions
@@ -456,7 +469,7 @@ docker compose -f deploy/compose.yaml \
 ```
 
 That adds an OTLP collector on the compose network and points
-`OPS_OTLP_ENDPOINT` at it. It is deliberately **not** published to the host: an
+`OTEL_EXPORTER_OTLP_ENDPOINT` at it. It is deliberately **not** published to the host: an
 OTLP endpoint anybody can reach is an endpoint anybody can write metrics into,
 and metrics somebody else wrote look exactly like yours. It writes Prometheus'
 scrape format on `9464` inside the network and a rotating JSON record on a

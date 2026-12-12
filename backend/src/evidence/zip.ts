@@ -136,7 +136,10 @@ export function zipEntryBytes(bytes: Buffer, entry: ZipEntry, maxBytes: number):
   if (entry.method === 0) return Buffer.from(data);
   if (entry.method === 8) {
     try {
-      return inflateRawSync(data, { maxOutputLength: maxBytes });
+      // No more than the entry declares. The ratio check on upload trusts the
+      // declared size, so an entry that lied about it was inflated to the
+      // ceiling regardless — a few hundred bytes became 32 MB.
+      return inflateRawSync(data, { maxOutputLength: Math.max(1, Math.min(maxBytes, entry.uncompressedSize)) });
     } catch (error) {
       throw new ZipError('ZIP_ENTRY_UNREADABLE', `${entry.name} would not inflate: ${(error as Error).message}`);
     }

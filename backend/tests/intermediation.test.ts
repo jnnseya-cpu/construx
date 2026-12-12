@@ -808,7 +808,9 @@ describe('the exposure view across every appointment', () => {
       enterpriseName: 'Second Tenancy Group',
     });
     const stranger = { ...seed.users.qs!.auth, tenantId: other.tenant.id };
-    const view = intermediation.supplierExposure(platform.context(stranger, projectId, { source: 'WEB' }));
+    // Another tenancy's project is not a project to this caller at all.
+    assert.throws(() => platform.context(stranger, projectId, { source: 'WEB' }), /not found/);
+    const view = intermediation.supplierExposure(platform.context(stranger, `${other.tenant.id}-governance`, { source: 'WEB' }));
 
     assert.deepEqual(view.suppliers, [], 'another tenancy’s suppliers were visible');
     assert.equal(view.committedMinor, 0);

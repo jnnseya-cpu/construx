@@ -67,8 +67,10 @@ function mintStale(over: Record<string, unknown> = {}): string {
 
   const header = b64({ alg: 'HS256', typ: 'JWT' });
   const body = b64({
-    sub: 'user-from-an-older-build',
-    tid: 'tenant-old',
+    // A real account: the exchange reads the account as it stands now, and a
+    // token for nobody is refused whatever its issuer.
+    sub: seed.users.pm!.id,
+    tid: platform.user(seed.users.pm!.id).tenantId,
     eid: 'ent',
     pid: 'party',
     roles: ['PM'],

@@ -11,13 +11,16 @@ import { canonicalise, childElements, DSIG, parseXml } from '../src/identity/sam
  * with exclusive canonicalisation as a real provider does. The canonicalisation
  * itself is checked against an independent implementation in `saml.test.ts`.
  */
+/** The binding value a test browser keeps for a sign-in it starts. */
+export const TEST_BROWSER = 'browser-binding-made-and-kept-by-this-test-tab-000000';
+
 export function samlProvider(entityId: string) {
   const keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const b64 = (xml: string) => Buffer.from(xml, 'utf8').toString('base64');
 
   /** Start a sign-in as the browser would, and read the request the provider is sent. */
   function begin(ledger: GoldenThreadLedger, providerId: string): { id: string; relay: string } {
-    const started = federation.startSignIn(ledger, providerId);
+    const started = federation.startSignIn(ledger, providerId, Date.now(), TEST_BROWSER);
     const url = new URL(started.authorizationUrl);
     const request = parseXml(inflateRawSync(Buffer.from(url.searchParams.get('SAMLRequest')!, 'base64')).toString('utf8'));
     assert.equal(request.local, 'AuthnRequest');

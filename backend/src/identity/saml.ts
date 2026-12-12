@@ -76,6 +76,13 @@ function lookup(element: XmlElement | null, prefix: string): string | undefined 
  * The limits are a sign-in response's unless a caller reading something larger
  * (a trusted list) says otherwise.
  */
+/** Anchored at `lastIndex`: an element name, the whitespace after it, one attribute's name and opening quote. */
+const START_NAME = /[^\s/>]+/y;
+const SPACE = /\s*/y;
+const ATTRIBUTE = /([^\s=/>]+)\s*=\s*(["'])/y;
+/** More attributes than any SAML, metadata or trusted-list element carries. */
+const MAX_ATTRIBUTES = 256;
+
 export function parseXml(input: string, limits: { maxChars?: number; maxNodes?: number } = {}): XmlElement {
   let text = input.replace(/^﻿/, '').replace(/\r\n?/g, '\n');
   if (text.length > (limits.maxChars ?? 1_000_000)) throw refuse('it is too large');
@@ -127,25 +134,35 @@ export function parseXml(input: string, limits: { maxChars?: number; maxNodes?: 
       continue;
     }
     // A start tag: its name, its attributes in order, then > or />.
+    // Sticky expressions anchored at the cursor, a set of the names seen, and
+    // a ceiling on attributes per element: the duplicate check was a scan of
+    // every earlier attribute for each new one — quadratic, on a response
+    // parsed before its signature is checked, from a public route.
     let cursor = open + 1;
-    const nameMatch = /^[^\s/>]+/.exec(text.slice(cursor));
+    START_NAME.lastIndex = cursor;
+    const nameMatch = START_NAME.exec(text);
     if (!nameMatch || !NAME.test(nameMatch[0])) throw refuse('an element with no valid name');
     const qname = nameMatch[0];
     cursor += qname.length;
     const raw: Array<{ qname: string; value: string }> = [];
+    const seen = new Set<string>();
     for (;;) {
-      const space = /^\s*/.exec(text.slice(cursor))![0];
+      SPACE.lastIndex = cursor;
+      const space = SPACE.exec(text)![0];
       cursor += space.length;
       if (text.startsWith('/>', cursor) || text[cursor] === '>') break;
       if (!space) throw refuse('attributes run together');
-      const attr = /^([^\s=/>]+)\s*=\s*(["'])/.exec(text.slice(cursor));
+      ATTRIBUTE.lastIndex = cursor;
+      const attr = ATTRIBUTE.exec(text);
       if (!attr || !NAME.test(attr[1]!)) throw refuse(`a malformed attribute on ${qname}`);
       cursor += attr[0].length;
       const close = text.indexOf(attr[2]!, cursor);
       if (close === -1) throw refuse('an unclosed attribute');
       const value = text.slice(cursor, close);
       if (value.includes('<')) throw refuse('a < inside an attribute');
-      if (raw.some((entry) => entry.qname === attr[1])) throw refuse(`${attr[1]} appears twice on ${qname}`);
+      if (seen.has(attr[1]!)) throw refuse(`${attr[1]} appears twice on ${qname}`);
+      seen.add(attr[1]!);
+      if (seen.size > MAX_ATTRIBUTES) throw refuse(`too many attributes on ${qname}`);
       // Attribute-value normalisation: literal whitespace becomes a space; character references do not.
       raw.push({ qname: attr[1]!, value: decode(value.replace(/[\t\n]/g, ' ')) });
       cursor = close + 1;

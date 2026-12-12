@@ -29,9 +29,18 @@ export type Transport = {
 const MAX_BYTES = 20 * 1024 * 1024;
 const read = async (response: Response, url: string): Promise<Buffer> => {
   if (!response.ok) throw new Error(`${url} answered ${response.status}`);
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (bytes.length > MAX_BYTES) throw new Error(`${url} answered with more than this platform reads`);
-  return bytes;
+  // Counted as it arrives and abandoned past the ceiling, rather than read
+  // whole and measured afterwards — by which point it was already in memory.
+  const chunks: Buffer[] = [];
+  let size = 0;
+  if (response.body) {
+    for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+      size += chunk.length;
+      if (size > MAX_BYTES) throw new Error(`${url} answered with more than this platform reads`);
+      chunks.push(Buffer.from(chunk));
+    }
+  }
+  return Buffer.concat(chunks);
 };
 
 export const defaultTransport: Transport = {

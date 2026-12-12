@@ -190,7 +190,10 @@ export async function scan(bytes: Buffer): Promise<ScanOutcome> {
     const signature = reply.replace(/^.*?:\s*/, '').replace(/\s*FOUND\s*$/, '').trim();
     return { scanned: true, clean: false, signature: signature === '' ? 'an unnamed signature' : signature, scanner, at };
   }
-  if (/\bERROR\b/.test(reply) || reply === '') {
+  // Clean is said in one way only. Anything else — an error, nothing, a reply
+  // this code does not recognise — is not a verdict, and a file is never
+  // recorded clean on one.
+  if (/\bERROR\b/.test(reply) || reply === '' || !/^(stream|\S+):\s*OK\s*$/.test(reply.trim())) {
     throw new ScannerUnreachableError(
       `The scanner at ${scannerAddress()} answered "${reply === '' ? '(nothing)' : reply}" rather than a verdict. ` +
         'Nothing has been recorded against this file.',

@@ -443,8 +443,13 @@ export function verifySeal(pdf: Buffer): SealCheck {
         : verifyWith('sha256', attributes, { key: certificate.publicKey, dsaEncoding: 'der' }, signature);
     const digestMatches = Boolean(claimed?.equals(digest));
     const sealedAt = /\/M\s*\(D:(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})Z\)/.exec(text.slice(sigAt));
-    const dictionary = text.slice(sigAt, text.indexOf('>>', c));
-    const literal = (key: string) => new RegExp(`/${key}\\s*\\(((?:\\\\.|[^\\\\)])*)\\)`).exec(dictionary)?.[1]?.replace(/\\(.)/g, '$1');
+    // Bounded, and read by a scanner rather than a regular expression. The
+    // expression backtracked over every unclosed `/Name(` to the end of the
+    // dictionary — and with no `>>` the dictionary ran to the end of a 25 MB
+    // upload on a public route: hours of CPU from one request.
+    const close = text.indexOf('>>', c);
+    const dictionary = text.slice(sigAt, close === -1 ? Math.min(text.length, c + DICTIONARY_LIMIT) : Math.min(close, sigAt + DICTIONARY_LIMIT));
+    const literal = (key: string) => pdfLiteral(dictionary, key);
     const name = literal('Name');
     const reason = literal('Reason');
     return {
@@ -463,4 +468,39 @@ export function verifySeal(pdf: Buffer): SealCheck {
   } catch {
     return { ...NOT_SEALED, sealed: true, coversWholeFile };
   }
+}
+
+/** The most of a signature dictionary read for its name and reason. */
+const DICTIONARY_LIMIT = 64 * 1024;
+/** The longest name or reason kept. */
+const LITERAL_LIMIT = 4 * 1024;
+
+/**
+ * The first `/Key (literal)` in a PDF dictionary, escapes undone. Linear: each
+ * candidate is read once, and a literal that does not close within the limit is
+ * no literal.
+ */
+export function pdfLiteral(dictionary: string, key: string): string | undefined {
+  const marker = `/${key}`;
+  let at = dictionary.indexOf(marker);
+  while (at !== -1) {
+    let i = at + marker.length;
+    while (i < dictionary.length && /\s/.test(dictionary[i]!)) i += 1;
+    if (dictionary[i] === '(') {
+      let out = '';
+      for (let j = i + 1; j < dictionary.length && j - i <= LITERAL_LIMIT; j += 1) {
+        const ch = dictionary[j]!;
+        if (ch === '\\') {
+          j += 1;
+          if (j < dictionary.length) out += dictionary[j];
+          continue;
+        }
+        if (ch === ')') return out;
+        out += ch;
+      }
+      return undefined;
+    }
+    at = dictionary.indexOf(marker, at + marker.length);
+  }
+  return undefined;
 }

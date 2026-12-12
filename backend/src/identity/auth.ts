@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { config } from '../config.ts';
 import { AuthError } from '../core/errors.ts';
-import { ulid } from '../core/ids.ts';
+import { ulid, ulidFrom } from '../core/ids.ts';
 import type { Role } from './roles.ts';
 import type { CapabilityGrant } from './customroles.ts';
 import { clearFailures, lockState, recordFailure } from './lockout.ts';
@@ -63,6 +63,14 @@ export type AuthContext = {
    * the wrong way for that uncertainty to fall.
    */
   authenticatedAt?: number;
+  /**
+   * Whether the sign-in behind this session proved control of the account's
+   * email address — an emailed code was entered. A passkey, an identity
+   * provider or a carried-forward session does not prove it. Moving to another
+   * company's account with the same address leans on exactly this, because the
+   * address is the only thing the two accounts share.
+   */
+  emailProven?: boolean;
   /** Owners may explicitly enable AI execution for a regulator. Off by default. */
   regulatorAiEnabled: boolean;
   expiresAt: number;
@@ -89,6 +97,7 @@ type TokenClaims = {
   mfa: boolean;
   did?: string;
   aat?: number;
+  epv?: boolean;
   rai?: boolean;
   typ: 'access' | 'refresh';
   iat: number;
@@ -163,6 +172,7 @@ export type IssueInput = {
   mfaSatisfied?: boolean;
   deviceId?: string;
   authenticatedAt?: number;
+  emailProven?: boolean;
   regulatorAiEnabled?: boolean;
 };
 
@@ -192,6 +202,7 @@ export function issueTokens(input: IssueInput, now = Date.now()): TokenPair {
     mfa: input.mfaSatisfied ?? false,
     did: input.deviceId,
     aat: input.authenticatedAt ?? now,
+    ...(input.emailProven ? { epv: true } : {}),
     rai: input.regulatorAiEnabled ?? false,
     iat: issuedAt,
     iss: ISSUER,
@@ -345,6 +356,7 @@ export function verifyToken(
     mfaSatisfied: claims.mfa === true,
     deviceId: claims.did,
     authenticatedAt: claims.aat,
+    emailProven: claims.epv === true,
     regulatorAiEnabled: claims.rai === true,
     expiresAt: claims.exp * 1000,
   };
@@ -358,18 +370,35 @@ export function verifyToken(
  * nowhere else, which is what turns a permanent lockout into a single
  * transparent round trip the person never sees.
  */
-export function refreshTokens(refreshToken: string, now = Date.now()): TokenPair {
+export type LiveAccount = { tenantId: string; partyId?: string; roles: Role[]; active: boolean };
+
+export function refreshTokens(
+  refreshToken: string,
+  now = Date.now(),
+  live?: (actorId: string) => LiveAccount | undefined,
+): TokenPair {
   const context = verifyToken(refreshToken, 'refresh', now, { allowLegacyIssuer: true });
   // The refresh token is the longest-lived holder of this id, so its expiry is
   // exactly how long the revocation has to be remembered.
   revokeToken(context.tokenId, context.expiresAt);
+  // A session ends a fixed time after the sign-in behind it. Refreshing buys
+  // fifteen minutes at a time inside that, never past it.
+  if (context.authenticatedAt !== undefined && now - context.authenticatedAt > config.auth.sessionMaxDays * 86_400_000) {
+    throw new AuthError('This session has reached its limit. Sign in again', 'SESSION_ENDED');
+  }
+  // The account as it is now: a deactivated person gets nothing, and the roles
+  // carried forward are today's, not the ones held at sign-in.
+  const account = live ? live(context.actorId) : undefined;
+  if (live && (!account || !account.active || account.tenantId !== context.tenantId)) {
+    throw new AuthError('This session has ended: the account is no longer active', 'SESSION_ENDED');
+  }
   return issueTokens(
     {
       actorId: context.actorId,
       tenantId: context.tenantId,
       enterpriseId: context.enterpriseId,
-      partyId: context.partyId,
-      roles: context.roles,
+      partyId: account ? account.partyId : context.partyId,
+      roles: account ? account.roles : context.roles,
       mfaSatisfied: context.mfaSatisfied,
       // Carried across the rotation. A refresh buys a new access token; it is
       // not a new ceremony, so it must not reset the clock the risk model
@@ -377,6 +406,7 @@ export function refreshTokens(refreshToken: string, now = Date.now()): TokenPair
       // never be stale and step-up would never fire on a long-lived one.
       deviceId: context.deviceId,
       authenticatedAt: context.authenticatedAt,
+      emailProven: context.emailProven,
       regulatorAiEnabled: context.regulatorAiEnabled,
     },
     now,
@@ -444,13 +474,13 @@ export function verifyMfaChallenge(actorId: string, challengeId: string, code: s
 
   const key = `${actorId}:${challengeId}`;
   const challenge = challenges.get(key);
-  if (!challenge) {
-    recordFailure(actorId);
-    return false;
-  }
+  // A code offered against no live challenge cannot succeed, so it is not a
+  // guess and is not counted. Counting it let anybody who knew an account's
+  // id lock that account by posting made-up challenge ids — the lock turned
+  // into a way of keeping somebody out.
+  if (!challenge) return false;
   if (challenge.expiresAt < Date.now()) {
     challenges.delete(key);
-    recordFailure(actorId);
     return false;
   }
 
@@ -545,7 +575,20 @@ export function shapeMfaResponse(challenge: MfaChallenge): Record<string, unknow
  * returns one; a decoy has none to return, and inventing one would make a
  * nonexistent account appear to sign in on a developer's laptop.
  */
-export function decoyMfaResponse(): Record<string, unknown> {
+/**
+ * The id a decoy answers with for an address: the same every time for that
+ * address, and shaped like a real account id. A fresh id per call stamped with
+ * the current time told the two apart at a glance — a real account's id was
+ * minted when the account was, a decoy's a millisecond ago.
+ */
+const DECOY_EPOCH = Date.UTC(2024, 0, 1);
+const DECOY_SPAN = 2 * 365 * 86_400_000;
+export function decoyActorId(email: string): string {
+  const digest = Buffer.from(signFor('decoy', email.trim().toLowerCase(), 'hex').signature, 'hex');
+  return ulidFrom(DECOY_EPOCH + (digest.readUInt32BE(0) * 1_000) % DECOY_SPAN, digest.subarray(4));
+}
+
+export function decoyMfaResponse(actorId: string = ulid()): Record<string, unknown> {
   const decoy: MfaChallenge = {
     challengeId: ulid(),
     methods: ['TOTP', 'SMS'],
@@ -553,7 +596,7 @@ export function decoyMfaResponse(): Record<string, unknown> {
     expiresAt: Date.now() + 5 * 60 * 1000,
     attempts: 0,
   };
-  return { ...shapeMfaResponse(decoy), actorId: ulid() };
+  return { ...shapeMfaResponse(decoy), actorId };
 }
 
 /**

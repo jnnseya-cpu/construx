@@ -71,15 +71,22 @@ function decodeXml(text: string): string {
  * for its attributes, and the character data that follows it.
  */
 function scanXml(xml: string, visit: (name: string, closing: boolean, tag: string, text: string) => void): void {
-  const token = /<([^>]*)>([^<]*)/g;
-  let match: RegExpExecArray | null;
-  while ((match = token.exec(xml)) !== null) {
-    const tag = match[1] ?? '';
+  // By position, not by a regular expression: `<([^>]*)>` backtracked from
+  // every `<` in a run with no `>` to the end of the part — quadratic, and a
+  // 300-byte upload took seconds. Each character is now looked at once.
+  let at = xml.indexOf('<');
+  while (at !== -1) {
+    const end = xml.indexOf('>', at + 1);
+    if (end === -1) return;
+    const next = xml.indexOf('<', end + 1);
+    const tag = xml.slice(at + 1, end);
+    const text = xml.slice(end + 1, next === -1 ? xml.length : next);
+    at = next;
     // A comment, a processing instruction or a CDATA marker carries no name.
     if (tag.startsWith('!') || tag.startsWith('?')) continue;
     const closing = tag.startsWith('/');
     const name = (closing ? tag.slice(1) : tag).split(/[\s/>]/)[0] ?? '';
-    visit(name, closing, tag, match[2] ?? '');
+    visit(name, closing, tag, text);
   }
 }
 
@@ -199,14 +206,23 @@ function sharedStrings(xml: string): string[] {
 /** `A` → 0, `Z` → 25, `AA` → 26. The column a cell reference names. */
 function columnIndex(reference: string): number {
   const letters = reference.replace(/\d+$/, '');
+  // A worksheet ends at column XFD (16,384). `ZZZZZZ1` asked for three hundred
+  // million empty cells before the row could be stored.
+  if (letters.length > 3) return -1;
   let index = 0;
   for (const letter of letters.toUpperCase()) {
     const value = letter.charCodeAt(0) - 64;
     if (value < 1 || value > 26) return -1;
     index = index * 26 + value;
   }
-  return index - 1;
+  return index - 1 < MAX_COLUMNS ? index - 1 : -1;
 }
+
+/** Sheets read from one workbook. */
+const MAX_SHEETS = 255;
+
+/** Columns in a worksheet, as Excel defines it. */
+const MAX_COLUMNS = 16_384;
 
 function sheetRows(xml: string, strings: string[], budget: { left: number }): { rows: string[][]; truncated: boolean } {
   const rows: string[][] = [];
@@ -356,7 +372,16 @@ export function readOffice(bytes: Buffer): OfficeRead {
       const sheets: OfficeSheet[] = [];
       let truncated = false;
 
+      // Each part read once, and a bounded number of them: a workbook naming
+      // the same 32 MB part a thousand times was inflated a thousand times.
+      const readParts = new Set<string>();
       for (const { name, part } of parts) {
+        if (readParts.has(part)) continue;
+        if (readParts.size >= MAX_SHEETS) {
+          truncated = true;
+          break;
+        }
+        readParts.add(part);
         const xml = textOf(bytes, entries, part);
         if (xml === undefined) continue;
         const read = sheetRows(xml, strings, budget);

@@ -330,6 +330,8 @@ export type BindingFailure =
 export function checkBinding(input: {
   tokenDeviceId?: string;
   tokenId: string;
+  /** Whose session this is. A device is one person's, and binds only their sessions. */
+  tokenActorId?: string;
   presentedDeviceId?: string;
   presentedProof?: string;
   remote?: string;
@@ -340,6 +342,7 @@ export function checkBinding(input: {
   const device = store.get(input.tokenDeviceId);
   if (!device) return { ok: false, reason: 'DEVICE_UNKNOWN' };
   if (device.status === 'REVOKED') return { ok: false, reason: 'DEVICE_REVOKED' };
+  if (input.tokenActorId !== undefined && device.actorId !== input.tokenActorId) return { ok: false, reason: 'DEVICE_MISMATCH' };
 
   // The header must name the same device the token was minted for. Without this
   // a caller could present device A's id with device A's proof against a token

@@ -6,6 +6,7 @@ import {
   ENVELOPE_SCHEMA_VERSION,
   MAX_ATTEMPTS,
   PUBLISHED_EVENT_NAMES,
+  signingSecretOf,
   subscribe,
   verifySignature,
   type Delivery,
@@ -262,7 +263,7 @@ describe('the integrator feed is actually filled and actually drained', () => {
 
     let checked = 0;
     await drainAll(async ({ body, headers }) => {
-        const verdict = verifySignature(subscription.secret, headers['x-construx-signature'] ?? '', body);
+        const verdict = verifySignature(signingSecretOf(subscription), headers['x-construx-signature'] ?? '', body);
         assert.equal(verdict.valid, true, verdict.valid ? '' : `signature did not verify: ${verdict.because}`);
       checked += 1;
       return { ok: true, status: 200 };

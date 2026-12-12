@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config } from '../config.ts';
-import { DomainError, ForbiddenError, NotFoundError, RateLimitError, ValidationError, toProblem } from '../core/errors.ts';
+import { AuthError, DomainError, ForbiddenError, NotFoundError, RateLimitError, ValidationError, toProblem } from '../core/errors.ts';
 import type { Platform } from '../platform.ts';
 import { notifyWalletSignal } from '../billing/usagealerts.ts';
 import { countedByRail, railForRoute, recordRefused } from '../billing/webhookdelivery.ts';
@@ -26,7 +26,7 @@ import {
   type RequestContext,
   sendDocument,
 } from './middleware.ts';
-import { requiredScope } from '../identity/scopes.ts';
+import { requiredScope, scopesForRoles } from '../identity/scopes.ts';
 import { deviceMayKeep, recordingDisclosure } from '../identity/disclosure.ts';
 import { resolveLocale } from '../domain/locale.ts';
 import { recordSecurityEvent, truncateAddress } from './telemetry.ts';
@@ -199,13 +199,35 @@ export function createGateway(platform: Platform): Server {
     });
   });
   return createServer((req: IncomingMessage, res: ServerResponse) => {
-    void handle(platform, req, res);
+    // Nothing a request carries may end the process: an unhandled rejection is
+    // fatal by design (`main.ts`), so a failure that escaped the handler's own
+    // error path is answered here, with no detail, and the server carries on.
+    handle(platform, req, res).catch(() => {
+      try {
+        if (!res.headersSent) {
+          res.writeHead(400, { 'content-type': 'application/problem+json', 'cache-control': 'no-store' });
+          res.end(JSON.stringify({ type: 'about:blank', title: 'Bad request', status: 400 }));
+        } else {
+          res.destroy();
+        }
+      } catch {
+        res.destroy();
+      }
+    });
   });
 }
 
 async function handle(platform: Platform, req: IncomingMessage, res: ServerResponse): Promise<void> {
   const { traceId, correlationId } = buildTrace(req);
-  const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+  // Never the Host header: it is the caller's to write, and a value like
+  // `x:99999` made this constructor throw outside any handler and took the
+  // process down. Only the path and query are read from the result.
+  let url: URL;
+  try {
+    url = new URL(req.url ?? '/', 'http://localhost');
+  } catch {
+    url = new URL('/', 'http://localhost');
+  }
 
   // HEAD is GET without a body. Node discards the body on a HEAD response by
   // itself, so routing it as GET is the whole fix — and it matters because
@@ -298,7 +320,10 @@ async function handle(platform: Platform, req: IncomingMessage, res: ServerRespo
 
     // The application is a single-page shell: every /app route serves the same
     // document and the client router resolves the view.
-    if (ctx.method === 'GET' && (ctx.path === '/app' || ctx.path.startsWith('/app/'))) {
+    // `/index.html` is the same shell. Served as a static file it carried no
+    // policy and no frame refusal — a working console a link could open without
+    // either — so it is the console, with the console's headers, or nothing.
+    if (ctx.method === 'GET' && (ctx.path === '/app' || ctx.path.startsWith('/app/') || ctx.path === '/index.html')) {
       // Through `sendHtml` so the console gets the same security headers as
       // every other page. Writing its own head is how it ended up as the only
       // response on this server with no policy and no frame refusal on it.
@@ -367,7 +392,7 @@ async function handle(platform: Platform, req: IncomingMessage, res: ServerRespo
     }
 
     // Static assets: stylesheets, client modules, images.
-    if (ctx.method === 'GET' && !ctx.path.startsWith('/v1/')) {
+    if (ctx.method === 'GET' && !ctx.path.startsWith('/v1/') && !/\.html?$/i.test(ctx.path)) {
       const result = await serveStatic(WEB_ROOT, ctx.path, res, traceId, req);
       if (result.served) {
         logRequest(ctx, 200);
@@ -432,6 +457,18 @@ async function handle(platform: Platform, req: IncomingMessage, res: ServerRespo
 
     // A credential that is an integration rather than a person.
     const viaApiKey = /^Bearer ck_(live|test)_/.test(req.headers.authorization ?? '');
+
+    if (ctx.auth) bindToLiveIdentity(platform, ctx, matched.route.pattern);
+
+    // A key is an integration acting within its scopes, never the person who
+    // issued it. Their own sign-in, factors, passkeys, devices, step-up and
+    // erasure are theirs alone: a key of any scope that could register a
+    // passkey on its issuer could sign in as them with the second factor
+    // satisfied — measured, before this. Refused on the route class, so a
+    // route added to either family tomorrow is closed without remembering.
+    if (ctx.auth?.apiKey && !isPublic && PERSON_ONLY_ROUTE.test(matched.route.pattern)) {
+      throw new ForbiddenError('An API key cannot act on its issuer’s own account or sign-in', 'API_KEY_NOT_ALLOWED');
+    }
 
     // Capabilities from roles this company defined for itself.
     //
@@ -673,7 +710,7 @@ async function handle(platform: Platform, req: IncomingMessage, res: ServerRespo
         res.writeHead(partial ? 206 : 200, {
           'Content-Type': file.contentType,
           'Content-Length': file.streamBytes ?? 0,
-          'Content-Disposition': `${file.disposition ?? 'attachment'}; filename="${file.filename}"`,
+          'Content-Disposition': contentDisposition(file.disposition ?? 'attachment', file.filename),
           'Accept-Ranges': 'bytes',
           ...(file.contentRange
             ? {
@@ -715,7 +752,7 @@ async function handle(platform: Platform, req: IncomingMessage, res: ServerRespo
       res.writeHead(200, {
         'Content-Type': file.contentType,
         'Content-Length': bytes.byteLength,
-        'Content-Disposition': `${file.disposition ?? 'attachment'}; filename="${file.filename}"`,
+        'Content-Disposition': contentDisposition(file.disposition ?? 'attachment', file.filename),
         'Accept-Ranges': 'bytes',
         // Evidence is bytes somebody uploaded, and the content type came from
         // the same upload. Without these two headers, storing an HTML file and
@@ -811,4 +848,81 @@ export function startGateway(platform: Platform, port = config.port): Promise<Se
   return new Promise((resolve) => {
     server.listen(port, () => resolve(server));
   });
+}
+
+/** A person's own account and sign-in: never reached with an API key. */
+const PERSON_ONLY_ROUTE = /^\/v1\/(me|auth)(\/|$)|^\/v1\/developer\/keys(\/|$)/;
+
+/**
+ * The account behind a credential, as it stands now rather than as it stood
+ * when the credential was minted.
+ *
+ * A token carries the roles its holder had at sign-in, and a refresh copied
+ * them forward, so a person who was deactivated, or whose administrator role
+ * was taken away, kept every power for as long as they kept refreshing —
+ * seven days at a time, indefinitely. Measured, not supposed. The record of
+ * who somebody is and what they may do is the platform's, so it is read here
+ * on every request, the way custom-role grants already are:
+ *
+ *   - an account that is not ACTIVE, has been erased, or has moved tenancy is
+ *     refused outright, so deactivation ends every session on its next request;
+ *   - a person's roles and scopes are the live ones, so a role removed is
+ *     removed now and a role granted works without signing in again;
+ *   - an API key keeps its own narrower roles but never more than its issuer
+ *     holds today, so a key cannot outlive the authority that issued it.
+ */
+function bindToLiveIdentity(platform: Platform, ctx: RequestContext, routePattern: string): void {
+  const auth = ctx.auth!;
+  let user: ReturnType<Platform['user']> | undefined;
+  try {
+    user = platform.user(auth.actorId);
+  } catch {
+    user = undefined;
+  }
+  // A sandbox key resolves into the sandbox tenancy, so tenancy is compared
+  // for people only.
+  // One exception, and it is the person's own: an account suspended because
+  // its holder asked for it to be erased can still read and call off that
+  // request inside the grace period — and reach nothing else.
+  const withdrawingErasure = user !== undefined && !auth.apiKey && user.erasureRequestedAt !== undefined && routePattern === '/v1/me/erasure';
+  const ended =
+    !user ||
+    (user.status !== 'ACTIVE' && !withdrawingErasure) ||
+    user.erasedAt !== undefined ||
+    (!auth.apiKey && user.tenantId !== auth.tenantId);
+  if (ended) {
+    ctx.authResult = { ok: false, reason: 'SESSION_ENDED' };
+    recordSecurityEvent({
+      kind: 'AUTH_FAILURE',
+      reason: 'SESSION_ENDED',
+      method: ctx.method,
+      path: ctx.routeId ?? ctx.path,
+      traceId: ctx.traceId,
+      correlationId: ctx.correlationId,
+      remote: ctx.remote,
+      actorId: auth.actorId,
+      tenantId: auth.tenantId,
+      status: 401,
+    });
+    ctx.auth = undefined;
+    throw new AuthError('This session has ended: the account is no longer active', 'SESSION_ENDED');
+  }
+  if (auth.apiKey) {
+    auth.roles = auth.roles.filter((role) => user!.roles.includes(role));
+  } else {
+    auth.roles = [...user!.roles];
+    auth.scopes = scopesForRoles(user!.roles);
+    auth.partyId = user!.partyId;
+  }
+}
+
+/**
+ * A `Content-Disposition` that cannot be broken by its filename (RFC 6266):
+ * an ASCII fallback with quotes and controls removed, and the exact name in
+ * `filename*`. A name with a quote ended the parameter, and a character
+ * outside Latin-1 made Node refuse the header and the download a 500.
+ */
+export function contentDisposition(disposition: 'inline' | 'attachment', filename: string): string {
+  const fallback = filename.replace(/[^\x20-\x7e]|["\\]/g, '_');
+  return `${disposition}; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
 }

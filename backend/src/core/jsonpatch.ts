@@ -29,7 +29,14 @@ function unescapeToken(token: string): string {
 function parsePointer(path: string): string[] {
   if (path === '') return [];
   if (!path.startsWith('/')) throw new DomainError('PATCH_INVALID_PATH', `JSON Pointer must start with "/": ${path}`);
-  return path.slice(1).split('/').map(unescapeToken);
+  const tokens = path.slice(1).split('/').map(unescapeToken);
+  // A pointer through `__proto__`, `constructor` or `prototype` walks into the
+  // object machinery rather than the document, and would change every object
+  // in the process. No record has such a field; a patch naming one is refused.
+  if (tokens.some((token) => token === '__proto__' || token === 'constructor' || token === 'prototype')) {
+    throw new DomainError('PATCH_INVALID_PATH', `JSON Pointer names an object's machinery rather than a field: ${path}`);
+  }
+  return tokens;
 }
 
 export function validatePatch(patch: PatchOp[]): void {

@@ -97,13 +97,22 @@ before(async () => {
 
 after(() => server.close());
 
-const tokenFor = (id: string, roles?: string[]) => {
+const tokenFor = (id: string) => {
   const user = platform.user(id);
-  return issueTokens({ actorId: user.id, tenantId: user.tenantId, partyId: user.partyId, roles: (roles ?? user.roles) as never, mfaSatisfied: true }).accessToken;
+  return issueTokens({ actorId: user.id, tenantId: user.tenantId, partyId: user.partyId, roles: user.roles, mfaSatisfied: true }).accessToken;
 };
 const read = async (who: string, path: string, roles?: string[]) => {
-  const response = await fetch(`${base}${path.replace(':projectId', seed.projectId)}`, { headers: { Authorization: `Bearer ${tokenFor(seed.users[who]!.id, roles)}` } });
-  return { status: response.status, withheld: response.headers.get('x-money-withheld'), json: (await response.json()) as Record<string, unknown> };
+  // A person who holds the roles, rather than a token that claims them: the
+  // gateway reads roles from the account, so a claim alone would prove nothing.
+  const user = platform.user(seed.users[who]!.id);
+  const held = [...user.roles];
+  if (roles) platform.assignRoles(seed.users.owner!.auth, { userId: user.id, roles: roles as never, reason: 'Held for this read of the money view' });
+  try {
+    const response = await fetch(`${base}${path.replace(':projectId', seed.projectId)}`, { headers: { Authorization: `Bearer ${tokenFor(user.id)}` } });
+    return { status: response.status, withheld: response.headers.get('x-money-withheld'), json: (await response.json()) as Record<string, unknown> };
+  } finally {
+    if (roles) platform.assignRoles(seed.users.owner!.auth, { userId: user.id, roles: held, reason: 'Restored after the read of the money view' });
+  }
 };
 
 describe('on the wire', () => {

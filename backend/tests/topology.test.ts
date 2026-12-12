@@ -170,7 +170,9 @@ describe('the collector is a pipe, and a bounded one', () => {
   });
 
   it('points the platform at the collector by service name', () => {
-    assert.match(telemetry, /OPS_OTLP_ENDPOINT: http:\/\/otel-collector:4318/);
+    // The names the platform reads (`config.ts`), not names nothing reads.
+    assert.match(telemetry, /OTEL_EXPORTER_OTLP_ENDPOINT: http:\/\/otel-collector:4318/);
+    assert.doesNotMatch(telemetry, /OPS_OTLP_/);
   });
 });
 

@@ -238,8 +238,14 @@ describe('deleting a closed tenancy from the register', () => {
     const refused = await send('POST', `/v1/admin/tenants/${open.tenant.id}/delete`, operatorToken, { reason: 'Tidying the register' });
     assert.equal(refused.status, 409);
     assert.equal(refused.body.title, 'TENANT_NOT_CLOSED');
+    // Closing the tenancy suspended its people, so its administrator's session
+    // ended with it: refused at the door, before the route is reached.
     const admin = await send('POST', `/v1/admin/tenants/${tenantId}/delete`, tokenFor(adminId), { reason: 'Tidying the register' });
-    assert.equal(admin.status, 403);
+    assert.equal(admin.status, 401);
+    // An open tenancy's administrator reaches the route and is refused there.
+    const openAdmin = platform.createUser({ tenantId: open.tenant.id, name: 'Open admin', email: 'admin@staying.example', roles: ['ENTERPRISE_ADMIN'] });
+    const stillOpen = await send('POST', `/v1/admin/tenants/${open.tenant.id}/delete`, tokenFor(openAdmin.id), { reason: 'Tidying the register' });
+    assert.equal(stillOpen.status, 403);
   });
 
   it('erases every identity now, drops the row from the register, and keeps the chain', async () => {

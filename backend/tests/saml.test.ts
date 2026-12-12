@@ -8,7 +8,7 @@ import { rateLimiter } from '../src/api/middleware.ts';
 import { issueTokens } from '../src/identity/auth.ts';
 import * as federation from '../src/identity/federation.ts';
 import { canonicalise, childElements, parseXml, readIdpMetadata, signingKey, verifySamlResponse, type SamlExpectation } from '../src/identity/saml.ts';
-import { samlProvider } from './samlprovider.ts';
+import { samlProvider, TEST_BROWSER } from './samlprovider.ts';
 import { Platform } from '../src/platform.ts';
 import { seedDemoProject, type SeedResult } from '../src/seed.ts';
 
@@ -172,7 +172,7 @@ describe('signing in through a SAML provider', () => {
     assert.equal(landed.status, 200);
     const code = /#sso-done=([A-Za-z0-9_-]+)/.exec(landed.text)?.[1];
     assert.ok(code, landed.text);
-    const session = await send('POST', '/v1/auth/sso/redeem', undefined, { code });
+    const session = await send('POST', '/v1/auth/sso/redeem', undefined, { code, browser: TEST_BROWSER });
     assert.equal(session.json.user.id, seed.users.pm!.id);
     assert.equal(session.json.enrolmentRequired, undefined, 'a second factor at the provider counts');
     const again = await post('/v1/auth/saml/acs', { SAMLResponse: response, RelayState: request.relay });
@@ -199,7 +199,7 @@ describe('signing in through a SAML provider', () => {
     federation.resetBinding(platform.ledger, { actorId: seed.users.owner!.id, tenantId: seed.tenantId }, seed.users.pm!.id);
     const again = begin(providerId);
     const done = federation.completeSamlSignIn(platform.ledger, people, { SAMLResponse: respond(again, pmEmail(), { persistent: 'another-subject' }), RelayState: again.relay });
-    assert.equal(federation.redeem(done.redeem).userId, seed.users.pm!.id, 'the e-mail from its attribute, bound afresh');
+    assert.equal(federation.redeem(done.redeem, Date.now(), TEST_BROWSER).userId, seed.users.pm!.id, 'the e-mail from its attribute, bound afresh');
     const listed = (await send('GET', '/v1/company/identity-providers', owner())).json.providers;
     assert.equal(listed[0].protocol, 'SAML');
     assert.equal(listed[0].saml.certificates.length, 1);

@@ -1,5 +1,5 @@
 import { inflateSync } from 'node:zlib';
-import { decodeImage, UnsupportedImageError } from '../export/image.ts';
+import { assertPixelBudget, decodeImage, UnsupportedImageError } from '../export/image.ts';
 import { maskedFingerprint } from '../../../shared/fingerprint.js';
 
 /**
@@ -63,7 +63,7 @@ function displayedGrid(contentType: string, bytes: Buffer): { grid: Grid; width:
   } else if (type === 'image/png') {
     const decoded = decodeImage('image/png', bytes, 'A photograph');
     ({ width, height } = decoded);
-    grid = pngLumaBlocks(inflateSync(decoded.data), decoded.width, decoded.height, decoded.components);
+    grid = pngLumaBlocks(inflateSync(decoded.data, { maxOutputLength: decoded.width * decoded.height * decoded.components }), decoded.width, decoded.height, decoded.components);
   } else {
     throw new UnsupportedImageError(`A ${type || 'file of unknown type'} is not read on the server; only JPEG and PNG photographs are fingerprinted.`);
   }
@@ -320,6 +320,7 @@ function dcScan(
   dcTables: Map<number, Huffman>,
   acTables: Map<number, Huffman>,
 ): Grid {
+  assertPixelBudget(frame.width, frame.height, 'This JPEG');
   const hMax = Math.max(...frame.components.map((entry) => entry.h));
   const vMax = Math.max(...frame.components.map((entry) => entry.v));
   const luma = frame.components[0]!;

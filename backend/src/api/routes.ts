@@ -7,7 +7,7 @@ import * as koda from '../billing/koda.ts';
 import * as signup from '../identity/signup.ts';
 import * as erasure from '../identity/erasure.ts';
 import { issueTokens, governs } from '../identity/auth.ts';
-import { DEVICE_PLATFORMS, enrolDevice, publicView as devicePublicView, revokeDevice, type DevicePlatform } from '../identity/devices.ts';
+import { DEVICE_PLATFORMS, deviceById, enrolDevice, publicView as devicePublicView, revokeDevice, type DevicePlatform } from '../identity/devices.ts';
 import { beginAuthentication, beginRegistration, completeRegistration, publicView as passkeyPublicView, revokePasskey, verifyAssertion } from '../identity/passkeys.ts';
 import { recordStepUp } from '../identity/risk.ts';
 import { posture, tenantSecurity } from '../identity/securityposition.ts';
@@ -411,7 +411,7 @@ import { evaluateAccess, SENSITIVITY_CLEARANCE, WRITE_PHASE_GATES } from '../ide
 import { ENTITY_ACCESS } from '../identity/entityAccess.ts';
 import { MODULES, isModuleId, requireModule , grantLifecycle } from '../identity/modules.ts';
 import { credentialStates, isCredentialName } from '../identity/credentials.ts';
-import { createMfaChallenge, decoyMfaResponse, identityLock, refreshTokens, revokeToken, shapeMfaResponse, verifyMfaChallenge, verifyToken, type AuthContext } from '../identity/auth.ts';
+import { createMfaChallenge, decoyActorId, decoyMfaResponse, identityLock, refreshTokens, revokeToken, shapeMfaResponse, verifyMfaChallenge, verifyToken, type AuthContext } from '../identity/auth.ts';
 import { lockedSubjects } from '../identity/lockout.ts';
 import * as lockout from '../identity/lockout.ts';
 import { renderAndCharge, quoteRender, type RenderableFormat } from '../export/render.ts';
@@ -813,6 +813,16 @@ function projectLedger(platform: Platform, ctx: RequestContext): GoldenThreadLed
   const actor = auth(ctx);
   const scope = platform.externalScope(actor) ? platform.packageScopeFor(actor, projectId) : null;
   return scope ? scopedLedger(platform.ledger, projectId, scope) : platform.ledger;
+}
+
+/** Whether this caller may read the content of an entity of this type — the entity read's own decision. */
+function entityVisible(actor: AuthContext, projectId: string, refType: string): boolean {
+  const classification = classifyEntity(refType);
+  if (!classification) return false;
+  return (
+    evaluateAccess(actor, classification.area, 'R', { tenantId: actor.tenantId, projectId, dataSensitivity: classification.sensitivity }, AUTHZ_OPTIONS)
+      .decision === 'ALLOW'
+  );
 }
 
 function externalsRefused(platform: Platform, actor: AuthContext, what: string): void {
@@ -1979,6 +1989,13 @@ function teamPosition(platform: Platform, tenantId: string) {
  * cannot drift apart, which is precisely how the membership gate was reached
  * around the first time.
  */
+/**
+ * Entity types read only through their own routes: those whose state holds a
+ * credential, and those whose own routes apply a rule per record that a
+ * type-wide read cannot — bid services' staff see only their own customers'.
+ */
+const CREDENTIAL_BEARING = new Set(['WebhookSubscription', 'ApiKey', 'IdentityProvider', 'ScimToken', 'Device', 'Passkey', 'Authenticator', 'BidOnBid', 'BidOnEngagement']);
+
 function entityReadGate(
   platform: Platform,
   ctx: RequestContext,
@@ -1989,6 +2006,12 @@ function entityReadGate(
 
   const classification = classifyEntity(refType);
   if (!classification) throw new NotFoundError(`No entity type named ${refType}`);
+  // Records that hold a credential, even sealed or hashed, are read through
+  // their own routes, which withhold it. Here the whole state came back, and a
+  // reader of the company's records read its webhook signing secrets.
+  if (CREDENTIAL_BEARING.has(refType)) {
+    throw new ForbiddenError(`${refType} records are read through their own routes, which withhold the credential they hold`, 'CREDENTIAL_RECORD');
+  }
 
   // An external member is confined to the projects their membership names; this
   // family of routes takes the project id straight from the path, so the
@@ -2209,7 +2232,7 @@ export const ROUTES: Route[] = [
       // cannot match it and the attempt fails with MFA_FAILED — the same error a
       // real account gives for a wrong code. Nothing is sent, because there is
       // nobody to send it to.
-      if (!user) return decoyMfaResponse();
+      if (!user) return decoyMfaResponse(decoyActorId(email));
 
       // A company that requires its own identity provider: no code is sent. The
       // sign-in link is e-mailed instead, and the answer is the same decoy any
@@ -2228,7 +2251,7 @@ export const ROUTES: Route[] = [
             correlationId: ctx.correlationId,
           })
           .catch(() => undefined);
-        return decoyMfaResponse();
+        return decoyMfaResponse(user.id);
       }
 
       const challenge = createMfaChallenge(user.id);
@@ -2441,6 +2464,7 @@ export const ROUTES: Route[] = [
         // organisation requires a second factor it does not yet hold.
         mfaSatisfied: !enrolmentRequired,
         authenticatedAt: Date.now(),
+        emailProven: true,
       });
       return {
         user: { id: user.id, name: user.name, roles: user.roles },
@@ -2482,6 +2506,8 @@ export const ROUTES: Route[] = [
         roles: user.roles,
         mfaSatisfied: true,
         authenticatedAt: Date.now(),
+        // The factor challenge exists only after an emailed code was right.
+        emailProven: true,
       });
       return {
         user: { id: user.id, name: user.name, roles: user.roles },
@@ -2555,7 +2581,10 @@ export const ROUTES: Route[] = [
         roles: user.roles,
         mfaSatisfied: true,
         deviceId: actor.deviceId,
-        authenticatedAt: Date.now(),
+        // Enrolling is a ceremony on the app, not a new sign-in: the clock and
+        // what the sign-in proved carry forward.
+        authenticatedAt: actor.authenticatedAt,
+        emailProven: actor.emailProven,
       });
       return { ...result, ...tokens };
     },
@@ -2660,7 +2689,16 @@ export const ROUTES: Route[] = [
       properties: { refreshToken: stringField },
       additionalProperties: false,
     },
-    handler: (_platform, ctx) => refreshTokens(body<{ refreshToken: string }>(ctx).refreshToken),
+    handler: (platform, ctx) =>
+      refreshTokens(body<{ refreshToken: string }>(ctx).refreshToken, Date.now(), (actorId) => {
+        let user: ReturnType<typeof platform.user>;
+        try {
+          user = platform.user(actorId);
+        } catch {
+          return undefined;
+        }
+        return { tenantId: user.tenantId, partyId: user.partyId, roles: user.roles, active: user.status === 'ACTIVE' && user.erasedAt === undefined };
+      }),
   },
   {
     method: 'POST',
@@ -2668,8 +2706,11 @@ export const ROUTES: Route[] = [
     public: true,
     readOnly: true,
     description: 'Start signing in through a company’s identity provider, from its sign-in link: answers the provider’s authorisation address (code flow, PKCE S256, nonce)',
-    schema: { type: 'object', required: ['providerId'], properties: { providerId: stringField }, additionalProperties: false },
-    handler: (platform, ctx) => federation.startSignIn(platform.ledger, body<{ providerId: string }>(ctx).providerId),
+    schema: { type: 'object', required: ['providerId', 'browser'], properties: { providerId: stringField, browser: { type: 'string', minLength: 32, maxLength: 200 } }, additionalProperties: false },
+    handler: (platform, ctx) => {
+      const input = body<{ providerId: string; browser: string }>(ctx);
+      return federation.startSignIn(platform.ledger, input.providerId, Date.now(), input.browser);
+    },
   },
   {
     method: 'GET',
@@ -2724,9 +2765,10 @@ export const ROUTES: Route[] = [
     pattern: '/v1/auth/sso/redeem',
     public: true,
     description: 'Exchange the one-time code from a company sign-in for the platform’s session. Once, within a minute',
-    schema: { type: 'object', required: ['code'], properties: { code: stringField }, additionalProperties: false },
+    schema: { type: 'object', required: ['code', 'browser'], properties: { code: stringField, browser: { type: 'string', maxLength: 200 } }, additionalProperties: false },
     handler: (platform, ctx) => {
-      const done = federation.redeem(body<{ code: string }>(ctx).code);
+      const input = body<{ code: string; browser: string }>(ctx);
+      const done = federation.redeem(input.code, Date.now(), input.browser);
       const user = platform.user(done.userId);
       if (user.status !== 'ACTIVE') throw new DomainError('USER_SUSPENDED', 'This identity has been suspended', 403);
       const tokens = issueTokens({ actorId: user.id, tenantId: user.tenantId, partyId: user.partyId, roles: user.roles, mfaSatisfied: done.mfaSatisfied, authenticatedAt: Date.now() });
@@ -8146,6 +8188,7 @@ export const ROUTES: Route[] = [
           mfaSatisfied: actor.mfaSatisfied,
           deviceId: enrolled.device.id,
           authenticatedAt: actor.authenticatedAt,
+          emailProven: actor.emailProven,
         }),
         howToUse:
           'Keep this secret on this device only. Send `x-device-id` and `x-device-proof` on every request, where the proof is ' +
@@ -8250,6 +8293,16 @@ export const ROUTES: Route[] = [
       }>(ctx);
       const result = verifyAssertion(input);
       const user = platform.user(result.actorId);
+      if (user.status !== 'ACTIVE' || user.erasedAt !== undefined) {
+        throw new DomainError('USER_SUSPENDED', 'This identity has been suspended', 403);
+      }
+      // A device named here must be this person's own, live, enrolment. A
+      // session bound to somebody else's device would be refused on its first
+      // request at best, and is never something to mint.
+      const device = input.deviceId ? deviceById(input.deviceId) : undefined;
+      if (input.deviceId && (!device || device.actorId !== user.id || device.status === 'REVOKED')) {
+        throw new DomainError('DEVICE_MISMATCH', 'That device is not enrolled to this account', 422);
+      }
 
       // A passkey satisfies the second factor outright. It is a possession
       // factor the authenticator itself often pairs with a biometric, and
@@ -8546,6 +8599,7 @@ export const ROUTES: Route[] = [
     description: 'The project’s knowledge graph: typed edges, hubs, orphans, and how much of it was declared',
     readOnly: true,
     handler: (platform, ctx) => {
+      projectContext(platform, ctx);
       const actor = auth(ctx);
       return projectGraph(projectLedger(platform, ctx), actor, ctx.params.projectId!, {
         authzOptions: AUTHZ_OPTIONS,
@@ -8581,17 +8635,9 @@ export const ROUTES: Route[] = [
       // see it.
       const passages = [];
       for (const event of projectLedger(platform, ctx).events({ projectId, tenantId: actor.tenantId })) {
-        const classification = ENTITY_ACCESS[event.entity.refType];
-        if (classification) {
-          const decision = evaluateAccess(
-            actor,
-            classification.area,
-            'R',
-            { tenantId: actor.tenantId, projectId, dataSensitivity: classification.sensitivity },
-            AUTHZ_OPTIONS,
-          );
-          if (decision.decision !== 'ALLOW') continue;
-        }
+        // An unclassified type is not read: a new record type stays out of
+        // what is sent to a provider until somebody classifies it.
+        if (!entityVisible(actor, projectId, event.entity.refType)) continue;
         const record = projectLedger(platform, ctx).get(event.entity);
         if (!record) continue;
         passages.push(...passagesFrom(event.entity, projectId, record.state as Record<string, unknown>));
@@ -10268,7 +10314,7 @@ export const ROUTES: Route[] = [
     handler: (platform, ctx) => {
       const actor = auth(ctx);
       const projectId = ctx.params.projectId as string;
-      const engineCtx = platform.context(actor, projectId, engineOptions(ctx));
+      const engineCtx = projectContext(platform, ctx);
       authorise(engineCtx, 'PROJECT_SETUP', 'R');
       const record = platform.ledger.require({ refType: 'Project', refId: projectId });
       const current = record.state.accountableManager as { userId: string; assignedAt: string; reason: string } | undefined;
@@ -10916,28 +10962,55 @@ export const ROUTES: Route[] = [
     schema: { type: 'object', required: ['tenantId'], properties: { tenantId: stringField }, additionalProperties: false },
     handler: (platform, ctx) => {
       const actor = auth(ctx);
+      // A key is an integration, not a person, and moving into another
+      // company's account is something only a person signed in does.
+      if (actor.apiKey) throw new ForbiddenError('An API key cannot switch company', 'API_KEY_NOT_ALLOWED');
       const me = platform.user(actor.actorId);
       const { tenantId } = body<{ tenantId: string }>(ctx);
       const target = membershipsByEmail(platform, me.email).find((membership) => membership.tenantId === tenantId && membership.active);
       if (!target) throw new ForbiddenError('You are not a member of that company', 'NOT_A_MEMBER');
       const user = platform.user(target.userId);
-      // The person has proved who they are once; the proof carries to the
-      // other membership. A company that requires a second factor still
-      // holds the new session to enrolment if this one has none.
+      // The two accounts share an email address and nothing else, and an email
+      // address is a string any company administrator can type onto a new
+      // account of their own. So the move is seamless only where this session
+      // proved control of that address — an emailed code was entered — and the
+      // other account asks nothing more than that address of its own sign-in:
+      // no authenticator app of its own, no company identity provider. Anything
+      // else is a sign-in to that account, on its own terms, and the console
+      // starts one for the company named.
+      //
+      // Without this a company administrator created an account with a
+      // victim's address, signed into it through an identity provider they
+      // configured themselves, and switched into the victim's account — owner,
+      // operator, anyone — with the second factor marked satisfied.
+      const enforced = federation.enforcedFor(platform.ledger, user, user.external ? subLink.linkedSupplierTenantFor(platform.ledger, user.tenantId, user.partyId) : undefined);
+      if (!actor.emailProven || hasAuthenticator(user.id) || enforced) {
+        return {
+          signInRequired: true,
+          tenantId: user.tenantId,
+          company: { tenantId: user.tenantId, name: platform.tenant(user.tenantId).legalName },
+        };
+      }
+      const enrolmentRequired = platform.secondFactorRequiredFor(user.id);
+      // A device is one person's enrolment, and the other membership is another
+      // account: the new session is unbound until that account enrols one. The
+      // sign-in clock carries over — a switch is not a fresh ceremony, so it
+      // cannot be used to step around a demand for a recent one.
       const tokens = issueTokens({
         actorId: user.id,
         tenantId: user.tenantId,
         partyId: user.partyId,
         roles: user.roles,
-        mfaSatisfied: actor.mfaSatisfied,
-        ...(actor.deviceId ? { deviceId: actor.deviceId } : {}),
+        mfaSatisfied: !enrolmentRequired,
+        authenticatedAt: actor.authenticatedAt,
+        emailProven: true,
       });
-      revokeToken(actor.tokenId);
+      revokeToken(actor.tokenId, actor.expiresAt);
       return {
         ...tokens,
         user: { id: user.id, name: user.name, email: user.email, roles: user.roles, tenantId: user.tenantId },
         company: { tenantId: user.tenantId, name: platform.tenant(user.tenantId).legalName },
-        ...(platform.secondFactorRequiredFor(user.id) && !actor.mfaSatisfied ? { enrolmentRequired: true } : {}),
+        ...(enrolmentRequired ? { enrolmentRequired: true } : {}),
       };
     },
   },
@@ -16319,10 +16392,14 @@ export const ROUTES: Route[] = [
       // are applied by the shared gate — see `entityReadGate`.
       const { actor, projectId, refType } = entityReadGate(platform, ctx);
 
+      // Evidence of an agreement — the executed contract, the signing record —
+      // is listed only to somebody who may read awards, as its download is.
+      const restrictedHidden = refType === 'EvidenceItem' && !mayReadRestrictedEvidence(platform, ctx);
       return {
         entities: projectLedger(platform, ctx)
           .list(projectId, refType)
           .filter((r) => r.tenantId === actor.tenantId)
+          .filter((r) => !restrictedHidden || !evidence.isRestrictedEvidence(r))
           .map((r) => ({ refId: r.refId, version: r.version, stateHash: r.stateHash, state: r.state })),
       };
     },
@@ -28455,9 +28532,10 @@ export const ROUTES: Route[] = [
     pattern: '/v1/projects/:projectId/proposals/:proposalId/owners',
     description: 'Who could decide this proposal, most specialised first, for the assign action',
     handler: (platform, ctx) => {
+      projectContext(platform, ctx);
       const actor = auth(ctx);
       const record = projectLedger(platform, ctx).get({ refType: 'AgentProposal', refId: ctx.params.proposalId as string });
-      if (!record || record.tenantId !== actor.tenantId) throw new NotFoundError('No such proposal');
+      if (!record || record.tenantId !== actor.tenantId || record.projectId !== ctx.params.projectId) throw new NotFoundError('No such proposal');
 
       const approvers = new Set((record.state.approvers ?? []) as string[]);
       const identities = platform
@@ -30883,16 +30961,27 @@ export const ROUTES: Route[] = [
       additionalProperties: false,
     },
     handler: (platform, ctx) => {
+      // The project has to be one this caller is on: tenancy, a guest's live
+      // membership and their package scope, exactly as on every project route.
+      // This route had none of it, so a revoked supplier could replay a host's
+      // whole project and a reader could replay the governance scope's users
+      // and webhook secrets.
+      projectContext(platform, ctx);
       const actor = auth(ctx);
+      const projectId = ctx.params.projectId as string;
       const { timestamp, audience, scope } = body<{ timestamp?: string; audience?: 'INTERNAL' | 'REGULATOR' | 'INSURER' | 'COURT'; scope?: string[] }>(ctx);
-      return replayProject(
+      const report = replayProject(
         projectLedger(platform, ctx),
         actor.tenantId,
-        ctx.params.projectId as string,
+        projectId,
         timestamp ?? new Date().toISOString(),
         // A regulator always gets the regulator view regardless of what is asked for.
         { audience: actor.roles.includes('REGULATOR') ? 'REGULATOR' : audience, scope },
       );
+      // Verification needs every hash; reading a record needs the right to read
+      // it. Each entity's state is shown only where the entity read would show
+      // it — the same decision the audit feed makes for an event's content.
+      return { ...report, entities: report.entities.map((entity) => entityVisible(actor, projectId, entity.refType) ? entity : { refType: entity.refType, refId: entity.refId, stateHash: entity.stateHash, lastEventId: entity.lastEventId, contentWithheld: true as const }) };
     },
   },
   {
@@ -30906,6 +30995,7 @@ export const ROUTES: Route[] = [
       }
 
       const projectId = ctx.params.projectId as string;
+      projectContext(platform, ctx);
       const project = projectLedger(platform, ctx).get({ refType: 'Project', refId: projectId });
       if (!project || project.tenantId !== actor.tenantId) throw new NotFoundError(`No project ${projectId}`);
 
@@ -30925,22 +31015,29 @@ export const ROUTES: Route[] = [
     method: 'GET',
     pattern: '/v1/projects/:projectId/audit/timeline',
     description: 'Narrative event timeline for a period',
-    handler: (platform, ctx) =>
-      ({
+    handler: (platform, ctx) => {
+      projectContext(platform, ctx);
+      const actor = auth(ctx);
+      const projectId = ctx.params.projectId as string;
+      return {
+        // The narrative is told from the change, so it is content: withheld
+        // where the entity read would withhold it, the envelope kept.
         timeline: replayTimeline(
           projectLedger(platform, ctx),
-          auth(ctx).tenantId,
-          ctx.params.projectId as string,
+          actor.tenantId,
+          projectId,
           ctx.query.get('from') ?? '1970-01-01T00:00:00.000Z',
           ctx.query.get('to') ?? new Date().toISOString(),
-        ),
-      }),
+        ).map((entry) => (entityVisible(actor, projectId, entry.entity.refType) ? entry : { ...entry, narrative: `${entry.eventType} on ${entry.entity.refType}`, contentWithheld: true as const })),
+      };
+    },
   },
   {
     method: 'GET',
     pattern: '/v1/projects/:projectId/audit/events',
     description: 'Golden Thread events for the project; narrow with ?refs=Type:id,Type:id to drill a figure to its sources',
     handler: (platform, ctx) => {
+      projectContext(platform, ctx);
       const actor = auth(ctx);
       const projectId = ctx.params.projectId as string;
 
@@ -34485,7 +34582,11 @@ export const ROUTES: Route[] = [
       const file = await platform.evidence.readStream(tenantId, hash, ctx.range);
       const total = ctx.range ? (await platform.evidence.sizeOf(tenantId, hash)) ?? file.bytes : file.bytes;
       return {
-        contentType: file.contentType,
+        // A type a browser would run — script, markup, styles — is served as
+        // bytes. `nosniff` and the sandbox only protect a file opened as a page;
+        // a signed link to a file uploaded as `text/javascript`, loaded with a
+        // script tag, ran as the platform under the console's own policy.
+        contentType: servedType(file.contentType),
         // Named by its hash. The original filename is not in the record — the
         // chain is over content, not over what a device happened to call it —
         // and inventing one would put a name on a file that nothing attests to.
@@ -34516,7 +34617,7 @@ export const ROUTES: Route[] = [
         correlationId: ctx.correlationId,
         source: sourceOf(ctx),
       });
-      authorise(engineCtx, 'EVIDENCE_AUDIT', 'R');
+      mayReadEvidenceFile(engineCtx, record);
 
       // Asked of whichever store is in use; an unreachable object store is a
       // refusal, never "not held".
@@ -35968,13 +36069,38 @@ function sessionTenant(platform: Platform, ctx: RequestContext, hash: string): s
 
   const engineCtx = platform.context(actor, record.projectId, engineOptions(ctx));
   authorise(engineCtx, 'EVIDENCE_AUDIT', 'R');
-  // A party's contract is served through the agreement's own routes, which
-  // check the caller is a party; here only to somebody who may read awards.
+  mayReadEvidenceFile(engineCtx, record);
+  return actor.tenantId;
+}
+
+/**
+ * Whether this caller may have the bytes of this evidence — one decision for
+ * the session download and for minting a link, because a link is the same file
+ * handed to whoever holds it. The link route asked only the first half, so a
+ * reader refused the executed subcontract on download minted a link to it and
+ * fetched it anonymously.
+ *
+ * A party's contract is served through the agreement's own routes, which check
+ * the caller is a party; here only to somebody who may read awards.
+ */
+/** Whether this caller may see restricted evidence on this project — the rule `mayReadEvidenceFile` applies to one file. */
+function mayReadRestrictedEvidence(platform: Platform, ctx: RequestContext): boolean {
+  const engineCtx = platform.context(auth(ctx), ctx.params.projectId as string, engineOptions(ctx));
+  if (subShared.isSupplierCaller(engineCtx)) return false;
+  try {
+    authorise(engineCtx, 'PROCUREMENT_AWARD', 'R', { dataSensitivity: 'COMMERCIAL_L3' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function mayReadEvidenceFile(engineCtx: EngineContext, record: NonNullable<ReturnType<typeof evidence.findByHash>>): void {
+  authorise(engineCtx, 'EVIDENCE_AUDIT', 'R');
   if (evidence.isRestrictedEvidence(record)) {
     if (subShared.isSupplierCaller(engineCtx)) throw new NotFoundError('No evidence record in this tenancy references that hash');
     authorise(engineCtx, 'PROCUREMENT_AWARD', 'R', { dataSensitivity: 'COMMERCIAL_L3' });
   }
-  return actor.tenantId;
 }
 
 /**
@@ -35996,6 +36122,13 @@ const EXTENSIONS: Record<string, string> = {
   'text/plain': '.txt',
   'text/csv': '.csv',
 };
+
+/** Media types a browser executes or interprets as active content. */
+const ACTIVE_CONTENT = /script|html|[/+]xml$|svg|css|wasm|x-sh$|manifest/;
+
+export function servedType(contentType: string): string {
+  return ACTIVE_CONTENT.test(contentType) ? 'application/octet-stream' : contentType;
+}
 
 function extensionFor(contentType: string): string {
   return EXTENSIONS[contentType] ?? '';

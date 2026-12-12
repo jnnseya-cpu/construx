@@ -199,11 +199,24 @@ describe('one identity, several companies (§4)', () => {
     assert.deepEqual(memberships.map((membership) => membership.tenantId).sort(), [etablix.tenantId, jn.tenantId].sort());
     assert.equal((me.body.group as Record<string, unknown>).slug, 'groupe-nseya');
 
-    const before = tokenFor(etablix.qs);
+    // A session whose sign-in never proved the address — a passkey, a company
+    // identity provider — is asked to sign in to the other account instead.
+    const unproven = await send('POST', '/v1/auth/switch-company', tokenFor(etablix.qs), { tenantId: jn.tenantId });
+    assert.equal(unproven.status, 201, JSON.stringify(unproven.body));
+    assert.equal(unproven.body.signInRequired, true);
+    assert.equal(unproven.body.accessToken, undefined, 'no session for the other account without proof of the address');
+
+    // One that entered an emailed code moves across in one step.
+    rateLimiter.reset();
+    const login = await send('POST', '/v1/auth/login', null, { email: etablix.qs.email, tenantId: etablix.tenantId });
+    const verified = await send('POST', '/v1/auth/mfa/verify', null, { actorId: login.body.actorId, challengeId: login.body.challengeId, code: login.body.devCode });
+    const before = await completeSignIn(base, verified.body);
     const switched = await send('POST', '/v1/auth/switch-company', before, { tenantId: jn.tenantId });
     assert.equal(switched.status, 201, JSON.stringify(switched.body));
+    assert.ok(switched.body.accessToken, JSON.stringify(switched.body));
     assert.equal((switched.body.company as Record<string, unknown>).tenantId, jn.tenantId);
     const asJn = await send('GET', '/v1/users/me', String(switched.body.accessToken));
+    assert.equal(asJn.status, 200, JSON.stringify(asJn.body));
     assert.equal((asJn.body.activeCompany as Record<string, unknown>).tenantId, jn.tenantId);
     const old = await send('GET', '/v1/users/me', before);
     assert.equal(old.status, 401, 'the session that switched away is over');

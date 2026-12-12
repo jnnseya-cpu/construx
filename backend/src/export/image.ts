@@ -205,9 +205,18 @@ function readPng(bytes: Buffer): DecodedImage {
   }
   if (colourType === 3 && !palette) throw new UnsupportedImageError('This PNG is indexed and carries no palette');
 
-  const raw = inflateSync(Buffer.concat(idat));
+  // The header's word for the size is checked before anything is allocated on
+  // it, and the decompression is held to what that size needs: a 65-byte PNG
+  // claiming 20,000 × 20,000 took gigabytes and seconds before this.
+  assertPixelBudget(width, height, 'This PNG');
   const bytesPerPixel = sourceChannels;
   const stride = width * bytesPerPixel;
+  let raw: Buffer;
+  try {
+    raw = inflateSync(Buffer.concat(idat), { maxOutputLength: height * (stride + 1) });
+  } catch {
+    throw new UnsupportedImageError('This PNG’s image data does not decompress to the size its header gives');
+  }
 
   // Un-filter into scanlines, then flatten to the samples PDF wants.
   const outputChannels = colourType === 0 || colourType === 4 ? 1 : 3;
@@ -294,4 +303,14 @@ export function decodeImage(mime: string, bytes: Buffer, what = 'An image'): Dec
   if (mime === 'image/png') return readPng(bytes);
 
   throw new UnsupportedImageError(`${what} of type ${mime} cannot be placed on a PDF. Supply a PNG or a JPEG.`);
+}
+
+/** The most pixels any image is decoded to — far past any photograph or drawing scan this platform handles. */
+export const MAX_IMAGE_PIXELS = 50_000_000;
+
+/** Refuse an image whose stated size is past the budget, before anything is allocated on it. */
+export function assertPixelBudget(width: number, height: number, what: string): void {
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0 || width * height > MAX_IMAGE_PIXELS) {
+    throw new UnsupportedImageError(`${what} states a size of ${width} × ${height}, past the ${MAX_IMAGE_PIXELS / 1_000_000} million pixels this platform decodes`);
+  }
 }

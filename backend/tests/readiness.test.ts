@@ -29,10 +29,12 @@ import { Platform } from '../src/platform.ts';
  */
 
 let server: Server;
+let gatewayPlatform: Platform;
 let base: string;
 
 before(async () => {
-  server = createGateway(new Platform());
+  gatewayPlatform = new Platform();
+  server = createGateway(gatewayPlatform);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 });
@@ -226,7 +228,9 @@ describe('who may see it', () => {
     // It carries no secret and is still operator-only: it is a map of which
     // locks on this deployment are unlocked, which is what an attacker wants
     // most and a customer has no business seeing.
-    const platform = new Platform();
+    // The platform the gateway serves: a token for an account it does not
+    // hold is refused before the question under test is asked.
+    const platform = gatewayPlatform;
     const { tenant } = platform.createTenant({
       legalName: 'Acme',
       enterpriseName: 'Acme',
@@ -252,7 +256,9 @@ describe('who may see it', () => {
   });
 
   it('serves it to a platform operator', async () => {
-    const platform = new Platform();
+    // The platform the gateway serves: a token for an account it does not
+    // hold is refused before the question under test is asked.
+    const platform = gatewayPlatform;
     const operator = platform.createOperator({ name: 'Operator', email: 'ops@construxvg.com' });
     const token = issueTokens({
       actorId: operator.id,

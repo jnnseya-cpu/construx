@@ -426,6 +426,10 @@ function sections2004(bytes: Buffer): Sections {
   const descriptions = sectionMap.readUInt32LE(0);
   const named = new Map<string, Buffer>();
   let at = 20;
+  // One budget for everything decompressed from this file. A section map can
+  // list millions of pages that all name the same compressed page: each was
+  // decompressed again, hours of CPU from one upload.
+  let decompressed = 0;
   for (let d = 0; d < descriptions && at + 96 <= sectionMap.length; d += 1) {
     const size = Number(sectionMap.readBigUInt64LE(at));
     const pageCount = sectionMap.readUInt32LE(at + 8);
@@ -453,6 +457,10 @@ function sections2004(bytes: Buffer): Sections {
       if (start >= size) fail('DWG_MALFORMED', `A page of ${name} starts beyond the section.`);
       // A page decompresses to the whole page size, padded past the section's end; what is the section's is kept.
       const expected = Math.min(pageSize, size - start);
+      if (compressed) {
+        decompressed += pageSize;
+        if (decompressed > DECOMPRESSION_BUDGET) fail('DWG_MALFORMED', 'The drawing decompresses to more than any drawing holds.');
+      }
       const page = compressed ? decompress2004(body, pageSize) : body;
       page.subarray(0, expected).copy(data, start);
     }
@@ -896,3 +904,6 @@ function absolute(reference: { code: number; value: number }, own: number): numb
       return reference.value;
   }
 }
+
+/** The most one drawing may decompress to across all its sections. */
+const DECOMPRESSION_BUDGET = 512 * 1024 * 1024;

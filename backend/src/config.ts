@@ -54,7 +54,14 @@ function isSecretName(key: string): boolean {
   // costs something real: a wrong payment return URL is exactly the kind of
   // mistake this report exists to make visible.
   if (/_URL$/.test(key)) return /(REDIS|DATABASE|POSTGRES|MONGO|DSN|WEBHOOK)/.test(key);
-  return /(SECRET|_KEY$|_KEY_|^KEY_|PASS|TOKEN|CREDENTIAL|PEM|_DSN)/.test(key);
+  // `HEADERS` and `AUTH`: the telemetry collector's token is set as
+  // `OTEL_EXPORTER_OTLP_HEADERS=authorization=…`, and the name said nothing.
+  return /(SECRET|_KEY$|_KEY_|^KEY_|PASS|TOKEN|CREDENTIAL|PEM|_DSN|HEADERS|AUTH)/.test(key);
+}
+
+/** A value fit to show: any credentials written into a URL are replaced. */
+function displayable(raw: string): string {
+  return raw.replace(/([a-z][a-z0-9+.-]*:\/\/)[^/@\s]*@/gi, '$1***@');
 }
 
 function register(key: string, kind: 'string' | 'number' | 'boolean'): void {
@@ -88,7 +95,7 @@ export function environmentReport(): Array<{
         ...entry,
         present,
         ...(present ? { length: raw.length } : {}),
-        ...(present && !entry.secret ? { value: raw } : {}),
+        ...(present && !entry.secret ? { value: displayable(raw) } : {}),
       };
     });
 }
@@ -1054,6 +1061,11 @@ export const config = {
     operatorMfaRequired: bool('GATEWAY_AUTH_OPERATOR_MFA_REQUIRED', true),
     accessTtlMinutes: num('GATEWAY_AUTH_ACCESS_TTL_MINUTES', 15),
     refreshTtlDays: num('GATEWAY_AUTH_REFRESH_TTL_DAYS', 7),
+    /**
+     * The longest a session lives from the sign-in behind it, however often it
+     * is refreshed. Without it a refresh token traded every week never ends.
+     */
+    sessionMaxDays: num('GATEWAY_AUTH_SESSION_MAX_DAYS', 30),
     jwtSecret: str('GATEWAY_JWT_SECRET', 'construx-development-secret'),
     /**
      * The secret being retired, or several comma-separated. Everything is

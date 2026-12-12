@@ -1,3 +1,4 @@
+import { stripePaymentReference } from '../src/billing/stripe.ts';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import type { Server } from 'node:http';
@@ -101,7 +102,7 @@ after(() => server.close());
 describe('AT-25 — a refund is an explicit reversing entry, and consumed funding is an exception', () => {
   it('debits what is still available, once, however many times Stripe says so', async () => {
     // £200 paid in by card, £50 of it already spent on AI.
-    platform.creditFromPayment({ tenantId, amountMinor: 20_000, method: 'CARD', reference: 'pi_refund_1', recordedBy: 'stripe', source: 'PROVIDER' });
+    platform.creditFromPayment({ tenantId, amountMinor: 20_000, method: 'CARD', reference: stripePaymentReference('pi_refund_1'), recordedBy: 'stripe', source: 'PROVIDER' });
     const before = wallet().snapshot().availableMinor;
     // £50 of AI, named by what it bills; the raw cost is worked back from the
     // rate so the arithmetic below does not silently change with the price.
@@ -124,7 +125,7 @@ describe('AT-25 — a refund is an explicit reversing entry, and consumed fundin
     const reversals = platform.ledger.events().filter((event) => event.tenantId === tenantId && event.eventType === 'PAYMENT_REVERSED');
     assert.equal(reversals.length, 1);
     // The receipt is untouched: history is not rewritten.
-    assert.equal(platform.paymentReceipts(tenantId).find((receipt) => receipt.reference === 'pi_refund_1')?.amountMinor, 20_000);
+    assert.equal(platform.paymentReceipts(tenantId).find((receipt) => receipt.reference === stripePaymentReference('pi_refund_1'))?.amountMinor, 20_000);
 
     const again = await webhook(refundEvent('evt_refund_1', 'pi_refund_1', 6_000));
     assert.equal(again.body.alreadyRecorded, true);
@@ -182,7 +183,7 @@ describe('AT-25 — a refund is an explicit reversing entry, and consumed fundin
 
 describe('AT-25 — a dispute freezes the wallet; nothing but AI is affected; the operator lifts it', () => {
   it('freezes on the dispute and refuses AI while frozen', async () => {
-    platform.creditFromPayment({ tenantId, amountMinor: 10_000, method: 'CARD', reference: 'pi_dispute_1', recordedBy: 'stripe', source: 'PROVIDER' });
+    platform.creditFromPayment({ tenantId, amountMinor: 10_000, method: 'CARD', reference: stripePaymentReference('pi_dispute_1'), recordedBy: 'stripe', source: 'PROVIDER' });
     const disputed = await webhook(disputeEvent('evt_dispute_1', 'pi_dispute_1', 10_000));
     assert.equal(disputed.status, 201, JSON.stringify(disputed.body));
     assert.equal(disputed.body.kind, 'DISPUTE');

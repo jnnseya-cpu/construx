@@ -51,6 +51,11 @@ export function ulid(now: number = Date.now()): string {
   return encodeTime(now) + lastRandom.map((c) => ALPHABET[c]).join('');
 }
 
+/** A ULID with a given time and given bytes for the random part — deterministic, for an id that must look like any other. */
+export function ulidFrom(time: number, bytes: Buffer): string {
+  return encodeTime(time) + Array.from(bytes.subarray(0, RANDOM_LEN), (b: number) => ALPHABET[b % 32]).join('');
+}
+
 const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 
 export function isUlid(value: unknown): value is string {

@@ -1101,6 +1101,11 @@ describe('the separation-of-duties control survives the gateway', () => {
 
     const qs = platform.user(seed.users.qs!.id);
     const roles = [...new Set([...seed.users.qs!.auth.roles, ...seed.users.owner!.auth.roles])];
+    // The identity really holds both roles: the gateway reads roles from the
+    // account, not the token, so a token claiming them would prove nothing.
+    const heldBefore = [...qs.roles];
+    platform.assignRoles(seed.users.owner!.auth, { userId: qs.id, roles, reason: 'Stacked for the separation-of-duties test' });
+    after(() => platform.assignRoles(seed.users.owner!.auth, { userId: qs.id, roles: heldBefore, reason: 'Restored after the test' }));
     const stacked = issueTokens({
       actorId: qs.id,
       tenantId: qs.tenantId,

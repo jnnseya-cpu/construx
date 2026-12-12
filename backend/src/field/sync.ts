@@ -413,7 +413,10 @@ export class SyncEngine {
 
     for (const operation of ordered) {
       // --- Idempotency -----------------------------------------------------
-      if (this.#applied.has(operation.operationId)) {
+      // Per tenancy: an operation id is the device's, and another company's
+      // device naming the same one is not a duplicate of this company's.
+      const appliedKey = `${auth.tenantId}:${operation.operationId}`;
+      if (this.#applied.has(appliedKey)) {
         duplicates.push(operation.operationId);
         continue;
       }
@@ -519,7 +522,7 @@ export class SyncEngine {
           deviceTimestamp: operation.deviceTimestamp,
         });
 
-        this.#applied.set(operation.operationId, event.eventId);
+        this.#applied.set(appliedKey, event.eventId);
         accepted.push(operation.operationId);
       } catch (error) {
         const rejection: Resolution = {

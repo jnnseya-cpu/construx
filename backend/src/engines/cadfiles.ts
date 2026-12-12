@@ -191,7 +191,7 @@ export function readRevit(bytes: Buffer): RevitReading {
   const atom = streams.get('PartAtom')?.toString('utf8');
   let family: RevitReading['family'];
   if (atom && /<A:family\b/.test(atom)) {
-    const part = /<A:part\b[^>]*>([\s\S]*?)<\/A:part>/.exec(atom)?.[1] ?? '';
+    const part = blocksBetween(atom, '<A:part', '</A:part>', 1)[0] ?? '';
     const parameters: Array<{ name: string; value: string }> = [];
     for (const match of part.matchAll(/<([A-Za-z_][\w.-]*)\s+displayName="([^"]*)"[^>]*>([^<]*)<\/\1>/g)) {
       if (parameters.length < 60) parameters.push({ name: decodeXml(match[2]!), value: decodeXml(match[3]!) });
@@ -208,8 +208,7 @@ export function readRevit(bytes: Buffer): RevitReading {
   const externalReferences: RevitReading['externalReferences'] = [];
   if (transmission) {
     const xml = transmission.subarray(transmission.indexOf(Buffer.from('<\u0000', 'latin1'))).toString('utf16le');
-    for (const match of xml.matchAll(/<ExternalFileReference>([\s\S]*?)<\/ExternalFileReference>/g)) {
-      const block = match[1]!;
+    for (const block of blocksBetween(xml, '<ExternalFileReference', '</ExternalFileReference>', 10_000)) {
       externalReferences.push({
         type: xmlText(block, 'ExternalFileReferenceType') ?? 'Unknown',
         path: xmlText(block, 'LastSavedPath') || xmlText(block, 'DesiredPath') || '',
@@ -287,4 +286,29 @@ export function readDwg(bytes: Buffer): DwgReading {
     }
   }
   return { versionCode, release, ...(preview ? { preview } : {}) };
+}
+
+/**
+ * The bodies of `<tag …>…</tag>` blocks, found by position. A lazy regular
+ * expression restarted from every unclosed opening tag and scanned to the end
+ * each time — seconds of CPU from a crafted model file. Here each character is
+ * looked at once, and a missing close ends the search.
+ */
+function blocksBetween(text: string, open: string, close: string, limit: number): string[] {
+  const out: string[] = [];
+  let at = text.indexOf(open);
+  while (at !== -1 && out.length < limit) {
+    const after = text[at + open.length];
+    if (after !== '>' && after !== ' ' && after !== '\t' && after !== '\n' && after !== '\r' && after !== '/') {
+      at = text.indexOf(open, at + open.length);
+      continue;
+    }
+    const start = text.indexOf('>', at);
+    if (start === -1) break;
+    const end = text.indexOf(close, start + 1);
+    if (end === -1) break;
+    out.push(text.slice(start + 1, end));
+    at = text.indexOf(open, end + close.length);
+  }
+  return out;
 }

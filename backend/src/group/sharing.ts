@@ -2,6 +2,8 @@ import { DomainError, ForbiddenError, NotFoundError } from '../core/errors.ts';
 import { ulid } from '../core/ids.ts';
 import type { AuthContext } from '../identity/auth.ts';
 import { classifyEntity } from '../identity/entityAccess.ts';
+import { evaluateAccess } from '../identity/abac.ts';
+import { AUTHZ_OPTIONS } from '../engines/context.ts';
 import type { Platform } from '../platform.ts';
 import { groupOfTenant } from './directory.ts';
 
@@ -227,6 +229,13 @@ export function readSharedRecord(
   if (share.granteeTenantId !== actor.tenantId) throw new ForbiddenError('That record was not shared with this company', 'NOT_SHARED_WITH_YOU');
   if (!shareIsLive(share)) throw new ForbiddenError('That share has ended', 'SHARE_ENDED');
   if (shareStatus(share) !== 'ACCEPTED') throw new ForbiddenError('This share has not been accepted by your company yet', 'SHARE_NOT_ACCEPTED');
+  // Shared with the company, read by the people in it who may read that kind of
+  // record — the same capability and sensitivity their own copy would need.
+  const classification = classifyEntity(share.refType);
+  const decision = classification
+    ? evaluateAccess(actor, classification.area, 'R', { tenantId: actor.tenantId, dataSensitivity: classification.sensitivity }, AUTHZ_OPTIONS).decision
+    : 'DENY';
+  if (decision !== 'ALLOW') throw new ForbiddenError('Your role does not read this kind of record', 'ACCESS_DENIED');
   const target = platform.ledger.get({ refType: share.refType, refId: share.refId });
   if (!target || target.tenantId !== share.ownerTenantId) throw new NotFoundError('The shared record no longer exists');
   const owner = platform.tenant(share.ownerTenantId);
