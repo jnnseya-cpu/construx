@@ -499,13 +499,36 @@ export type TenderQuotation = {
   documentRef?: string;
   /** Whether the tender price relies on it. */
   usedInPrice: boolean;
+  /** The item and quantity quoted, matched to a material line of the price build-up (`pricing.ts`). */
+  item?: string;
+  quantity?: number;
+  currency?: string;
+  /** False where the supplier quotes ex works. */
+  deliveryIncluded?: boolean;
+  exclusions?: string[];
+  /** A person's statement that every exclusion is priced elsewhere in the build-up. */
+  exclusionsPricedElsewhere?: boolean;
   recordedBy: string;
   recordedAt: string;
 };
 
 export function recordQuotation(
   ctx: EngineContext,
-  input: { packageName: string; supplierName: string; amountMinor: number; receivedOn: string; validUntil: string; documentRef?: string; usedInPrice: boolean },
+  input: {
+    packageName: string;
+    supplierName: string;
+    amountMinor: number;
+    receivedOn: string;
+    validUntil: string;
+    documentRef?: string;
+    usedInPrice: boolean;
+    item?: string;
+    quantity?: number;
+    currency?: string;
+    deliveryIncluded?: boolean;
+    exclusions?: string[];
+    exclusionsPricedElsewhere?: boolean;
+  },
 ): TenderQuotation {
   authoriseAny(ctx, [['ESTIMATE_TENDER', 'C'], ['ESTIMATE_TENDER', 'U']], L3);
   personOnly(ctx, 'A supplier quotation');
@@ -518,6 +541,13 @@ export function recordQuotation(
     throw new DomainError('FIELD_INVALID', 'validUntil: a quotation cannot lapse before it arrived', 422, [{ field: 'validUntil', message: 'On or after the received date' }]);
   }
   const documentRef = optionalText(input.documentRef, 'documentRef', 300);
+  const item = optionalText(input.item, 'item', 200);
+  if (input.quantity !== undefined && (typeof input.quantity !== 'number' || !Number.isFinite(input.quantity) || input.quantity <= 0)) {
+    throw new DomainError('FIELD_INVALID', 'quantity: more than zero', 422, [{ field: 'quantity', message: 'More than zero' }]);
+  }
+  const currency = input.currency === undefined ? undefined : String(input.currency).toUpperCase();
+  if (currency !== undefined && !/^[A-Z]{3}$/.test(currency)) throw new DomainError('FIELD_INVALID', 'currency: a three-letter code', 422, [{ field: 'currency', message: 'ISO 4217' }]);
+  const exclusions = (input.exclusions ?? []).map((entry, index) => text(entry, `exclusions[${index}]`, 2, 500));
   const quotation: TenderQuotation = {
     id: ulid(),
     projectId: ctx.projectId,
@@ -528,6 +558,12 @@ export function recordQuotation(
     validUntil,
     ...(documentRef ? { documentRef } : {}),
     usedInPrice: input.usedInPrice,
+    ...(item ? { item } : {}),
+    ...(input.quantity !== undefined ? { quantity: input.quantity } : {}),
+    ...(currency ? { currency } : {}),
+    ...(input.deliveryIncluded !== undefined ? { deliveryIncluded: Boolean(input.deliveryIncluded) } : {}),
+    ...(exclusions.length ? { exclusions } : {}),
+    ...(input.exclusionsPricedElsewhere !== undefined ? { exclusionsPricedElsewhere: Boolean(input.exclusionsPricedElsewhere) } : {}),
     recordedBy: ctx.auth.actorId,
     recordedAt: new Date().toISOString(),
   };

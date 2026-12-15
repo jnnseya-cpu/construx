@@ -393,6 +393,7 @@ import * as riskDashboard from '../domain/commercialrisk/dashboard.ts';
 import * as riskForecasts from '../domain/commercialrisk/forecasts.ts';
 import * as riskOpportunity from '../domain/commercialrisk/opportunity.ts';
 import * as riskOverrides from '../domain/commercialrisk/overrides.ts';
+import * as riskPricing from '../domain/commercialrisk/pricing.ts';
 import * as riskRegisters from '../domain/commercialrisk/registers.ts';
 import { evaluateTenant as evaluateCommercialRisk } from '../ops/commercialrisk.ts';
 import { readConsent, resolveAudience, resolveUnsubscribe, setConsent } from '../messaging/audience.ts';
@@ -12477,6 +12478,12 @@ export const ROUTES: Route[] = [
         validUntil: { type: 'string', maxLength: 10 },
         documentRef: { type: 'string', maxLength: 300 },
         usedInPrice: { type: 'boolean' },
+        item: { type: 'string', maxLength: 200 },
+        quantity: { type: 'number', exclusiveMinimum: 0 },
+        currency: { type: 'string', maxLength: 3 },
+        deliveryIncluded: { type: 'boolean' },
+        exclusions: { type: 'array', maxItems: 50, items: { type: 'string', maxLength: 500 } },
+        exclusionsPricedElsewhere: { type: 'boolean' },
       },
       additionalProperties: false,
     },
@@ -12589,6 +12596,64 @@ export const ROUTES: Route[] = [
       additionalProperties: false,
     },
     handler: (platform, ctx) => riskOpportunity.recordBidCost(projectContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/offer',
+    readOnly: true,
+    description: 'The price build-up evaluated: fully loaded and contribution prices, completeness, and quotation coverage of every material line',
+    handler: (platform, ctx) => riskPricing.evaluateOffer(projectContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/offer',
+    description: 'Record the cost build-up and the basis and margin the offer is priced on; every version is kept',
+    schema: {
+      type: 'object',
+      required: ['basis', 'targetMarginPercent', 'lines'],
+      properties: {
+        currency: { type: 'string', maxLength: 3 },
+        basis: { type: 'string', enum: [...riskPricing.PRICING_BASES] },
+        targetMarginPercent: { type: 'number' },
+        lines: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 500,
+          items: {
+            type: 'object',
+            required: ['component', 'description', 'amountMinor'],
+            properties: {
+              component: { type: 'string', enum: [...riskPricing.PRICE_COMPONENTS] },
+              description: { type: 'string', maxLength: 500 },
+              amountMinor: { type: 'integer', minimum: 0 },
+              zeroReason: { type: 'string', maxLength: 500 },
+              material: {
+                type: 'object',
+                required: ['item', 'quantity', 'critical', 'requiredOrderDate'],
+                properties: { item: { type: 'string', maxLength: 200 }, quantity: { type: 'number' }, critical: { type: 'boolean' }, requiredOrderDate: { type: 'string', maxLength: 10 }, deliveryRequired: { type: 'boolean' } },
+                additionalProperties: false,
+              },
+            },
+            additionalProperties: false,
+          },
+        },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => riskPricing.buildOffer(projectContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/offer/markup-vs-margin',
+    readOnly: true,
+    description: 'The same percentage as a supplier markup and as a margin, side by side, with what the markup actually earns',
+    schema: {
+      type: 'object',
+      required: ['supplierCostMinor', 'otherCostMinor', 'percent'],
+      properties: { supplierCostMinor: { type: 'integer', minimum: 0 }, otherCostMinor: { type: 'integer', minimum: 0 }, percent: { type: 'number' } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => riskPricing.readComparison(projectContext(platform, ctx), body(ctx)),
   },
   {
     method: 'GET',

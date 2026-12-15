@@ -123,8 +123,30 @@ export async function acceptanceAction(projectId, position, button) {
         { name: 'validUntil', label: 'Valid until', type: 'date', required: true },
         { name: 'documentRef', label: 'Quotation document (file or reference)', type: 'text', required: false },
         { name: 'usedInPrice', label: 'The tender price relies on it', type: 'checkbox', required: false },
+        { name: 'item', label: 'Item quoted (as on the build-up)', type: 'text', required: false, hint: 'Matched to a material line of the price build-up.' },
+        { name: 'quantity', label: 'Quantity quoted', type: 'number', step: 'any', required: false },
+        { name: 'currency', label: 'Currency', type: 'text', value: 'GBP', required: false },
+        { name: 'deliveryIncluded', label: 'Delivery included', type: 'checkbox', value: true, required: false },
+        { name: 'exclusions', label: 'Exclusions (one a line)', type: 'textarea', required: false },
+        { name: 'exclusionsPricedElsewhere', label: 'Every exclusion is priced elsewhere in the build-up', type: 'checkbox', required: false },
       ],
-      transform: (values) => ({ packageName: values.packageName, supplierName: values.supplierName, amountMinor: toMinor(values.amount), receivedOn: values.receivedOn, validUntil: values.validUntil, ...(values.documentRef ? { documentRef: values.documentRef } : {}), usedInPrice: Boolean(values.usedInPrice) }),
+      transform: (values) => {
+        const exclusions = String(values.exclusions ?? '').split('\n').map((line) => line.trim()).filter(Boolean);
+        return {
+          packageName: values.packageName,
+          supplierName: values.supplierName,
+          amountMinor: toMinor(values.amount),
+          receivedOn: values.receivedOn,
+          validUntil: values.validUntil,
+          ...(values.documentRef ? { documentRef: values.documentRef } : {}),
+          usedInPrice: Boolean(values.usedInPrice),
+          ...(values.item ? { item: values.item } : {}),
+          ...(values.quantity !== '' && values.quantity !== undefined && values.quantity !== null ? { quantity: Number(values.quantity) } : {}),
+          ...(values.currency ? { currency: String(values.currency).toUpperCase() } : {}),
+          deliveryIncluded: Boolean(values.deliveryIncluded),
+          ...(exclusions.length ? { exclusions, exclusionsPricedElsewhere: Boolean(values.exclusionsPricedElsewhere) } : {}),
+        };
+      },
     });
   }
   if (kind === 'assess') {

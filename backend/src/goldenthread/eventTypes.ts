@@ -1651,6 +1651,7 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('OPPORTUNITY_CONDITION_RESOLVED', 'OpportunityEvaluation', 'UPDATE', 'BUSINESS_DEVELOPMENT'),
   def('COMMITMENT_STAGE_RECORDED', 'OpportunityEvaluation', 'UPDATE', 'BUSINESS_DEVELOPMENT', { creates: true }),
   def('BID_COST_RECORDED', 'OpportunityEvaluation', 'UPDATE', 'BUSINESS_DEVELOPMENT', { creates: true }),
+  def('OFFER_BUILT', 'OfferBuild', 'UPDATE', 'COMMERCIAL', { creates: true }),
   def('PAYMENT_CYCLE_GENERATED', 'PaymentCycle', 'CREATE', 'COMMERCIAL'),
   def('APPLICATION_SUBMITTED', 'PaymentApplication', 'ISSUE', 'COMMERCIAL', { requiresEvidence: true, creates: true }),
   def('PAYMENT_NOTICE_ISSUED', 'PaymentNotice', 'ISSUE', 'COMMERCIAL', { requiresEvidence: true, creates: true }),

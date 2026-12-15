@@ -4,6 +4,7 @@ import { authorise, write, type EngineContext } from '../engines/context.ts';
 import type { CapabilityArea } from '../identity/roles.ts';
 import { signOffSnapshot } from './bidsignoff.ts';
 import { evaluationOf } from './commercialrisk/opportunity.ts';
+import { offerEvaluationOf } from './commercialrisk/pricing.ts';
 import { quotationPosition } from './commercialrisk/registers.ts';
 
 /**
@@ -164,7 +165,11 @@ function stateOf(ctx: EngineContext): AcceptanceState {
 
 function snapshotFor(ctx: EngineContext, area: AcceptanceArea): Record<string, string | number> | null {
   if (area !== 'COMMERCIAL') return null;
-  return signOffSnapshot(ctx, 'COMMERCIAL').snapshot ?? null;
+  const base = signOffSnapshot(ctx, 'COMMERCIAL').snapshot ?? null;
+  // The price build-up and the quotations behind it: a changed build-up or a
+  // changed supplier price leaves the commercial approval stale.
+  const offer = offerEvaluationOf(ctx).digest;
+  return offer ? { ...(base ?? {}), offer } : base;
 }
 
 const sameSnapshot = (a: Decision['snapshot'], b: Decision['snapshot']) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
@@ -244,6 +249,8 @@ export function acceptancePosition(ctx: EngineContext): AcceptancePosition {
   // The commitment score and the buyer: an unconfirmed or failing score, an
   // unresolved condition, or a buyer that is stale or unacceptable.
   const opportunity = evaluationOf(ctx).blockers;
+  // Where the price is built up here, it is re-evaluated at the award.
+  for (const failure of offerEvaluationOf(ctx).failures) blockers.push(`Price (${failure.rule}): ${failure.detail}`);
   for (const line of opportunity) blockers.push(`Opportunity: ${line}`);
   return {
     projectId: ctx.projectId,
@@ -376,6 +383,10 @@ export function decide(ctx: EngineContext, input: { area: string; decision: stri
     throw new ForbiddenError('The person who challenged an assessment does not decide it.', 'DECISION_NOT_INDEPENDENT');
   }
   if (input.decision === 'APPROVED' && area === 'COMMERCIAL') {
+    const price = offerEvaluationOf(ctx).failures;
+    if (price.length > 0) {
+      throw new DomainError('PRICE_NOT_SUPPORTED', `The price build-up fails: ${price.map((failure) => `${failure.rule} — ${failure.detail}`).join(' ')}`, 409, price.map((failure) => ({ field: failure.rule, message: failure.detail })));
+    }
     const blocking = quotationPosition(ctx).blocking;
     if (blocking.length > 0) {
       throw new DomainError('QUOTATIONS_NOT_VALID', `The price relies on quotations that cannot support it: ${blocking.map((quotation) => quotation.line).join(' ')}`, 409, blocking.map((quotation) => ({ field: 'quotations', message: quotation.line })));

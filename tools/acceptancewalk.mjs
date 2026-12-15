@@ -48,6 +48,7 @@ const person = (name, email) => platform.createUser({ tenantId: seed.tenantId, n
 const md = person('Managing Director', 'md@walk.example');
 const cd = person('Commercial Director', 'cd@walk.example');
 const fd = person('Finance Director', 'fd@walk.example');
+const estimator = platform.createUser({ tenantId: seed.tenantId, name: 'Estimator', email: 'est@walk.example', roles: ['QS'] });
 
 const server = createGateway(platform);
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -78,8 +79,10 @@ async function submitForm(page, values) {
   await page.waitForSelector('form.modal', { timeout: 10_000 });
   for (const [name, value] of Object.entries(values)) {
     const field = page.locator(`form.modal [name="${name}"]`);
-    if ((await field.evaluate((el) => el.tagName)) === 'SELECT') await field.selectOption(value);
-    else await field.fill(value);
+    const tag = await field.evaluate((el) => `${el.tagName}:${el.getAttribute('type') ?? ''}`);
+    if (tag.startsWith('SELECT')) await field.selectOption(value);
+    else if (tag.endsWith(':checkbox')) await (value ? field.check() : field.uncheck());
+    else await field.fill(String(value));
   }
   await page.locator('form.modal button[type="submit"]').last().click();
   await page.waitForFunction(() => !document.querySelector('form.modal'), null, { timeout: 15_000 });
@@ -130,6 +133,23 @@ try {
   if (fourth.errors.length) fail('no script errors', fourth.errors.join('; '));
   await fourth.close();
 
+  // A quotation and the price build-up, through the panels, by the estimator.
+  const pricer = await as(estimator);
+  const orderBy = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
+  const validUntil = new Date(Date.now() + 60 * 86_400_000).toISOString().slice(0, 10);
+  await pricer.page.click('[data-acceptance="quotation"]');
+  await submitForm(pricer.page, { packageName: 'Pipe supply', supplierName: 'Pipeco', amount: '470000', validUntil, documentRef: 'pipeco-q-114.pdf', usedInPrice: true, item: 'Ductile iron pipe DN300', quantity: '1200' });
+  await pricer.page.click('[data-offer="build"]');
+  const build = { basis: 'FULLY_LOADED', margin: '8', material: `Ductile iron pipe DN300; 1200; 470000; yes; ${orderBy}` };
+  for (const [key, amount] of [['DIRECT_COST', '30000'], ['SITE_TIME', '200000'], ['TEMPORARY_WORKS', '50000'], ['DESIGN', '40000'], ['QUALITY', '20000'], ['TESTING', '30000'], ['INSURANCE', '25000'], ['BONDS', '15000'], ['FINANCE', '10000'], ['QUANTIFIED_RISK', '60000'], ['ALLOCATED_OVERHEAD', '70000']]) build[`${key}Amount`] = amount;
+  await submitForm(pricer.page, build);
+  await pricer.page.waitForFunction(() => /1,108,695\.65/.test(document.querySelector('[data-offer-panel]')?.textContent ?? ''), null, { timeout: 10_000 });
+  const offerText = await pricer.page.locator('[data-offer-panel]').innerText();
+  if (/Supported/i.test(offerText) && /100% of/.test(offerText)) ok('the build-up prices £1.02m at 8% as £1,108,695.65, the critical pipe covered by its quotation');
+  else fail('the build-up is priced and supported', offerText.slice(0, 300));
+  if (pricer.errors.length) fail('no script errors on the build-up', pricer.errors.join('; '));
+  await pricer.close();
+
   // The other four through the same commands the forms post to.
   const ctx = (user) => platform.context(authOf(platform, user.id), projectId, { source: 'WEB' });
   for (const area of acceptance.ACCEPTANCE_AREAS.filter((entry) => entry !== 'STRATEGIC')) {
@@ -140,7 +160,6 @@ try {
     acceptance.decide(ctx(md), { area, decision: 'APPROVED', note: 'Assessment and challenge read.' });
   }
   // The commitment score and the buyer, which the award also needs.
-  const estimator = platform.createUser({ tenantId: seed.tenantId, name: 'Estimator', email: 'est@walk.example', roles: ['QS'] });
   const buyer = opportunity.rateBuyer(platform.context(authOf(platform, estimator.id), `${seed.tenantId}-governance`, { source: 'WEB' }), {
     name: 'Walk Water Utility',
     rating: 'A',

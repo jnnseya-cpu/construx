@@ -41654,14 +41654,45 @@ Tests `tests/opportunity.test.ts` (9); the award tests now score and confirm
 through `approveContractForTest`. Walked: `tools/acceptancewalk.mjs` scores the
 opportunity through the panel as an estimator and confirms it as a director.
 
+**The offer (the specification's C02, QUOTE_INVALID, PRICE_INCOMPLETE)**
+(`pricing.ts`, panel *Price build-up* on a tender's Control screen):
+- Price = cost ÷ (1 − margin), in minor units, rounded once (half away from
+  zero). Fully loaded and contribution (allocated overhead out of the cost base)
+  both shown and labelled; the offer names its basis. A margin of 100% or more,
+  or below zero, is refused (`MARGIN_POLICY`). T02: £1,020,000 at 8% →
+  £1,108,695.65.
+- Markup against margin on the same costs (`POST …/offer/markup-vs-margin`): T03,
+  a 20% markup on £43k is £51,600 and earns 7.95% once £4.5k delivery is paid; a
+  20% margin is £59,375.
+- Complete: direct costs, site time, temporary works, design, quality, testing,
+  insurance, bonds, finance, quantified risk and allocated overhead each priced
+  or nil with a reason, else `PRICE_INCOMPLETE`.
+- Supported: each material line matched to a supplier quotation on item,
+  quantity, currency, delivery, exclusions (unless a person says they are priced
+  elsewhere), a document, and validity through the line's order date; a critical
+  item uncovered or covered value under 90% is `QUOTE_INVALID` — coverage never
+  excuses a critical item (T02: 94% covered, one critical quotation expired →
+  hold). Coverage is per line, so an alternative quotation is never counted
+  twice. The quotation register carries item, quantity, currency, delivery and
+  exclusions for this.
+- Bound to the approvals: where a build-up exists its failures block the award,
+  the commercial approval is refused over them (`PRICE_NOT_SUPPORTED`), and a
+  digest of the build-up and the quotations is part of the commercial snapshot —
+  a new build-up or a changed supplier price leaves that approval stale.
+- Not built: revalidation at purchase order (purchase orders do not reference
+  quotations), and win probability × contribution − bid spend.
+Tests `tests/pricing.test.ts` (10). Walked: the acceptance walk records a
+quotation and the build-up through the panels and reads £1,108,695.65 with the
+critical pipe covered.
+
 **What is partial, against the uploaded specification** (CONSTRUX Commercial Risk
 Specification): this section and the five approvals cover its C01 buyer and
-score, C07 approvals, C09 forecasts and dissent, the C10
+score, C02 pricing and quotation coverage, C07 approvals, C09 forecasts and dissent, the C10
 runway/margin/change/bonding/concentration metrics and part of C12. Not yet
-built, and recorded so it is not mistaken for done: C02
-pricing formula and QUOTE_INVALID line coverage; C05/C06 cash event ledger,
+built, and recorded so it is not mistaken for done: C02 purchase-order
+revalidation and expected value; C05/C06 cash event ledger,
 funding pool, loss capacity and reservations; C07 approval digests, policy
 versions and expiry; C08 early-warning and compensation reviews with 24/48-hour
 routing; C09 cost to complete per work code; C10 collections and bid return; C11
-intervention levels; the tenant issue register with closure proof; fixtures T02–
+intervention levels; the tenant issue register with closure proof; fixtures T04–
 T09 and T11–T13.

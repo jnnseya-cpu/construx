@@ -524,6 +524,7 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   ProjectForecast: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
   BuyerRecord: { area: 'BUSINESS_DEVELOPMENT' },
   OpportunityEvaluation: { area: 'BUSINESS_DEVELOPMENT' },
+  OfferBuild: { area: 'ESTIMATE_TENDER', sensitivity: 'COMMERCIAL_L3' },
   ForecastLossEscalation: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
   ManagementOverride: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
   CompanyFinancialPosition: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
