@@ -522,6 +522,8 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   ContractAcceptance: { area: 'PROCUREMENT_AWARD', sensitivity: 'COMMERCIAL_L3' },
   // Commercial risk and financial control: the company's money, at the commercial level.
   ProjectForecast: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
+  BuyerRecord: { area: 'BUSINESS_DEVELOPMENT' },
+  OpportunityEvaluation: { area: 'BUSINESS_DEVELOPMENT' },
   ForecastLossEscalation: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
   ManagementOverride: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
   CompanyFinancialPosition: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },

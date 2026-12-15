@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import * as opportunity from '../src/domain/commercialrisk/opportunity.ts';
 import * as acceptance from '../src/domain/contractacceptance.ts';
 import { authOf } from '../src/seed.ts';
 import type { Platform } from '../src/platform.ts';
@@ -738,13 +739,30 @@ export function padesSign(
 export function approveContractForTest(platform: Platform, projectId: string): void {
   const project = platform.ledger.get({ refType: 'Project', refId: projectId })!;
   const tenantId = project.tenantId;
-  const person = (name: string) => {
+  const person = (name: string, roles: string[] = ['OWNER']) => {
     const email = `${name.toLowerCase().replace(/\s+/g, '.')}@acceptance.example`;
     const existing = platform.users(tenantId).find((user) => user.email === email);
-    return existing ?? platform.createUser({ tenantId, name, email, roles: ['OWNER'] });
+    return existing ?? platform.createUser({ tenantId, name, email, roles: roles as never });
   };
   const [assessor, challenger, director] = [person('Acceptance Assessor'), person('Acceptance Challenger'), person('Acceptance Director')];
+  const estimator = person('Acceptance Estimator', ['QS']);
   const as = (userId: string) => platform.context(authOf(platform, userId), projectId, { source: 'WEB' });
+  // The commitment score and the buyer, which the award gate also requires:
+  // rated and scored by the estimator, confirmed by somebody else.
+  const buyer = opportunity.rateBuyer(as(estimator.id), {
+    name: `Client of ${String(project.state.name ?? projectId)}`,
+    rating: 'A',
+    contractingEntity: 'The contracting entity named in the tender',
+    fundingSource: 'Capital budget approved by the board',
+    paymentHistory: 'Paid every certificate on time over three earlier contracts.',
+    tradeReferences: 'Two supply-chain references on file.',
+    evidenceDate: new Date().toISOString().slice(0, 10),
+  });
+  opportunity.scoreOpportunity(as(estimator.id), {
+    buyerId: buyer.id,
+    ratings: Object.fromEntries(opportunity.SCORE_CATEGORIES.map((category) => [category.key, { rating: 5, evidence: `${category.label} assessed against the tender.` }])),
+  });
+  opportunity.confirmScore(as(assessor.id), { note: 'Score reviewed against the evidence.' });
   for (const area of acceptance.ACCEPTANCE_AREAS) {
     const findings = Object.fromEntries(acceptance.ASSESSMENT_POINTS[area].map((point) => [point.key, `${point.label} reviewed against the tender documents.`]));
     acceptance.assess(as(assessor.id), { area, findings, conclusion: 'ACCEPTABLE' });

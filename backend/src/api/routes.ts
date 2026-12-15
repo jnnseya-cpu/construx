@@ -391,6 +391,7 @@ import { visiblePage } from '../goldenthread/visibility.ts';
 import * as contractAcceptance from '../domain/contractacceptance.ts';
 import * as riskDashboard from '../domain/commercialrisk/dashboard.ts';
 import * as riskForecasts from '../domain/commercialrisk/forecasts.ts';
+import * as riskOpportunity from '../domain/commercialrisk/opportunity.ts';
 import * as riskOverrides from '../domain/commercialrisk/overrides.ts';
 import * as riskRegisters from '../domain/commercialrisk/registers.ts';
 import { evaluateTenant as evaluateCommercialRisk } from '../ops/commercialrisk.ts';
@@ -12480,6 +12481,114 @@ export const ROUTES: Route[] = [
       additionalProperties: false,
     },
     handler: (platform, ctx) => riskRegisters.recordQuotation(projectContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/commercial-risk/buyers',
+    readOnly: true,
+    description: 'Every buyer rated A to D or unacceptable, with the evidence date, adverse events, and whether the rating is stale',
+    handler: (platform, ctx) => ({ buyers: riskOpportunity.buyers(tenantContext(platform, ctx)), consequences: riskOpportunity.RATING_CONSEQUENCE }),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/buyers',
+    description: 'Rate a buyer against evidence of a date: contracting entity, parent group, funding, payment history, references, credit limit',
+    schema: {
+      type: 'object',
+      required: ['name', 'rating', 'contractingEntity', 'fundingSource', 'paymentHistory', 'tradeReferences', 'evidenceDate'],
+      properties: {
+        name: { type: 'string', maxLength: 200 },
+        rating: { type: 'string', enum: [...riskOpportunity.BUYER_RATINGS] },
+        contractingEntity: { type: 'string', maxLength: 200 },
+        companyNumber: { type: 'string', maxLength: 40 },
+        parentGroup: { type: 'string', maxLength: 200 },
+        fundingSource: { type: 'string', maxLength: 500 },
+        paymentHistory: { type: 'string', maxLength: 2000 },
+        tradeReferences: { type: 'string', maxLength: 2000 },
+        creditLimitMinor: { type: 'integer', minimum: 0 },
+        evidenceDate: { type: 'string', maxLength: 10 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => riskOpportunity.rateBuyer(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/buyers/:buyerId/adverse-events',
+    description: 'Record a material change about a buyer; its rating is stale until it is rated again',
+    schema: { type: 'object', required: ['description', 'occurredOn'], properties: { description: { type: 'string', maxLength: 2000 }, occurredOn: { type: 'string', maxLength: 10 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskOpportunity.recordAdverseEvent(tenantContext(platform, ctx), String(ctx.params.buyerId), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/commercial-risk/secured-work',
+    readOnly: true,
+    description: 'Work by commitment stage; only a signed call-off or unconditionally funded work counts as secured',
+    handler: (platform, ctx) => riskOpportunity.securedWork(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/opportunity-score',
+    readOnly: true,
+    description: 'The commitment score: eight categories rated 0–5 against evidence, the decision band, conditions, the buyer, the commitment stage and the bid cost',
+    handler: (platform, ctx) => riskOpportunity.evaluationPosition(projectContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/opportunity-score',
+    description: 'Score the opportunity: each category 0–5 with its evidence, or left out as unknown; conditions for a conditional score',
+    schema: {
+      type: 'object',
+      required: ['ratings'],
+      properties: {
+        buyerId: { type: 'string', maxLength: 300 },
+        ratings: {
+          type: 'object',
+          additionalProperties: { type: 'object', required: ['rating', 'evidence'], properties: { rating: { type: 'integer', minimum: 0, maximum: 5 }, evidence: { type: 'string', maxLength: 2000 } }, additionalProperties: false },
+        },
+        conditions: { type: 'array', maxItems: 30, items: { type: 'string', maxLength: 1000 } },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => riskOpportunity.scoreOpportunity(projectContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/opportunity-score/confirmation',
+    description: 'An independent reviewer confirms the score — not the person who scored it',
+    schema: { type: 'object', required: ['note'], properties: { note: { type: 'string', maxLength: 2000 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskOpportunity.confirmScore(projectContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/opportunity-score/conditions/:conditionId/resolution',
+    description: 'Resolve a condition of the score with evidence — not by the person who set it',
+    schema: { type: 'object', required: ['evidence'], properties: { evidence: { type: 'string', maxLength: 2000 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskOpportunity.resolveCondition(projectContext(platform, ctx), String(ctx.params.conditionId), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/commitment-stage',
+    description: 'Record where the work stands: lead, submitted, preferred, framework, call-off or unconditionally funded, and whether it is signed',
+    schema: {
+      type: 'object',
+      required: ['stage', 'valueMinor', 'signed', 'note'],
+      properties: { stage: { type: 'string', enum: [...riskOpportunity.COMMITMENT_STAGES] }, valueMinor: { type: 'integer', minimum: 0 }, signed: { type: 'boolean' }, note: { type: 'string', maxLength: 1000 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => riskOpportunity.recordCommitmentStage(projectContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/bid-costs',
+    description: 'Record what pursuing this work cost, won or lost',
+    schema: {
+      type: 'object',
+      required: ['amountMinor', 'description', 'incurredOn'],
+      properties: { amountMinor: { type: 'integer', minimum: 1 }, description: { type: 'string', maxLength: 500 }, incurredOn: { type: 'string', maxLength: 10 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => riskOpportunity.recordBidCost(projectContext(platform, ctx), body(ctx)),
   },
   {
     method: 'GET',

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import type { Server } from 'node:http';
 import { after, before, describe, it } from 'node:test';
 import { createGateway } from '../src/api/gateway.ts';
+import * as opportunity from '../src/domain/commercialrisk/opportunity.ts';
 import * as acceptance from '../src/domain/contractacceptance.ts';
 import * as structure from '../src/domain/structure.ts';
 import { issueTokens } from '../src/identity/auth.ts';
@@ -73,6 +74,24 @@ function readyToDecide(projectId: string, area: acceptance.AcceptanceArea, asses
   acceptance.respond(as(assessor, projectId), { area, challengeId: raised.id, response: 'It is covered by the risk allowance and stated in the assessment.' });
 }
 
+/** The commitment score and the buyer, rated by the estimator and confirmed by the director. */
+function scoreAndConfirm(projectId: string): void {
+  const buyer = opportunity.rateBuyer(as(estimator, projectId), {
+    name: 'Fixture Water Utility',
+    rating: 'A',
+    contractingEntity: 'Fixture Water Utility plc',
+    fundingSource: 'Regulated capital programme, AMP8',
+    paymentHistory: 'Paid every certificate on its final date over three contracts.',
+    tradeReferences: 'Two supply-chain references on file.',
+    evidenceDate: new Date().toISOString().slice(0, 10),
+  });
+  opportunity.scoreOpportunity(as(estimator, projectId), {
+    buyerId: buyer.id,
+    ratings: Object.fromEntries(opportunity.SCORE_CATEGORIES.map((category) => [category.key, { rating: 5, evidence: `${category.label} assessed against the tender.` }])),
+  });
+  opportunity.confirmScore(as(director, projectId), { note: 'Score reviewed against the evidence on file.' });
+}
+
 const convert = (projectId: string) =>
   structure.convertToDelivery(as(director, projectId), { award: AWARD, deliveryEntry: 'DESIGN', justification: 'Awarded on the tendered terms, approvals given.' });
 
@@ -89,6 +108,11 @@ describe('the award gate will not accept a contract without the five approvals',
       readyToDecide(projectId, area, director, commercial);
       acceptance.decide(as(area === 'FINANCIAL' ? finance : director, projectId), { area, decision: 'APPROVED', note: 'Read the assessment and the challenge.' });
     }
+    // The five approvals are not the whole gate: the commitment score and the buyer are owed too.
+    const owed = acceptance.acceptancePosition(as(director, projectId));
+    assert.equal(owed.accepted, false);
+    assert.ok(owed.blockers.every((line) => line.startsWith('Opportunity:')), owed.blockers.join(' '));
+    scoreAndConfirm(projectId);
     const position = acceptance.acceptancePosition(as(director, projectId));
     assert.equal(position.accepted, true, position.blockers.join(' '));
     convert(projectId);
@@ -198,7 +222,7 @@ describe('over the API', () => {
     assert.equal(position.status, 200);
     assert.equal(position.json.accepted, false);
     assert.equal(position.json.areas.find((entry: { area: string }) => entry.area === 'STRATEGIC').status, 'APPROVED');
-    assert.equal(position.json.blockers.length, 4);
+    assert.equal(position.json.blockers.filter((line: string) => !line.startsWith('Opportunity:')).length, 4);
     assert.equal((await send('POST', `${path}/NONSENSE/decision`, token(finance), { decision: 'APPROVED', note: 'Not a real approval.' })).status, 422);
   });
 });

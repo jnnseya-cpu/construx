@@ -17,6 +17,7 @@ import { blockedReason, can, draw, state } from '../app.js';
 import { insightPanel } from '../lib/insight.js';
 import { acceptanceAction, acceptancePanel, loadAcceptance } from '../lib/acceptance.js';
 import { forecastAction, forecastPanel, loadForecasts } from '../lib/forecasts.js';
+import { loadOpportunity, opportunityAction, opportunityPanel } from '../lib/opportunity.js';
 
 /**
  * Corporate project control.
@@ -453,6 +454,8 @@ export async function control(root) {
 
   // The five approvals the award gate requires, while there is a contract still to accept.
   const acceptance = project.phase === 'TENDER' && can('PROCUREMENT_AWARD', 'R') ? await loadAcceptance(projectId) : null;
+  // The commitment score and the buyer, which the award gate also reads.
+  const opportunity = project.phase === 'TENDER' && can('BUSINESS_DEVELOPMENT', 'R') ? await loadOpportunity(projectId) : null;
   // The three forecasts, once the project is a live contract.
   const forecasts = ['CONSTRUCTION', 'COMMISSIONING', 'HANDOVER'].includes(project.phase) && can('BUDGET_COST', 'R') ? await loadForecasts(projectId) : null;
   const people = forecasts && !forecasts.error ? ((await api.get('/v1/users').catch(() => ({ users: [] }))).users ?? []) : [];
@@ -767,6 +770,7 @@ export async function control(root) {
 
       ${lifecyclePosition(project, reconciliation)}
 
+      ${opportunityPanel(opportunity)}
       ${acceptancePanel(acceptance)}
       ${forecastPanel(forecasts, nameOf)}
 
@@ -2033,6 +2037,12 @@ export async function control(root) {
     const button = event.target.closest('[data-acceptance]');
     if (!button) return;
     if (await acceptanceAction(projectId, acceptance, button)) await draw();
+  });
+
+  root.addEventListener('click', async (event) => {
+    const button = event.target.closest('[data-opportunity]');
+    if (!button) return;
+    if (await opportunityAction(projectId, opportunity, button)) await draw();
   });
 
   root.addEventListener('click', async (event) => {

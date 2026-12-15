@@ -3,6 +3,7 @@ import { ulid } from '../core/ids.ts';
 import { authorise, write, type EngineContext } from '../engines/context.ts';
 import type { CapabilityArea } from '../identity/roles.ts';
 import { signOffSnapshot } from './bidsignoff.ts';
+import { evaluationOf } from './commercialrisk/opportunity.ts';
 import { quotationPosition } from './commercialrisk/registers.ts';
 
 /**
@@ -140,6 +141,8 @@ export type AcceptancePosition = {
   approvers: string[];
   /** Quotations the tender price relies on that have expired or have no document behind them. */
   quotations: Array<{ id: string; line: string }>;
+  /** What the commitment score and the buyer rating still owe (`commercialrisk/opportunity.ts`). */
+  opportunity: string[];
   conditions: Array<{ area: AcceptanceArea; conditions: string }>;
 };
 
@@ -238,6 +241,10 @@ export function acceptancePosition(ctx: EngineContext): AcceptancePosition {
   // was approved, whenever the approval was given.
   const quotations = quotationPosition(ctx).blocking;
   for (const quotation of quotations) blockers.push(`Supplier quotations: ${quotation.line}`);
+  // The commitment score and the buyer: an unconfirmed or failing score, an
+  // unresolved condition, or a buyer that is stale or unacceptable.
+  const opportunity = evaluationOf(ctx).blockers;
+  for (const line of opportunity) blockers.push(`Opportunity: ${line}`);
   return {
     projectId: ctx.projectId,
     areas,
@@ -245,6 +252,7 @@ export function acceptancePosition(ctx: EngineContext): AcceptancePosition {
     blockers,
     approvers,
     quotations,
+    opportunity,
     conditions: areas
       .filter((entry) => entry.status === 'APPROVED' && entry.assessment?.conditions)
       .map((entry) => ({ area: entry.area, conditions: entry.assessment!.conditions! })),
@@ -265,6 +273,7 @@ export function assertContractAccepted(ctx: EngineContext): AcceptancePosition {
         ...position.areas.filter((entry) => entry.status !== 'APPROVED').map((entry) => ({ field: entry.area, message: entry.next })),
         ...(position.areas.every((entry) => entry.status === 'APPROVED') && position.approvers.length < 2 ? [{ field: 'approvers', message: 'At least one approval has to be given by somebody else.' }] : []),
         ...(position.quotations.length > 0 ? [{ field: 'quotations', message: position.quotations.map((quotation) => quotation.line).join(' ') }] : []),
+        ...(position.opportunity.length > 0 ? [{ field: 'opportunity', message: position.opportunity.join(' ') }] : []),
       ],
     );
   }

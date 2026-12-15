@@ -114,7 +114,6 @@ export function forecastPanel(position, nameOf = (id) => id) {
 /** The forms, opened from the panel's buttons. Returns what the server returned, or a falsy value when cancelled. */
 export async function forecastAction(projectId, position, button, people = []) {
   const kind = button.dataset.forecast;
-  const base = `/v1/projects/${projectId}`;
   if (kind === 'OPERATIONAL' || kind === 'COMMERCIAL') {
     const mine = kind === 'OPERATIONAL' ? position.operational : position.commercial;
     return command({
@@ -123,7 +122,7 @@ export async function forecastAction(projectId, position, button, people = []) {
         kind === 'OPERATIONAL'
           ? 'Your expectation of the final account as the person running the job. The commercial forecast must come from somebody else.'
           : 'The independent contractual and cost position. The operational forecast must come from somebody else.',
-      path: `${base}/forecasts`,
+      path: `/v1/projects/${projectId}/forecasts`,
       submitLabel: 'Submit the forecast',
       fields: [
         { name: 'finalValue', label: 'Final value (£)', type: 'number', step: '0.01', value: mine ? mine.finalValueMinor / 100 : '', required: true },
@@ -144,7 +143,7 @@ export async function forecastAction(projectId, position, button, people = []) {
     return command({
       title: 'Resolve the range between the forecasts',
       intent: 'Adopt one of the three, or an alternative of your own. You may not resolve forecasts you wrote. A profit better than the downside is recorded as a management override.',
-      path: `${base}/forecasts/resolution`,
+      path: `/v1/projects/${projectId}/forecasts/resolution`,
       submitLabel: 'Record the resolution',
       fields: [
         {
@@ -180,7 +179,7 @@ export async function forecastAction(projectId, position, button, people = []) {
     return command({
       title: 'Record dissent',
       intent: 'Your disagreement is kept beside the resolution, and read with it, until a later resolution.',
-      path: `${base}/forecasts/dissent`,
+      path: `/v1/projects/${projectId}/forecasts/dissent`,
       submitLabel: 'Record the dissent',
       fields: [{ name: 'statement', label: 'What you disagree with, and why', type: 'textarea', required: true }],
     });
@@ -189,7 +188,7 @@ export async function forecastAction(projectId, position, button, people = []) {
     return command({
       title: 'Commercial risk class',
       intent: 'Selects the thresholds this project is judged against on the executive dashboard.',
-      path: `${base}/risk-class`,
+      path: `/v1/projects/${projectId}/risk-class`,
       submitLabel: 'Set the class',
       fields: [
         { name: 'riskClass', label: 'Risk class', type: 'select', options: ['LOW', 'MEDIUM', 'HIGH'].map((value) => ({ value, label: value.charAt(0) + value.slice(1).toLowerCase() })), required: true },

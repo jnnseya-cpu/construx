@@ -41624,14 +41624,44 @@ Tests: `tests/commercialrisk.test.ts` (27). Walked in Chromium:
 override, the dashboard, the financial position through its form, the site
 refused.
 
+**Buyer and opportunity before commitment (the specification's C01)**
+(`opportunity.ts`, panel *Commitment score* on a tender's Control screen, buyers
+on Commercial Risk):
+- **Buyers** rated A, B, C, D or unacceptable against evidence of a date:
+  contracting entity, company number, parent group, funding source, payment
+  history, trade references, credit limit. Every rating kept. Stale when the
+  evidence is older than `COMMERCIAL_BUYER_REFRESH_DAYS` (92, a quarter) or an
+  adverse event has been recorded since. Unacceptable refuses a bid
+  (`BUYER_UNACCEPTABLE` in `business.decideBidNoBid`) and the award.
+- **The commitment score**: client, technical, scope, contract, pricing and
+  funding at 15, capacity and repeat business at 5, each rated 0–5 with its
+  evidence or left unknown (an unknown leaves it incomplete — never zero);
+  score = Σ weight × rating ÷ 5 before display rounding; 85+ eligible, 75–85
+  conditional (conditions required), 65–75 restructure, below 65 decline.
+  Confirmed by an independent reviewer (approval on business development, not
+  the scorer); each condition resolved with evidence by somebody other than the
+  scorer. **The award gate reads it**: incomplete, restructure, decline,
+  unconfirmed, an open condition, an unrated, stale or unacceptable buyer each
+  block conversion. T01 (six at 4/5, two at 5/5 → 82, conditional) is a test.
+- This is the commitment decision at the end of a tender; the pursuit
+  qualification (`business.qualify`, ten factors, bid / director review / no bid)
+  is the decision at the start whether a lead is worth chasing. Both stand.
+- **Commitment stage** — lead, submitted, preferred, framework, call-off,
+  unconditionally funded, signed or not. Secured work counts only a signed
+  call-off or unconditionally funded work; a framework ceiling is zero.
+- **Bid cost** recorded against the work, won or lost.
+Tests `tests/opportunity.test.ts` (9); the award tests now score and confirm
+through `approveContractForTest`. Walked: `tools/acceptancewalk.mjs` scores the
+opportunity through the panel as an estimator and confirms it as a director.
+
 **What is partial, against the uploaded specification** (CONSTRUX Commercial Risk
-Specification): this section and the five approvals cover its C07 approvals, C09
-forecasts and dissent, the C10 runway/margin/change/bonding/concentration
-metrics and part of C12. Not yet built, and recorded so it is not mistaken for
-done: C01 buyer credit record and the eight-category opportunity score; C02
+Specification): this section and the five approvals cover its C01 buyer and
+score, C07 approvals, C09 forecasts and dissent, the C10
+runway/margin/change/bonding/concentration metrics and part of C12. Not yet
+built, and recorded so it is not mistaken for done: C02
 pricing formula and QUOTE_INVALID line coverage; C05/C06 cash event ledger,
 funding pool, loss capacity and reservations; C07 approval digests, policy
 versions and expiry; C08 early-warning and compensation reviews with 24/48-hour
 routing; C09 cost to complete per work code; C10 collections and bid return; C11
-intervention levels; the tenant issue register with closure proof; fixtures T01–
+intervention levels; the tenant issue register with closure proof; fixtures T02–
 T09 and T11–T13.

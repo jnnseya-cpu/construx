@@ -22,6 +22,7 @@ const { existsSync } = await import('node:fs');
 const { createGateway } = await import('../backend/src/api/gateway.ts');
 const structure = await import('../backend/src/domain/structure.ts');
 const acceptance = await import('../backend/src/domain/contractacceptance.ts');
+const opportunity = await import('../backend/src/domain/commercialrisk/opportunity.ts');
 const { issueTokens } = await import('../backend/src/identity/auth.ts');
 const { Platform } = await import('../backend/src/platform.ts');
 const { authOf, seedDemoProject } = await import('../backend/src/seed.ts');
@@ -90,6 +91,9 @@ try {
   const text = await first.page.locator('[data-acceptance-panel]').innerText();
   if (/Still owed/.test(text) && ['Strategic', 'Technical', 'Commercial', 'Contractual', 'Financial'].every((name) => text.includes(name))) ok('the panel lists the five approvals and what is owed');
   else fail('the panel lists the five approvals', text.slice(0, 200));
+  const score = await first.page.locator('[data-opportunity-panel]').innerText().catch(() => '');
+  if (/Not scored/i.test(score) && /not been scored/.test(score)) ok('the commitment score panel says the opportunity has not been scored');
+  else fail('the commitment score panel is shown', score.slice(0, 200));
 
   // Strategic, through the screen: the director assesses.
   await first.page.click('[data-acceptance="assess"][data-area="STRATEGIC"]');
@@ -135,6 +139,38 @@ try {
     acceptance.respond(ctx(cd), { area, challengeId: raised.id, response: 'Covered by the risk allowance on the record.' });
     acceptance.decide(ctx(md), { area, decision: 'APPROVED', note: 'Assessment and challenge read.' });
   }
+  // The commitment score and the buyer, which the award also needs.
+  const estimator = platform.createUser({ tenantId: seed.tenantId, name: 'Estimator', email: 'est@walk.example', roles: ['QS'] });
+  const buyer = opportunity.rateBuyer(platform.context(authOf(platform, estimator.id), `${seed.tenantId}-governance`, { source: 'WEB' }), {
+    name: 'Walk Water Utility',
+    rating: 'A',
+    contractingEntity: 'Walk Water Utility plc',
+    fundingSource: 'Regulated capital programme',
+    paymentHistory: 'Paid every certificate on its final date over three contracts.',
+    tradeReferences: 'Two supply-chain references on file.',
+    evidenceDate: new Date().toISOString().slice(0, 10),
+  });
+  // Scored through the panel by the estimator, confirmed through it by the director.
+  const scorer = await as(estimator);
+  await scorer.page.click('[data-opportunity="score"]');
+  const values = { buyerId: buyer.id };
+  for (const category of opportunity.SCORE_CATEGORIES) {
+    values[`${category.key}Rating`] = '5';
+    values[`${category.key}Evidence`] = `${category.label} assessed against the tender file.`;
+  }
+  await submitForm(scorer.page, values);
+  await scorer.page.waitForFunction(() => /100\.0/.test(document.querySelector('[data-opportunity-panel]')?.textContent ?? ''), null, { timeout: 10_000 });
+  ok('the opportunity is scored through the panel: 100.0, eligible');
+  if ((await scorer.page.locator('[data-opportunity="confirm"]').count()) === 0) ok('the estimator is not offered confirming their own score');
+  else fail('the estimator is not offered confirming their own score');
+  await scorer.close();
+  const confirmer = await as(md);
+  await confirmer.page.click('[data-opportunity="confirm"]');
+  await submitForm(confirmer.page, { note: 'Ratings checked against the evidence on file.' });
+  await confirmer.page.waitForFunction(() => /Nothing about the opportunity stands in the way/.test(document.querySelector('[data-opportunity-panel]')?.textContent ?? ''), null, { timeout: 10_000 });
+  ok('an independent reviewer confirms it through the panel');
+  if (scorer.errors.length || confirmer.errors.length) fail('no script errors on the score', [...scorer.errors, ...confirmer.errors].join('; '));
+  await confirmer.close();
   const last = await as(md);
   const done = await last.page.locator('[data-acceptance-panel]').innerText();
   if (/All five approved, by 2 people/.test(done)) ok('with all five approved by two people, the panel says the award can be converted');

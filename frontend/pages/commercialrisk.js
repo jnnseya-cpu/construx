@@ -33,7 +33,7 @@ export async function commercialRisk(root) {
     );
     return;
   }
-  const [bonds, concerns, liabilities, overrides, thresholds, stress, users] = await Promise.all([
+  const [bonds, concerns, liabilities, overrides, thresholds, stress, users, buyerRegister, secured] = await Promise.all([
     guarded('/v1/commercial-risk/bonds'),
     guarded('/v1/commercial-risk/supplier-concerns'),
     guarded('/v1/commercial-risk/liabilities'),
@@ -41,6 +41,8 @@ export async function commercialRisk(root) {
     guarded('/v1/commercial-risk/thresholds'),
     guarded('/v1/commercial-risk/stress-tests'),
     api.get('/v1/users').catch(() => ({ users: [] })),
+    guarded('/v1/commercial-risk/buyers', 'BUSINESS_DEVELOPMENT'),
+    guarded('/v1/commercial-risk/secured-work', 'BUSINESS_DEVELOPMENT'),
   ]);
   const people = users.users ?? [];
   const nameOf = (id) => people.find((person) => person.id === id)?.name ?? id;
@@ -50,6 +52,7 @@ export async function commercialRisk(root) {
   const approve = can('BUDGET_COST', 'A', company);
   const update = approve || can('BUDGET_COST', 'U', company);
   const supply = can('PROCUREMENT_AWARD', 'U', company) || can('PROCUREMENT_AWARD', 'A', company);
+  const rateBuyers = can('BUSINESS_DEVELOPMENT', 'U', company);
   const position = view.financialPosition;
   const failed = (register, what) => (register.error ? notice(`${what} could not be read: ${register.error.message}`, 'warn') : '');
 
@@ -129,7 +132,28 @@ export async function commercialRisk(root) {
           empty: 'No stress test has been recorded',
           emptyDetail: 'A recorded test that ends in a shortfall turns the funding indicator amber.',
         })}
-        ${update && position ? html`<div class="actions" style="margin-top:10px"><button class="btn quiet sm" data-risk="stress">Run a stress test</button></div>` : ''}
+        ${position && view.funding.measured ? html`<div class="actions" style="margin-top:10px">${update ? html`<button class="btn quiet sm" data-risk="stress">Run and record a stress test</button>` : ''}<button class="btn quiet sm" data-risk="stressPreview">Try a scenario</button></div>` : ''}
+      </section>
+
+      <section class="card" style="margin-bottom:14px">
+        <h2>Buyers</h2>
+        <p class="metric-sub">Who is paying, and whether they can. A — standard limits; B — reduced limits; C — security or an advance; D — secured or funded delivery only; unacceptable — no bid. A rating on evidence older than a quarter, or followed by an adverse event, is stale.</p>
+        ${failed(buyerRegister, 'The buyer register')}
+        ${table({
+          headers: ['Buyer', 'Rating', 'Contracting entity', 'Evidence dated', 'Adverse events', ''],
+          rows: (buyerRegister.buyers ?? []).map((buyer) => [
+            html`<b>${buyer.name}</b>${buyer.current?.parentGroup ? html`<div class="metric-sub">${buyer.current.parentGroup}</div>` : ''}`,
+            html`${badge(buyer.current?.rating ?? '—', buyer.current?.rating === 'A' ? 'ok' : buyer.current?.rating === 'UNACCEPTABLE' || buyer.current?.rating === 'D' ? 'bad' : 'warn')}${buyer.stale ? html` ${badge('Stale', 'warn')}<div class="metric-sub">${buyer.staleBecause}</div>` : ''}`,
+            buyer.current?.contractingEntity ?? '—',
+            buyer.current ? date(buyer.current.evidenceDate) : '—',
+            buyer.adverseEvents.length ? buyer.adverseEvents.map((event) => `${event.occurredOn}: ${event.description}`).join('; ') : 'None',
+            rateBuyers ? html`<button class="btn quiet sm" data-risk="adverse" data-id="${buyer.id}">Adverse event</button>` : '',
+          ]),
+          empty: 'No buyer has been rated',
+          emptyDetail: 'Rate each buyer against dated evidence before committing to its work.',
+        })}
+        ${secured.error ? '' : html`<div class="metric-sub" style="margin-top:6px">Secured work: ${exact(secured.securedMinor)} (signed call-offs and unconditionally funded work only; framework ceilings ${exact(secured.byStage.FRAMEWORK.valueMinor)} count as nothing).</div>`}
+        ${rateBuyers ? html`<div class="actions" style="margin-top:10px"><button class="btn quiet sm" data-risk="buyer">Rate a buyer</button></div>` : ''}
       </section>
 
       <section class="card" style="margin-bottom:14px">
@@ -260,6 +284,15 @@ export async function commercialRisk(root) {
   );
 
   const refresh = () => commercialRisk(root);
+  const stressFields = () => [
+    { name: 'name', label: 'Scenario', type: 'text', required: true },
+    { name: 'marginErosionPercent', label: 'Margin lost on the cost still to spend (points)', type: 'number', step: '0.1', value: 0, required: true },
+    { name: 'paymentDelayDays', label: 'Client payments slip by (days)', type: 'number', step: '1', value: 0, required: true },
+    { name: 'revenueReductionPercent', label: 'Projected income that does not come (%)', type: 'number', step: '0.1', value: 0, required: true },
+    { name: 'supplierFailure', label: 'Suppliers in serious distress fail', type: 'checkbox', required: false },
+    { name: 'largestBondCalled', label: 'The largest bond is called', type: 'checkbox', required: false },
+  ];
+  const stressBody = (values) => ({ name: values.name, marginErosionPercent: Number(values.marginErosionPercent), paymentDelayDays: Number(values.paymentDelayDays), revenueReductionPercent: Number(values.revenueReductionPercent), supplierFailure: Boolean(values.supplierFailure), largestBondCalled: Boolean(values.largestBondCalled) });
   const run = async (spec, done) => {
     try {
       const result = await command(spec);
@@ -290,21 +323,23 @@ export async function commercialRisk(root) {
         ],
         transform: (values) => ({ cashMinor: toMinor(values.cash), cashAsAt: values.cashAsAt, fixedOverheadMonthlyMinor: toMinor(values.overhead), bondingFacilityMinor: toMinor(values.facility || 0), source: values.source }),
       }),
+    stressPreview: () =>
+      run({
+        title: 'Try a scenario',
+        intent: 'The scenario is applied to the funding position and the result shown. Nothing is recorded.',
+        path: '/v1/commercial-risk/stress-tests/preview',
+        submitLabel: 'Try it',
+        fields: stressFields(),
+        transform: stressBody,
+      }, (result) => [result.shortfall ? 'Ends in a shortfall' : 'The business holds', `Losses ${exact(result.totalLossMinor)}; headroom after ${exact(result.stressedHeadroomMinor)}`]),
     stress: () =>
       run({
         title: 'Run a stress test',
         intent: 'The scenario is applied to the funding position and kept on the record. One that ends in a shortfall turns funding amber.',
         path: '/v1/commercial-risk/stress-tests',
         submitLabel: 'Run and record',
-        fields: [
-          { name: 'name', label: 'Scenario', type: 'text', required: true },
-          { name: 'marginErosionPercent', label: 'Margin lost on the cost still to spend (points)', type: 'number', step: '0.1', value: 0, required: true },
-          { name: 'paymentDelayDays', label: 'Client payments slip by (days)', type: 'number', step: '1', value: 0, required: true },
-          { name: 'revenueReductionPercent', label: 'Projected income that does not come (%)', type: 'number', step: '0.1', value: 0, required: true },
-          { name: 'supplierFailure', label: 'Suppliers in serious distress fail', type: 'checkbox', required: false },
-          { name: 'largestBondCalled', label: 'The largest bond is called', type: 'checkbox', required: false },
-        ],
-        transform: (values) => ({ ...values, marginErosionPercent: Number(values.marginErosionPercent), paymentDelayDays: Number(values.paymentDelayDays), revenueReductionPercent: Number(values.revenueReductionPercent), supplierFailure: Boolean(values.supplierFailure), largestBondCalled: Boolean(values.largestBondCalled) }),
+        fields: stressFields(),
+        transform: stressBody,
       }, (result) => [result.result.shortfall ? 'Ends in a shortfall' : 'The business holds', `Headroom after: ${exact(result.result.stressedHeadroomMinor)}`]),
     bond: () =>
       run({
@@ -324,6 +359,48 @@ export async function commercialRisk(root) {
           { name: 'expiresOn', label: 'Expires on', type: 'date', required: false },
         ],
         transform: (values) => ({ kind: values.kind, reference: values.reference, ...(values.projectId ? { projectId: values.projectId } : {}), beneficiary: values.beneficiary, issuer: values.issuer, amountMinor: toMinor(values.amount), cashCollateralMinor: toMinor(values.collateral || 0), issuedOn: values.issuedOn, ...(values.expiresOn ? { expiresOn: values.expiresOn } : {}) }),
+      }),
+    buyer: () =>
+      run({
+        title: 'Rate a buyer',
+        intent: 'Against evidence of a date. Rating the same buyer again keeps the earlier rating on the record.',
+        path: '/v1/commercial-risk/buyers',
+        submitLabel: 'Record the rating',
+        fields: [
+          { name: 'name', label: 'Buyer', type: 'text', required: true },
+          { name: 'rating', label: 'Rating', type: 'select', options: ['A', 'B', 'C', 'D', 'UNACCEPTABLE'].map((value) => ({ value, label: value === 'UNACCEPTABLE' ? 'Unacceptable' : value })), required: true },
+          { name: 'contractingEntity', label: 'Contracting entity', type: 'text', required: true },
+          { name: 'companyNumber', label: 'Company number', type: 'text', required: false },
+          { name: 'parentGroup', label: 'Parent group', type: 'text', required: false },
+          { name: 'fundingSource', label: 'Funding source', type: 'text', required: true },
+          { name: 'paymentHistory', label: 'Payment history', type: 'textarea', required: true },
+          { name: 'tradeReferences', label: 'Trade references', type: 'textarea', required: true },
+          { name: 'creditLimit', label: 'Credit limit (£)', type: 'number', step: '0.01', required: false },
+          { name: 'evidenceDate', label: 'Evidence dated', type: 'date', value: today(), required: true },
+        ],
+        transform: (values) => ({
+          name: values.name,
+          rating: values.rating,
+          contractingEntity: values.contractingEntity,
+          ...(values.companyNumber ? { companyNumber: values.companyNumber } : {}),
+          ...(values.parentGroup ? { parentGroup: values.parentGroup } : {}),
+          fundingSource: values.fundingSource,
+          paymentHistory: values.paymentHistory,
+          tradeReferences: values.tradeReferences,
+          ...(values.creditLimit !== '' && values.creditLimit !== undefined && values.creditLimit !== null ? { creditLimitMinor: toMinor(values.creditLimit) } : {}),
+          evidenceDate: values.evidenceDate,
+        }),
+      }),
+    adverse: (button) =>
+      run({
+        title: 'Record an adverse event',
+        intent: 'A material change. The buyer’s rating is stale until it is rated again.',
+        path: `/v1/commercial-risk/buyers/${button.dataset.id}/adverse-events`,
+        submitLabel: 'Record',
+        fields: [
+          { name: 'description', label: 'What happened', type: 'textarea', required: true },
+          { name: 'occurredOn', label: 'On', type: 'date', value: today(), required: true },
+        ],
       }),
     release: (button) =>
       run({ title: 'Record a release', intent: 'The bond stops drawing on the facility and any collateral is freed.', path: `/v1/commercial-risk/bonds/${button.dataset.id}/release`, submitLabel: 'Record', fields: [{ name: 'releasedOn', label: 'Released on', type: 'date', value: today(), required: true }, { name: 'note', label: 'Evidence of release', type: 'textarea', required: true }] }),

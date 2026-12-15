@@ -1,5 +1,6 @@
 import { DomainError } from '../core/errors.ts';
 import { ulid } from '../core/ids.ts';
+import { assertBuyerBiddable } from './commercialrisk/opportunity.ts';
 import { authorise, write, type EngineContext } from '../engines/context.ts';
 import { createProject } from './structure.ts';
 import { supplyChainCoverage } from './supplychain.ts';
@@ -555,6 +556,11 @@ export function decideBidNoBid(
 
   const record = requireOpportunity(ctx, opportunityId);
   const qualification = record.state.qualification as Qualification | undefined;
+
+  // A buyer rated unacceptable is not bid for, whatever the qualification says
+  // (`commercialrisk/opportunity.ts`). Only where the pursuit has a project the
+  // buyer was rated against; a decision not to bid is always allowed.
+  if (input.bid && typeof record.state.projectId === 'string') assertBuyerBiddable(ctx, record.state.projectId);
 
   if (!qualification) {
     throw new DomainError(
