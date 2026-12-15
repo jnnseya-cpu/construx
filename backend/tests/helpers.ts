@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import * as liquidity from '../src/domain/commercialrisk/liquidity.ts';
 import * as opportunity from '../src/domain/commercialrisk/opportunity.ts';
 import * as acceptance from '../src/domain/contractacceptance.ts';
 import { authOf } from '../src/seed.ts';
@@ -763,6 +764,30 @@ export function approveContractForTest(platform: Platform, projectId: string): v
     ratings: Object.fromEntries(opportunity.SCORE_CATEGORIES.map((category) => [category.key, { rating: 5, evidence: `${category.label} assessed against the tender.` }])),
   });
   opportunity.confirmScore(as(assessor.id), { note: 'Score reviewed against the evidence.' });
+  // Funding released against the pool: a capacity proposed by the estimator and
+  // approved by the director (reused while it is current), the project's cash
+  // movements, and the release.
+  const governance = (userId: string) => platform.context(authOf(platform, userId), `${tenantId}-governance`, { source: 'WEB' });
+  const day = new Date().toISOString().slice(0, 10);
+  const capacity = liquidity.capacityPosition(governance(director.id));
+  if (capacity.status !== 'KNOWN' || capacity.current?.asOf !== day) {
+    const proposed = liquidity.proposeCapacity(governance(estimator.id), {
+      asOf: day,
+      unrestrictedCashMinor: 10_000_000_000,
+      undrawnFacilitiesMinor: 0,
+      reserveMinor: 0,
+      existingNeedsMinor: 0,
+      protectedMinor: 0,
+      lossCapitalMinor: 10_000_000_000,
+      capitalReviewDate: new Date(Date.now() + 180 * 86_400_000).toISOString().slice(0, 10),
+      capitalBasis: 'Board resolution on loss capital.',
+    } as never);
+    liquidity.approveCapacity(governance(director.id), { revisionId: proposed.pending!.id, note: 'Balances agreed to the bank statements.' });
+  }
+  const inDays = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+  liquidity.recordCashEvent(governance(estimator.id), { sourceId: `${projectId}:test-out`, projectId, date: inDays(10), amountMinor: -1_000_000, category: 'DIRECT_COST', status: 'EXPECTED', evidence: 'Tender cash model' });
+  liquidity.recordCashEvent(governance(estimator.id), { sourceId: `${projectId}:test-in`, projectId, date: inDays(40), amountMinor: 1_200_000, category: 'SALES', status: 'EXPECTED', evidence: 'Tender cash model' });
+  liquidity.releaseFunding(as(director.id), { expectedDigest: liquidity.releaseEvaluation(as(director.id)).digest });
   for (const area of acceptance.ACCEPTANCE_AREAS) {
     const findings = Object.fromEntries(acceptance.ASSESSMENT_POINTS[area].map((point) => [point.key, `${point.label} reviewed against the tender documents.`]));
     acceptance.assess(as(assessor.id), { area, findings, conclusion: 'ACCEPTABLE' });

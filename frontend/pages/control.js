@@ -19,6 +19,7 @@ import { acceptanceAction, acceptancePanel, loadAcceptance } from '../lib/accept
 import { forecastAction, forecastPanel, loadForecasts } from '../lib/forecasts.js';
 import { loadOpportunity, opportunityAction, opportunityPanel } from '../lib/opportunity.js';
 import { loadOffer, offerAction, offerPanel } from '../lib/offer.js';
+import { fundingAction, fundingPanel, loadFunding } from '../lib/funding.js';
 
 /**
  * Corporate project control.
@@ -459,6 +460,8 @@ export async function control(root) {
   const opportunity = project.phase === 'TENDER' && can('BUSINESS_DEVELOPMENT', 'R') ? await loadOpportunity(projectId) : null;
   // The price build-up and the quotations behind it.
   const offer = project.phase === 'TENDER' && can('ESTIMATE_TENDER', 'R') ? await loadOffer(projectId) : null;
+  // The funding release the award also needs.
+  const funding = project.phase === 'TENDER' && can('BUDGET_COST', 'R') ? await loadFunding(projectId) : null;
   // The three forecasts, once the project is a live contract.
   const forecasts = ['CONSTRUCTION', 'COMMISSIONING', 'HANDOVER'].includes(project.phase) && can('BUDGET_COST', 'R') ? await loadForecasts(projectId) : null;
   const people = forecasts && !forecasts.error ? ((await api.get('/v1/users').catch(() => ({ users: [] }))).users ?? []) : [];
@@ -775,6 +778,7 @@ export async function control(root) {
 
       ${opportunityPanel(opportunity)}
       ${offerPanel(offer)}
+      ${fundingPanel(funding)}
       ${acceptancePanel(acceptance)}
       ${forecastPanel(forecasts, nameOf)}
 
@@ -2041,6 +2045,12 @@ export async function control(root) {
     const button = event.target.closest('[data-acceptance]');
     if (!button) return;
     if (await acceptanceAction(projectId, acceptance, button)) await draw();
+  });
+
+  root.addEventListener('click', async (event) => {
+    const button = event.target.closest('[data-funding]');
+    if (!button) return;
+    if (await fundingAction(projectId, funding, button)) await draw();
   });
 
   root.addEventListener('click', async (event) => {

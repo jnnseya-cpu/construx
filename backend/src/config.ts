@@ -2186,6 +2186,10 @@ export const config = {
     forecastRangeTolerancePercent: num('COMMERCIAL_FORECAST_RANGE_TOLERANCE_PERCENT', 2),
     /** A buyer rating older than this — a quarter — is stale and must be refreshed before it supports a commitment. */
     buyerRefreshDays: num('COMMERCIAL_BUYER_REFRESH_DAYS', 92),
+    /** Balances older than this are stale: the funding pool is unknown until they are refreshed. */
+    fundingBalanceStaleDays: num('COMMERCIAL_FUNDING_BALANCE_STALE_DAYS', 7),
+    /** How long a funding reservation holds before the award must be released again. */
+    reservationDays: num('COMMERCIAL_FUNDING_RESERVATION_DAYS', 30),
     /** The sweep that takes the weekly dashboard and escalates a forecast funding deficit. */
     sweepEnabled: bool('COMMERCIAL_RISK_SWEEP_ENABLED', true),
     sweepIntervalMinutes: num('COMMERCIAL_RISK_SWEEP_INTERVAL_MINUTES', 60),

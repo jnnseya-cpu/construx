@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import type { Server } from 'node:http';
 import { after, before, describe, it } from 'node:test';
 import { createGateway } from '../src/api/gateway.ts';
+import * as liquidity from '../src/domain/commercialrisk/liquidity.ts';
 import * as opportunity from '../src/domain/commercialrisk/opportunity.ts';
 import * as acceptance from '../src/domain/contractacceptance.ts';
 import * as structure from '../src/domain/structure.ts';
@@ -90,6 +91,24 @@ function scoreAndConfirm(projectId: string): void {
     ratings: Object.fromEntries(opportunity.SCORE_CATEGORIES.map((category) => [category.key, { rating: 5, evidence: `${category.label} assessed against the tender.` }])),
   });
   opportunity.confirmScore(as(director, projectId), { note: 'Score reviewed against the evidence on file.' });
+  // And the funding, released against the pool.
+  const governance = (user: PlatformUser) => platform.context(authOf(platform, user.id), `${seed.tenantId}-governance`, { source: 'WEB' });
+  const capacity = liquidity.proposeCapacity(governance(estimator), {
+    asOf: new Date().toISOString().slice(0, 10),
+    unrestrictedCashMinor: 10_000_000_000,
+    undrawnFacilitiesMinor: 0,
+    reserveMinor: 0,
+    existingNeedsMinor: 0,
+    protectedMinor: 0,
+    lossCapitalMinor: 10_000_000_000,
+    capitalReviewDate: '2099-01-01',
+    capitalBasis: 'Board resolution on loss capital.',
+  } as never);
+  liquidity.approveCapacity(governance(finance), { revisionId: capacity.pending!.id, note: 'Balances agreed to the bank statements.' });
+  const inDays = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+  liquidity.recordCashEvent(governance(estimator), { sourceId: `${projectId}:out`, projectId, date: inDays(10), amountMinor: -1_000_000, category: 'DIRECT_COST', status: 'EXPECTED', evidence: 'Tender cash model' });
+  liquidity.recordCashEvent(governance(estimator), { sourceId: `${projectId}:in`, projectId, date: inDays(40), amountMinor: 1_200_000, category: 'SALES', status: 'EXPECTED', evidence: 'Tender cash model' });
+  liquidity.releaseFunding(as(director, projectId), { expectedDigest: liquidity.releaseEvaluation(as(director, projectId)).digest });
 }
 
 const convert = (projectId: string) =>
@@ -108,10 +127,10 @@ describe('the award gate will not accept a contract without the five approvals',
       readyToDecide(projectId, area, director, commercial);
       acceptance.decide(as(area === 'FINANCIAL' ? finance : director, projectId), { area, decision: 'APPROVED', note: 'Read the assessment and the challenge.' });
     }
-    // The five approvals are not the whole gate: the commitment score and the buyer are owed too.
+    // The five approvals are not the whole gate: the commitment score, the buyer and the funding are owed too.
     const owed = acceptance.acceptancePosition(as(director, projectId));
     assert.equal(owed.accepted, false);
-    assert.ok(owed.blockers.every((line) => line.startsWith('Opportunity:')), owed.blockers.join(' '));
+    assert.ok(owed.blockers.every((line) => line.startsWith('Opportunity:') || line.startsWith('Funding:')), owed.blockers.join(' '));
     scoreAndConfirm(projectId);
     const position = acceptance.acceptancePosition(as(director, projectId));
     assert.equal(position.accepted, true, position.blockers.join(' '));
@@ -222,7 +241,7 @@ describe('over the API', () => {
     assert.equal(position.status, 200);
     assert.equal(position.json.accepted, false);
     assert.equal(position.json.areas.find((entry: { area: string }) => entry.area === 'STRATEGIC').status, 'APPROVED');
-    assert.equal(position.json.blockers.filter((line: string) => !line.startsWith('Opportunity:')).length, 4);
+    assert.equal(position.json.blockers.filter((line: string) => !line.startsWith('Opportunity:') && !line.startsWith('Funding:')).length, 4);
     assert.equal((await send('POST', `${path}/NONSENSE/decision`, token(finance), { decision: 'APPROVED', note: 'Not a real approval.' })).status, 422);
   });
 });

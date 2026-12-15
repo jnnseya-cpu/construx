@@ -154,6 +154,16 @@ try {
   await submitForm(fourth.page, { cash: '1000000', overhead: '100000', facility: '1000000', source: 'Management accounts, November 2026' });
   await fourth.page.waitForFunction(() => /10\.0 months/.test(document.body.textContent ?? ''), null, { timeout: 10_000 });
   ok('the financial position is recorded and the runway reads 10.0 months');
+  // The funding pool: unknown until a capacity is approved; proposed through the form.
+  if (/Unknown, so new commitments are blocked/.test(await fourth.page.locator('[data-liquidity]').innerText())) ok('liquidity reads unknown, blocking commitments, before a capacity is approved');
+  else fail('liquidity reads unknown before a capacity');
+  await fourth.page.click('[data-risk="capacity"]');
+  await submitForm(fourth.page, { cash: '250000', facilities: '100000', reserve: '120000', existing: '60000', protected: '20000', capital: '200000', basis: 'Board resolution on loss capital.' });
+  await fourth.page.waitForFunction(() => /awaits approval by somebody else/.test(document.querySelector('[data-liquidity]')?.textContent ?? ''), null, { timeout: 10_000 });
+  ok('a funding capacity is proposed through the form and awaits a second person');
+  await fourth.page.selectOption('[data-scenario]', 'COMBINED');
+  await fourth.page.waitForFunction(() => document.querySelector('[data-scenario]')?.value === 'COMBINED', null, { timeout: 10_000 });
+  ok('a library scenario can be chosen');
   if (fourth.errors.length) fail('no script errors on the dashboard', fourth.errors.join('; '));
   await fourth.close();
 

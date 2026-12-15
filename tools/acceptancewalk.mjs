@@ -23,6 +23,7 @@ const { createGateway } = await import('../backend/src/api/gateway.ts');
 const structure = await import('../backend/src/domain/structure.ts');
 const acceptance = await import('../backend/src/domain/contractacceptance.ts');
 const opportunity = await import('../backend/src/domain/commercialrisk/opportunity.ts');
+const liquidity = await import('../backend/src/domain/commercialrisk/liquidity.ts');
 const { issueTokens } = await import('../backend/src/identity/auth.ts');
 const { Platform } = await import('../backend/src/platform.ts');
 const { authOf, seedDemoProject } = await import('../backend/src/seed.ts');
@@ -190,6 +191,35 @@ try {
   ok('an independent reviewer confirms it through the panel');
   if (scorer.errors.length || confirmer.errors.length) fail('no script errors on the score', [...scorer.errors, ...confirmer.errors].join('; '));
   await confirmer.close();
+  // Funding: the capacity proposed and approved, the project's movements, and
+  // the release through the panel by the director.
+  const governance = (user) => platform.context(authOf(platform, user.id), `${seed.tenantId}-governance`, { source: 'WEB' });
+  const capacity = liquidity.proposeCapacity(governance(estimator), {
+    asOf: new Date().toISOString().slice(0, 10),
+    unrestrictedCashMinor: 50_000_000,
+    undrawnFacilitiesMinor: 0,
+    reserveMinor: 0,
+    existingNeedsMinor: 0,
+    protectedMinor: 0,
+    lossCapitalMinor: 50_000_000,
+    capitalReviewDate: '2099-01-01',
+    capitalBasis: 'Board resolution on loss capital.',
+  });
+  liquidity.approveCapacity(governance(fd), { revisionId: capacity.pending.id, note: 'Balances agreed to the bank statements.' });
+  const inDays = (days) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+  liquidity.recordCashEvent(governance(estimator), { sourceId: 'walk:out', projectId, date: inDays(10), amountMinor: -10_000_000, category: 'DIRECT_COST', status: 'EXPECTED', evidence: 'Tender cash model' });
+  liquidity.recordCashEvent(governance(estimator), { sourceId: 'walk:in', projectId, date: inDays(40), amountMinor: 12_000_000, category: 'SALES', status: 'EXPECTED', evidence: 'Tender cash model' });
+  const releaser = await as(md);
+  const before = await releaser.page.locator('[data-funding-panel]').innerText();
+  if (/Within limits/i.test(before) && /£100,000\.00/.test(before)) ok('the funding panel shows the £100,000 peak within its limits');
+  else fail('the funding panel shows the peak within limits', before.slice(0, 300));
+  await releaser.page.click('[data-funding="release"]');
+  await submitForm(releaser.page, {});
+  await releaser.page.waitForFunction(() => /Reserved £100,000\.00/i.test(document.querySelector('[data-funding-panel]')?.textContent ?? ''), null, { timeout: 10_000 });
+  ok('funding is released through the panel and the peak reserved');
+  if (releaser.errors.length) fail('no script errors on the release', releaser.errors.join('; '));
+  await releaser.close();
+
   const last = await as(md);
   const done = await last.page.locator('[data-acceptance-panel]').innerText();
   if (/All five approved, by 2 people/.test(done)) ok('with all five approved by two people, the panel says the award can be converted');

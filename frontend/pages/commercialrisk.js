@@ -18,6 +18,8 @@ const RAG = { GREEN: ['Green', 'ok'], AMBER: ['Amber', 'warn'], RED: ['Red', 'ba
 const rag = (status) => badge(...(RAG[status] ?? [status, 'neutral']));
 const words = (value) => String(value ?? '').toLowerCase().replaceAll('_', ' ');
 const L3 = 'COMMERCIAL_L3';
+/** The scenario last chosen, for this page load — remembered across visits where the browser allows it. */
+let chosenScenario = null;
 
 async function guarded(path, area = 'BUDGET_COST') {
   return api.read(path, area, L3).catch((error) => ({ error }));
@@ -33,7 +35,14 @@ export async function commercialRisk(root) {
     );
     return;
   }
-  const [bonds, concerns, liabilities, overrides, thresholds, stress, users, buyerRegister, secured] = await Promise.all([
+  const scenario = chosenScenario ?? (() => {
+    try {
+      return sessionStorage.getItem('construx.liquidityScenario') || 'BASE';
+    } catch {
+      return 'BASE';
+    }
+  })();
+  const [bonds, concerns, liabilities, overrides, thresholds, stress, users, buyerRegister, secured, cash] = await Promise.all([
     guarded('/v1/commercial-risk/bonds'),
     guarded('/v1/commercial-risk/supplier-concerns'),
     guarded('/v1/commercial-risk/liabilities'),
@@ -43,6 +52,7 @@ export async function commercialRisk(root) {
     api.get('/v1/users').catch(() => ({ users: [] })),
     guarded('/v1/commercial-risk/buyers', 'BUSINESS_DEVELOPMENT'),
     guarded('/v1/commercial-risk/secured-work', 'BUSINESS_DEVELOPMENT'),
+    guarded(`/v1/commercial-risk/liquidity?scenario=${encodeURIComponent(scenario)}`),
   ]);
   const people = users.users ?? [];
   const nameOf = (id) => people.find((person) => person.id === id)?.name ?? id;
@@ -112,6 +122,48 @@ export async function commercialRisk(root) {
           ? html`<div class="metric-sub" style="margin-top:6px">Cash ${exact(position.cashMinor)} as at ${date(position.cashAsAt)} (${position.source}); fixed overhead ${exact(position.fixedOverheadMonthlyMinor)} a month; bonding facility ${exact(position.bondingFacilityMinor)}. Recorded by ${nameOf(position.recordedBy)} on ${date(position.recordedAt)}.</div>`
           : notice('The company’s cash, fixed overhead and bonding facility have not been recorded, so runway, bonding capacity and funding are not measured.', 'warn')}
         ${approve ? html`<div class="actions" style="margin-top:10px"><button class="btn quiet sm" data-risk="position">Record the financial position</button></div>` : ''}
+      </section>
+
+      <section class="card" style="margin-bottom:14px" data-liquidity>
+        <h2>Dated liquidity</h2>
+        <p class="metric-sub">The funding pool — unrestricted cash and drawable facilities less the reserve, existing needs and protected sums — and every expected movement, day by day. A late receipt never masks an earlier deficit; unapproved recoveries are never income.</p>
+        ${failed(cash, 'The liquidity position')}
+        ${cash.error
+          ? ''
+          : html`
+              ${cash.capacity.status === 'UNKNOWN' ? notice(html`Unknown, so new commitments are blocked: <ul>${cash.capacity.unknown.map((entry) => html`<li><b>${entry.input}</b> — ${entry.remediation}</li>`)}</ul>`, 'warn') : ''}
+              ${cash.capacity.current
+                ? html`<div class="metric-sub">Pool ${cash.capacity.poolMinor === null ? 'unknown' : exact(cash.capacity.poolMinor)} · reserved ${exact(cash.capacity.reservedMinor)} · left ${cash.capacity.remainingMinor === null ? 'unknown' : exact(cash.capacity.remainingMinor)} · loss capital ${cash.capacity.lossCapitalMinor === null ? 'unknown' : exact(cash.capacity.lossCapitalMinor)} · balances as at ${date(cash.capacity.current.asOf)}, approved by ${nameOf(cash.capacity.current.approval.by)}</div>`
+                : ''}
+              ${cash.capacity.pending ? notice(html`A revision proposed by ${nameOf(cash.capacity.pending.proposedBy)} on ${date(cash.capacity.pending.proposedAt)} awaits approval by somebody else.`, 'info') : ''}
+              <div class="field" style="margin:10px 0"><label for="liquidity-scenario">Scenario</label>
+                <select id="liquidity-scenario" data-scenario>${['BASE', 'DELAY_RECEIPTS_60_DAYS', 'ADD_10_PERCENT_DIRECT_COST', 'EXTEND_12_WEEKS', 'REPLACE_SUPPLIER', 'DEFER_RETENTION_12_MONTHS', 'BOND_COLLATERAL_25_PERCENT', 'REMOVE_UNSIGNED_AWARDS', 'CUT_SALES_30_PERCENT', 'COMBINED'].map((value) => html`<option value="${value}" ${value === scenario ? 'selected' : ''}>${value === 'BASE' ? 'Base' : words(value)}</option>`)}</select>
+              </div>
+              ${cash.horizon
+                ? html`
+                    ${cash.horizon.deficit ? notice(html`<b>Deficit:</b> the portfolio falls to ${exact(cash.horizon.lowMinor)} on ${date(cash.horizon.lowDate)}.`, 'err') : html`<div class="metric-sub">Lowest point ${exact(cash.horizon.lowMinor)}${cash.horizon.lowDate ? ` on ${cash.horizon.lowDate}` : ''}.</div>`}
+                    <details><summary>13 weeks</summary>${table({ headers: ['From', 'In', 'Out', 'Lowest', 'Closing'], align: ['', 'num', 'num', 'num', 'num'], rows: cash.horizon.weeks.map((bucket) => [bucket.from, exact(bucket.inMinor), exact(bucket.outMinor), exact(bucket.lowMinor), exact(bucket.closingMinor)]) })}</details>
+                    <details><summary>18 months${cash.horizon.tail ? ' and the tail' : ''}</summary>${table({ headers: ['From', 'In', 'Out', 'Lowest', 'Closing'], align: ['', 'num', 'num', 'num', 'num'], rows: [...cash.horizon.months, ...(cash.horizon.tail ? [cash.horizon.tail] : [])].map((bucket) => [bucket.from, exact(bucket.inMinor), exact(bucket.outMinor), exact(bucket.lowMinor), exact(bucket.closingMinor)]) })}</details>`
+                : ''}
+              <details><summary>Movements (${cash.events.length})</summary>${table({
+                headers: ['Date', 'Project', 'Source', 'Category', 'Amount', 'Status', ''],
+                align: ['', '', '', '', 'num', '', ''],
+                rows: cash.events.map((event) => [
+                  event.date,
+                  event.projectId ? (view.projects.find((row) => row.projectId === event.projectId)?.name ?? event.projectId) : 'Company',
+                  event.sourceId,
+                  words(event.category),
+                  exact(event.amountMinor),
+                  words(event.status),
+                  update && event.status === 'EXPECTED' ? html`<button class="btn quiet sm" data-risk="settle" data-source="${event.sourceId}">Settle</button>` : '',
+                ]),
+                empty: 'No movement recorded',
+                emptyDetail: 'Record each project’s expected movements, out and in, through its last release, and the company’s own.',
+              })}</details>`}
+        <div class="actions" style="margin-top:10px">
+          ${update ? html`<button class="btn quiet sm" data-risk="capacity">Propose the funding capacity</button>` : ''}
+          ${approve && cash.capacity?.pending ? html`<button class="btn quiet sm" data-risk="approveCapacity">Approve the proposed capacity</button>` : ''}
+        </div>
       </section>
 
       <section class="card" style="margin-bottom:14px">
@@ -402,6 +454,62 @@ export async function commercialRisk(root) {
           { name: 'occurredOn', label: 'On', type: 'date', value: today(), required: true },
         ],
       }),
+    capacity: () =>
+      run({
+        title: 'Propose the funding capacity',
+        intent: 'Somebody else approves it; once approved it is frozen. Leave a deduction empty only where it is genuinely not known — the pool is then unknown and new commitments are blocked.',
+        path: '/v1/commercial-risk/funding-capacity',
+        submitLabel: 'Propose',
+        fields: [
+          { name: 'asOf', label: 'Balances as at', type: 'date', value: today(), required: true },
+          { name: 'cash', label: 'Unrestricted cash (£)', type: 'number', step: '0.01', required: true },
+          { name: 'facilities', label: 'Undrawn committed facilities (£)', type: 'number', step: '0.01', value: 0, required: true },
+          { name: 'drawableUntil', label: 'Facilities drawable until', type: 'date', required: false },
+          { name: 'reserve', label: 'Reserve (£)', type: 'number', step: '0.01', required: false },
+          { name: 'existing', label: 'Existing needs not modelled as movements (£)', type: 'number', step: '0.01', required: false },
+          { name: 'protected', label: 'Other protected sums (£)', type: 'number', step: '0.01', required: false },
+          { name: 'capital', label: 'Approved loss capital (£)', type: 'number', step: '0.01', required: false },
+          { name: 'reviewDate', label: 'Loss capital review date', type: 'date', required: false },
+          { name: 'basis', label: 'Basis of the loss capital', type: 'textarea', required: false },
+        ],
+        transform: (values) => {
+          const optional = (value) => (value === '' || value === undefined || value === null ? null : toMinor(value));
+          return {
+            asOf: values.asOf,
+            unrestrictedCashMinor: toMinor(values.cash),
+            undrawnFacilitiesMinor: toMinor(values.facilities || 0),
+            ...(values.drawableUntil ? { drawableUntil: values.drawableUntil } : {}),
+            reserveMinor: optional(values.reserve),
+            existingNeedsMinor: optional(values.existing),
+            protectedMinor: optional(values.protected),
+            lossCapitalMinor: optional(values.capital),
+            ...(values.reviewDate ? { capitalReviewDate: values.reviewDate } : {}),
+            ...(values.basis ? { capitalBasis: values.basis } : {}),
+          };
+        },
+      }),
+    approveCapacity: () =>
+      run({
+        title: 'Approve the funding capacity',
+        intent: 'You approve the revision as proposed. It is then frozen; a change is a new revision.',
+        path: '/v1/commercial-risk/funding-capacity/approval',
+        submitLabel: 'Approve',
+        fields: [{ name: 'note', label: 'What you checked it against', type: 'textarea', required: true }],
+        transform: (values) => ({ revisionId: cash.capacity.pending.id, note: values.note }),
+      }),
+    settle: (button) =>
+      run({
+        title: 'Settle a movement',
+        intent: 'The settled amount replaces the expected one; anything not settled stays expected under its own reference.',
+        path: '/v1/commercial-risk/cash-events/settlement',
+        submitLabel: 'Settle',
+        fields: [
+          { name: 'amount', label: 'Settled amount (£; negative for out)', type: 'number', step: '0.01', required: true },
+          { name: 'date', label: 'Settled on', type: 'date', value: today(), required: true },
+          { name: 'settlementRef', label: 'Bank reference', type: 'text', required: true },
+        ],
+        transform: (values) => ({ sourceId: button.dataset.source, amountMinor: toMinor(values.amount), date: values.date, settlementRef: values.settlementRef }),
+      }),
     release: (button) =>
       run({ title: 'Record a release', intent: 'The bond stops drawing on the facility and any collateral is freed.', path: `/v1/commercial-risk/bonds/${button.dataset.id}/release`, submitLabel: 'Record', fields: [{ name: 'releasedOn', label: 'Released on', type: 'date', value: today(), required: true }, { name: 'note', label: 'Evidence of release', type: 'textarea', required: true }] }),
     concern: () =>
@@ -486,4 +594,13 @@ export async function commercialRisk(root) {
   };
 
   root.querySelectorAll('[data-risk]').forEach((button) => button.addEventListener('click', () => actions[button.dataset.risk]?.(button)));
+  root.querySelector('[data-scenario]')?.addEventListener('change', (event) => {
+    chosenScenario = event.target.value;
+    try {
+      sessionStorage.setItem('construx.liquidityScenario', event.target.value);
+    } catch {
+      // A private window: the scenario is not remembered, and the page still shows it.
+    }
+    refresh();
+  });
 }

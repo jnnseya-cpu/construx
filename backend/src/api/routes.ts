@@ -392,6 +392,7 @@ import * as contractAcceptance from '../domain/contractacceptance.ts';
 import * as riskDashboard from '../domain/commercialrisk/dashboard.ts';
 import * as riskForecasts from '../domain/commercialrisk/forecasts.ts';
 import * as riskOpportunity from '../domain/commercialrisk/opportunity.ts';
+import * as riskLiquidity from '../domain/commercialrisk/liquidity.ts';
 import * as riskOverrides from '../domain/commercialrisk/overrides.ts';
 import * as riskPricing from '../domain/commercialrisk/pricing.ts';
 import * as riskRegisters from '../domain/commercialrisk/registers.ts';
@@ -12654,6 +12655,103 @@ export const ROUTES: Route[] = [
       additionalProperties: false,
     },
     handler: (platform, ctx) => riskPricing.readComparison(projectContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/commercial-risk/liquidity',
+    readOnly: true,
+    description: 'The funding pool, reservations and the portfolio horizon — daily low points, 13 weeks, 18 months and the tail — under the base or a library scenario (?scenario=)',
+    handler: (platform, ctx) => riskLiquidity.liquidity(tenantContext(platform, ctx), (ctx.query.get('scenario') ?? 'BASE') as never),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/cash-events',
+    description: 'Record a settled or expected cash movement; a source id is never counted twice',
+    schema: {
+      type: 'object',
+      required: ['sourceId', 'date', 'amountMinor', 'category', 'status', 'evidence'],
+      properties: {
+        sourceId: { type: 'string', maxLength: 200 },
+        projectId: { type: 'string', maxLength: 100 },
+        date: { type: 'string', maxLength: 10 },
+        sequence: { type: 'integer', minimum: 0 },
+        amountMinor: { type: 'integer' },
+        category: { type: 'string', enum: [...riskLiquidity.CASH_CATEGORIES] },
+        status: { type: 'string', enum: ['EXPECTED', 'SETTLED'] },
+        currency: { type: 'string', maxLength: 3 },
+        evidence: { type: 'string', maxLength: 1000 },
+      },
+      additionalProperties: false,
+    },
+    handler: async (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      const event = riskLiquidity.recordCashEvent(company, body(ctx));
+      await escalateCommercialRisk(platform, company.tenantId, []);
+      return event;
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/cash-events/settlement',
+    description: 'Settle an expected movement: the settled amount replaces it and any remainder stays expected',
+    schema: {
+      type: 'object',
+      required: ['sourceId', 'amountMinor', 'date', 'settlementRef'],
+      properties: { sourceId: { type: 'string', maxLength: 200 }, amountMinor: { type: 'integer' }, date: { type: 'string', maxLength: 10 }, settlementRef: { type: 'string', maxLength: 200 } },
+      additionalProperties: false,
+    },
+    handler: async (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      const input = body<{ sourceId: string; amountMinor: number; date: string; settlementRef: string }>(ctx);
+      const result = riskLiquidity.settleCashEvent(company, input.sourceId, input);
+      await escalateCommercialRisk(platform, company.tenantId, []);
+      return result;
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/funding-capacity',
+    description: 'Propose the funding capacity: unrestricted cash, undrawn facilities, reserve, existing needs, protected sums and approved loss capital',
+    schema: {
+      type: 'object',
+      required: ['asOf', 'unrestrictedCashMinor', 'undrawnFacilitiesMinor'],
+      properties: {
+        asOf: { type: 'string', maxLength: 10 },
+        currency: { type: 'string', maxLength: 3 },
+        unrestrictedCashMinor: { type: 'integer', minimum: 0 },
+        undrawnFacilitiesMinor: { type: 'integer', minimum: 0 },
+        drawableUntil: { type: 'string', maxLength: 10 },
+        reserveMinor: { type: ['integer', 'null'], minimum: 0 },
+        existingNeedsMinor: { type: ['integer', 'null'], minimum: 0 },
+        protectedMinor: { type: ['integer', 'null'], minimum: 0 },
+        lossCapitalMinor: { type: ['integer', 'null'], minimum: 0 },
+        capitalReviewDate: { type: 'string', maxLength: 10 },
+        capitalBasis: { type: 'string', maxLength: 1000 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => riskLiquidity.proposeCapacity(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/funding-capacity/approval',
+    description: 'Finance approves a proposed funding capacity — not the person who proposed it; it is then frozen',
+    schema: { type: 'object', required: ['revisionId', 'note'], properties: { revisionId: { type: 'string', maxLength: 100 }, note: { type: 'string', maxLength: 2000 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskLiquidity.approveCapacity(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/funding-release',
+    readOnly: true,
+    description: 'The funding release evaluated: peak, stressed peak and loss, every check against its limit, and the digest a release is made against',
+    handler: (platform, ctx) => riskLiquidity.releaseEvaluation(projectContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/funding-release',
+    description: 'Release funding: re-run every control and reserve the peak against the pool, or hold; the same request again returns the same decision',
+    schema: { type: 'object', required: ['expectedDigest'], properties: { expectedDigest: { type: 'string', maxLength: 64 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskLiquidity.releaseFunding(projectContext(platform, ctx), body(ctx)),
   },
   {
     method: 'GET',

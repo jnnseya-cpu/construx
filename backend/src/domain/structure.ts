@@ -10,6 +10,7 @@ import * as stages from '../lifecycle/stages.ts';
 import { openInheritanceRegister } from './inheritance.ts';
 import { scopesForRoles } from '../identity/scopes.ts';
 import { openConversionWorkstreams, type WorkstreamType } from '../lifecycle/workstreams.ts';
+import { convertReservation } from './commercialrisk/liquidity.ts';
 import { assertContractAccepted } from './contractacceptance.ts';
 import {
   assertStartingPhase,
@@ -1562,6 +1563,10 @@ export function convertToDelivery(
     committedAt: now,
     ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
   };
+
+  // The funding reserved for this project becomes a commitment: its movements
+  // are now the portfolio's, so the reservation stops counting against the pool.
+  convertReservation(ctx);
 
   write(ctx, {
     eventType: 'TENDER_WON',

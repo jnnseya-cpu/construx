@@ -41685,14 +41685,65 @@ Tests `tests/pricing.test.ts` (10). Walked: the acceptance walk records a
 quotation and the build-up through the panels and reads £1,108,695.65 with the
 critical pipe covered.
 
+**Dated liquidity and loss capacity (the specification's C05 and C06)**
+(`liquidity.ts`; *Funding release* panel on a tender's Control screen; *Dated
+liquidity* on Commercial Risk):
+- **Cash movements** — settled or expected, signed, dated, sequenced within the
+  day, categorised, with evidence and currency, by project or for the company.
+  The source id is the deduplication key: a replay returns what is there, the
+  same id with a different movement is refused (`SOURCE_REUSED`). Settling an
+  expected movement replaces the settled part and leaves any remainder expected
+  as `<source>#remainder` — never a second receipt beside the forecast.
+- **The funding pool** — unrestricted cash + undrawn facilities still drawable −
+  reserve − existing needs (those not already modelled as movements) − protected
+  sums, each once; a revision proposed by one person and approved by another
+  (`APPROVAL_NOT_INDEPENDENT`), carrying the approved loss capital with review
+  date and basis, frozen once approved. UNKNOWN — and every new commitment
+  blocked — for no approved capacity, a balance older than
+  `COMMERCIAL_FUNDING_BALANCE_STALE_DAYS` (7), an unknown deduction or loss
+  capital, a movement in another currency (no FX held), or a project with no
+  cash horizon; each with its remediation.
+- **Peak funding** — the largest negative running balance from zero, by date,
+  then known sequence, outflows first where the order is unknown; the month-end
+  low is shown beside it and never used for it (T13: base £230k against a £120k
+  month-end low; stress £524k against £405,250).
+- **Horizons** — from the pool, every expected movement: the ten lowest days, 13
+  weekly buckets, 18 monthly and a tail to the last release; unapproved
+  recoveries are never income; the lowest point is reported, so a late release
+  cannot mask an earlier deficit.
+- **Scenario library**, each defined exactly: receipts 60 days later, +10% on
+  direct-cost outflows, time-related outflows extended 12 weeks, distressed
+  suppliers replaced at assessed cost, retention 12 months later, 25%
+  collateral on each facility bond's face returned at expiry, unsigned awards
+  removed, sales cut 30%, and all combined. A project's own stress is its
+  `stress:`-sourced movements where recorded, else the combined library.
+- **Release** (`POST /v1/projects/:id/funding-release`) — every control re-run:
+  peak ≤ 40% of the pool left after other reservations; stressed loss (stressed
+  cost − supportable stressed revenue, refundable collateral and unapproved
+  recoveries out) ≤ 20% of loss capital; reserved projects' stressed losses
+  summed — never netted against profit — ≤ 50%; portfolio headroom never
+  negative. Compared exactly before rounding (T06: £60,000 passes and £60,000.01
+  fails on a £150k pool; T07: £40k and £100k pass on £200k capital, a penny more
+  fails). A pass reserves the peak; the same request again returns the same
+  decision (T08: the second £50k request on a £150k pool holds at the £40k
+  left). A request made against figures that have since changed is refused
+  (`STALE_REQUEST`) and logged (`FUNDING_RELEASE_REJECTED`); a hold is logged
+  (`FUNDING_RELEASE_HELD`). Nobody can force a hold to pass (T11).
+- **The award gate requires it**: a reservation in force, not expired
+  (`COMMERCIAL_FUNDING_RESERVATION_DAYS`, 30), on the figures as they stand; at
+  the award it is converted and stops counting against the pool, because the
+  project's movements are now the portfolio's.
+Tests `tests/liquidity.test.ts` (12, T06–T08, T11, T13). Walked: the acceptance
+walk releases funding through the panel; the commercial risk walk proposes a
+capacity through its form and chooses a scenario.
+
 **What is partial, against the uploaded specification** (CONSTRUX Commercial Risk
 Specification): this section and the five approvals cover its C01 buyer and
-score, C02 pricing and quotation coverage, C07 approvals, C09 forecasts and dissent, the C10
+score, C02 pricing and quotation coverage, C05/C06 liquidity and loss capacity, C07 approvals, C09 forecasts and dissent, the C10
 runway/margin/change/bonding/concentration metrics and part of C12. Not yet
 built, and recorded so it is not mistaken for done: C02 purchase-order
-revalidation and expected value; C05/C06 cash event ledger,
-funding pool, loss capacity and reservations; C07 approval digests, policy
+revalidation and expected value; C07 approval digests, policy
 versions and expiry; C08 early-warning and compensation reviews with 24/48-hour
 routing; C09 cost to complete per work code; C10 collections and bid return; C11
-intervention levels; the tenant issue register with closure proof; fixtures T04–
-T09 and T11–T13.
+intervention levels; the tenant issue register with closure proof; fixtures T04, T05,
+T09 and T12.
