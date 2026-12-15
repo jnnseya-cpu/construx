@@ -1,0 +1,150 @@
+/**
+ * The five contract approvals, walked in a browser.
+ *
+ * A tender project on the Control screen: the panel lists the five approvals
+ * and what is owed; one approval is taken through assessment, an independent
+ * challenge, the answer and the decision through the screen's own forms, by
+ * three different people; the rest are given through the same domain commands
+ * the forms post to; and the panel then says the award can be converted.
+ *
+ *   npm install --no-save playwright-core
+ *   node tools/acceptancewalk.mjs
+ */
+let chromium;
+try {
+  ({ chromium } = await import('playwright-core'));
+} catch {
+  process.stderr.write('This tool needs a browser driver, which is not a project dependency.\n  npm install --no-save playwright-core\n');
+  process.exit(1);
+}
+process.env.LOG_LEVEL ??= 'error';
+const { existsSync } = await import('node:fs');
+const { createGateway } = await import('../backend/src/api/gateway.ts');
+const structure = await import('../backend/src/domain/structure.ts');
+const acceptance = await import('../backend/src/domain/contractacceptance.ts');
+const { issueTokens } = await import('../backend/src/identity/auth.ts');
+const { Platform } = await import('../backend/src/platform.ts');
+const { authOf, seedDemoProject } = await import('../backend/src/seed.ts');
+
+const platform = new Platform();
+const seed = await seedDemoProject(platform);
+const gov = platform.context(seed.users.admin.auth, `${seed.tenantId}-governance`, { source: 'WEB' });
+const portfolioId = String(platform.ledger.entitiesOfType('Project').find((record) => record.state.id === seed.projectId).state.portfolioId);
+const projectId = structure.createProject(gov, {
+  portfolioId,
+  name: 'Walked tender',
+  sectorType: 'UTILITIES',
+  assetType: 'Fixture',
+  location: { continentCode: 'EU', countryCode: 'GB', city: 'Preston' },
+  contractValueMinor: 100_000_000,
+  currency: 'GBP',
+  plannedStart: '2026-02-02',
+  plannedCompletion: '2027-08-13',
+  startingPhase: 'TENDER',
+  startingPhaseReason: 'Pricing the client design against their bill of quantities.',
+}).projectId;
+const person = (name, email) => platform.createUser({ tenantId: seed.tenantId, name, email, roles: ['OWNER'] });
+const md = person('Managing Director', 'md@walk.example');
+const cd = person('Commercial Director', 'cd@walk.example');
+const fd = person('Finance Director', 'fd@walk.example');
+
+const server = createGateway(platform);
+await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+const base = `http://127.0.0.1:${server.address().port}`;
+const browser = await chromium.launch({ ...(existsSync(process.env.CHROMIUM_PATH ?? '/opt/pw-browsers/chromium') ? { executablePath: process.env.CHROMIUM_PATH ?? '/opt/pw-browsers/chromium' } : {}), args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'] });
+let failures = 0;
+const ok = (label) => process.stdout.write(`ok      ${label}\n`);
+const fail = (label, detail) => {
+  failures += 1;
+  process.stdout.write(`FAILED  ${label}${detail ? ` — ${detail}` : ''}\n`);
+};
+
+async function as(user) {
+  const auth = authOf(platform, user.id);
+  const tokens = issueTokens({ actorId: auth.actorId, tenantId: auth.tenantId, roles: auth.roles, mfaSatisfied: true });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const session = JSON.stringify({ accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, user: { id: user.id, name: user.name, email: user.email, roles: user.roles, tenantId: user.tenantId }, projectId, projectClosed: false });
+  await context.addInitScript(([s]) => { try { localStorage.setItem('construx.session', s); } catch {} }, [session]);
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto(`${base}/app/control`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('[data-acceptance-panel]', { timeout: 15_000 });
+  return { page, errors, close: () => context.close() };
+}
+
+async function submitForm(page, values) {
+  await page.waitForSelector('form.modal', { timeout: 10_000 });
+  for (const [name, value] of Object.entries(values)) {
+    const field = page.locator(`form.modal [name="${name}"]`);
+    if ((await field.evaluate((el) => el.tagName)) === 'SELECT') await field.selectOption(value);
+    else await field.fill(value);
+  }
+  await page.locator('form.modal button[type="submit"]').last().click();
+  await page.waitForFunction(() => !document.querySelector('form.modal'), null, { timeout: 15_000 });
+}
+
+try {
+  // The panel, before anything.
+  const first = await as(md);
+  const text = await first.page.locator('[data-acceptance-panel]').innerText();
+  if (/Still owed/.test(text) && ['Strategic', 'Technical', 'Commercial', 'Contractual', 'Financial'].every((name) => text.includes(name))) ok('the panel lists the five approvals and what is owed');
+  else fail('the panel lists the five approvals', text.slice(0, 200));
+
+  // Strategic, through the screen: the director assesses.
+  await first.page.click('[data-acceptance="assess"][data-area="STRATEGIC"]');
+  await submitForm(first.page, {
+    sector: 'Water treatment, our core sector for twelve years.',
+    competence: 'Three comparable works delivered in the last five years.',
+    capacity: 'The north-west team frees up in March, per the resource plan.',
+    client: 'A regulated utility with a long, prompt payment record.',
+    objectives: 'Fits the plan to grow framework work in the region.',
+    conclusion: 'ACCEPTABLE',
+  });
+  await first.page.waitForFunction(() => /awaiting challenge/i.test(document.querySelector('[data-acceptance-panel]')?.textContent ?? ''), null, { timeout: 10_000 });
+  ok('an assessment is recorded through the screen');
+  await first.close();
+
+  // The commercial director challenges it.
+  const second = await as(cd);
+  await second.page.click('[data-acceptance="challenge"][data-area="STRATEGIC"]');
+  await submitForm(second.page, { points: 'Can the north-west team really take this on alongside the Bolton job?' });
+  await second.page.waitForFunction(() => /awaiting response/i.test(document.querySelector('[data-acceptance-panel]')?.textContent ?? ''), null, { timeout: 10_000 });
+  ok('an independent challenge is recorded by somebody else');
+  await second.close();
+
+  // The director answers; the finance director decides.
+  const third = await as(md);
+  await third.page.click('[data-acceptance="respond"][data-area="STRATEGIC"]');
+  await submitForm(third.page, { response: 'Bolton completes in February; the plan shows the overlap is two weeks.' });
+  await third.close();
+  const fourth = await as(fd);
+  await fourth.page.click('[data-acceptance="decide"][data-area="STRATEGIC"]');
+  await submitForm(fourth.page, { decision: 'APPROVED', note: 'Capacity checked against the resource plan.' });
+  await fourth.page.waitForFunction(() => /approved/i.test(document.querySelector('[data-acceptance-panel] tbody tr')?.textContent ?? ''), null, { timeout: 10_000 });
+  ok('the decision is recorded and the approval shows as approved');
+  if (fourth.errors.length) fail('no script errors', fourth.errors.join('; '));
+  await fourth.close();
+
+  // The other four through the same commands the forms post to.
+  const ctx = (user) => platform.context(authOf(platform, user.id), projectId, { source: 'WEB' });
+  for (const area of acceptance.ACCEPTANCE_AREAS.filter((entry) => entry !== 'STRATEGIC')) {
+    const findings = Object.fromEntries(acceptance.ASSESSMENT_POINTS[area].map((point) => [point.key, `${point.label} assessed against the tender.`]));
+    acceptance.assess(ctx(cd), { area, findings, conclusion: 'ACCEPTABLE' });
+    const raised = acceptance.challenge(ctx(fd), { area, points: 'What is the worst case here and is it covered?' });
+    acceptance.respond(ctx(cd), { area, challengeId: raised.id, response: 'Covered by the risk allowance on the record.' });
+    acceptance.decide(ctx(md), { area, decision: 'APPROVED', note: 'Assessment and challenge read.' });
+  }
+  const last = await as(md);
+  const done = await last.page.locator('[data-acceptance-panel]').innerText();
+  if (/All five approved, by 2 people/.test(done)) ok('with all five approved by two people, the panel says the award can be converted');
+  else fail('the panel says the award can be converted', done.slice(0, 200));
+  await last.close();
+} catch (error) {
+  fail('the walk ran to the end', error instanceof Error ? error.message : String(error));
+} finally {
+  await browser.close();
+  server.close();
+}
+process.stdout.write(failures === 0 ? 'WALK PASSED\n' : `WALK FAILED (${failures})\n`);
+process.exit(failures === 0 ? 0 : 1);

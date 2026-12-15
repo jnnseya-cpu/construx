@@ -4,7 +4,7 @@ import * as family from '../src/domain/family.ts';
 import * as structure from '../src/domain/structure.ts';
 import { Platform } from '../src/platform.ts';
 import { seedDemoProject, type SeedResult } from '../src/seed.ts';
-import { throwsCode } from './helpers.ts';
+import { throwsCode, approveContractForTest } from './helpers.ts';
 
 /**
  * AC-10 — one tender, two contracts, and no cycles.
@@ -234,6 +234,7 @@ describe('one pursuit can produce more than one contract', () => {
     // other screens to find out how the jobs are doing.
     const pursuit = project('Reporting pursuit');
     const job = project('Reporting job');
+    approveContractForTest(platform, job);
     structure.convertToDelivery(on(job), {
       award: {
         contractAwardDate: '2026-04-20',

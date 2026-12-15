@@ -41469,3 +41469,50 @@ not), and the receipts with a reference the settlement never writes.
   a worker pool with its own limits would contain the class.
 - `TRUSTED_PROXY_CIDRS` is optional in edge mode, so behind the edge every client
   shares one address for rate limiting.
+
+## 2026-12 Five approvals before a contract is accepted
+
+No won tender becomes a live contract without five approvals: **strategic**
+(sector, competence, capacity, client, business objectives), **technical**
+(design maturity, buildability, ground conditions, interfaces), **commercial**
+(supplier quotations, quantities, preliminaries, risk, margin), **contractual**
+(liability, design responsibility, damages, payment, guarantees) and
+**financial** (cash requirement, retention, bonding, reserves, downside
+scenarios). `domain/contractacceptance.ts`; the award gate
+(`structure.convertToDelivery`) calls `assertContractAccepted` and refuses with
+`CONTRACT_APPROVALS_INCOMPLETE`, naming every approval still owed. The award
+records who gave each approval and any conditions (`contractAcceptance` on the
+project).
+
+Each approval is a written assessment against every one of its points with a
+conclusion (acceptable, acceptable with conditions — named — or not acceptable),
+then a challenge, its answer, and a decision. The rules, enforced when each act
+is taken:
+- **The challenge is independent:** not by the assessor; the challenger does not
+  answer it and does not decide it. The assessor may decide once it has been
+  challenged and answered — on a small senior team people do more than one job,
+  but nothing is decided unchallenged.
+- **Nobody accepts a contract alone:** whoever has given four approvals is
+  refused the fifth (`SINGLE_APPROVER`), and the gate needs at least two
+  approvers.
+- **Authority is the matrix's:** assessed with update and decided with approve on
+  business development, design information, estimate & tender, contracts &
+  claims, and budget & cost respectively. An estimator can approve the commercial
+  position and nothing else.
+- **Not acceptable is not approved over;** it is reassessed. A rejection stands
+  until reassessment.
+- **What was approved is what stands:** a new assessment needs a new challenge
+  and decision; a re-run price leaves the commercial approval stale (the bid
+  sign-off's commercial snapshot, shared, `signOffSnapshot`). Nothing is
+  overwritten; earlier assessments and decisions stay on the record.
+- A person's acts only: API keys refused, and the four events
+  (`CONTRACT_ACCEPTANCE_*`) are not agent-writable.
+
+Routes: `GET /v1/projects/:id/contract-acceptance`, and `POST …/:area/assessment`,
+`…/:area/challenge`, `…/:area/challenge/:challengeId/response`,
+`…/:area/decision`. Screen: *Project Control*, a panel above the stage gate while
+the project is at tender (`frontend/lib/acceptance.js`). Tested
+(`tests/contractacceptance.test.ts`, and every award test now gives the five
+approvals through `approveContractForTest`, which uses three people) and walked
+in Chromium (`tools/acceptancewalk.mjs`): assessment, challenge, answer and
+decision through the screen by three people, then the panel clearing the award.

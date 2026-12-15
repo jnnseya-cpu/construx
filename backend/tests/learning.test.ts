@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { before, describe, it } from 'node:test';
-import { throwsCode } from './helpers.ts';
+import { throwsCode, approveContractForTest } from './helpers.ts';
 import * as business from '../src/domain/business.ts';
 import * as learning from '../src/domain/learning.ts';
 import * as structure from '../src/domain/structure.ts';
@@ -1052,6 +1052,7 @@ describe('a tender bid from a project', () => {
       startingPhaseReason: 'Two-stage tender on the buyer’s stock data.',
     } as Parameters<typeof structure.createProject>[1]).projectId;
 
+    approveContractForTest(platform2, won);
     const admin = platform2.context(seed2.users.admin!.auth, won, { source: 'WEB' });
     structure.convertToDelivery(admin, {
       award: {
@@ -1096,6 +1097,7 @@ describe('a tender bid from a project', () => {
       startingPhaseReason: 'Negotiated extension of an existing lot.',
     } as Parameters<typeof structure.createProject>[1]).projectId;
 
+    approveContractForTest(platform2, running);
     structure.convertToDelivery(platform2.context(seed2.users.admin!.auth, running, { source: 'WEB' }), {
       award: {
         contractAwardDate: '2027-04-02',

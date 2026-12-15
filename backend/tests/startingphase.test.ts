@@ -6,7 +6,7 @@ import { LIFECYCLE_STATES, LIFECYCLE_STATE_CODES, lifecycleState, stopsWork } fr
 import * as stages from '../src/lifecycle/stages.ts';
 import { Platform } from '../src/platform.ts';
 import { seedDemoProject, type SeedResult } from '../src/seed.ts';
-import { throwsCode } from './helpers.ts';
+import { throwsCode, approveContractForTest } from './helpers.ts';
 
 /**
  * Where a project joins the lifecycle, and how a bid becomes a job.
@@ -197,6 +197,7 @@ describe('a won tender converts the same project — it does not create a second
       startingPhase: 'TENDER',
       startingPhaseReason: 'Pricing the client design against their bill of quantities.',
     });
+    approveContractForTest(platform, created.projectId);
     return { projectId: created.projectId, ctx: platform.context(seed.users.admin!.auth, created.projectId, { source: 'WEB' }) };
   }
 
@@ -552,6 +553,7 @@ describe('the lifecycle state is its own dimension', () => {
       startingPhase: 'TENDER',
       startingPhaseReason: 'Competitive tender on the client’s issued information.',
     });
+    approveContractForTest(platform, created.projectId);
     return platform.context(seed.users.admin!.auth, created.projectId, { source: 'WEB' });
   }
 
@@ -949,6 +951,7 @@ describe('the award is validated before anything is written', () => {
       startingPhaseReason: 'Pricing the client design against their bill of quantities.',
       ...over,
     });
+    approveContractForTest(platform, created.projectId);
     return platform.context(seed.users.admin!.auth, created.projectId, { source: 'WEB' });
   }
 
@@ -1170,6 +1173,7 @@ describe('a converted project can reach site', () => {
       startingPhaseReason: 'Pricing the client design against their bill of quantities.',
     });
     const ctx = platform.context(seed.users.admin!.auth, created.projectId, { source: 'WEB' });
+    approveContractForTest(platform, ctx.projectId);
     structure.convertToDelivery(ctx, {
       award: {
         contractAwardDate: '2026-04-20',

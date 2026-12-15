@@ -388,6 +388,7 @@ import { stateAsOf, temporalHistory } from '../goldenthread/bitemporal.ts';
 import { lineage } from '../goldenthread/lineage.ts';
 import { replayProject, replayTimeline } from '../goldenthread/replay.ts';
 import { visiblePage } from '../goldenthread/visibility.ts';
+import * as contractAcceptance from '../domain/contractacceptance.ts';
 import { readConsent, resolveAudience, resolveUnsubscribe, setConsent } from '../messaging/audience.ts';
 import {
   deliveriesFor,
@@ -12283,6 +12284,59 @@ export const ROUTES: Route[] = [
       commercialOutcomes: COMMERCIAL_OUTCOMES,
       deliveryStatuses: DELIVERY_STATUSES,
     }),
+  },
+  // ------------------------------------------------ the five contract approvals
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/contract-acceptance',
+    readOnly: true,
+    description: 'The five approvals before the contract is accepted — strategic, technical, commercial, contractual, financial — each assessment, its independent challenge and answer, the decision, and what is still owed',
+    handler: (platform, ctx) => contractAcceptance.acceptancePosition(projectContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/contract-acceptance/:area/assessment',
+    description: 'Write the assessment for one of the five approvals, against every point it covers, with a conclusion',
+    schema: {
+      type: 'object',
+      required: ['findings', 'conclusion'],
+      properties: {
+        findings: { type: 'object', additionalProperties: { type: 'string', maxLength: 4000 } },
+        conclusion: { type: 'string', enum: ['ACCEPTABLE', 'ACCEPTABLE_WITH_CONDITIONS', 'NOT_ACCEPTABLE'] },
+        conditions: { type: 'string', maxLength: 4000 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) =>
+      contractAcceptance.assess(projectContext(platform, ctx), { area: ctx.params.area as string, ...body<{ findings: Record<string, string>; conclusion: string; conditions?: string }>(ctx) }),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/contract-acceptance/:area/challenge',
+    description: 'Challenge the assessment for one of the five approvals — by somebody other than the person who wrote it',
+    schema: { type: 'object', required: ['points'], properties: { points: { type: 'string', maxLength: 4000 } }, additionalProperties: false },
+    handler: (platform, ctx) => contractAcceptance.challenge(projectContext(platform, ctx), { area: ctx.params.area as string, points: body<{ points: string }>(ctx).points }),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/contract-acceptance/:area/challenge/:challengeId/response',
+    description: 'Answer a challenge to one of the five approvals — never by the person who raised it',
+    schema: { type: 'object', required: ['response'], properties: { response: { type: 'string', maxLength: 4000 } }, additionalProperties: false },
+    handler: (platform, ctx) =>
+      contractAcceptance.respond(projectContext(platform, ctx), { area: ctx.params.area as string, challengeId: ctx.params.challengeId as string, response: body<{ response: string }>(ctx).response }),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/contract-acceptance/:area/decision',
+    description: 'Approve or reject one of the five approvals — by somebody with the authority who did not challenge it; nobody gives all five',
+    schema: {
+      type: 'object',
+      required: ['decision', 'note'],
+      properties: { decision: { type: 'string', enum: ['APPROVED', 'REJECTED'] }, note: { type: 'string', maxLength: 4000 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) =>
+      contractAcceptance.decide(projectContext(platform, ctx), { area: ctx.params.area as string, ...body<{ decision: string; note: string }>(ctx) }),
   },
   {
     method: 'POST',

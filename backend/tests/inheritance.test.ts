@@ -4,7 +4,7 @@ import * as inheritance from '../src/domain/inheritance.ts';
 import * as structure from '../src/domain/structure.ts';
 import { Platform } from '../src/platform.ts';
 import { seedDemoProject, type SeedResult } from '../src/seed.ts';
-import { throwsCode } from './helpers.ts';
+import { throwsCode, approveContractForTest } from './helpers.ts';
 
 /**
  * AC-02: a Proposed tender drawing does not become approved for construction
@@ -67,6 +67,7 @@ function bidWithTenderDrawing(name: string): { projectId: string; ctx: ReturnTyp
     startingPhase: 'TENDER',
     startingPhaseReason: 'Pricing the client design against their bill of quantities.',
   } as Parameters<typeof structure.createProject>[1]);
+  approveContractForTest(platform, projectId);
 
   const ctx = platform.context(seed.users.admin!.auth, projectId, { source: 'WEB' });
 

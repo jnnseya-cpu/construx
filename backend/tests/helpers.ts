@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import * as acceptance from '../src/domain/contractacceptance.ts';
+import { authOf } from '../src/seed.ts';
+import type { Platform } from '../src/platform.ts';
 import { createHash, createPrivateKey, createPublicKey, createSign, generateKeyPairSync, randomBytes, sign as signWith, X509Certificate, type KeyObject } from 'node:crypto';
 import { currentCodeFor, useAuthenticatorClock } from '../src/identity/authenticators.ts';
 import { relyingParty } from '../src/identity/passkeys.ts';
@@ -721,4 +724,32 @@ export function padesSign(
   const content = Buffer.concat([out.subarray(0, gapStart), out.subarray(contentsEnd)]);
   out.write(sign(content).toString('hex').padEnd(16384, '0'), contentsAt + 1, 'latin1');
   return out;
+}
+
+// --- The five contract approvals ---------------------------------------------
+
+/**
+ * Give a tender project the five approvals the award gate requires, the way a
+ * company would: three senior people, each assessment challenged by somebody
+ * other than its author, every challenge answered, and the decisions shared so
+ * no one person gives all five. For tests whose subject is what happens after
+ * the contract is accepted; `contractacceptance.test.ts` tests the gate itself.
+ */
+export function approveContractForTest(platform: Platform, projectId: string): void {
+  const project = platform.ledger.get({ refType: 'Project', refId: projectId })!;
+  const tenantId = project.tenantId;
+  const person = (name: string) => {
+    const email = `${name.toLowerCase().replace(/\s+/g, '.')}@acceptance.example`;
+    const existing = platform.users(tenantId).find((user) => user.email === email);
+    return existing ?? platform.createUser({ tenantId, name, email, roles: ['OWNER'] });
+  };
+  const [assessor, challenger, director] = [person('Acceptance Assessor'), person('Acceptance Challenger'), person('Acceptance Director')];
+  const as = (userId: string) => platform.context(authOf(platform, userId), projectId, { source: 'WEB' });
+  for (const area of acceptance.ACCEPTANCE_AREAS) {
+    const findings = Object.fromEntries(acceptance.ASSESSMENT_POINTS[area].map((point) => [point.key, `${point.label} reviewed against the tender documents.`]));
+    acceptance.assess(as(assessor.id), { area, findings, conclusion: 'ACCEPTABLE' });
+    const raised = acceptance.challenge(as(challenger.id), { area, points: `Is the ${area.toLowerCase()} position really as stated?` });
+    acceptance.respond(as(assessor.id), { area, challengeId: raised.id, response: 'Yes, and the evidence is on the record.' });
+    acceptance.decide(as(area === 'FINANCIAL' ? director.id : assessor.id), { area, decision: 'APPROVED', note: 'Assessment and challenge read.' });
+  }
 }

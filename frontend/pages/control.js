@@ -15,6 +15,7 @@ import { lookupPanel, wireLookups } from '../lib/lookup.js';
 import { today } from '../lib/enums.js';
 import { blockedReason, can, draw, state } from '../app.js';
 import { insightPanel } from '../lib/insight.js';
+import { acceptanceAction, acceptancePanel, loadAcceptance } from '../lib/acceptance.js';
 
 /**
  * Corporate project control.
@@ -449,6 +450,9 @@ export async function control(root) {
     api.get(`/v1/projects/${projectId}/family`).catch(() => null),
   ]);
 
+  // The five approvals the award gate requires, while there is a contract still to accept.
+  const acceptance = project.phase === 'TENDER' && can('PROCUREMENT_AWARD', 'R') ? await loadAcceptance(projectId) : null;
+
   /*
    * Where this project can go from where it is.
    *
@@ -757,6 +761,8 @@ export async function control(root) {
       </div>
 
       ${lifecyclePosition(project, reconciliation)}
+
+      ${acceptancePanel(acceptance)}
 
       ${workstreamPanel(workstreams)}
 
@@ -2015,6 +2021,12 @@ export async function control(root) {
     const spec = COMMANDS[button.dataset.command];
     if (!spec) return;
     if (await command(spec)) await draw();
+  });
+
+  root.addEventListener('click', async (event) => {
+    const button = event.target.closest('[data-acceptance]');
+    if (!button) return;
+    if (await acceptanceAction(projectId, acceptance, button)) await draw();
   });
 
   // The senior professional's read of the gate verdict, chaired as the

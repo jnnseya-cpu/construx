@@ -5,7 +5,7 @@ import * as stages from '../src/lifecycle/stages.ts';
 import * as workstreams from '../src/lifecycle/workstreams.ts';
 import { Platform } from '../src/platform.ts';
 import { seedDemoProject, type SeedResult } from '../src/seed.ts';
-import { throwsCode } from './helpers.ts';
+import { throwsCode, approveContractForTest } from './helpers.ts';
 
 /**
  * AC-06 — a stage change is not permission to close somebody else's work.
@@ -50,6 +50,7 @@ function bid(name: string): ReturnType<Platform['context']> {
     startingPhase: 'TENDER',
     startingPhaseReason: 'Pricing the client design against their bill of quantities.',
   } as Parameters<typeof structure.createProject>[1]);
+  approveContractForTest(platform, created.projectId);
   return platform.context(seed.users.admin!.auth, created.projectId, { source: 'WEB' });
 }
 

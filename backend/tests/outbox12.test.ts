@@ -14,6 +14,7 @@ import {
 } from '../src/developer/webhooks.ts';
 import { Platform } from '../src/platform.ts';
 import { seedDemoProject, type SeedResult } from '../src/seed.ts';
+import { approveContractForTest } from './helpers.ts';
 
 /**
  * AC-12 — the outbox fails and the conversion stands.
@@ -73,6 +74,7 @@ function bid(name: string): ReturnType<Platform['context']> {
     startingPhase: 'TENDER',
     startingPhaseReason: 'Pricing the client design against their bill of quantities.',
   } as Parameters<typeof structure.createProject>[1]);
+  approveContractForTest(platform, created.projectId);
   return platform.context(seed.users.admin!.auth, created.projectId, { source: 'WEB' });
 }
 

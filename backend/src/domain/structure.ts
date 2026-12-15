@@ -10,6 +10,7 @@ import * as stages from '../lifecycle/stages.ts';
 import { openInheritanceRegister } from './inheritance.ts';
 import { scopesForRoles } from '../identity/scopes.ts';
 import { openConversionWorkstreams, type WorkstreamType } from '../lifecycle/workstreams.ts';
+import { assertContractAccepted } from './contractacceptance.ts';
 import {
   assertStartingPhase,
   assertTransitionAllowed,
@@ -1411,6 +1412,12 @@ export function convertToDelivery(
     );
   }
 
+  // The five approvals before a contract is accepted: strategic, technical,
+  // commercial, contractual and financial, each independently challenged, and
+  // not all given by one person (`domain/contractacceptance.ts`). Nobody makes a
+  // won tender a live contract around them.
+  const acceptance = assertContractAccepted(ctx);
+
   const now = new Date().toISOString();
 
   /*
@@ -1570,6 +1577,11 @@ export function convertToDelivery(
       lifecycleStateAt: now,
       lifecycleStateBy: ctx.auth.actorId,
       lifecycleStateReason: input.justification,
+      // Who gave each of the five approvals the acceptance rests on, kept with the award.
+      contractAcceptance: {
+        approvals: acceptance.areas.map((entry) => ({ area: entry.area, decidedBy: entry.decision!.decidedBy, decidedAt: entry.decision!.decidedAt })),
+        conditions: acceptance.conditions,
+      },
       lifecycleHistory: [
         ...((project.state.lifecycleHistory as Array<Record<string, unknown>>) ?? []),
         { from: currentLifecycleState(project.state), to: 'LIVE_MOBILISING', at: now, by: ctx.auth.actorId, reason: input.justification },

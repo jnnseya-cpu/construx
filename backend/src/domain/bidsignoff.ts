@@ -83,8 +83,8 @@ function current(ctx: EngineContext, invitationId: string): SignOffState {
     : { id: refFor(invitationId).refId, invitationId, approvals: [], files: {} };
 }
 
-/** What each area approves, as it stands now — or why there is nothing to approve. */
-function snapshotOf(ctx: EngineContext, area: SignOffArea): { snapshot?: Snapshot; missing?: string } {
+/** What each area approves, as it stands now — or why there is nothing to approve. Shared with the contract approvals. */
+export function signOffSnapshot(ctx: EngineContext, area: SignOffArea): { snapshot?: Snapshot; missing?: string } {
   if (area === 'COMMERCIAL') {
     const estimate = ctx.ledger.list(ctx.projectId, 'Estimate').map((record) => record.state).at(-1);
     if (!estimate) return { missing: 'The job has not been priced.' };
@@ -132,7 +132,7 @@ export function signOffPosition(ctx: EngineContext): SignOffPosition {
   const approvals = SIGN_OFF_AREAS.map((area) => {
     const latest = state.approvals.filter((entry) => entry.area === area).at(-1);
     if (!latest) return { area, status: 'NONE' as const, detail: 'Not yet approved.' };
-    const now = snapshotOf(ctx, area);
+    const now = signOffSnapshot(ctx, area);
     const stale = !now.snapshot || !same(latest.snapshot, now.snapshot);
     return {
       area,
@@ -191,7 +191,7 @@ export function approve(ctx: EngineContext, input: { area: SignOffArea; note: st
     }
     title = signatory.title;
   }
-  const now = snapshotOf(ctx, input.area);
+  const now = signOffSnapshot(ctx, input.area);
   if (!now.snapshot) throw new DomainError('NOTHING_TO_APPROVE', now.missing ?? 'There is nothing to approve yet.', 409);
   const state = current(ctx, invitationId);
   const entry: ApprovalEntry = {

@@ -944,6 +944,13 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('IMS_CONSULTATION_ANSWERED', 'ImsConsultation', 'UPDATE', 'GOVERNANCE'),
   def('BID_SIGN_OFF_RECORDED', 'BidSignOff', 'APPROVE', 'PROCUREMENT', { creates: true }),
   def('SUBMISSION_FILE_RECORDED', 'BidSignOff', 'UPDATE', 'PROCUREMENT', { creates: true }),
+  // The five approvals before a contract is accepted (`domain/contractacceptance.ts`):
+  // a written assessment, an independent challenge, its answer, a decision.
+  // A person's, every one — never an agent's.
+  def('CONTRACT_ACCEPTANCE_ASSESSED', 'ContractAcceptance', 'UPDATE', 'PROCUREMENT', { creates: true }),
+  def('CONTRACT_ACCEPTANCE_CHALLENGED', 'ContractAcceptance', 'UPDATE', 'PROCUREMENT'),
+  def('CONTRACT_ACCEPTANCE_CHALLENGE_ANSWERED', 'ContractAcceptance', 'UPDATE', 'PROCUREMENT'),
+  def('CONTRACT_ACCEPTANCE_DECIDED', 'ContractAcceptance', 'APPROVE', 'PROCUREMENT'),
   // A compliance undertaking confirmed: the agent drafts the statement, a person
   // confirms it is true, so the confirmation is a human act, not aiAllowed.
   def('REQUIREMENT_UNDERTAKEN', 'ITTAnalysis', 'UPDATE', 'PROCUREMENT'),
