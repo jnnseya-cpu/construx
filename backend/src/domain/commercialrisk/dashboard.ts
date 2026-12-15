@@ -8,6 +8,7 @@ import { responsibilityMatrix } from '../responsibility.ts';
 import { liveProjects } from '../structure.ts';
 import { governanceProject, percent, personOnly, text, today } from './common.ts';
 import { lossEscalationOf, positionOf, type ForecastPosition, type LossEscalation } from './forecasts.ts';
+import { bidReturnOf, collectionsOf, type BidReturn, type Collections } from './metrics.ts';
 import {
   authoriseRead,
   bondRegister,
@@ -53,6 +54,8 @@ export const NUMERIC_INDICATORS = [
   'overdueReceivables',
   'procurementVariance',
   'bondingCapacity',
+  'collections',
+  'bidReturn',
 ] as const;
 export type NumericIndicator = (typeof NUMERIC_INDICATORS)[number];
 
@@ -66,9 +69,14 @@ export const INDICATORS: ReadonlyArray<{ key: string; label: string; scope: 'PRO
   { key: 'supplierConcerns', label: 'Critical supplier concerns', scope: 'PROJECT' },
   { key: 'bondingCapacity', label: 'Available bonding capacity', scope: 'COMPANY', unit: '%', higherIsBetter: true },
   { key: 'fundingShortfall', label: 'Material funding shortfall', scope: 'COMPANY' },
+  { key: 'collections', label: 'Collections against amounts due', scope: 'COMPANY', unit: '%', higherIsBetter: true },
+  { key: 'bidReturn', label: 'Return on bid investment', scope: 'COMPANY', unit: '×', higherIsBetter: true },
 ];
 
-const HIGHER_IS_BETTER = new Set<string>(['cashRunway', 'bondingCapacity']);
+const HIGHER_IS_BETTER = new Set<string>(['cashRunway', 'bondingCapacity', 'collections', 'bidReturn']);
+/** Indicators with a stated target, where meeting the target exactly is green rather than the boundary amber. */
+const TARGET_MET_IS_GREEN = new Set<string>(['collections', 'bidReturn']);
+const COMPANY_ONLY = new Set<string>(['cashRunway', 'bondingCapacity', 'collections', 'bidReturn']);
 
 export type Threshold = { amber: number; red: number; calibratedBy: string };
 
@@ -142,7 +150,7 @@ export function setThresholds(ctx: EngineContext, input: { calibrations: Calibra
     if (!(NUMERIC_INDICATORS as readonly string[]).includes(entry.indicator)) fail(`indicator is one of ${NUMERIC_INDICATORS.join(', ')}`);
     if (entry.sizeBand !== undefined && !bands.has(entry.sizeBand as never)) fail(`sizeBand is one of ${[...bands].join(', ')}`);
     if (entry.riskClass !== undefined && !(RISK_CLASSES as readonly string[]).includes(entry.riskClass)) fail(`riskClass is one of ${RISK_CLASSES.join(', ')}`);
-    const company = entry.indicator === 'cashRunway' || entry.indicator === 'bondingCapacity';
+    const company = COMPANY_ONLY.has(entry.indicator);
     if (company && (entry.sizeBand !== undefined || entry.riskClass !== undefined)) fail('a company-wide indicator is calibrated for the whole company, not by project size or risk');
     const amber = percent(entry.amber, `${field}.amber`, 1000);
     const red = percent(entry.red, `${field}.red`, 1000);
@@ -195,6 +203,7 @@ export function thresholdFor(calibrations: Calibration[], indicator: NumericIndi
 }
 
 export function judge(indicator: string, value: number, threshold: Threshold): 'GREEN' | 'AMBER' | 'RED' {
+  if (TARGET_MET_IS_GREEN.has(indicator)) return value >= threshold.amber ? 'GREEN' : value >= threshold.red ? 'AMBER' : 'RED';
   if (HIGHER_IS_BETTER.has(indicator)) return value > threshold.amber ? 'GREEN' : value >= threshold.red ? 'AMBER' : 'RED';
   return value < threshold.amber ? 'GREEN' : value <= threshold.red ? 'AMBER' : 'RED';
 }
@@ -490,6 +499,8 @@ export type Dashboard = {
   /** A forecast inability to meet obligations — shown first, whatever colour anything else is. */
   escalation: { required: boolean; detail?: string; open: FundingEscalation | null; losses: Array<{ projectId: string; name: string; escalation: LossEscalation }> };
   concentration: Concentration;
+  collections: Collections;
+  bidReturn: BidReturn;
   financialPosition: CompanyFinancialPosition | null;
   latestStressTest: StressTest | null;
   previous: { week: string; takenAt: string; companyWorst: Rag; projects: Array<{ projectId: string; worst: Rag }> } | null;
@@ -546,6 +557,24 @@ export function buildDashboard(ctx: EngineContext, day = today()): Dashboard {
     detail: funding.detail,
   });
 
+  const collections = collectionsOf(ctx, day);
+  const collectionsThreshold = thresholdFor(calibrations, 'collections', null, null);
+  if (collections.percent === null) {
+    company.push({ key: 'collections', label: label('collections'), status: 'NOT_MEASURED', display: 'N/A', detail: `Nothing fell due to the company between ${collections.fromDate} and ${collections.toDate}.` });
+  } else {
+    company.push(numeric('collections', collections.percent, collectionsThreshold, `${collections.percent.toFixed(1)}%`, `${collections.settledMinor} settled of ${collections.dueMinor} due on ${collections.certificates} certificate${collections.certificates === 1 ? '' : 's'} with a final date for payment from ${collections.fromDate} to ${collections.toDate}. Disputed ${collections.disputedMinor}; overdue ${collections.overdueMinor}.`));
+  }
+  const bidReturn = bidReturnOf(ctx, config.commercialRisk.thresholds.bidReturn.amber);
+  const bidThreshold = thresholdFor(calibrations, 'bidReturn', null, null);
+  if (bidReturn.total.bids === 0) {
+    company.push(notMeasured('bidReturn', 'No bid spend has been recorded.'));
+  } else if (bidReturn.total.returnMultiple === null) {
+    company.push(notMeasured('bidReturn', bidReturn.total.notMeasuredBecause ?? 'Not measured.'));
+  } else {
+    const multiple = bidReturn.total.returnMultiple;
+    company.push(numeric('bidReturn', multiple, bidThreshold, `${multiple.toFixed(1)}×`, `Contribution of ${bidReturn.total.contributionMinor} from ${bidReturn.total.won} won of ${bidReturn.total.bids} bids, against bid spend of ${bidReturn.total.bidSpendMinor}. ${bidReturn.total.repeatWins} repeat win${bidReturn.total.repeatWins === 1 ? '' : 's'}.`));
+  }
+
   const week = isoWeek(day);
   const previous = ctx.ledger
     .list(governanceProject(ctx), 'ExecutiveDashboardSnapshot')
@@ -566,6 +595,8 @@ export function buildDashboard(ctx: EngineContext, day = today()): Dashboard {
       losses: rows.filter((row) => row.lossEscalation).map((row) => ({ projectId: row.projectId, name: row.name, escalation: row.lossEscalation! })),
     },
     concentration: concentrationOf(rows),
+    collections,
+    bidReturn,
     financialPosition: position,
     latestStressTest: latestStress,
     previous: previous

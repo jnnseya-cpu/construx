@@ -8,7 +8,9 @@
  * required and that the loss has gone to the directors; a director resolves it
  * through the form, and the adoption is recorded as an override. Then the
  * Commercial Risk page: the dashboard, the financial position recorded through
- * its form, and the override on the register.
+ * its form, and the override on the register. A supplier hire cancelled
+ * after six of its 24 months shows £450,000 unmatched (T04); a level 3
+ * intervention is declared with its freeze, and an issue closed on its proof.
  *
  *   npm install --no-save playwright-core
  *   node tools/commercialriskwalk.mjs
@@ -155,6 +157,24 @@ try {
   if (logger.errors.length) fail('no script errors on the change', logger.errors.join('; '));
   await logger.close();
 
+  // T04 through the screen: a 24-month hire at £25,000 a month that began six months ago.
+  const hirer = await as(director, 'control', '[data-termination-panel]');
+  await hirer.page.click('[data-closeout="obligation"]');
+  const sixMonthsAgo = (() => {
+    const at = new Date();
+    at.setUTCMonth(at.getUTCMonth() - 6);
+    return at.toISOString().slice(0, 10);
+  })();
+  await submitForm(hirer.page, { supplier: 'Tower Crane Hire Ltd', description: 'Two tower cranes on a fixed 24-month hire', mode: 'PRINCIPAL', monthly: '25000', startsOn: sixMonthsAgo, termMonths: '24', coverage: '100000', coverageBasis: 'Clause 90.4: the client pays demobilisation only' });
+  await hirer.page.waitForFunction(() => /Tower Crane Hire/.test(document.querySelector('[data-termination-panel]')?.textContent ?? ''), null, { timeout: 10_000 });
+  const exposureText = await hirer.page.locator('[data-termination-panel]').innerText();
+  if (/£450,000\.00/.test(exposureText) && /Unmatched £350,000\.00/i.test(exposureText) && /Awaiting classification/i.test(exposureText)) ok('a cancelled hire leaves £450,000, flagged unmatched and waiting for finance');
+  else fail('the termination exposure reads £450,000 unmatched', exposureText.slice(0, 400));
+  if (/Financial record/i.test(await hirer.page.locator('[data-closeout-panel]').innerText())) ok('the financial record panel is on the live project');
+  else fail('the financial record panel is shown');
+  if (hirer.errors.length) fail('no script errors on termination exposure', hirer.errors.join('; '));
+  await hirer.close();
+
   const fourth = await as(director, 'commercialRisk', 'h1');
   await fourth.page.waitForFunction(() => /Live projects/.test(document.body.textContent ?? ''), null, { timeout: 15_000 });
   const page = await fourth.page.locator('#view').innerText();
@@ -176,6 +196,24 @@ try {
   await fourth.page.selectOption('[data-scenario]', 'COMBINED');
   await fourth.page.waitForFunction(() => document.querySelector('[data-scenario]')?.value === 'COMBINED', null, { timeout: 10_000 });
   ok('a library scenario can be chosen');
+
+  // C11: a level 3 intervention with the freeze, declared through the form.
+  await fourth.page.click('[data-risk="declare"]');
+  await submitForm(fourth.page, { level: '3', reason: 'Forecast cash deficit in week nine on the current portfolio.', ownerId: director.id, amount: '500000', freeze: true });
+  await fourth.page.waitForFunction(() => /Frozen/.test(document.querySelector('[data-interventions]')?.textContent ?? ''), null, { timeout: 10_000 });
+  const interventionText = await fourth.page.locator('[data-interventions]').innerText();
+  if (/Level 3/.test(interventionText) && /Director review within 24 hours/.test(interventionText) && /Recovery plan/.test(interventionText)) ok('a level 3 intervention raises the review and the recovery plan, and freezes new commitments');
+  else fail('the intervention shows its actions and the freeze', interventionText.slice(0, 400));
+
+  // C10–C12: an issue closed on its proof, not on acknowledgement.
+  await fourth.page.click('[data-risk="raiseIssue"]');
+  await submitForm(fourth.page, { title: 'Chase the late valuation', severity: 'STANDARD', ownerId: qs.id, amount: '40000', action: 'Chase the client for the valuation response.' });
+  const row = fourth.page.locator('[data-issues] tr', { hasText: 'Chase the late valuation' });
+  await row.waitFor({ timeout: 10_000 });
+  await row.locator('[data-risk="resolveIssue"]').click();
+  await submitForm(fourth.page, { proof: 'Valuation response received, reference VR-19.' });
+  await fourth.page.waitForFunction(() => [...document.querySelectorAll('[data-issues] tr')].some((tr) => /Chase the late valuation/.test(tr.textContent) && /closed/i.test(tr.textContent) && /VR-19/.test(tr.textContent)), null, { timeout: 10_000 });
+  ok('an issue is raised with an owner and closed on its proof');
   if (fourth.errors.length) fail('no script errors on the dashboard', fourth.errors.join('; '));
   await fourth.close();
 

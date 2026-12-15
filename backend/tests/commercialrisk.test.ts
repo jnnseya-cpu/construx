@@ -418,7 +418,7 @@ describe('over the API', () => {
   it('serves the dashboard to the commercial level and refuses the site', async () => {
     const view = await send('GET', '/v1/commercial-risk/dashboard', token(director.id));
     assert.equal(view.status, 200);
-    assert.equal(view.json.company.length, 4);
+    assert.equal(view.json.company.length, 6, 'runway, bonding, supplier concerns, funding, collections and bid return');
     assert.equal((await send('GET', '/v1/commercial-risk/dashboard', token(seed.users.siteManager!.id))).status, 403);
   });
 

@@ -2214,6 +2214,14 @@ export const config = {
       overdueReceivables: { amber: 5, red: 10 },
       procurementVariance: { amber: 2, red: 5 },
       bondingCapacity: { amber: 30, red: 15 },
+      /**
+       * Settled ÷ due for the 13-week cohort, in per cent. The specification's
+       * target is 95% and meeting it is green; the red line at 85% is a starter
+       * value of the platform's, not the specification's — calibrate it.
+       */
+      collections: { amber: 95, red: 85 },
+      /** (Contribution − bid spend) ÷ bid spend. Target 3× and meeting it is green; below 0× the bids did not pay for themselves. */
+      bidReturn: { amber: 3, red: 0 },
     },
     /** Contract-size bands the thresholds can be calibrated by, upper bounds in minor units; the last band is open. */
     sizeBands: [

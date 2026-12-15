@@ -398,7 +398,12 @@ import * as riskLiquidity from '../domain/commercialrisk/liquidity.ts';
 import * as riskOverrides from '../domain/commercialrisk/overrides.ts';
 import * as riskPricing from '../domain/commercialrisk/pricing.ts';
 import * as riskRegisters from '../domain/commercialrisk/registers.ts';
-import { evaluateTenant as evaluateCommercialRisk, routeChange } from '../ops/commercialrisk.ts';
+import { announceIntervention, evaluateTenant as evaluateCommercialRisk, routeChange } from '../ops/commercialrisk.ts';
+import * as riskIssues from '../domain/commercialrisk/issues.ts';
+import * as riskIntervention from '../domain/commercialrisk/intervention.ts';
+import * as riskCloseout from '../domain/commercialrisk/closeout.ts';
+import * as riskTermination from '../domain/commercialrisk/termination.ts';
+import { recheck as recheckIssueRule } from '../domain/commercialrisk/rules.ts';
 import { readConsent, resolveAudience, resolveUnsubscribe, setConsent } from '../messaging/audience.ts';
 import {
   deliveriesFor,
@@ -12855,6 +12860,233 @@ export const ROUTES: Route[] = [
       additionalProperties: false,
     },
     handler: (platform, ctx) => riskCostToComplete.recordWorkCodeForecasts(projectContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/financial-closeout',
+    readOnly: true,
+    description: 'The financial record after practical completion: what keeps it open — defects, retention, final accounts, live bonds, open issues — and its close and reopen history',
+    handler: (platform, ctx) => riskCloseout.closeoutPosition(projectContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/financial-closeout',
+    description: 'Close the financial record on a reconciled settlement — refused while anything is still owed, held or exposed',
+    schema: {
+      type: 'object',
+      required: ['settlementReference', 'note'],
+      properties: { settlementReference: { type: 'string', maxLength: 200 }, note: { type: 'string', maxLength: 2000 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => riskCloseout.closeFinancialRecord(projectContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/financial-closeout/reopen',
+    description: 'Reopen a closed financial record for a later claim, naming the claim and the reason',
+    schema: {
+      type: 'object',
+      required: ['claimReference', 'reason'],
+      properties: { claimReference: { type: 'string', maxLength: 200 }, reason: { type: 'string', maxLength: 2000 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => riskCloseout.reopenFinancialRecord(projectContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/termination-obligations',
+    readOnly: true,
+    description: 'Supplier obligations that outlive a client cancellation: gross unavoidable cost, verified relief, residual and whether the client contract covers it (?cancelAfterMonths= for a scenario)',
+    handler: (platform, ctx) => {
+      const months = ctx.query.get('cancelAfterMonths');
+      return riskTermination.terminationRegister(projectContext(platform, ctx), months === null || months === '' ? undefined : Number(months));
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/termination-obligations',
+    description: 'Record a supplier obligation — its mode, monthly cost, term, break, notice, fee, relief and what the client contract covers on termination',
+    schema: {
+      type: 'object',
+      required: ['supplier', 'description', 'mode', 'monthlyMinor', 'startsOn', 'termMonths', 'clientCoverageMinor', 'clientCoverageBasis'],
+      properties: {
+        supplier: { type: 'string', maxLength: 200 },
+        description: { type: 'string', maxLength: 1000 },
+        mode: { type: 'string', enum: [...riskTermination.OBLIGATION_MODES] },
+        monthlyMinor: { type: 'integer', minimum: 1 },
+        startsOn: { type: 'string', maxLength: 10 },
+        termMonths: { type: 'integer', minimum: 1, maximum: 600 },
+        earliestBreakMonth: { type: 'integer', minimum: 0, maximum: 600 },
+        noticeMonths: { type: 'integer', minimum: 0, maximum: 600 },
+        terminationFeeMinor: { type: 'integer', minimum: 0 },
+        reliefs: {
+          type: 'array',
+          maxItems: 50,
+          items: {
+            type: 'object',
+            required: ['description', 'fromMonth', 'toMonth', 'amountMinor', 'verified'],
+            properties: { description: { type: 'string', maxLength: 500 }, fromMonth: { type: 'integer', minimum: 0 }, toMonth: { type: 'integer', minimum: 1 }, amountMinor: { type: 'integer', minimum: 1 }, verified: { type: 'boolean' }, evidence: { type: 'string', maxLength: 1000 } },
+            additionalProperties: false,
+          },
+        },
+        clientCoverageMinor: { type: 'integer', minimum: 0 },
+        clientCoverageBasis: { type: 'string', maxLength: 1000 },
+        recoveryExpectedOn: { type: 'string', maxLength: 10 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => riskTermination.recordObligation(projectContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/termination-obligations/:obligationId/classification',
+    description: 'Finance classifies an integration or principal obligation as principal or agent',
+    schema: {
+      type: 'object',
+      required: ['treatment', 'note'],
+      properties: { treatment: { type: 'string', enum: ['PRINCIPAL', 'AGENT'] }, note: { type: 'string', maxLength: 1000 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => riskTermination.classifyObligation(projectContext(platform, ctx), String(ctx.params.obligationId), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/commercial-risk/issues',
+    readOnly: true,
+    description: 'Every warning turned into an assigned action: owner, amount at risk, action, due date and closure proof',
+    handler: (platform, ctx) => riskIssues.issues(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/issues',
+    description: 'Raise a commercial issue with an owner, amount at risk, action and due date — optionally tied to the rule it came from',
+    schema: {
+      type: 'object',
+      required: ['title', 'severity', 'ownerId', 'amountAtRiskMinor', 'action', 'dueDate'],
+      properties: {
+        projectId: { type: 'string', maxLength: 100 },
+        title: { type: 'string', maxLength: 300 },
+        severity: { type: 'string', enum: [...riskIssues.ISSUE_SEVERITIES] },
+        ownerId: { type: 'string', maxLength: 100 },
+        amountAtRiskMinor: { type: 'integer', minimum: 0 },
+        action: { type: 'string', maxLength: 2000 },
+        dueDate: { type: 'string', maxLength: 10 },
+        rule: { type: 'string', enum: [...riskIssues.ISSUE_RULES] },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => {
+      const people = platform.users(auth(ctx).tenantId).map((user) => ({ id: user.id, status: user.status }));
+      return riskIssues.raiseIssue(tenantContext(platform, ctx), body(ctx), people);
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/issues/:issueId/resolve',
+    description: 'Record the closure proof; the rule the issue came from is rechecked, and a serious issue then waits for independent confirmation. Acknowledgement alone keeps it open.',
+    schema: { type: 'object', required: ['proof'], properties: { proof: { type: 'string', maxLength: 2000 } }, additionalProperties: false },
+    handler: (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      return riskIssues.resolveIssue(company, String(ctx.params.issueId), body(ctx), (issue) => recheckIssueRule(company, issue));
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/issues/:issueId/confirmation',
+    description: 'Confirm a serious issue’s closure — somebody other than the person who recorded the proof',
+    schema: { type: 'object', required: ['note'], properties: { note: { type: 'string', maxLength: 2000 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskIssues.confirmIssue(tenantContext(platform, ctx), String(ctx.params.issueId), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/commercial-risk/interventions',
+    readOnly: true,
+    description: 'Interventions at levels 2, 3 and 4, their required actions, freeze and daily forecast, and the level the dashboard suggests',
+    handler: (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      const list = riskIntervention.interventions(company);
+      return { interventions: list, recommendation: riskIntervention.recommendedLevel(riskDashboard.buildDashboard(company)) };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/interventions',
+    description: 'Declare an intervention: level 2 assigns recovery; level 3 alerts the directors, sets a 24-hour review, daily forecasts and an optional freeze; level 4 also opens professional advice and creditor impact',
+    schema: {
+      type: 'object',
+      required: ['level', 'reason', 'ownerId', 'amountAtRiskMinor'],
+      properties: {
+        level: { type: 'integer', enum: [2, 3, 4] },
+        projectId: { type: 'string', maxLength: 100 },
+        reason: { type: 'string', maxLength: 2000 },
+        ownerId: { type: 'string', maxLength: 100 },
+        amountAtRiskMinor: { type: 'integer', minimum: 0 },
+        freeze: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
+    handler: async (platform, ctx) => {
+      const people = platform.users(auth(ctx).tenantId).map((user) => ({ id: user.id, status: user.status }));
+      const result = riskIntervention.declareIntervention(tenantContext(platform, ctx), body(ctx), people);
+      const told = await announceIntervention(platform, result.intervention).catch((error: unknown) => {
+        process.stderr.write(`[commercial-risk] intervention notice failed: ${error instanceof Error ? error.message : String(error)}\n`);
+        return 0;
+      });
+      return { ...result, directorsTold: told };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/interventions/:interventionId/freeze',
+    description: 'Set or lift the discretionary freeze on new commitments (level 3 or 4)',
+    schema: { type: 'object', required: ['frozen', 'reason'], properties: { frozen: { type: 'boolean' }, reason: { type: 'string', maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskIntervention.setFreeze(tenantContext(platform, ctx), String(ctx.params.interventionId), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/interventions/:interventionId/advice',
+    description: 'Record the professional advice taken on a level 4 intervention',
+    schema: { type: 'object', required: ['adviser', 'summary'], properties: { adviser: { type: 'string', maxLength: 200 }, summary: { type: 'string', maxLength: 4000 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskIntervention.recordAdvice(tenantContext(platform, ctx), String(ctx.params.interventionId), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/interventions/:interventionId/creditor-impact',
+    description: 'Record each creditor, what is owed, when it falls due and the effect on them, on a level 4 intervention',
+    schema: {
+      type: 'object',
+      required: ['creditors', 'note'],
+      properties: {
+        creditors: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 500,
+          items: {
+            type: 'object',
+            required: ['name', 'owedMinor', 'dueDate', 'impact'],
+            properties: { name: { type: 'string', maxLength: 200 }, owedMinor: { type: 'integer', minimum: 0 }, dueDate: { type: 'string', maxLength: 10 }, impact: { type: 'string', maxLength: 1000 } },
+            additionalProperties: false,
+          },
+        },
+        note: { type: 'string', maxLength: 2000 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => riskIntervention.recordCreditorImpact(tenantContext(platform, ctx), String(ctx.params.interventionId), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/interventions/:interventionId/close',
+    description: 'Close an intervention once every action it raised is closed; its freeze goes with it',
+    schema: { type: 'object', required: ['note'], properties: { note: { type: 'string', maxLength: 2000 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskIntervention.closeIntervention(tenantContext(platform, ctx), String(ctx.params.interventionId), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/commercial-risk/closeouts',
+    readOnly: true,
+    description: 'Completed projects whose financial record is still open, and why',
+    handler: (platform, ctx) => riskCloseout.openCloseouts(tenantContext(platform, ctx)),
   },
   {
     method: 'GET',

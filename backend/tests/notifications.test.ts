@@ -60,8 +60,8 @@ before(async () => {
 });
 
 describe('the catalogue', () => {
-  it('holds 199 events across 15 categories', () => {
-    assert.equal(NOTIFICATION_EVENTS.length, 199);
+  it('holds 201 events across 15 categories', () => {
+    assert.equal(NOTIFICATION_EVENTS.length, 201);
     assert.equal(CATEGORIES.length, 15);
     assert.equal(new Set(CATEGORIES.map((c) => CATEGORY_TITLES[c])).size, 15, 'two categories share a title');
   });
@@ -112,7 +112,7 @@ describe('the catalogue', () => {
     assert.deepEqual(unreachable, NO_INAPP_RECIPIENT, 'an event skips in-app without being named here');
 
     assert.equal(coverage.INAPP, NOTIFICATION_EVENTS.length - NO_INAPP_RECIPIENT.length);
-    assert.equal(coverage.EMAIL, 152);
+    assert.equal(coverage.EMAIL, 154);
     assert.equal(coverage.SMS, 18);
     assert.equal(coverage.PUSH, 28);
   });
@@ -125,8 +125,8 @@ describe('the catalogue', () => {
     assert.equal(channelCoverage().WHATSAPP, 0);
   });
 
-  it('carries 38 mandatory notices, and they are the ones that matter', () => {
-    assert.equal(mandatoryEvents().length, 38);
+  it('carries 39 mandatory notices, and they are the ones that matter', () => {
+    assert.equal(mandatoryEvents().length, 39);
 
     // Spot-checked by name rather than by count alone. A count stays green if
     // somebody moves the flag from "account locked" to "task assigned".
@@ -158,6 +158,7 @@ describe('the catalogue', () => {
       'commercial.funding_shortfall',
       'commercial.forecast_loss',
       'commercial.change_deadline',
+      'commercial.intervention',
     ]) {
       assert.equal(requireEvent(code).mandatory, true, `${code} stopped being mandatory`);
     }

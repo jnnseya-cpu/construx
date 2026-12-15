@@ -41777,12 +41777,104 @@ per work code, versioned and attributed. Absent sources are named.
 Tests `tests/changes.test.ts` (6). Walked: the commercial risk walk logs a
 change through the panel with a contract deadline inside 48 hours.
 
+**Warnings turned into assigned actions (C10–C12)** (`issues.ts`, `rules.ts`,
+section *Issues* on the Commercial Risk page): every issue carries an owner (an
+active person of the company), an amount at risk, an action and a due date, and
+shows overdue past it. Acknowledging one does nothing: it closes only on its
+closure proof (`POST /v1/commercial-risk/issues/:id/resolve`, the
+specification's own path), and an issue raised from a rule — funding deficit
+(`C05_FUNDING`), forecast loss (`C09_FORECAST_LOSS`), close-out (`C12_CLOSEOUT`),
+the level 4 records (`C11_ADVICE`, `C11_CREDITOR_IMPACT`) — is refused with
+`RECALCULATION_FAILS` while that rule still fails when checked again by the
+module that owns it. A serious issue waits for confirmation by somebody other
+than the person who recorded the proof (`CONFIRMATION_NOT_INDEPENDENT`).
+
+**Intervention (C11)** (`intervention.ts`, section *Intervention*): a director
+declares level 2, 3 or 4 — the platform only suggests, from the dashboard
+(a forecast inability to pay suggests 3; a forecast loss or a red indicator 2;
+level 4 is never suggested). Level 2 raises a recovery plan due in five working
+days (`addBusinessDays`, the existing calendar). Level 3 tells the directors at
+once (`commercial.intervention`, mandatory), raises a review due within 24
+hours, requires a forecast every day while it is open (shown due when none has
+been submitted for 24 hours), and allows the discretionary freeze. Level 4 also
+raises professional advice and a creditor impact record, both due the day it is
+declared and closed only once each is recorded on the intervention. The freeze
+appears as a failing `C11_FREEZE` check on every funding release evaluation, so
+no new work is committed to while it holds; it never touches a sum that is due,
+a statutory notice or a safety duty, and there is no way to make it. Set and
+lifted with reasons, every change kept; an intervention closes only once every
+action it raised is closed, and its freeze goes with it. Insolvency is never
+decided by the platform.
+
+**Financial close-out (C12, T12)** (`closeout.ts`, panel *Financial record* on
+the Control screen, section *Financial close-out* on the Commercial Risk page):
+from the practical completion certificate the project's financial record is
+open, and it stays open while any of these stands — each read from the module
+that owns it: defects open or deferred on the completion inspection; open
+liability provisions; retention the client still holds
+(`retention.retentionPosition`) or we hold on a subcontractor
+(`retentionliability.retentionRegister`); a subcontract final account not
+closed; no main final account agreed, or agreed and unpaid on the value chain;
+a live bond on the register, or a bond or guarantee recorded at close-out
+without a released, returned, discharged or expired status; an open commercial
+issue on the project. A read the person's role is refused is itself a blocker,
+never a pass. Closure is BUDGET_COST approval on a named settlement, refused
+with every reason (`CLOSEOUT_BLOCKED`); a later claim reopens it with the claim
+and the reason, every close and reopen kept. The sweep reminds the directors
+once an ISO week per completed project still open (`commercial.closeout_open`),
+with why. T12: completion with an open defect provision, retention held and a
+live bond keeps the record open and sends the reminder.
+
+**Termination exposure (C04 ETABLIX side, T04)** (`termination.ts`, panel
+*Termination exposure* on the Control screen): each supplier obligation — mode
+(advisory, integration, principal), monthly cost, start and term, any break and
+notice, any fee, relief and what the client contract pays back on termination.
+If the client cancels after a month, the residual is every month still
+committed plus the fee, less relief that is verified (with its evidence), inside
+the committed months and never overlapping other relief (`RELIEF_OVERLAPS`),
+never more than the gross; recovery from the client is dated separately and not
+netted. Where the residual exceeds the client coverage the obligation is
+unmatched and flagged. An integration or principal obligation waits for finance
+to classify it principal or agent. T04: £25,000 a month for 24 months, cancelled
+after six with no relief → £450,000 gross residual; against £100,000 coverage,
+£350,000 unmatched. The register reads every obligation as cancelled today, or
+after a given month (`?cancelAfterMonths=`).
+
+**Collections and bid investment return (C10)** (`metrics.ts`, two more company
+indicators on the dashboard and the section *Return on bid investment*):
+collections is settled against due over the amounts due for the certificates to
+the company whose final date for payment fell in the last 13 weeks, due being
+the notified sum less what an effective pay-less notice withheld; disputed and
+overdue are shown apart, and nothing due reads N/A, never 100%. The target is
+95% and meeting it is green; the red line at 85% is a starter value of the
+platform's, not the specification's (`config.commercialRisk.thresholds`,
+calibrated like the others). Bid return is contribution less every bid's spend
+over the bid spend, by the year of a bid's first cost — won, lost or open; a
+won project's contribution is its reported forecast profit, and a cohort with a
+won project not yet reported is not measured rather than measured short.
+Target 3× (green at 3×, red below 0×). Repeat wins are counted. Cash return and
+payback are shown as not measured: they need the cash paid out on each won
+project attributed to its bid, which the platform does not record.
+
+**T05 is existing coverage**, not new code: a signed scope v2 with a release
+against v3 holds pending re-acceptance (`tests/agreements.test.ts`, "blocks the
+start of the changed unit only…"), and an external member is denied another
+package (`tests/packagescope.test.ts`).
+
+Tests `tests/commercialcontrols.test.ts` (25). Walked: the commercial risk walk
+records the T04 hire on the Control screen (£450,000, £350,000 unmatched,
+awaiting finance), declares a level 3 intervention with its freeze and closes
+an issue on its proof.
+
 **What is partial, against the uploaded specification** (CONSTRUX Commercial Risk
-Specification): this section and the five approvals cover its C01 buyer and
-score, C02 pricing and quotation coverage, C05/C06 liquidity and loss capacity, C07 bound approvals, C08 changes and clocks, C09 forecasts, dissent and cost to complete, the C10
-runway/margin/change/bonding/concentration metrics and part of C12. Not yet
-built, and recorded so it is not mistaken for done: C02 purchase-order
-revalidation and expected value; C07 contract comparison at award
-reopening changes from the tender terms; C10 collections and bid return; C11
-intervention levels; the tenant issue register with closure proof; fixtures T04, T05
-and T12.
+Specification): this section and the five approvals now cover C01, C02 pricing
+and quotation coverage, C04's termination exposure, C05–C09, C10, C11's
+intervention levels, C12 and fixtures T01–T13. Not yet built, and recorded so it
+is not mistaken for done: C02 purchase-order revalidation and expected value;
+C07 contract comparison at award reopening changes from the tender terms; C11's
+hiring test (against unallocated secured contribution and 1.5× loaded cost) and
+distribution review (finance and board review of legal availability, stressed
+liquidity and obligations); and, for C04's OEM dependencies, the relief clause
+and weekly standby cost — the trade interfaces (`subcoord/interfaces.ts`)
+already carry the controlling party, the required date, the acceptance record
+and the release block on a required interface, and not those two.

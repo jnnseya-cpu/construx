@@ -42,7 +42,7 @@ export async function commercialRisk(root) {
       return 'BASE';
     }
   })();
-  const [bonds, concerns, liabilities, overrides, thresholds, stress, users, buyerRegister, secured, cash] = await Promise.all([
+  const [bonds, concerns, liabilities, overrides, thresholds, stress, users, buyerRegister, secured, cash, interventionView, issueRegister, closeouts] = await Promise.all([
     guarded('/v1/commercial-risk/bonds'),
     guarded('/v1/commercial-risk/supplier-concerns'),
     guarded('/v1/commercial-risk/liabilities'),
@@ -53,6 +53,9 @@ export async function commercialRisk(root) {
     guarded('/v1/commercial-risk/buyers', 'BUSINESS_DEVELOPMENT'),
     guarded('/v1/commercial-risk/secured-work', 'BUSINESS_DEVELOPMENT'),
     guarded(`/v1/commercial-risk/liquidity?scenario=${encodeURIComponent(scenario)}`),
+    guarded('/v1/commercial-risk/interventions'),
+    guarded('/v1/commercial-risk/issues'),
+    guarded('/v1/commercial-risk/closeouts'),
   ]);
   const people = users.users ?? [];
   const nameOf = (id) => people.find((person) => person.id === id)?.name ?? id;
@@ -65,6 +68,15 @@ export async function commercialRisk(root) {
   const rateBuyers = can('BUSINESS_DEVELOPMENT', 'U', company);
   const position = view.financialPosition;
   const failed = (register, what) => (register.error ? notice(`${what} could not be read: ${register.error.message}`, 'warn') : '');
+
+  const activePeople = people.filter((person) => (person.status ?? 'ACTIVE') === 'ACTIVE').map((person) => ({ value: person.id, label: person.name }));
+  const interventionList = interventionView.interventions ?? [];
+  const openInterventions = interventionList.filter((entry) => entry.status === 'OPEN');
+  const recommendation = interventionView.recommendation;
+  const recommendationUnmet = recommendation?.level && !openInterventions.some((entry) => entry.level >= recommendation.level);
+  const issueList = Array.isArray(issueRegister) ? issueRegister : [];
+  const closeoutList = Array.isArray(closeouts) ? closeouts : [];
+  const issueTone = (issue) => (issue.status === 'CLOSED' ? 'ok' : issue.overdue ? 'bad' : issue.status === 'AWAITING_CONFIRMATION' ? 'info' : 'warn');
 
   const projectHeaders = ['Project', 'Value', 'Forecasts', 'Margin deterioration', 'Unapproved change', 'Overdue receivables', 'Unallocated scope', 'Procurement variance', 'Supplier concerns', 'Cash low point'];
 
@@ -97,6 +109,60 @@ export async function commercialRisk(root) {
           ]),
         })}
         ${view.previous ? html`<div class="metric-sub" style="margin-top:6px">Last week kept (${view.previous.week}): the company was ${words(view.previous.companyWorst)}.</div>` : html`<div class="metric-sub" style="margin-top:6px">No earlier week has been kept yet.</div>`}
+      </section>
+
+      <section class="card" style="margin-bottom:14px" data-interventions>
+        <h2>Intervention</h2>
+        <p class="metric-sub">Level 2 assigns a recovery plan within five working days. Level 3 tells the directors at once, sets a review within 24 hours, requires a forecast every day and lets the directors freeze new commitments. Level 4 also opens professional advice and a creditor impact record. The platform suggests; a director declares. It never decides insolvency, and a freeze never stops a sum that is due or a safety duty.</p>
+        ${failed(interventionView, 'Interventions')}
+        ${recommendationUnmet ? notice(html`<b>The dashboard suggests level ${recommendation.level}.</b> <ul>${recommendation.reasons.map((reason) => html`<li>${reason}</li>`)}</ul>`, recommendation.level >= 3 ? 'err' : 'warn') : ''}
+        ${table({
+          headers: ['Level', 'Scope', 'Why', 'Required actions', 'Freeze', 'Daily forecast', ''],
+          rows: interventionList.map((entry) => [
+            html`${badge(`Level ${entry.level}`, entry.level >= 3 ? 'bad' : 'warn')}<div class="metric-sub">${words(entry.status)} · ${date(entry.declaredAt)} by ${nameOf(entry.declaredBy)}</div>`,
+            entry.projectId ? (view.projects.find((row) => row.projectId === entry.projectId)?.name ?? entry.projectId) : 'The company',
+            html`${entry.reason}<div class="metric-sub">at risk ${exact(entry.amountAtRiskMinor)}</div>`,
+            html`${entry.actions.map((action) => html`<div>${badge(words(action.status), issueTone(action))} ${action.title} — due ${date(action.dueDate)}</div>`)}${entry.advice ? html`<div class="metric-sub">Advice: ${entry.advice.adviser}</div>` : ''}${entry.creditorImpact ? html`<div class="metric-sub">${entry.creditorImpact.creditors.length} creditor${entry.creditorImpact.creditors.length === 1 ? '' : 's'} recorded</div>` : ''}`,
+            entry.freeze ? html`${badge('Frozen', 'bad')}<div class="metric-sub">${entry.freeze.reason}</div>` : entry.level >= 3 ? 'Not frozen' : '—',
+            entry.dailyForecast ? (entry.dailyForecast.due ? badge('Due', 'bad') : badge('Up to date', 'ok')) : '—',
+            approve && entry.status === 'OPEN'
+              ? html`<div class="actions">
+                  ${entry.level >= 3 ? html`<button class="btn quiet sm" data-risk="freeze" data-id="${entry.id}" data-frozen="${entry.freeze ? 'no' : 'yes'}">${entry.freeze ? 'Lift the freeze' : 'Freeze new commitments'}</button>` : ''}
+                  ${entry.level === 4 && !entry.advice ? html`<button class="btn quiet sm" data-risk="advice" data-id="${entry.id}">Record the advice</button>` : ''}
+                  ${entry.level === 4 && !entry.creditorImpact ? html`<button class="btn quiet sm" data-risk="creditors" data-id="${entry.id}">Record creditor impact</button>` : ''}
+                  <button class="btn quiet sm" data-risk="closeIntervention" data-id="${entry.id}">Close</button>
+                </div>`
+              : '',
+          ]),
+          empty: 'No intervention has been declared',
+          emptyDetail: 'Declare one when the dashboard or your own judgement says the position needs it.',
+        })}
+        ${approve ? html`<div class="actions" style="margin-top:10px"><button class="btn quiet sm" data-risk="declare">Declare an intervention</button></div>` : ''}
+      </section>
+
+      <section class="card" style="margin-bottom:14px" data-issues>
+        <h2>Issues</h2>
+        <p class="metric-sub">Every warning turned into an action with an owner, an amount at risk and a due date. Acknowledging one does not close it: it closes on its proof, once the rule it came from passes again, and a serious one only when somebody else confirms it.</p>
+        ${failed(issueRegister, 'The issue register')}
+        ${table({
+          headers: ['Issue', 'Owner', 'At risk', 'Due', 'Status', ''],
+          align: ['', '', 'num', '', '', ''],
+          rows: issueList.map((issue) => [
+            html`<b>${issue.title}</b>${issue.rule ? html` ${badge(issue.rule, 'neutral')}` : ''}<div class="metric-sub">${issue.action}</div>${issue.closure ? html`<div class="metric-sub">Proof: ${issue.closure.proof} (${nameOf(issue.closure.by)})</div>` : ''}`,
+            nameOf(issue.ownerId),
+            exact(issue.amountAtRiskMinor),
+            html`${date(issue.dueDate)}${issue.overdue ? html` ${badge('Overdue', 'bad')}` : ''}`,
+            html`${badge(words(issue.status), issueTone(issue))}${issue.severity === 'SERIOUS' ? html`<div class="metric-sub">serious</div>` : ''}`,
+            issue.status === 'OPEN' && update
+              ? html`<button class="btn quiet sm" data-risk="resolveIssue" data-id="${issue.id}">Record the proof</button>`
+              : issue.status === 'AWAITING_CONFIRMATION' && approve
+                ? html`<button class="btn quiet sm" data-risk="confirmIssue" data-id="${issue.id}">Confirm</button>`
+                : '',
+          ]),
+          empty: 'No issue is open',
+          emptyDetail: 'Raise one for any warning that needs somebody to act on it.',
+        })}
+        ${update ? html`<div class="actions" style="margin-top:10px"><button class="btn quiet sm" data-risk="raiseIssue">Raise an issue</button></div>` : ''}
       </section>
 
       <section class="card" style="margin-bottom:14px">
@@ -278,6 +344,22 @@ export async function commercialRisk(root) {
         ${update ? html`<div class="actions" style="margin-top:10px"><button class="btn quiet sm" data-risk="liability">Record a liability</button></div>` : ''}
       </section>
 
+      <section class="card" style="margin-bottom:14px" data-closeouts>
+        <h2>Financial close-out</h2>
+        <p class="metric-sub">Practical completion keeps the financial record open. It closes on a reconciled settlement once nothing is owed, held or exposed — defects, retention, final accounts, live bonds and open issues — and a later claim reopens it. The directors are reminded every week of each one still open.</p>
+        ${failed(closeouts, 'Close-out')}
+        ${table({
+          headers: ['Project', 'Completed', 'Why it stays open'],
+          rows: closeoutList.map((entry) => [
+            html`<b>${entry.name}</b>`,
+            entry.completedOn ? date(entry.completedOn) : '—',
+            entry.blockers.length ? html`<ul>${entry.blockers.map((blocker) => html`<li>${blocker.detail}</li>`)}</ul>` : html`${badge('Ready to close', 'ok')} <span class="metric-sub">Close it from the project’s Control page.</span>`,
+          ]),
+          empty: 'No completed project has an open financial record',
+          emptyDetail: 'A project appears here from its practical completion certificate until its record is closed.',
+        })}
+      </section>
+
       <section class="card" style="margin-bottom:14px">
         <h2>Management overrides</h2>
         <p class="metric-sub">Every commercial warning acted against: what it said, what was decided instead, why, and who decided. Nothing here is edited or withdrawn.</p>
@@ -315,6 +397,29 @@ export async function commercialRisk(root) {
             emptyDetail: 'Concentration is measured over projects in delivery with an executed contract sum.',
           }),
         )}
+      </section>
+
+      <section class="card" style="margin-bottom:14px">
+        <h2>Return on bid investment</h2>
+        <p class="metric-sub">Contribution less every bid’s spend, over the bid spend, by the year a bid’s first cost was incurred. The target is ${view.bidReturn.target}×. ${view.bidReturn.cashReturn.reason}</p>
+        ${table({
+          headers: ['Cohort', 'Bids', 'Won', 'Lost', 'Open', 'Bid spend', 'Contribution', 'Return', 'Repeat wins'],
+          align: ['', 'num', 'num', 'num', 'num', 'num', 'num', 'num', 'num'],
+          rows: view.bidReturn.cohorts.map((cohort) => [
+            cohort.cohort,
+            String(cohort.bids),
+            String(cohort.won),
+            String(cohort.lost),
+            String(cohort.open),
+            exact(cohort.bidSpendMinor),
+            exact(cohort.contributionMinor),
+            cohort.returnMultiple === null ? html`<span class="metric-sub" title="${cohort.notMeasuredBecause ?? ''}">Not measured</span>` : `${cohort.returnMultiple.toFixed(1)}×`,
+            String(cohort.repeatWins),
+          ]),
+          empty: 'No bid spend has been recorded',
+          emptyDetail: 'Record what each bid costs on its tender to measure what bidding returns.',
+        })}
+        <div class="metric-sub" style="margin-top:6px">Collections, ${date(view.collections.fromDate)} to ${date(view.collections.toDate)}: ${view.collections.percent === null ? 'N/A — nothing fell due' : `${view.collections.percent.toFixed(1)}% settled`} · due ${exact(view.collections.dueMinor)} · disputed ${exact(view.collections.disputedMinor)} · overdue ${exact(view.collections.overdueMinor)}</div>
       </section>
 
       <section class="card">
@@ -359,6 +464,88 @@ export async function commercialRisk(root) {
   const projectField = (required) => ({ name: 'projectId', label: 'Project', type: 'select', options: required ? projects : [{ value: '', label: 'None — company-wide' }, ...projects], required });
 
   const actions = {
+    declare: () =>
+      run({
+        title: 'Declare an intervention',
+        intent: 'The required actions are raised as issues with the owner you name. At level 3 and 4 the directors are told at once.',
+        path: '/v1/commercial-risk/interventions',
+        submitLabel: 'Declare',
+        fields: [
+          { name: 'level', label: 'Level', type: 'select', options: [{ value: '2', label: 'Level 2 — recovery plan' }, { value: '3', label: 'Level 3 — directors, daily forecasts' }, { value: '4', label: 'Level 4 — professional advice and creditors' }], value: String(recommendation?.level ?? 2), required: true },
+          projectField(false),
+          { name: 'reason', label: 'Why', type: 'textarea', required: true },
+          { name: 'ownerId', label: 'Owner of the actions', type: 'select', options: activePeople, required: true },
+          { name: 'amount', label: 'Amount at risk (£)', type: 'number', step: '0.01', value: 0, required: true },
+          { name: 'freeze', label: 'Freeze new commitments (level 3 or 4)', type: 'checkbox', required: false },
+        ],
+        transform: (values) => ({ level: Number(values.level), ...(values.projectId ? { projectId: values.projectId } : {}), reason: values.reason, ownerId: values.ownerId, amountAtRiskMinor: toMinor(values.amount || 0), ...(values.freeze ? { freeze: true } : {}) }),
+      }, (result) => ['Declared', `${result.issues.length} action${result.issues.length === 1 ? '' : 's'} raised${result.directorsTold ? `; ${result.directorsTold} directors told` : ''}`]),
+    freeze: (button) =>
+      run({
+        title: button.dataset.frozen === 'yes' ? 'Freeze new commitments' : 'Lift the freeze',
+        intent: button.dataset.frozen === 'yes' ? 'New funding releases are held while the freeze stands. Sums due and safety duties are not affected.' : 'New funding releases may be made again, each against its own controls.',
+        path: `/v1/commercial-risk/interventions/${button.dataset.id}/freeze`,
+        submitLabel: button.dataset.frozen === 'yes' ? 'Freeze' : 'Lift',
+        fields: [{ name: 'reason', label: 'Why', type: 'textarea', required: true }],
+        transform: (values) => ({ frozen: button.dataset.frozen === 'yes', reason: values.reason }),
+      }),
+    advice: (button) =>
+      run({
+        title: 'Record the professional advice',
+        intent: 'Who advised and what they advised. The advice action can then be closed on its proof.',
+        path: `/v1/commercial-risk/interventions/${button.dataset.id}/advice`,
+        submitLabel: 'Record',
+        fields: [
+          { name: 'adviser', label: 'Adviser', type: 'text', required: true },
+          { name: 'summary', label: 'The advice', type: 'textarea', required: true },
+        ],
+      }),
+    creditors: (button) =>
+      run({
+        title: 'Record creditor impact',
+        intent: 'One creditor a line: name; amount owed in £; due date (YYYY-MM-DD); the effect on them.',
+        path: `/v1/commercial-risk/interventions/${button.dataset.id}/creditor-impact`,
+        submitLabel: 'Record',
+        fields: [
+          { name: 'lines', label: 'Creditors', type: 'textarea', required: true },
+          { name: 'note', label: 'Source of the figures', type: 'textarea', required: true },
+        ],
+        transform: (values) => ({
+          creditors: String(values.lines)
+            .split('\n')
+            .map((line) => line.trim())
+            .filter(Boolean)
+            .map((line) => {
+              const [name = '', owed = '', dueDate = '', ...impact] = line.split(';').map((part) => part.trim());
+              return { name, owedMinor: toMinor(owed), dueDate, impact: impact.join('; ') };
+            }),
+          note: values.note,
+        }),
+      }),
+    closeIntervention: (button) =>
+      run({ title: 'Close the intervention', intent: 'Refused while any action it raised is open. Its freeze is lifted with it.', path: `/v1/commercial-risk/interventions/${button.dataset.id}/close`, submitLabel: 'Close', fields: [{ name: 'note', label: 'Outcome', type: 'textarea', required: true }] }),
+    raiseIssue: () =>
+      run({
+        title: 'Raise an issue',
+        intent: 'An action with an owner, an amount at risk and a due date. Tie it to a rule and it cannot close while the rule still fails.',
+        path: '/v1/commercial-risk/issues',
+        submitLabel: 'Raise',
+        fields: [
+          { name: 'title', label: 'Issue', type: 'text', required: true },
+          projectField(false),
+          { name: 'severity', label: 'Severity', type: 'select', options: [{ value: 'STANDARD', label: 'Standard' }, { value: 'SERIOUS', label: 'Serious — confirmed by somebody else' }], required: true },
+          { name: 'ownerId', label: 'Owner', type: 'select', options: activePeople, required: true },
+          { name: 'amount', label: 'Amount at risk (£)', type: 'number', step: '0.01', value: 0, required: true },
+          { name: 'action', label: 'Action', type: 'textarea', required: true },
+          { name: 'dueDate', label: 'Due', type: 'date', value: today(), required: true },
+          { name: 'rule', label: 'Raised from', type: 'select', options: [{ value: '', label: 'No rule' }, { value: 'C05_FUNDING', label: 'Funding deficit' }, { value: 'C09_FORECAST_LOSS', label: 'Forecast loss (project)' }, { value: 'C12_CLOSEOUT', label: 'Close-out (project)' }], required: false },
+        ],
+        transform: (values) => ({ title: values.title, ...(values.projectId ? { projectId: values.projectId } : {}), severity: values.severity, ownerId: values.ownerId, amountAtRiskMinor: toMinor(values.amount || 0), action: values.action, dueDate: values.dueDate, ...(values.rule ? { rule: values.rule } : {}) }),
+      }),
+    resolveIssue: (button) =>
+      run({ title: 'Record the proof', intent: 'What shows it is done. The rule it came from is checked again first; a serious issue then waits for somebody else to confirm it.', path: `/v1/commercial-risk/issues/${button.dataset.id}/resolve`, submitLabel: 'Record', fields: [{ name: 'proof', label: 'Proof', type: 'textarea', required: true }] }, (result) => [result.status === 'CLOSED' ? 'Closed' : 'Awaiting confirmation', '']),
+    confirmIssue: (button) =>
+      run({ title: 'Confirm the closure', intent: 'You confirm, independently of the person who recorded it, that the proof shows the issue closed.', path: `/v1/commercial-risk/issues/${button.dataset.id}/confirmation`, submitLabel: 'Confirm', fields: [{ name: 'note', label: 'What you checked', type: 'textarea', required: true }] }),
     snapshot: () => run({ title: 'Keep this week’s dashboard', intent: 'The dashboard as it stands is kept for this week. Keeping it again this week replaces it; the earlier version stays in the history.', path: '/v1/commercial-risk/dashboard/snapshot', submitLabel: 'Keep it', fields: [] }, (result) => ['Kept', `Week ${result.week}`]),
     position: () =>
       run({

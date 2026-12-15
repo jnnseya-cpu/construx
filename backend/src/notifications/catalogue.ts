@@ -303,6 +303,10 @@ def('commercial.forecast_loss', 'Project forecast shows a loss', 'Forecast loss 
 // directors and cannot be muted — a time bar does not wait for preferences.
 def('commercial.change_logged', 'Change logged', '{{reference}} logged — {{project}}', 'WARNING', [E, I]);
 def('commercial.change_deadline', 'Change deadline at risk', '{{reference}}: {{why}} — {{project}}', 'CRITICAL', [E, I], MANDATORY);
+// A level 3 or 4 intervention tells the directors at once; a completed project
+// whose financial record is still open is a weekly reminder until it closes.
+def('commercial.intervention', 'Intervention declared', 'Level {{level}} intervention — {{scope}}', 'CRITICAL', [E, I], MANDATORY);
+def('commercial.closeout_open', 'Financial record still open', 'Financial record open — {{project}}', 'WARNING', [E, I]);
 // Subcontractor coordination (`ops/coordinationalerts.ts`): an exception routed
 // to its owner and the supplier people on the package, and the same exception
 // escalated. A critical one — a stop, work started on a reopened interface, a

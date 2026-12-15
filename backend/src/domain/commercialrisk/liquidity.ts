@@ -4,6 +4,7 @@ import { DomainError, ForbiddenError } from '../../core/errors.ts';
 import { ulid } from '../../core/ids.ts';
 import { authorise, authoriseAny, write, type EngineContext } from '../../engines/context.ts';
 import { governanceProject, isoDate, minor, oneOf, optionalText, personOnly, signedMinor, tenantProject, text, today } from './common.ts';
+import { activeFreezes } from './intervention.ts';
 import { bondRegister, supplierConcerns } from './registers.ts';
 
 /**
@@ -523,7 +524,7 @@ export function liquidity(ctx: EngineContext, scenario: Scenario | 'BASE' = 'BAS
 
 // --- Release ---------------------------------------------------------------------------------
 
-export type ReleaseCheck = { rule: 'C05_PEAK' | 'C06_SINGLE_LOSS' | 'C06_COMBINED_LOSS' | 'C05_HEADROOM' | 'UNKNOWN'; passed: boolean; actualMinor: number | null; limitMinor: number | null; detail: string; remediation: string };
+export type ReleaseCheck = { rule: 'C05_PEAK' | 'C06_SINGLE_LOSS' | 'C06_COMBINED_LOSS' | 'C05_HEADROOM' | 'C11_FREEZE' | 'UNKNOWN'; passed: boolean; actualMinor: number | null; limitMinor: number | null; detail: string; remediation: string };
 
 export type ReleaseEvaluation = {
   projectId: string;
@@ -570,9 +571,22 @@ export function releaseEvaluationOf(ctx: EngineContext, day = today()): ReleaseE
     .update(JSON.stringify({ capacity: capacity.current?.id ?? null, approval: capacity.current?.approval?.at ?? null, events: base.map((m) => [m.sourceId, m.date, m.sequence, m.amountMinor]), stressed: stressed.map((m) => [m.date, m.amountMinor]) }))
     .digest('hex');
   const checks: ReleaseCheck[] = [];
+  // A level 3 or 4 intervention's freeze: no new work is committed to while it holds.
+  const freezes = activeFreezes(ctx);
+  const freeze: ReleaseCheck | null =
+    freezes.length === 0
+      ? null
+      : {
+          rule: 'C11_FREEZE',
+          passed: false,
+          actualMinor: null,
+          limitMinor: null,
+          detail: `New commitments are frozen by a level ${Math.max(...freezes.map((entry) => entry.level))} intervention: ${freezes[0]!.freeze!.reason}`,
+          remediation: 'The directors lift the freeze, or close the intervention, before new work is released.',
+        };
   for (const entry of capacity.unknown) checks.push({ rule: 'UNKNOWN', passed: false, actualMinor: null, limitMinor: null, detail: `Unknown: ${entry.input}.`, remediation: entry.remediation });
   if (base.length === 0) checks.push({ rule: 'UNKNOWN', passed: false, actualMinor: null, limitMinor: null, detail: 'Unknown: the project has no cash horizon.', remediation: 'Record the project’s expected movements, out and in, through its last release.' });
-  if (checks.length > 0) return { projectId, status: 'UNKNOWN', peak: null, stressed: null, stressedLossMinor: null, checks, digest, reservation: mine };
+  if (checks.length > 0) return { projectId, status: 'UNKNOWN', peak: null, stressed: null, stressedLossMinor: null, checks: freeze ? [...checks, freeze] : checks, digest, reservation: mine };
 
   const peak = peakOf(base);
   const stressedPeak = peakOf(stressed);
@@ -618,6 +632,7 @@ export function releaseEvaluationOf(ctx: EngineContext, day = today()): ReleaseE
     detail: `Portfolio headroom with this project falls to ${horizon.lowMinor}${horizon.lowDate ? ` on ${horizon.lowDate}` : ''}.`,
     remediation: 'The portfolio goes into deficit; restructure the funding or the programme.',
   });
+  if (freeze) checks.push(freeze);
   return { projectId, status: checks.every((check) => check.passed) ? 'PASS' : 'HOLD', peak, stressed: stressedPeak, stressedLossMinor: loss, checks, digest, reservation: mine };
 }
 

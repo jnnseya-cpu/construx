@@ -3,6 +3,8 @@ import { ulid } from '../core/ids.ts';
 import { evaluateEscalation, isoWeek, snapshotTaken, takeSnapshot } from '../domain/commercialrisk/dashboard.ts';
 import { markRouted, positionOfChange, type Change } from '../domain/commercialrisk/changes.ts';
 import { evaluateLossEscalation } from '../domain/commercialrisk/forecasts.ts';
+import { openCloseoutsOf } from '../domain/commercialrisk/closeout.ts';
+import type { Intervention } from '../domain/commercialrisk/intervention.ts';
 import { liveProjects } from '../domain/structure.ts';
 import { lookupEventType } from '../goldenthread/eventTypes.ts';
 import type { GoldenThreadEvent } from '../goldenthread/types.ts';
@@ -141,6 +143,35 @@ async function escalateOverdueChanges(platform: Platform, tenantId: string): Pro
   return count;
 }
 
+/** A level 3 or 4 intervention: the directors are told at once, by a notice nobody can mute. */
+export async function announceIntervention(platform: Platform, intervention: Intervention): Promise<number> {
+  if (intervention.level < 3) return 0;
+  const project = intervention.projectId ? platform.ledger.get({ refType: 'Project', refId: intervention.projectId }) : undefined;
+  return tell(platform, intervention.tenantId, 'commercial.intervention', {
+    level: String(intervention.level),
+    scope: project ? String(project.state.name ?? intervention.projectId) : 'the company',
+    detail: `${intervention.reason} A review is due within 24 hours and a forecast every day while it is open${intervention.freeze ? '; new commitments are frozen' : ''}.${intervention.level === 4 ? ' Professional advice and a creditor impact record are due today.' : ''}`,
+  });
+}
+
+/** Completed projects whose financial record is still open, told to the directors once a week each, with why. */
+async function remindOpenCloseouts(platform: Platform, tenantId: string, week: string): Promise<number> {
+  const told = new Set(entriesByCodePrefix(platform, 'commercial.closeout_open', Number.MAX_SAFE_INTEGER).map((entry) => String(entry.payload.closeoutMark ?? '')));
+  const governance = platform.context(systemAuth(tenantId), `${tenantId}-governance`, { source: 'SYSTEM', correlationId: `commercial-risk-${ulid()}` });
+  let count = 0;
+  for (const position of openCloseoutsOf(governance)) {
+    const mark = `${position.projectId}|${week}`;
+    if (position.blockers.length === 0 || told.has(mark)) continue;
+    await tell(platform, tenantId, 'commercial.closeout_open', {
+      project: position.name,
+      closeoutMark: mark,
+      detail: `Completed ${position.completedOn}. The financial record stays open: ${position.blockers.map((blocker) => blocker.detail).join(' ')}`,
+    });
+    count += 1;
+  }
+  return count;
+}
+
 /** Evaluate one tenancy's funding and every live project's forecasts; tell the directors of anything newly escalated. */
 export async function evaluateTenant(platform: Platform, tenantId: string, projectIds?: string[]): Promise<EscalationOutcome[]> {
   const outcomes: EscalationOutcome[] = [];
@@ -176,7 +207,7 @@ export async function evaluateTenant(platform: Platform, tenantId: string, proje
   return outcomes;
 }
 
-export type SweepOutcome = { at: string; tenants: number; snapshots: string[]; escalations: EscalationOutcome[]; overdueChanges: number; failures: Array<{ tenantId: string; because: string }> };
+export type SweepOutcome = { at: string; tenants: number; snapshots: string[]; escalations: EscalationOutcome[]; overdueChanges: number; closeoutReminders: number; failures: Array<{ tenantId: string; because: string }> };
 
 let last: SweepOutcome | undefined;
 let timer: NodeJS.Timeout | undefined;
@@ -184,7 +215,7 @@ let timer: NodeJS.Timeout | undefined;
 /** Tenancies that use the module: a financial position, a forecast or a bond on record. */
 function tenantsInScope(platform: Platform): string[] {
   const ids = new Set<string>();
-  for (const refType of ['CompanyFinancialPosition', 'ProjectForecast', 'BondGuarantee', 'ChangeEvent']) {
+  for (const refType of ['CompanyFinancialPosition', 'ProjectForecast', 'BondGuarantee', 'ChangeEvent', 'CompletionRecord']) {
     for (const record of platform.ledger.entitiesOfType(refType)) if (record.tenantId !== PLATFORM_TENANT_ID) ids.add(record.tenantId);
   }
   return [...ids].filter((id) => {
@@ -196,12 +227,13 @@ function tenantsInScope(platform: Platform): string[] {
 export async function sweepCommercialRisk(platform: Platform, now = new Date()): Promise<SweepOutcome> {
   const day = now.toISOString().slice(0, 10);
   const week = isoWeek(day);
-  const outcome: SweepOutcome = { at: now.toISOString(), tenants: 0, snapshots: [], escalations: [], overdueChanges: 0, failures: [] };
+  const outcome: SweepOutcome = { at: now.toISOString(), tenants: 0, snapshots: [], escalations: [], overdueChanges: 0, closeoutReminders: 0, failures: [] };
   for (const tenantId of tenantsInScope(platform)) {
     await new Promise<void>((resolve) => setImmediate(resolve));
     try {
       outcome.escalations.push(...(await evaluateTenant(platform, tenantId)));
       outcome.overdueChanges += await escalateOverdueChanges(platform, tenantId);
+      outcome.closeoutReminders += await remindOpenCloseouts(platform, tenantId, week);
       const governance = platform.context(systemAuth(tenantId), `${tenantId}-governance`, { source: 'SYSTEM', correlationId: `commercial-risk-${ulid()}` });
       if (!snapshotTaken(governance, week)) outcome.snapshots.push(takeSnapshot(governance, day).snapshotId);
       outcome.tenants += 1;
