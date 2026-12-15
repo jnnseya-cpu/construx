@@ -260,4 +260,13 @@ jobs:
       # through the real panel, every host action opened once.
       - name: Agreements signed in the browser
         run: node tools/agreementwalk.mjs
+      # The five approvals before a contract is accepted, through the panel by
+      # three people, on its own seeded server.
+      - name: Five contract approvals in the browser
+        run: node tools/acceptancewalk.mjs
+      # Commercial risk: three forecasts through the panel by two people, the
+      # range and escalated loss shown, a director's resolution recorded as an
+      # override, and the executive dashboard.
+      - name: Commercial risk in the browser
+        run: node tools/commercialriskwalk.mjs
 

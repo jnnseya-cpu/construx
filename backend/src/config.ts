@@ -2166,6 +2166,50 @@ export const config = {
      */
     minWeeksPerSequenceStep: num('PROGRAMME_MIN_WEEKS_PER_STEP', 1),
   },
+
+  /**
+   * Commercial risk and financial control (`domain/commercialrisk/`).
+   *
+   * The defaults below are the company policy the module ships with, not a
+   * measurement: every one of them can be recalibrated by a tenancy for its own
+   * contract sizes and risk classes, and the dashboard says which value it
+   * applied to which project.
+   */
+  commercialRisk: {
+    /**
+     * How far apart a project's three forecasts — the project manager's, the
+     * commercial manager's and the evidence-based downside — may be, as a
+     * percentage of the project's value, before a director must document a
+     * resolution. Two per cent of a £20m job is £400k; anything wider is a
+     * disagreement about the result, not rounding.
+     */
+    forecastRangeTolerancePercent: num('COMMERCIAL_FORECAST_RANGE_TOLERANCE_PERCENT', 2),
+    /** The sweep that takes the weekly dashboard and escalates a forecast funding deficit. */
+    sweepEnabled: bool('COMMERCIAL_RISK_SWEEP_ENABLED', true),
+    sweepIntervalMinutes: num('COMMERCIAL_RISK_SWEEP_INTERVAL_MINUTES', 60),
+    /**
+     * The weekly executive dashboard's thresholds, as published. Lower-is-better
+     * indicators are green below `amber`, amber from `amber` to `red`, red above
+     * `red`; higher-is-better ones are green above `amber`, amber from `red` to
+     * `amber`, red below `red`.
+     */
+    thresholds: {
+      marginDeterioration: { amber: 1, red: 2 },
+      cashRunway: { amber: 6, red: 3 },
+      unapprovedChanges: { amber: 2, red: 5 },
+      overdueReceivables: { amber: 5, red: 10 },
+      procurementVariance: { amber: 2, red: 5 },
+      bondingCapacity: { amber: 30, red: 15 },
+    },
+    /** Contract-size bands the thresholds can be calibrated by, upper bounds in minor units; the last band is open. */
+    sizeBands: [
+      { key: 'SMALL', upToMinor: 500_000_000 },
+      { key: 'MEDIUM', upToMinor: 5_000_000_000 },
+      { key: 'LARGE', upToMinor: null },
+    ],
+    /** Largest share of live contract value one client, one sector or one project may hold before it is flagged — the specification's starter review point is a 25% share. */
+    concentration: { clientPercent: 25, sectorPercent: 50, projectPercent: 25 },
+  },
 } as const;
 
 /**

@@ -29,6 +29,7 @@ import { startAssurance } from './ops/assurance.ts';
 import { startConsistencySweep, stopConsistencySweep } from './ops/consistencysweep.ts';
 import { startTenderReminderSweep } from './ops/tenderreminders.ts';
 import { startPaymentDeadlineSweep } from './ops/paymentdeadlines.ts';
+import { startCommercialRiskSweep } from './ops/commercialrisk.ts';
 import { startCoordinationAlertSweep } from './ops/coordinationalerts.ts';
 import { startAgreementSweep } from './domain/subcoord/agreementsigning.ts';
 import { startTrustedListSync } from './signing/trustedlist.ts';
@@ -715,6 +716,9 @@ if (!follower) startConsistencySweep(platform);
 // reminder — and idempotent through the outbox, so a restart does not re-send.
 const tenderReminderTimer = follower ? (): void => undefined : startTenderReminderSweep(platform);
 const paymentDeadlineTimer = follower ? (): void => undefined : startPaymentDeadlineSweep(platform);
+// Commercial risk: the weekly dashboard snapshot and the immediate escalation of a
+// funding deficit or a forecast loss. Primary only, like every sweep that writes.
+const commercialRiskTimer = follower ? (): void => undefined : startCommercialRiskSweep(platform);
 const coordinationAlertTimer = follower ? (): void => undefined : startCoordinationAlertSweep(platform);
 // Subcontract agreements left unfinished — finalisation after a crash, unsent
 // deliveries, lapsed signing windows, quarantined scans. Primary only.
@@ -913,6 +917,7 @@ const shutdown = (signal: string): void => {
   issueFilingTimer();
   tenderReminderTimer();
   paymentDeadlineTimer();
+  commercialRiskTimer();
   coordinationAlertTimer();
   agreementTimer();
   trustedListTimer();

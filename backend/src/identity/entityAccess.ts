@@ -520,6 +520,20 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   // The bid's approvals and where each return goes on the buyer's portal.
   BidSignOff: { area: 'ESTIMATE_TENDER', sensitivity: 'COMMERCIAL_L3' },
   ContractAcceptance: { area: 'PROCUREMENT_AWARD', sensitivity: 'COMMERCIAL_L3' },
+  // Commercial risk and financial control: the company's money, at the commercial level.
+  ProjectForecast: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
+  ForecastLossEscalation: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
+  ManagementOverride: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
+  CompanyFinancialPosition: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
+  BondGuarantee: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
+  SupplierFinancialConcern: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
+  LiabilityProvision: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
+  TenderQuotation: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
+  CommercialThresholds: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
+  ProjectRiskClass: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
+  StressTest: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
+  ExecutiveDashboardSnapshot: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
+  FundingEscalation: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
   // The reading of the tender documents. Legal-L4: it carries the executed
   // contract wording verbatim, which is the same sensitivity as the contract.
   TenderReview: { area: 'ESTIMATE_TENDER', sensitivity: 'LEGAL_L4' },

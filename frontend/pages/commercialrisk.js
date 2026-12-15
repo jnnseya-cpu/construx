@@ -1,0 +1,412 @@
+import { api } from '../lib/api.js';
+import { command } from '../lib/command.js';
+import { today } from '../lib/enums.js';
+import { badge, date, exact, html, notice, render, table, toast, toMinor } from '../lib/ui.js';
+import { can } from '../app.js';
+
+/**
+ * Commercial Risk — the weekly executive dashboard and the registers it reads.
+ *
+ * Every figure, colour and threshold is the server's
+ * (`domain/commercialrisk/`). An indicator the record cannot support reads
+ * "not measured" with what is missing, never green. A forecast inability to
+ * meet obligations, or a project forecasting a loss, is shown first, whatever
+ * colour anything else is — and has already been sent to the directors.
+ */
+
+const RAG = { GREEN: ['Green', 'ok'], AMBER: ['Amber', 'warn'], RED: ['Red', 'bad'], NOT_MEASURED: ['Not measured', 'neutral'] };
+const rag = (status) => badge(...(RAG[status] ?? [status, 'neutral']));
+const words = (value) => String(value ?? '').toLowerCase().replaceAll('_', ' ');
+const L3 = 'COMMERCIAL_L3';
+
+async function guarded(path, area = 'BUDGET_COST') {
+  return api.read(path, area, L3).catch((error) => ({ error }));
+}
+
+export async function commercialRisk(root) {
+  const view = await guarded('/v1/commercial-risk/dashboard');
+  if (view.error) {
+    render(
+      root,
+      html`<div class="view-head"><div><h1>Commercial Risk</h1></div></div>
+        ${notice(view.error.status === 403 ? 'Your role is not shown the company’s commercial risk position.' : `The dashboard could not be read: ${view.error.message}`, view.error.status === 403 ? 'warn' : 'err')}`,
+    );
+    return;
+  }
+  const [bonds, concerns, liabilities, overrides, thresholds, stress, users] = await Promise.all([
+    guarded('/v1/commercial-risk/bonds'),
+    guarded('/v1/commercial-risk/supplier-concerns'),
+    guarded('/v1/commercial-risk/liabilities'),
+    guarded('/v1/commercial-risk/overrides'),
+    guarded('/v1/commercial-risk/thresholds'),
+    guarded('/v1/commercial-risk/stress-tests'),
+    api.get('/v1/users').catch(() => ({ users: [] })),
+  ]);
+  const people = users.users ?? [];
+  const nameOf = (id) => people.find((person) => person.id === id)?.name ?? id;
+  const projects = view.projects.map((row) => ({ value: row.projectId, label: row.name }));
+  // Company-level commands: no project, so no lifecycle phase to gate on.
+  const company = { tenantScoped: true };
+  const approve = can('BUDGET_COST', 'A', company);
+  const update = approve || can('BUDGET_COST', 'U', company);
+  const supply = can('PROCUREMENT_AWARD', 'U', company) || can('PROCUREMENT_AWARD', 'A', company);
+  const position = view.financialPosition;
+  const failed = (register, what) => (register.error ? notice(`${what} could not be read: ${register.error.message}`, 'warn') : '');
+
+  const projectHeaders = ['Project', 'Value', 'Forecasts', 'Margin deterioration', 'Unapproved change', 'Overdue receivables', 'Unallocated scope', 'Procurement variance', 'Supplier concerns', 'Cash low point'];
+
+  render(
+    root,
+    html`
+      <div class="view-head">
+        <div>
+          <h1>Commercial Risk</h1>
+          <div class="sub">Week ${view.week}. Nine indicators against the company’s thresholds, the registers they are read from, and every override of a commercial warning.</div>
+        </div>
+        ${approve ? html`<div class="actions"><button class="btn quiet" data-risk="snapshot">Keep this week’s dashboard</button></div>` : ''}
+      </div>
+
+      ${view.escalation.required
+        ? notice(html`<b>Funding: the business cannot meet its obligations on the current forecast.</b> ${view.escalation.detail} ${view.escalation.open ? html`Escalated to the directors on ${date(view.escalation.open.openedAt)}.` : ''}`, 'err')
+        : ''}
+      ${view.escalation.losses.map((entry) => notice(html`<b>${entry.name}: forecast loss escalated on ${date(entry.escalation.openedAt)}.</b> ${entry.escalation.detail}`, 'err'))}
+
+      <section class="card" style="margin-bottom:14px">
+        <h2>The company ${rag(view.companyWorst)}</h2>
+        ${table({
+          headers: ['Indicator', 'Status', 'Reading', 'Threshold', 'From'],
+          rows: view.company.map((reading) => [
+            reading.label,
+            rag(reading.status),
+            reading.display,
+            reading.threshold ? html`amber at ${reading.threshold.amber}, red at ${reading.threshold.red}<div class="metric-sub">${reading.threshold.calibratedBy}</div>` : '—',
+            reading.detail,
+          ]),
+        })}
+        ${view.previous ? html`<div class="metric-sub" style="margin-top:6px">Last week kept (${view.previous.week}): the company was ${words(view.previous.companyWorst)}.</div>` : html`<div class="metric-sub" style="margin-top:6px">No earlier week has been kept yet.</div>`}
+      </section>
+
+      <section class="card" style="margin-bottom:14px">
+        <h2>Live projects</h2>
+        ${table({
+          headers: projectHeaders,
+          rows: view.projects.map((row) => [
+            html`<b>${row.name}</b> ${rag(row.worst)}<div class="metric-sub">${row.sizeBand ? words(row.sizeBand) : 'no contract sum'} · ${row.riskClass ? `${words(row.riskClass)} risk` : 'risk not classified'}</div>`,
+            row.contractValueMinor === null ? '—' : exact(row.contractValueMinor),
+            html`${words(row.forecastStatus)}${row.forecastRangeMinor !== null ? html`<div class="metric-sub">range ${exact(row.forecastRangeMinor)}</div>` : ''}`,
+            ...row.readings.map((reading) => html`${rag(reading.status)}<div class="metric-sub" title="${reading.detail}">${reading.display}</div>`),
+            row.cashLowPointMinor === null ? html`<span class="metric-sub">Not derivable</span>` : html`${exact(row.cashLowPointMinor)}${row.cashLowPointDate ? html`<div class="metric-sub">${date(row.cashLowPointDate)}</div>` : ''}`,
+          ]),
+          empty: 'No project is in delivery',
+          emptyDetail: 'A project appears here once its contract is accepted and it is under construction, commissioning or handover.',
+        })}
+      </section>
+
+      <section class="card" style="margin-bottom:14px">
+        <h2>Funding</h2>
+        <div class="metric-sub">${view.funding.detail}</div>
+        ${position
+          ? html`<div class="metric-sub" style="margin-top:6px">Cash ${exact(position.cashMinor)} as at ${date(position.cashAsAt)} (${position.source}); fixed overhead ${exact(position.fixedOverheadMonthlyMinor)} a month; bonding facility ${exact(position.bondingFacilityMinor)}. Recorded by ${nameOf(position.recordedBy)} on ${date(position.recordedAt)}.</div>`
+          : notice('The company’s cash, fixed overhead and bonding facility have not been recorded, so runway, bonding capacity and funding are not measured.', 'warn')}
+        ${approve ? html`<div class="actions" style="margin-top:10px"><button class="btn quiet sm" data-risk="position">Record the financial position</button></div>` : ''}
+      </section>
+
+      <section class="card" style="margin-bottom:14px">
+        <h2>Stress tests</h2>
+        <p class="metric-sub">Apply a scenario to the funding position: can the business still meet its obligations if it happens?</p>
+        ${failed(stress, 'Stress tests')}
+        ${table({
+          headers: ['Scenario', 'Losses', 'Headroom after', 'Runway after', 'Outcome', 'Recorded'],
+          align: ['', 'num', 'num', 'num', '', ''],
+          rows: (stress.tests ?? []).map((test) => [
+            html`<b>${test.name}</b><div class="metric-sub">${test.result.components.map((component) => `${component.label}: ${exact(component.lossMinor)}`).join('; ')}</div>`,
+            exact(test.result.totalLossMinor),
+            exact(test.result.stressedHeadroomMinor),
+            test.result.stressedRunwayMonths === null ? '—' : `${test.result.stressedRunwayMonths} months`,
+            test.result.shortfall ? badge('Shortfall', 'bad') : badge('Holds', 'ok'),
+            `${nameOf(test.recordedBy)}, ${date(test.recordedAt)}`,
+          ]),
+          empty: 'No stress test has been recorded',
+          emptyDetail: 'A recorded test that ends in a shortfall turns the funding indicator amber.',
+        })}
+        ${update && position ? html`<div class="actions" style="margin-top:10px"><button class="btn quiet sm" data-risk="stress">Run a stress test</button></div>` : ''}
+      </section>
+
+      <section class="card" style="margin-bottom:14px">
+        <h2>Bonds and guarantees</h2>
+        ${failed(bonds, 'The bond register')}
+        ${bonds.error
+          ? ''
+          : html`<div class="metric-sub">Facility in use ${exact(bonds.facilityUsedMinor)} · outstanding ${exact(bonds.outstandingMinor)} · cash held against them ${exact(bonds.restrictedCashMinor)}</div>
+            ${table({
+              headers: ['Reference', 'Kind', 'Beneficiary', 'Amount', 'Collateral', 'Expires', 'Status', ''],
+              align: ['', '', '', 'num', 'num', '', '', ''],
+              rows: bonds.bonds.map((bond) => [
+                html`<b>${bond.reference}</b>${bond.projectName ? html`<div class="metric-sub">${bond.projectName}</div>` : ''}`,
+                words(bond.kind),
+                html`${bond.beneficiary}<div class="metric-sub">issued by ${bond.issuer}</div>`,
+                exact(bond.amountMinor),
+                exact(bond.cashCollateralMinor),
+                bond.expiresOn ? html`${date(bond.expiresOn)}${bond.expiringSoon ? html` ${badge('Expiring', 'warn')}` : ''}` : '—',
+                badge(words(bond.status), bond.status === 'ACTIVE' ? 'info' : 'neutral'),
+                update && bond.status === 'ACTIVE' ? html`<button class="btn quiet sm" data-risk="release" data-id="${bond.id}">Released</button>` : '',
+              ]),
+              empty: 'No bond or guarantee is on the register',
+              emptyDetail: 'Record each one the company has given, with any cash held against it.',
+            })}
+            ${bonds.unvalued.length ? notice(html`Recorded at close-out with no value, and so not counted above: ${bonds.unvalued.map((entry) => `${entry.reference} (${words(entry.kind)}, ${entry.projectName})`).join('; ')}.`, 'warn') : ''}`}
+        ${update ? html`<div class="actions" style="margin-top:10px"><button class="btn quiet sm" data-risk="bond">Record a bond or guarantee</button></div>` : ''}
+      </section>
+
+      <section class="card" style="margin-bottom:14px">
+        <h2>Supplier financial concerns</h2>
+        ${failed(concerns, 'Supplier concerns')}
+        ${table({
+          headers: ['Supplier', 'Level', 'What was seen', 'Projects', 'Replacement cost', 'Recorded'],
+          align: ['', '', '', '', 'num', ''],
+          rows: (concerns.concerns ?? []).map((concern) => [
+            html`<b>${concern.supplierName}</b>`,
+            badge(words(concern.current.level), concern.current.level === 'SERIOUS_DISTRESS' ? 'bad' : concern.current.level === 'DETERIORATING' ? 'warn' : 'ok'),
+            concern.current.indicators,
+            concern.current.projectIds.map((id) => view.projects.find((row) => row.projectId === id)?.name ?? id).join(', ') || '—',
+            concern.current.replacementCostMinor === undefined ? 'Not assessed' : exact(concern.current.replacementCostMinor),
+            `${nameOf(concern.current.recordedBy)}, ${date(concern.current.recordedAt)} (${concern.entries.length} entr${concern.entries.length === 1 ? 'y' : 'ies'})`,
+          ]),
+          empty: 'No supplier concern is on record',
+          emptyDetail: 'Record late payment of its own suppliers, a filing, a downgrade or staff leaving site as soon as it is seen.',
+        })}
+        ${supply ? html`<div class="actions" style="margin-top:10px"><button class="btn quiet sm" data-risk="concern">Record a supplier concern</button></div>` : ''}
+      </section>
+
+      <section class="card" style="margin-bottom:14px">
+        <h2>Defects and liabilities</h2>
+        ${failed(liabilities, 'The liability register')}
+        ${liabilities.error
+          ? ''
+          : html`<div class="metric-sub">Open ${exact(liabilities.openMinor)}, of which the accounts do not recognise ${exact(liabilities.unrecognisedMinor)}</div>
+            ${table({
+              headers: ['Project', 'Source', 'Description', 'Estimate', 'In the accounts', 'Status', ''],
+              align: ['', '', '', 'num', '', '', ''],
+              rows: liabilities.provisions.map((provision) => [
+                provision.projectName,
+                words(provision.source),
+                html`${provision.description}${provision.sourceRef ? html`<div class="metric-sub">${provision.sourceRef}</div>` : ''}`,
+                exact(provision.estimatedCostMinor),
+                provision.recognised ? 'Yes' : badge('Not recognised', 'warn'),
+                html`${words(provision.status)}${provision.settledMinor !== undefined ? html`<div class="metric-sub">settled at ${exact(provision.settledMinor)}</div>` : ''}`,
+                update && provision.status === 'OPEN' ? html`<button class="btn quiet sm" data-risk="closeLiability" data-id="${provision.id}">Close</button>` : '',
+              ]),
+              empty: 'No liability provision is on record',
+              emptyDetail: 'Defects, latent defects, warranty and claims left behind by finished work belong here until settled.',
+            })}`}
+        ${update ? html`<div class="actions" style="margin-top:10px"><button class="btn quiet sm" data-risk="liability">Record a liability</button></div>` : ''}
+      </section>
+
+      <section class="card" style="margin-bottom:14px">
+        <h2>Management overrides</h2>
+        <p class="metric-sub">Every commercial warning acted against: what it said, what was decided instead, why, and who decided. Nothing here is edited or withdrawn.</p>
+        ${failed(overrides, 'The override register')}
+        ${table({
+          headers: ['When', 'Project', 'Warning', 'Decision', 'Why', 'By'],
+          rows: (overrides.overrides ?? []).map((entry) => [
+            date(entry.decidedAt),
+            entry.projectName ?? 'Company',
+            entry.warning,
+            entry.decision,
+            entry.rationale,
+            html`${nameOf(entry.decidedBy)}${entry.recordedAutomatically ? html`<div class="metric-sub">recorded automatically</div>` : ''}`,
+          ]),
+          empty: 'No override is on record',
+          emptyDetail: 'Adopting a forecast better than the downside is recorded here automatically; any other override is recorded by the person who made it.',
+        })}
+        ${(overrides.waivers ?? []).length
+          ? html`<details style="margin-top:8px"><summary>Waivers recorded elsewhere (${overrides.waivers.length})</summary>
+              ${table({ headers: ['When', 'Project', 'What', 'By', 'Reason'], rows: overrides.waivers.map((entry) => [date(entry.at), entry.projectName, entry.what, nameOf(entry.by), entry.reason ?? '—']) })}
+            </details>`
+          : ''}
+        ${approve ? html`<div class="actions" style="margin-top:10px"><button class="btn quiet sm" data-risk="override">Record an override</button></div>` : ''}
+      </section>
+
+      <section class="card" style="margin-bottom:14px">
+        <h2>Concentration</h2>
+        <p class="metric-sub">Share of live contract value (${exact(view.concentration.totalMinor)}). Flagged above ${view.concentration.limits.clientPercent}% for a client, ${view.concentration.limits.sectorPercent}% for a sector and ${view.concentration.limits.projectPercent}% for one project.</p>
+        ${['byClient', 'bySector', 'byProject'].map((key) =>
+          table({
+            headers: [key === 'byClient' ? 'Client' : key === 'bySector' ? 'Sector' : 'Project', 'Value', 'Share'],
+            align: ['', 'num', 'num'],
+            rows: view.concentration[key].map((entry) => [entry.name, exact(entry.valueMinor), html`${entry.percent}%${entry.overLimit ? html` ${badge('Over the limit', 'bad')}` : ''}`]),
+            empty: 'No live contract value',
+            emptyDetail: 'Concentration is measured over projects in delivery with an executed contract sum.',
+          }),
+        )}
+      </section>
+
+      <section class="card">
+        <h2>Thresholds</h2>
+        ${failed(thresholds, 'The thresholds')}
+        ${thresholds.error
+          ? ''
+          : html`${table({
+              headers: ['Indicator', 'Applies to', 'Amber', 'Red'],
+              rows: [
+                ...Object.entries(thresholds.defaults).map(([indicator, value]) => [words(indicator), 'Published default', String(value.amber), String(value.red)]),
+                ...thresholds.calibrations.map((entry) => [words(entry.indicator), [entry.sizeBand ? `${words(entry.sizeBand)} contracts` : null, entry.riskClass ? `${words(entry.riskClass)} risk` : null].filter(Boolean).join(', ') || 'The whole company', String(entry.amber), String(entry.red)]),
+              ],
+            })}
+            ${thresholds.setBy ? html`<div class="metric-sub">Calibrated by ${nameOf(thresholds.setBy)} on ${date(thresholds.setAt)}: ${thresholds.rationale}</div>` : ''}`}
+        ${approve && !thresholds.error ? html`<div class="actions" style="margin-top:10px"><button class="btn quiet sm" data-risk="calibrate">Calibrate a threshold</button></div>` : ''}
+      </section>
+    `,
+  );
+
+  const refresh = () => commercialRisk(root);
+  const run = async (spec, done) => {
+    try {
+      const result = await command(spec);
+      if (result) {
+        if (done) toast(...done(result));
+        await refresh();
+      }
+    } catch (error) {
+      toast('Not recorded', error.message, 'err');
+    }
+  };
+  const projectField = (required) => ({ name: 'projectId', label: 'Project', type: 'select', options: required ? projects : [{ value: '', label: 'None — company-wide' }, ...projects], required });
+
+  const actions = {
+    snapshot: () => run({ title: 'Keep this week’s dashboard', intent: 'The dashboard as it stands is kept for this week. Keeping it again this week replaces it; the earlier version stays in the history.', path: '/v1/commercial-risk/dashboard/snapshot', submitLabel: 'Keep it', fields: [] }, (result) => ['Kept', `Week ${result.week}`]),
+    position: () =>
+      run({
+        title: 'The company’s financial position',
+        intent: 'Every runway, funding test and stress scenario starts from these figures. Cash is a balance at a date that has happened.',
+        path: '/v1/commercial-risk/financial-position',
+        submitLabel: 'Record',
+        fields: [
+          { name: 'cash', label: 'Cash at bank (£)', type: 'number', step: '0.01', value: position ? position.cashMinor / 100 : '', required: true },
+          { name: 'cashAsAt', label: 'As at', type: 'date', value: today(), required: true },
+          { name: 'overhead', label: 'Fixed overhead a month (£)', type: 'number', step: '0.01', value: position ? position.fixedOverheadMonthlyMinor / 100 : '', required: true },
+          { name: 'facility', label: 'Bonding facility (£)', type: 'number', step: '0.01', value: position ? position.bondingFacilityMinor / 100 : 0, required: false },
+          { name: 'source', label: 'Where the figures come from', type: 'text', value: position?.source ?? '', required: true },
+        ],
+        transform: (values) => ({ cashMinor: toMinor(values.cash), cashAsAt: values.cashAsAt, fixedOverheadMonthlyMinor: toMinor(values.overhead), bondingFacilityMinor: toMinor(values.facility || 0), source: values.source }),
+      }),
+    stress: () =>
+      run({
+        title: 'Run a stress test',
+        intent: 'The scenario is applied to the funding position and kept on the record. One that ends in a shortfall turns funding amber.',
+        path: '/v1/commercial-risk/stress-tests',
+        submitLabel: 'Run and record',
+        fields: [
+          { name: 'name', label: 'Scenario', type: 'text', required: true },
+          { name: 'marginErosionPercent', label: 'Margin lost on the cost still to spend (points)', type: 'number', step: '0.1', value: 0, required: true },
+          { name: 'paymentDelayDays', label: 'Client payments slip by (days)', type: 'number', step: '1', value: 0, required: true },
+          { name: 'revenueReductionPercent', label: 'Projected income that does not come (%)', type: 'number', step: '0.1', value: 0, required: true },
+          { name: 'supplierFailure', label: 'Suppliers in serious distress fail', type: 'checkbox', required: false },
+          { name: 'largestBondCalled', label: 'The largest bond is called', type: 'checkbox', required: false },
+        ],
+        transform: (values) => ({ ...values, marginErosionPercent: Number(values.marginErosionPercent), paymentDelayDays: Number(values.paymentDelayDays), revenueReductionPercent: Number(values.revenueReductionPercent), supplierFailure: Boolean(values.supplierFailure), largestBondCalled: Boolean(values.largestBondCalled) }),
+      }, (result) => [result.result.shortfall ? 'Ends in a shortfall' : 'The business holds', `Headroom after: ${exact(result.result.stressedHeadroomMinor)}`]),
+    bond: () =>
+      run({
+        title: 'Record a bond or guarantee',
+        intent: 'A bond draws on the bonding facility; any cash held against it is restricted, not available to run the business.',
+        path: '/v1/commercial-risk/bonds',
+        submitLabel: 'Record',
+        fields: [
+          { name: 'kind', label: 'Kind', type: 'select', options: ['PERFORMANCE_BOND', 'ADVANCE_PAYMENT_BOND', 'RETENTION_BOND', 'WARRANTY_BOND', 'PARENT_COMPANY_GUARANTEE', 'OTHER'].map((value) => ({ value, label: words(value) })), required: true },
+          { name: 'reference', label: 'Reference', type: 'text', required: true },
+          projectField(false),
+          { name: 'beneficiary', label: 'In favour of', type: 'text', required: true },
+          { name: 'issuer', label: 'Issued by', type: 'text', required: true },
+          { name: 'amount', label: 'Amount (£)', type: 'number', step: '0.01', required: true },
+          { name: 'collateral', label: 'Cash held against it (£)', type: 'number', step: '0.01', value: 0, required: false },
+          { name: 'issuedOn', label: 'Issued on', type: 'date', value: today(), required: true },
+          { name: 'expiresOn', label: 'Expires on', type: 'date', required: false },
+        ],
+        transform: (values) => ({ kind: values.kind, reference: values.reference, ...(values.projectId ? { projectId: values.projectId } : {}), beneficiary: values.beneficiary, issuer: values.issuer, amountMinor: toMinor(values.amount), cashCollateralMinor: toMinor(values.collateral || 0), issuedOn: values.issuedOn, ...(values.expiresOn ? { expiresOn: values.expiresOn } : {}) }),
+      }),
+    release: (button) =>
+      run({ title: 'Record a release', intent: 'The bond stops drawing on the facility and any collateral is freed.', path: `/v1/commercial-risk/bonds/${button.dataset.id}/release`, submitLabel: 'Record', fields: [{ name: 'releasedOn', label: 'Released on', type: 'date', value: today(), required: true }, { name: 'note', label: 'Evidence of release', type: 'textarea', required: true }] }),
+    concern: () =>
+      run({
+        title: 'Record a supplier concern',
+        intent: 'Every entry is kept. Serious distress turns the supplier indicator red on every project named.',
+        path: '/v1/commercial-risk/supplier-concerns',
+        submitLabel: 'Record',
+        fields: [
+          { name: 'supplierName', label: 'Supplier', type: 'text', required: true },
+          { name: 'level', label: 'Level', type: 'select', options: [{ value: 'DETERIORATING', label: 'Deteriorating' }, { value: 'SERIOUS_DISTRESS', label: 'Serious distress' }, { value: 'CLEARED', label: 'Cleared' }], required: true },
+          { name: 'indicators', label: 'What was seen', type: 'textarea', required: true },
+          { name: 'projectIds', label: 'Projects it works on', type: 'multiselect', options: projects, required: false },
+          { name: 'replacement', label: 'Assessed cost of replacing it (£)', type: 'number', step: '0.01', required: false },
+        ],
+        transform: (values) => ({ supplierName: values.supplierName, level: values.level, indicators: values.indicators, projectIds: values.projectIds ?? [], ...(values.replacement !== '' && values.replacement !== undefined && values.replacement !== null ? { replacementCostMinor: toMinor(values.replacement) } : {}) }),
+      }),
+    liability: () =>
+      run({
+        title: 'Record a liability',
+        intent: 'An open provision counts against the project’s downside forecast beyond its risk allowance.',
+        path: '/v1/commercial-risk/liabilities',
+        submitLabel: 'Record',
+        fields: [
+          projectField(true),
+          { name: 'source', label: 'Source', type: 'select', options: ['DEFECT', 'LATENT_DEFECT', 'WARRANTY', 'CLAIM', 'ADJUDICATION', 'OTHER'].map((value) => ({ value, label: words(value) })), required: true },
+          { name: 'description', label: 'Description', type: 'textarea', required: true },
+          { name: 'sourceRef', label: 'Reference', type: 'text', required: false },
+          { name: 'estimate', label: 'Estimated cost (£)', type: 'number', step: '0.01', required: true },
+          { name: 'recognised', label: 'The company’s accounts carry it', type: 'checkbox', required: false },
+        ],
+        transform: (values) => ({ projectId: values.projectId, source: values.source, description: values.description, ...(values.sourceRef ? { sourceRef: values.sourceRef } : {}), estimatedCostMinor: toMinor(values.estimate), recognised: Boolean(values.recognised) }),
+      }),
+    closeLiability: (button) =>
+      run({
+        title: 'Close a liability',
+        intent: 'Settled with what it cost, or released.',
+        path: `/v1/commercial-risk/liabilities/${button.dataset.id}/close`,
+        submitLabel: 'Close',
+        fields: [
+          { name: 'outcome', label: 'Outcome', type: 'select', options: [{ value: 'SETTLED', label: 'Settled' }, { value: 'RELEASED', label: 'Released' }], required: true },
+          { name: 'settled', label: 'Settled at (£)', type: 'number', step: '0.01', required: false },
+          { name: 'note', label: 'Evidence', type: 'textarea', required: true },
+        ],
+        transform: (values) => ({ outcome: values.outcome, ...(values.outcome === 'SETTLED' ? { settledMinor: toMinor(values.settled || 0) } : {}), note: values.note }),
+      }),
+    override: () =>
+      run({
+        title: 'Record an override',
+        intent: 'You record a decision you made against a commercial warning. It cannot be edited or withdrawn.',
+        path: '/v1/commercial-risk/overrides',
+        submitLabel: 'Record',
+        fields: [
+          projectField(false),
+          { name: 'kind', label: 'Kind', type: 'select', options: [{ value: 'RED_INDICATOR_ACCEPTED', label: 'Carried on with a red indicator' }, { value: 'SUPPLIER_IN_DISTRESS_RETAINED', label: 'Kept a supplier in distress' }, { value: 'QUOTATION_RELIED_ON', label: 'Relied on a quotation that could not support the price' }, { value: 'OTHER', label: 'Other' }], required: true },
+          { name: 'warning', label: 'What the warning said', type: 'textarea', required: true },
+          { name: 'decision', label: 'What you decided instead', type: 'textarea', required: true },
+          { name: 'rationale', label: 'Why', type: 'textarea', required: true },
+        ],
+        transform: (values) => ({ ...(values.projectId ? { projectId: values.projectId } : {}), kind: values.kind, warning: values.warning, decision: values.decision, rationale: values.rationale }),
+      }),
+    calibrate: () =>
+      run({
+        title: 'Calibrate a threshold',
+        intent: 'Replaces the threshold for one indicator for a contract size, a risk class, both, or the whole company. The calibrations already set are kept.',
+        path: '/v1/commercial-risk/thresholds',
+        submitLabel: 'Set',
+        fields: [
+          { name: 'indicator', label: 'Indicator', type: 'select', options: Object.keys(thresholds.defaults).map((value) => ({ value, label: words(value) })), required: true },
+          { name: 'sizeBand', label: 'Contract size', type: 'select', options: [{ value: '', label: 'Any size' }, ...thresholds.sizeBands.map((band) => ({ value: band.key, label: words(band.key) }))], required: false },
+          { name: 'riskClass', label: 'Risk class', type: 'select', options: [{ value: '', label: 'Any class' }, ...thresholds.riskClasses.map((value) => ({ value, label: words(value) }))], required: false },
+          { name: 'amber', label: 'Amber at', type: 'number', step: '0.1', required: true },
+          { name: 'red', label: 'Red at', type: 'number', step: '0.1', required: true },
+          { name: 'rationale', label: 'Why', type: 'textarea', required: true },
+        ],
+        transform: (values) => {
+          const entry = { indicator: values.indicator, ...(values.sizeBand ? { sizeBand: values.sizeBand } : {}), ...(values.riskClass ? { riskClass: values.riskClass } : {}), amber: Number(values.amber), red: Number(values.red) };
+          const kept = thresholds.calibrations.filter((existing) => !(existing.indicator === entry.indicator && existing.sizeBand === entry.sizeBand && existing.riskClass === entry.riskClass));
+          return { calibrations: [...kept, entry], rationale: values.rationale };
+        },
+      }),
+  };
+
+  root.querySelectorAll('[data-risk]').forEach((button) => button.addEventListener('click', () => actions[button.dataset.risk]?.(button)));
+}

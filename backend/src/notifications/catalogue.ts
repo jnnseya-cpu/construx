@@ -292,6 +292,12 @@ def('tender.deadline_approaching', 'Tender deadline approaching', '{{reference}}
 // and the commercial delegates are told whatever they have muted.
 def('commercial.deadline_approaching', 'Deadline approaching', '{{item}} is due {{when}} — {{project}}', 'WARNING', [E, I]);
 def('commercial.deadline_missed', 'Deadline missed', 'Missed: {{item}} was due {{when}} — {{project}}', 'CRITICAL', [E, I], MANDATORY);
+// Commercial risk escalations (`ops/commercialrisk.ts`): a forecast inability to
+// meet obligations, and a project forecast showing a loss. Mandatory and
+// immediate, whatever colour the weekly dashboard is — the directors are told
+// whatever they have muted.
+def('commercial.funding_shortfall', 'Funding shortfall forecast', 'Forecast funding deficit of {{deficit}}', 'CRITICAL', [E, I], MANDATORY);
+def('commercial.forecast_loss', 'Project forecast shows a loss', 'Forecast loss — {{project}}', 'CRITICAL', [E, I], MANDATORY);
 // Subcontractor coordination (`ops/coordinationalerts.ts`): an exception routed
 // to its owner and the supplier people on the package, and the same exception
 // escalated. A critical one — a stop, work started on a reopened interface, a

@@ -41516,3 +41516,122 @@ the project is at tender (`frontend/lib/acceptance.js`). Tested
 approvals through `approveContractForTest`, which uses three people) and walked
 in Chromium (`tools/acceptancewalk.mjs`): assessment, challenge, answer and
 decision through the screen by three people, then the panel clearing the award.
+
+## 2026-12 Commercial risk and financial control
+
+The module that answers "could this company become another Carillion" from the
+record: `backend/src/domain/commercialrisk/` (forecasts, registers, overrides,
+dashboard) and `backend/src/ops/commercialrisk.ts` (escalation and the weekly
+sweep). Screens: **Commercial Risk** (company, `frontend/pages/commercialrisk.js`)
+and the **Three forecasts** panel on *Project Control* for a live project
+(`frontend/lib/forecasts.js`). The tender's supplier quotations sit in the five
+approvals panel.
+
+**Three forecasts per live project** (`forecasts.ts`). The project manager's
+operational forecast (approval on the programme), the commercial forecast
+(update or approval on budget & cost — the QS or commercial manager), and a
+downside the platform builds from the record: the commercial forecast (else the
+operational) with value limited to the executed contract sum plus *agreed*
+variations, cost floored at what is spent or committed, plus the worst case of
+open risks this business carries and open liability provisions beyond the
+allowance the forecast declares, plus the assessed replacement cost of any
+supplier in serious distress. Every component names its source; evidence the
+downside could not find is listed as missing, not assumed nil.
+- The two forecasts must come from two people (`FORECAST_NOT_INDEPENDENT`).
+- The range (best less worst profit) is shown in money. Above
+  `COMMERCIAL_FORECAST_RANGE_TOLERANCE_PERCENT` (2%) of the contract sum a
+  director resolves it — approval on budget & cost *and* on the programme, and
+  the author of neither forecast (`RESOLUTION_NOT_INDEPENDENT`). A resolution
+  adopts one of the three or an alternative, with a reason, an owner (an active
+  person), a corrective date and a review date (the uploaded specification,
+  C09). Nothing is reported while the range is unresolved.
+- A resolution is of *those* forecasts and *that* evidence: a new forecast, or a
+  downside the evidence has made worse, leaves it stale.
+- Adopting a profit better than the downside is written to the management
+  override register automatically, with the resolution's rationale.
+- Dissent is recorded against the resolution in force and shown beside it until
+  a later resolution; the resolver cannot dissent from their own.
+- Every forecast, resolution and dissent is kept.
+- **A forecast loss escalates immediately** — any of the three below zero, or the
+  operational and commercial forecasts on opposite sides of it
+  (`PROJECT_LOSS_ESCALATED`, mandatory notice `commercial.forecast_loss` to
+  owners, executives, administrators, project directors and commercial
+  managers), once per episode, cleared when the evidence no longer shows it.
+  The specification's T10 fixture (+£200k, +£40k, −£150k → a £350k range and
+  immediate escalation) is a test.
+
+**Registers** (`registers.ts`), on the tenancy's governance record:
+- the company's **financial position** — cash at a date that has happened,
+  monthly fixed overhead, bonding facility, source (approval on budget & cost);
+- **bonds and guarantees** — amount, cash collateral (restricted cash), facility
+  use (a parent company guarantee is not a draw), expiry watch at 60 days,
+  release; bonds recorded only on a project's close-out security position
+  (`CommercialSecurity`, which carries no value) are listed as *not counted*;
+- **supplier financial concerns** — deteriorating, serious distress or cleared,
+  what was seen, projects exposed, assessed replacement cost; every entry kept;
+- **defects and liability provisions** — by project, source, estimate, whether
+  the accounts recognise it; settled or released with evidence;
+- **tender quotations** — supplier, package, amount, validity, document, whether
+  the price relies on it. One the price relies on that has expired or has no
+  document blocks the commercial approval (`QUOTATIONS_NOT_VALID`) and the
+  award gate, whenever the approval was given;
+- a project's **risk class** (low, medium, high), set by a director.
+
+**Management override register** (`overrides.ts`). Every commercial warning
+acted against: the warning, the decision instead, why, who. Automatic for a
+forecast adopted above the downside; recorded by the person otherwise (approval
+on budget & cost). It also lists the waivers recorded elsewhere — tender
+requirements, bid answer floors and returnables, handover requirements, turnover
+exceptions — so one list answers what management overrode.
+
+**Weekly executive dashboard** (`dashboard.ts`). Nine indicators: margin
+deterioration (tender margin on the approved budget against the reported
+forecast — or the lowest of the three while unresolved, or the CVR), cash runway
+(unrestricted cash ÷ fixed overhead), unapproved change ÷ contract value,
+overdue receivables (certified to this business, unpaid past the final date,
+using the cash flow's own certificate direction, now shared as
+`certificateDirections`), unallocated scope (the responsibility matrix's
+concerns), procurement variance (committed against budget on cost codes bought),
+supplier concerns, available bonding capacity, funding shortfall. Thresholds are
+the published defaults in `config.commercialRisk.thresholds`; a director
+calibrates them by contract-size band (`config.commercialRisk.sizeBands`), risk
+class, both or the whole company, and every reading names the threshold and
+where it came from. **An indicator the record cannot support reads "not
+measured" with what is missing — never green.** Funding: available cash plus the
+live projects' forecast cash low points; a deficit is red, less than the runway
+red threshold of overhead or a recorded stress test ending in a shortfall is
+amber. **A forecast funding deficit escalates immediately, whatever colour
+anything else is** (`FUNDING_SHORTFALL_ESCALATED`, mandatory notice
+`commercial.funding_shortfall`), once per episode. Concentration by client,
+sector and project against `config.commercialRisk.concentration` (client 25%,
+the specification's starter review point). One snapshot a week is kept; the
+sweep takes it if nobody does.
+
+**Stress tests**: margin erosion on the cost still to spend, payment delay (cash
+due in the window does not arrive), loss of projected income, suppliers in
+distress failing at their assessed replacement cost, the largest facility bond
+called. Previewed or recorded; each loss names its basis.
+
+**Immediately means on the write.** The routes evaluate escalation after every
+write that can move it; a ledger subscriber re-evaluates a tenancy after any
+commercial event on the next turn of the event loop; the sweep
+(`COMMERCIAL_RISK_SWEEP_INTERVAL_MINUTES`, 60) is the backstop for what no write
+announces — a final date passing overnight. Primary only.
+
+Tests: `tests/commercialrisk.test.ts` (27). Walked in Chromium:
+`tools/commercialriskwalk.mjs` — forecasts through the panel by two people, the
+£350k range and the escalated loss shown, a director's resolution recorded as an
+override, the dashboard, the financial position through its form, the site
+refused.
+
+**What is partial, against the uploaded specification** (CONSTRUX Commercial Risk
+Specification): this section and the five approvals cover its C07 approvals, C09
+forecasts and dissent, the C10 runway/margin/change/bonding/concentration
+metrics and part of C12. Not yet built, and recorded so it is not mistaken for
+done: C01 buyer credit record and the eight-category opportunity score; C02
+pricing formula and QUOTE_INVALID line coverage; C05/C06 cash event ledger,
+funding pool, loss capacity and reservations; C07 approval digests, policy
+versions and expiry; C08 early-warning and compensation reviews with 24/48-hour
+routing; C09 cost to complete per work code; C10 collections and bid return; C11
+intervention levels; the tenant issue register with closure proof; fixtures T01–
+T09 and T11–T13.

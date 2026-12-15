@@ -1,6 +1,7 @@
 import { api } from './api.js';
 import { command } from './command.js';
-import { badge, date, html, table } from './ui.js';
+import { badge, date, exact, html, table, toMinor } from './ui.js';
+import { today } from './enums.js';
 import { can } from '../app.js';
 
 /**
@@ -27,7 +28,35 @@ const status = (value) => value.toLowerCase().replace(/_/g, ' ');
 
 /** The position, or null where this person may not read it. */
 export async function loadAcceptance(projectId) {
-  return api.read(`/v1/projects/${projectId}/contract-acceptance`, 'PROCUREMENT_AWARD', 'COMMERCIAL_L3').catch((error) => ({ error }));
+  const [position, quotations] = await Promise.all([
+    api.read(`/v1/projects/${projectId}/contract-acceptance`, 'PROCUREMENT_AWARD', 'COMMERCIAL_L3').catch((error) => ({ error })),
+    api.read(`/v1/projects/${projectId}/quotations`, 'ESTIMATE_TENDER', 'COMMERCIAL_L3').catch(() => null),
+  ]);
+  return position.error ? position : { ...position, register: quotations };
+}
+
+const ISSUE = { EXPIRED: 'Expired', UNSUPPORTED: 'No document' };
+
+function quotationSection(register) {
+  if (!register) return '';
+  const record = can('ESTIMATE_TENDER', 'C') || can('ESTIMATE_TENDER', 'U');
+  return html`<h3 style="margin-top:14px">Supplier quotations the price relies on</h3>
+    <p class="metric-sub">A quotation that has expired, or has no document behind it, cannot support the commercial approval.</p>
+    ${table({
+      headers: ['Package', 'Supplier', 'Amount', 'Valid until', 'Document', 'In the price', 'Check'],
+      rows: register.quotations.map((quotation) => [
+        quotation.packageName,
+        quotation.supplierName,
+        exact(quotation.amountMinor),
+        date(quotation.validUntil),
+        quotation.documentRef ?? '—',
+        quotation.usedInPrice ? 'Yes' : 'No',
+        quotation.issues.length ? html`${quotation.issues.map((issue) => badge(ISSUE[issue] ?? issue, quotation.usedInPrice ? 'bad' : 'warn'))}` : badge('Valid', 'ok'),
+      ]),
+      empty: 'No quotation is recorded',
+      emptyDetail: 'Record each supplier quotation the tender price rests on, with its validity and the document.',
+    })}
+    ${record ? html`<div class="actions" style="margin-top:8px"><button class="btn quiet sm" data-acceptance="quotation" data-area="COMMERCIAL">Record a quotation</button></div>` : ''}`;
 }
 
 export function acceptancePanel(position) {
@@ -69,6 +98,7 @@ export function acceptancePanel(position) {
       ? html`<div class="notice ok">All five approved, by ${position.approvers.length} people. The award can be converted.</div>`
       : html`<div class="notice warn">Still owed: <ul>${position.blockers.map((line) => html`<li>${line}</li>`)}</ul></div>`}
     ${table({ headers: ['Approval', 'Status', 'Assessment', 'Challenge', 'Decision', ''], rows })}
+    ${quotationSection(position.register)}
   </section>`;
 }
 
@@ -79,6 +109,24 @@ export async function acceptanceAction(projectId, position, button) {
   if (!entry) return false;
   const base = `/v1/projects/${projectId}/contract-acceptance/${area}`;
   const kind = button.dataset.acceptance;
+  if (kind === 'quotation') {
+    return command({
+      title: 'Record a supplier quotation',
+      intent: 'The commercial approval cannot be given while a quotation the price relies on has expired or has no document behind it.',
+      path: `/v1/projects/${projectId}/quotations`,
+      submitLabel: 'Record the quotation',
+      fields: [
+        { name: 'packageName', label: 'Package', type: 'text', required: true },
+        { name: 'supplierName', label: 'Supplier', type: 'text', required: true },
+        { name: 'amount', label: 'Amount (£)', type: 'number', step: '0.01', required: true },
+        { name: 'receivedOn', label: 'Received on', type: 'date', value: today(), required: true },
+        { name: 'validUntil', label: 'Valid until', type: 'date', required: true },
+        { name: 'documentRef', label: 'Quotation document (file or reference)', type: 'text', required: false },
+        { name: 'usedInPrice', label: 'The tender price relies on it', type: 'checkbox', required: false },
+      ],
+      transform: (values) => ({ packageName: values.packageName, supplierName: values.supplierName, amountMinor: toMinor(values.amount), receivedOn: values.receivedOn, validUntil: values.validUntil, ...(values.documentRef ? { documentRef: values.documentRef } : {}), usedInPrice: Boolean(values.usedInPrice) }),
+    });
+  }
   if (kind === 'assess') {
     return command({
       title: `${label(area)} assessment`,

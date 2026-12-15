@@ -389,6 +389,11 @@ import { lineage } from '../goldenthread/lineage.ts';
 import { replayProject, replayTimeline } from '../goldenthread/replay.ts';
 import { visiblePage } from '../goldenthread/visibility.ts';
 import * as contractAcceptance from '../domain/contractacceptance.ts';
+import * as riskDashboard from '../domain/commercialrisk/dashboard.ts';
+import * as riskForecasts from '../domain/commercialrisk/forecasts.ts';
+import * as riskOverrides from '../domain/commercialrisk/overrides.ts';
+import * as riskRegisters from '../domain/commercialrisk/registers.ts';
+import { evaluateTenant as evaluateCommercialRisk } from '../ops/commercialrisk.ts';
 import { readConsent, resolveAudience, resolveUnsubscribe, setConsent } from '../messaging/audience.ts';
 import {
   deliveriesFor,
@@ -920,6 +925,37 @@ function contractNames(platform: Platform, ctx: RequestContext): (actorId: strin
 /** The document identity a contract pack would be issued under now, by its version. */
 function contractBrandVersion(platform: Platform, ctx: RequestContext): number | null {
   return platform.exports.brandingIfConfigured(auth(ctx).tenantId, ctx.params.projectId as string)?.profileVersion ?? null;
+}
+
+/** The scenario a stress test applies. */
+function stressSchema() {
+  return {
+    type: 'object',
+    required: ['name', 'marginErosionPercent', 'paymentDelayDays', 'revenueReductionPercent', 'supplierFailure', 'largestBondCalled'],
+    properties: {
+      name: { type: 'string', maxLength: 120 },
+      marginErosionPercent: { type: 'number', minimum: 0, maximum: 100 },
+      paymentDelayDays: { type: 'integer', minimum: 0, maximum: 365 },
+      revenueReductionPercent: { type: 'number', minimum: 0, maximum: 100 },
+      supplierFailure: { type: 'boolean' },
+      largestBondCalled: { type: 'boolean' },
+    },
+    additionalProperties: false,
+  } as const;
+}
+
+/**
+ * Escalate a funding deficit or a forecast loss the write just caused.
+ *
+ * Never undoes the write: a failure to evaluate is written to the log and the
+ * commercial risk sweep finds the condition on its next pass.
+ */
+async function escalateCommercialRisk(platform: Platform, tenantId: string, projectIds: string[]): Promise<void> {
+  try {
+    await evaluateCommercialRisk(platform, tenantId, projectIds);
+  } catch (error) {
+    process.stderr.write(`[commercial-risk] escalation after write failed: ${error instanceof Error ? error.message : String(error)}\n`);
+  }
 }
 
 function tenantContext(platform: Platform, ctx: RequestContext) {
@@ -12337,6 +12373,376 @@ export const ROUTES: Route[] = [
     },
     handler: (platform, ctx) =>
       contractAcceptance.decide(projectContext(platform, ctx), { area: ctx.params.area as string, ...body<{ decision: string; note: string }>(ctx) }),
+  },
+  // ------------------------------------------------ commercial risk and financial control
+  //
+  // Every write that can move a forecast loss or the funding position is
+  // evaluated for escalation before the response, so the directors are told on
+  // the write that caused it. A failure to evaluate never undoes the write; it
+  // is logged and the sweep catches it on its next pass.
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/forecasts',
+    readOnly: true,
+    description: "The project's three forecasts — operational, commercial and the evidence-based downside — with the range between them, the resolution in force, dissent, and every earlier forecast and resolution",
+    handler: (platform, ctx) => riskForecasts.forecastPosition(projectContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/forecasts',
+    description: 'Submit the operational (project manager) or commercial (independent) forecast of the final account',
+    schema: {
+      type: 'object',
+      required: ['basis', 'finalValueMinor', 'finalCostMinor', 'rationale'],
+      properties: {
+        basis: { type: 'string', enum: ['OPERATIONAL', 'COMMERCIAL'] },
+        finalValueMinor: { type: 'integer', minimum: 1 },
+        finalCostMinor: { type: 'integer', minimum: 1 },
+        riskAllowanceMinor: { type: 'integer', minimum: 0 },
+        rationale: { type: 'string', maxLength: 4000 },
+      },
+      additionalProperties: false,
+    },
+    handler: async (platform, ctx) => {
+      const project = projectContext(platform, ctx);
+      riskForecasts.submitForecast(project, body(ctx));
+      await escalateCommercialRisk(platform, project.tenantId, [project.projectId]);
+      return riskForecasts.forecastPosition(project);
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/forecasts/resolution',
+    description: 'A director resolves the range between the three forecasts: adopts one, or an alternative, with a reason, an owner, a corrective date and a review date',
+    schema: {
+      type: 'object',
+      required: ['adopt', 'rationale', 'ownerId', 'correctiveDate', 'reviewDate'],
+      properties: {
+        adopt: { type: 'string', enum: ['OPERATIONAL', 'COMMERCIAL', 'DOWNSIDE', 'ALTERNATIVE'] },
+        finalValueMinor: { type: 'integer', minimum: 1 },
+        finalCostMinor: { type: 'integer', minimum: 1 },
+        rationale: { type: 'string', maxLength: 4000 },
+        ownerId: { type: 'string', maxLength: 100 },
+        correctiveDate: { type: 'string', maxLength: 10 },
+        reviewDate: { type: 'string', maxLength: 10 },
+      },
+      additionalProperties: false,
+    },
+    handler: async (platform, ctx) => {
+      const project = projectContext(platform, ctx);
+      riskForecasts.resolveForecasts(project, body(ctx), platform.users(project.tenantId));
+      await escalateCommercialRisk(platform, project.tenantId, [project.projectId]);
+      return riskForecasts.forecastPosition(project);
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/forecasts/dissent',
+    description: 'Record disagreement with the resolution in force; it is kept beside it until a later resolution',
+    schema: { type: 'object', required: ['statement'], properties: { statement: { type: 'string', maxLength: 4000 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskForecasts.recordDissent(projectContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/risk-class',
+    description: "Classify the project's commercial risk — LOW, MEDIUM or HIGH — which selects the dashboard thresholds it is judged against",
+    schema: {
+      type: 'object',
+      required: ['riskClass', 'rationale'],
+      properties: { riskClass: { type: 'string', enum: ['LOW', 'MEDIUM', 'HIGH'] }, rationale: { type: 'string', maxLength: 1000 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => riskRegisters.classifyProject(projectContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/quotations',
+    readOnly: true,
+    description: 'The supplier quotations a tender price rests on, each checked for expiry and for a document behind it',
+    handler: (platform, ctx) => riskRegisters.readQuotations(projectContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/quotations',
+    description: 'Record a supplier quotation the tender price may rely on',
+    schema: {
+      type: 'object',
+      required: ['packageName', 'supplierName', 'amountMinor', 'receivedOn', 'validUntil', 'usedInPrice'],
+      properties: {
+        packageName: { type: 'string', maxLength: 200 },
+        supplierName: { type: 'string', maxLength: 200 },
+        amountMinor: { type: 'integer', minimum: 1 },
+        receivedOn: { type: 'string', maxLength: 10 },
+        validUntil: { type: 'string', maxLength: 10 },
+        documentRef: { type: 'string', maxLength: 300 },
+        usedInPrice: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => riskRegisters.recordQuotation(projectContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/commercial-risk/dashboard',
+    readOnly: true,
+    description: 'The weekly executive dashboard: nine indicators, green, amber or red against calibrated thresholds, any funding escalation first, and concentration',
+    handler: (platform, ctx) => riskDashboard.dashboard(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/dashboard/snapshot',
+    description: "Keep this week's dashboard on the record (one per ISO week; the sweep takes it if nobody does)",
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => riskDashboard.takeSnapshot(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/commercial-risk/financial-position',
+    readOnly: true,
+    description: "The company's recorded cash, fixed overhead and bonding facility",
+    handler: (platform, ctx) => ({ position: riskRegisters.financialPosition(tenantContext(platform, ctx)) }),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/financial-position',
+    description: "Record the company's cash at a date, its monthly fixed overhead and its bonding facility",
+    schema: {
+      type: 'object',
+      required: ['cashMinor', 'cashAsAt', 'fixedOverheadMonthlyMinor', 'source'],
+      properties: {
+        cashMinor: { type: 'integer', minimum: 0 },
+        cashAsAt: { type: 'string', maxLength: 10 },
+        fixedOverheadMonthlyMinor: { type: 'integer', minimum: 1 },
+        bondingFacilityMinor: { type: 'integer', minimum: 0 },
+        source: { type: 'string', maxLength: 300 },
+      },
+      additionalProperties: false,
+    },
+    handler: async (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      const position = riskRegisters.recordFinancialPosition(company, body(ctx));
+      await escalateCommercialRisk(platform, company.tenantId, []);
+      return position;
+    },
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/commercial-risk/bonds',
+    readOnly: true,
+    description: 'The bonds and guarantees register: facility in use, restricted cash and expiries',
+    handler: (platform, ctx) => riskRegisters.bondRegister(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/bonds',
+    description: 'Record a bond or guarantee the company has given',
+    schema: {
+      type: 'object',
+      required: ['kind', 'reference', 'beneficiary', 'issuer', 'amountMinor', 'issuedOn'],
+      properties: {
+        kind: { type: 'string', enum: [...riskRegisters.BOND_KINDS] },
+        reference: { type: 'string', maxLength: 120 },
+        projectId: { type: 'string', maxLength: 100 },
+        beneficiary: { type: 'string', maxLength: 200 },
+        issuer: { type: 'string', maxLength: 200 },
+        amountMinor: { type: 'integer', minimum: 1 },
+        cashCollateralMinor: { type: 'integer', minimum: 0 },
+        issuedOn: { type: 'string', maxLength: 10 },
+        expiresOn: { type: 'string', maxLength: 10 },
+      },
+      additionalProperties: false,
+    },
+    handler: async (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      const bond = riskRegisters.recordBond(company, body(ctx));
+      await escalateCommercialRisk(platform, company.tenantId, []);
+      return bond;
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/bonds/:bondId/release',
+    description: 'Record that a bond or guarantee has been released',
+    schema: { type: 'object', required: ['releasedOn', 'note'], properties: { releasedOn: { type: 'string', maxLength: 10 }, note: { type: 'string', maxLength: 500 } }, additionalProperties: false },
+    handler: async (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      const bond = riskRegisters.releaseBond(company, String(ctx.params.bondId), body(ctx));
+      await escalateCommercialRisk(platform, company.tenantId, []);
+      return bond;
+    },
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/commercial-risk/supplier-concerns',
+    readOnly: true,
+    description: 'Suppliers with a financial concern on record, by their latest entry, with the history',
+    handler: (platform, ctx) => ({ concerns: riskRegisters.supplierConcerns(tenantContext(platform, ctx)) }),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/supplier-concerns',
+    description: "Record what is known about a supplier's financial health: deteriorating, serious distress, or cleared",
+    schema: {
+      type: 'object',
+      required: ['level', 'indicators'],
+      properties: {
+        supplierId: { type: 'string', maxLength: 100 },
+        supplierName: { type: 'string', maxLength: 200 },
+        level: { type: 'string', enum: [...riskRegisters.CONCERN_LEVELS] },
+        indicators: { type: 'string', maxLength: 2000 },
+        projectIds: { type: 'array', maxItems: 100, items: { type: 'string', maxLength: 100 } },
+        replacementCostMinor: { type: 'integer', minimum: 0 },
+      },
+      additionalProperties: false,
+    },
+    handler: async (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      const input = body<{ projectIds?: string[] }>(ctx);
+      const concern = riskRegisters.recordSupplierConcern(company, body(ctx));
+      await escalateCommercialRisk(platform, company.tenantId, input.projectIds ?? []);
+      return concern;
+    },
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/commercial-risk/liabilities',
+    readOnly: true,
+    description: 'The defects and liability register: open provisions by project, and what the accounts do not yet recognise',
+    handler: (platform, ctx) => riskRegisters.liabilityRegister(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/liabilities',
+    description: 'Record a liability provision against a project — a defect, latent defect, warranty, claim or adjudication',
+    schema: {
+      type: 'object',
+      required: ['projectId', 'source', 'description', 'estimatedCostMinor', 'recognised'],
+      properties: {
+        projectId: { type: 'string', maxLength: 100 },
+        source: { type: 'string', enum: [...riskRegisters.LIABILITY_SOURCES] },
+        description: { type: 'string', maxLength: 2000 },
+        sourceRef: { type: 'string', maxLength: 200 },
+        estimatedCostMinor: { type: 'integer', minimum: 1 },
+        recognised: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
+    handler: async (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      const provision = riskRegisters.recordLiability(company, body(ctx));
+      await escalateCommercialRisk(platform, company.tenantId, [provision.projectId]);
+      return provision;
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/liabilities/:provisionId/close',
+    description: 'Close a liability provision as settled (with what it cost) or released',
+    schema: {
+      type: 'object',
+      required: ['outcome', 'note'],
+      properties: { outcome: { type: 'string', enum: ['SETTLED', 'RELEASED'] }, settledMinor: { type: 'integer', minimum: 0 }, note: { type: 'string', maxLength: 1000 } },
+      additionalProperties: false,
+    },
+    handler: async (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      const provision = riskRegisters.closeLiability(company, String(ctx.params.provisionId), body(ctx));
+      await escalateCommercialRisk(platform, company.tenantId, [provision.projectId]);
+      return provision;
+    },
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/commercial-risk/overrides',
+    readOnly: true,
+    description: 'The management override register: every commercial warning acted against, and the waivers recorded elsewhere on the platform',
+    handler: (platform, ctx) => riskOverrides.overrideRegister(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/overrides',
+    description: 'Record an override you made: the warning, what you decided instead, and why',
+    schema: {
+      type: 'object',
+      required: ['kind', 'warning', 'decision', 'rationale'],
+      properties: {
+        projectId: { type: 'string', maxLength: 100 },
+        kind: { type: 'string', enum: riskOverrides.OVERRIDE_KINDS.filter((kind) => kind !== 'FORECAST_ABOVE_DOWNSIDE') },
+        warning: { type: 'string', maxLength: 1000 },
+        decision: { type: 'string', maxLength: 1000 },
+        rationale: { type: 'string', maxLength: 4000 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => riskOverrides.recordOverride(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/commercial-risk/thresholds',
+    readOnly: true,
+    description: "The dashboard's published default thresholds, the size bands and risk classes, and the company's calibrations",
+    handler: (platform, ctx) => riskDashboard.thresholdSettings(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/thresholds',
+    description: "Calibrate the dashboard's thresholds by contract size and risk class — the full set, with a reason",
+    schema: {
+      type: 'object',
+      required: ['calibrations', 'rationale'],
+      properties: {
+        calibrations: {
+          type: 'array',
+          maxItems: 200,
+          items: {
+            type: 'object',
+            required: ['indicator', 'amber', 'red'],
+            properties: {
+              indicator: { type: 'string', enum: [...riskDashboard.NUMERIC_INDICATORS] },
+              sizeBand: { type: 'string', maxLength: 40 },
+              riskClass: { type: 'string', enum: [...riskRegisters.RISK_CLASSES] },
+              amber: { type: 'number' },
+              red: { type: 'number' },
+            },
+            additionalProperties: false,
+          },
+        },
+        rationale: { type: 'string', maxLength: 2000 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => riskDashboard.setThresholds(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/commercial-risk/stress-tests',
+    readOnly: true,
+    description: 'Recorded stress tests, newest first',
+    handler: (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      riskRegisters.authoriseRead(company);
+      return { tests: riskDashboard.stressTests(company) };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/stress-tests/preview',
+    readOnly: true,
+    description: 'Apply a scenario to the funding position without recording it',
+    schema: stressSchema(),
+    handler: (platform, ctx) => riskDashboard.runStressTest(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/stress-tests',
+    description: 'Apply a scenario to the funding position and keep the result on the record',
+    schema: stressSchema(),
+    handler: async (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      const test = riskDashboard.recordStressTest(company, body(ctx));
+      await escalateCommercialRisk(platform, company.tenantId, []);
+      return test;
+    },
   },
   {
     method: 'POST',

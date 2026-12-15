@@ -3,6 +3,7 @@ import { ulid } from '../core/ids.ts';
 import { authorise, write, type EngineContext } from '../engines/context.ts';
 import type { CapabilityArea } from '../identity/roles.ts';
 import { signOffSnapshot } from './bidsignoff.ts';
+import { quotationPosition } from './commercialrisk/registers.ts';
 
 /**
  * The five approvals a contract needs before the company accepts it.
@@ -137,6 +138,8 @@ export type AcceptancePosition = {
   /** Why the contract cannot be accepted yet, one line each. */
   blockers: string[];
   approvers: string[];
+  /** Quotations the tender price relies on that have expired or have no document behind them. */
+  quotations: Array<{ id: string; line: string }>;
   conditions: Array<{ area: AcceptanceArea; conditions: string }>;
 };
 
@@ -231,12 +234,17 @@ export function acceptancePosition(ctx: EngineContext): AcceptancePosition {
   if (areas.every((entry) => entry.status === 'APPROVED') && approvers.length < 2) {
     blockers.push('All five approvals were given by one person. At least one has to be given by somebody else.');
   }
+  // A price resting on a lapsed or undocumented quotation is not the price that
+  // was approved, whenever the approval was given.
+  const quotations = quotationPosition(ctx).blocking;
+  for (const quotation of quotations) blockers.push(`Supplier quotations: ${quotation.line}`);
   return {
     projectId: ctx.projectId,
     areas,
     accepted: blockers.length === 0,
     blockers,
     approvers,
+    quotations,
     conditions: areas
       .filter((entry) => entry.status === 'APPROVED' && entry.assessment?.conditions)
       .map((entry) => ({ area: entry.area, conditions: entry.assessment!.conditions! })),
@@ -255,7 +263,8 @@ export function assertContractAccepted(ctx: EngineContext): AcceptancePosition {
       422,
       [
         ...position.areas.filter((entry) => entry.status !== 'APPROVED').map((entry) => ({ field: entry.area, message: entry.next })),
-        ...(position.areas.every((entry) => entry.status === 'APPROVED') ? [{ field: 'approvers', message: 'At least one approval has to be given by somebody else.' }] : []),
+        ...(position.areas.every((entry) => entry.status === 'APPROVED') && position.approvers.length < 2 ? [{ field: 'approvers', message: 'At least one approval has to be given by somebody else.' }] : []),
+        ...(position.quotations.length > 0 ? [{ field: 'quotations', message: position.quotations.map((quotation) => quotation.line).join(' ') }] : []),
       ],
     );
   }
@@ -356,6 +365,12 @@ export function decide(ctx: EngineContext, input: { area: string; decision: stri
   }
   if (challenges.some((entry) => entry.challengedBy === ctx.auth.actorId)) {
     throw new ForbiddenError('The person who challenged an assessment does not decide it.', 'DECISION_NOT_INDEPENDENT');
+  }
+  if (input.decision === 'APPROVED' && area === 'COMMERCIAL') {
+    const blocking = quotationPosition(ctx).blocking;
+    if (blocking.length > 0) {
+      throw new DomainError('QUOTATIONS_NOT_VALID', `The price relies on quotations that cannot support it: ${blocking.map((quotation) => quotation.line).join(' ')}`, 409, blocking.map((quotation) => ({ field: 'quotations', message: quotation.line })));
+    }
   }
   if (input.decision === 'APPROVED' && assessment.conclusion === 'NOT_ACCEPTABLE') {
     throw new DomainError('ASSESSMENT_NOT_ACCEPTABLE', `The ${label(area).toLowerCase()} assessment concludes the contract is not acceptable. It is reassessed, not approved over.`, 409);

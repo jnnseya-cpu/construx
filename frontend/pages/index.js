@@ -33,6 +33,7 @@ import { documents } from './documents.js';
 import { enterprise } from './enterprise.js';
 import { team } from './team.js';
 import { authority } from './authority.js';
+import { commercialRisk } from './commercialrisk.js';
 import { purchasing } from './purchasing.js';
 import { earnedvalue } from './earnedvalue.js';
 import { coordination } from './coordination.js';
@@ -92,6 +93,7 @@ export const PAGES = {
   work,
   team,
   authority,
+  commercialRisk,
   purchasing,
   earnedvalue,
   coordination,

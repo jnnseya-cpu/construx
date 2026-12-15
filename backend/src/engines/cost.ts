@@ -1140,22 +1140,27 @@ export type ForwardCashflow = {
   summary: string;
 };
 
-export function forwardCashflow(
-  ctx: EngineContext,
-  today = new Date().toISOString().slice(0, 10),
-): ForwardCashflow {
-  authorise(ctx, 'BUDGET_COST', 'R', { dataSensitivity: 'COMMERCIAL_L3' });
-
+/**
+ * Which payment certificates are owed to this business and which it owes.
+ *
+ * Which way a certificate points is a property of the cycle it belongs to, and
+ * the only route to it is certificate → application → cycle. A payment entry
+ * records no direction of its own, so inferring one from the entry would be
+ * inventing a field rather than reading one. Shared by the forward cash flow and
+ * the commercial risk dashboard's overdue receivables, so the two never
+ * disagree about which way a certificate points.
+ */
+export function certificateDirections(ctx: EngineContext): {
+  upstream: ReturnType<EngineContext['ledger']['list']>;
+  receivable: Array<Record<string, unknown>>;
+  payable: Array<Record<string, unknown>>;
+  unpaid: (certificate: Record<string, unknown>) => boolean;
+} {
   const cycles = ctx.ledger.list(ctx.projectId, 'PaymentCycle');
   const upstream = cycles.filter((cycle) => cycle.state.direction === 'UPSTREAM');
   const downstreamCycleIds = new Set(
     cycles.filter((cycle) => cycle.state.direction === 'DOWNSTREAM').map((cycle) => cycle.refId),
   );
-
-  // Which way a certificate points is a property of the cycle it belongs to, and
-  // the only route to it is certificate → application → cycle. A payment entry
-  // records no direction of its own, so inferring one from the entry would be
-  // inventing a field rather than reading one.
   const applicationCycle = new Map(
     ctx.ledger
       .list(ctx.projectId, 'PaymentApplication')
@@ -1164,15 +1169,29 @@ export function forwardCashflow(
   const certificates = ctx.ledger.list(ctx.projectId, 'PaymentCertificate').map((record) => record.state);
   const isDownstream = (certificate: Record<string, unknown>): boolean =>
     downstreamCycleIds.has(applicationCycle.get(String(certificate.applicationId ?? '')) ?? '');
-
-  const entries = ctx.ledger.list(ctx.projectId, 'LedgerEntry').map((record) => record.state);
   const paidCertificateIds = new Set(
-    entries.filter((entry) => entry.type === 'PAYMENT').map((entry) => String(entry.certificateId ?? '')),
+    ctx.ledger
+      .list(ctx.projectId, 'LedgerEntry')
+      .map((record) => record.state)
+      .filter((entry) => entry.type === 'PAYMENT')
+      .map((entry) => String(entry.certificateId ?? '')),
   );
   const unpaid = (certificate: Record<string, unknown>): boolean => !paidCertificateIds.has(String(certificate.id));
+  return {
+    upstream,
+    receivable: certificates.filter((certificate) => !isDownstream(certificate)),
+    payable: certificates.filter(isDownstream),
+    unpaid,
+  };
+}
 
-  const receivable = certificates.filter((certificate) => !isDownstream(certificate));
-  const payable = certificates.filter(isDownstream);
+export function forwardCashflow(
+  ctx: EngineContext,
+  today = new Date().toISOString().slice(0, 10),
+): ForwardCashflow {
+  authorise(ctx, 'BUDGET_COST', 'R', { dataSensitivity: 'COMMERCIAL_L3' });
+
+  const { upstream, receivable, payable, unpaid } = certificateDirections(ctx);
 
   const certifiedUnpaidMinor = receivable
     .filter(unpaid)
@@ -1288,7 +1307,7 @@ export function forwardCashflow(
     return buckets;
   };
 
-  const dated = (list: typeof certificates): Array<{ minor: number; finalDate: string }> =>
+  const dated = (list: Array<Record<string, unknown>>): Array<{ minor: number; finalDate: string }> =>
     list.map((certificate) => ({
       minor: Number(certificate.certifiedMinor ?? 0),
       finalDate: String(certificate.finalDateForPayment ?? today),

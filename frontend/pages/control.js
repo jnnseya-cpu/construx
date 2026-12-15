@@ -16,6 +16,7 @@ import { today } from '../lib/enums.js';
 import { blockedReason, can, draw, state } from '../app.js';
 import { insightPanel } from '../lib/insight.js';
 import { acceptanceAction, acceptancePanel, loadAcceptance } from '../lib/acceptance.js';
+import { forecastAction, forecastPanel, loadForecasts } from '../lib/forecasts.js';
 
 /**
  * Corporate project control.
@@ -452,6 +453,10 @@ export async function control(root) {
 
   // The five approvals the award gate requires, while there is a contract still to accept.
   const acceptance = project.phase === 'TENDER' && can('PROCUREMENT_AWARD', 'R') ? await loadAcceptance(projectId) : null;
+  // The three forecasts, once the project is a live contract.
+  const forecasts = ['CONSTRUCTION', 'COMMISSIONING', 'HANDOVER'].includes(project.phase) && can('BUDGET_COST', 'R') ? await loadForecasts(projectId) : null;
+  const people = forecasts && !forecasts.error ? ((await api.get('/v1/users').catch(() => ({ users: [] }))).users ?? []) : [];
+  const nameOf = (id) => people.find((person) => person.id === id)?.name ?? id;
 
   /*
    * Where this project can go from where it is.
@@ -763,6 +768,7 @@ export async function control(root) {
       ${lifecyclePosition(project, reconciliation)}
 
       ${acceptancePanel(acceptance)}
+      ${forecastPanel(forecasts, nameOf)}
 
       ${workstreamPanel(workstreams)}
 
@@ -2027,6 +2033,13 @@ export async function control(root) {
     const button = event.target.closest('[data-acceptance]');
     if (!button) return;
     if (await acceptanceAction(projectId, acceptance, button)) await draw();
+  });
+
+  root.addEventListener('click', async (event) => {
+    const button = event.target.closest('[data-forecast]');
+    if (!button) return;
+    const options = people.filter((person) => person.status === 'ACTIVE').map((person) => ({ value: person.id, label: person.name }));
+    if (await forecastAction(projectId, forecasts, button, options)) await draw();
   });
 
   // The senior professional's read of the gate verdict, chaired as the

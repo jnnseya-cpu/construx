@@ -1,0 +1,200 @@
+import { config } from '../config.ts';
+import { ulid } from '../core/ids.ts';
+import { evaluateEscalation, isoWeek, snapshotTaken, takeSnapshot } from '../domain/commercialrisk/dashboard.ts';
+import { evaluateLossEscalation } from '../domain/commercialrisk/forecasts.ts';
+import { liveProjects } from '../domain/structure.ts';
+import { lookupEventType } from '../goldenthread/eventTypes.ts';
+import type { GoldenThreadEvent } from '../goldenthread/types.ts';
+import type { AuthContext } from '../identity/auth.ts';
+import { scopesForRoles } from '../identity/scopes.ts';
+import * as notifyEngine from '../notifications/notify.ts';
+import { PLATFORM_BRANDING } from '../notifications/render.ts';
+import { PLATFORM_TENANT_ID, type Platform } from '../platform.ts';
+
+/**
+ * Commercial risk escalation.
+ *
+ * "Any forecast inability to meet obligations should escalate immediately
+ * regardless of dashboard colour." Two signals are escalated the moment the
+ * record shows them, not at the next weekly look:
+ *
+ *  - **A funding deficit** — the company's available cash does not cover its
+ *    projects' forecast cash low points (`dashboard.evaluateEscalation`).
+ *  - **A forecast loss** — any of a project's three forecasts shows a loss, or
+ *    the operational and commercial forecasts disagree about the sign
+ *    (`forecasts.evaluateLossEscalation`).
+ *
+ * Each opens an escalation record on the ledger once per episode and tells
+ * the directors and commercial managers by a mandatory notice; a persisting
+ * signal is not re-announced, and a cleared one closes the episode so the next
+ * is told again.
+ *
+ * **Immediately** means on the write that caused it. The ledger subscriber
+ * below re-evaluates a tenancy after any commercial event, on the next turn of
+ * the event loop, so a certificate going unpaid, a bond being recorded or a
+ * forecast being submitted is enough. The routes in this module also evaluate
+ * inline after their own writes. The timer is the backstop for what no write
+ * announces — a final date for payment passing overnight — and is where the
+ * weekly snapshot is taken.
+ */
+
+export const COMMERCIAL_RISK_ACTOR = 'system:commercial-risk';
+const DIRECTOR_ROLES = ['OWNER', 'EXECUTIVE', 'ENTERPRISE_ADMIN', 'PROJECT_DIRECTOR', 'COMMERCIAL_MANAGER'];
+/** Written by the evaluation itself, so they never trigger another one. */
+const OWN_EVENTS = new Set(['FUNDING_SHORTFALL_ESCALATED', 'FUNDING_SHORTFALL_CLEARED', 'PROJECT_LOSS_ESCALATED', 'PROJECT_LOSS_CLEARED', 'EXECUTIVE_DASHBOARD_TAKEN']);
+
+export type EscalationOutcome = { tenantId: string; kind: 'FUNDING' | 'LOSS'; projectId?: string; action: 'OPENED' | 'CLEARED'; recipients: number };
+
+function systemAuth(tenantId: string): AuthContext {
+  return {
+    actorId: COMMERCIAL_RISK_ACTOR,
+    tenantId,
+    roles: ['COMMERCIAL_MANAGER'],
+    scopes: scopesForRoles(['COMMERCIAL_MANAGER']),
+    tokenId: `commercial-risk-${ulid()}`,
+    mfaSatisfied: true,
+    regulatorAiEnabled: false,
+    expiresAt: Math.floor(Date.now() / 1000) + 60,
+  };
+}
+
+export function directors(platform: Platform, tenantId: string): Array<{ id: string; name: string; email: string; tenantId: string }> {
+  return platform
+    .users(tenantId)
+    .filter((user) => user.status === 'ACTIVE' && user.email && user.roles.some((role) => DIRECTOR_ROLES.includes(role)))
+    .map((user) => ({ id: user.id, name: user.name, email: user.email, tenantId: user.tenantId }));
+}
+
+async function tell(platform: Platform, tenantId: string, code: string, payload: Record<string, unknown>): Promise<number> {
+  const recipients = directors(platform, tenantId);
+  if (recipients.length === 0) return 0;
+  await notifyEngine.notify(platform, {
+    code,
+    recipients,
+    payload: { ...payload, actionUrl: '/app/#/commercialRisk', actionLabel: 'Open the dashboard' },
+    branding: platform.exports.brandingIfConfigured(tenantId) ?? PLATFORM_BRANDING,
+    actorId: COMMERCIAL_RISK_ACTOR,
+    correlationId: `commercial-risk-${ulid()}`,
+  });
+  return recipients.length;
+}
+
+/** Evaluate one tenancy's funding and every live project's forecasts; tell the directors of anything newly escalated. */
+export async function evaluateTenant(platform: Platform, tenantId: string, projectIds?: string[]): Promise<EscalationOutcome[]> {
+  const outcomes: EscalationOutcome[] = [];
+  const governance = platform.context(systemAuth(tenantId), `${tenantId}-governance`, { source: 'SYSTEM', correlationId: `commercial-risk-${ulid()}` });
+
+  const projects = projectIds ?? liveProjects(platform.ledger, tenantId).map((record) => record.refId);
+  for (const projectId of projects) {
+    const record = platform.ledger.get({ refType: 'Project', refId: projectId });
+    if (!record || record.tenantId !== tenantId) continue;
+    const ctx = platform.context(systemAuth(tenantId), projectId, { source: 'SYSTEM', correlationId: `commercial-risk-${ulid()}` });
+    const result = evaluateLossEscalation(ctx);
+    if (result.action === 'OPENED' && result.escalation) {
+      const recipients = await tell(platform, tenantId, 'commercial.forecast_loss', {
+        project: String(record.state.name ?? projectId),
+        detail: `${result.escalation.detail} This is escalated immediately, whatever the dashboard shows; the forecasts and their evidence are on the project's commercial risk panel.`,
+      });
+      outcomes.push({ tenantId, kind: 'LOSS', projectId, action: 'OPENED', recipients });
+    } else if (result.action === 'CLEARED') {
+      outcomes.push({ tenantId, kind: 'LOSS', projectId, action: 'CLEARED', recipients: 0 });
+    }
+  }
+
+  const funding = evaluateEscalation(governance);
+  if (funding.action === 'OPENED' && funding.escalation) {
+    const recipients = await tell(platform, tenantId, 'commercial.funding_shortfall', {
+      deficit: String(-funding.escalation.headroomMinor),
+      detail: `${funding.escalation.detail} This is escalated immediately, whatever colour the rest of the dashboard is.`,
+    });
+    outcomes.push({ tenantId, kind: 'FUNDING', action: 'OPENED', recipients });
+  } else if (funding.action === 'CLEARED') {
+    outcomes.push({ tenantId, kind: 'FUNDING', action: 'CLEARED', recipients: 0 });
+  }
+  return outcomes;
+}
+
+export type SweepOutcome = { at: string; tenants: number; snapshots: string[]; escalations: EscalationOutcome[]; failures: Array<{ tenantId: string; because: string }> };
+
+let last: SweepOutcome | undefined;
+let timer: NodeJS.Timeout | undefined;
+
+/** Tenancies that use the module: a financial position, a forecast or a bond on record. */
+function tenantsInScope(platform: Platform): string[] {
+  const ids = new Set<string>();
+  for (const refType of ['CompanyFinancialPosition', 'ProjectForecast', 'BondGuarantee']) {
+    for (const record of platform.ledger.entitiesOfType(refType)) if (record.tenantId !== PLATFORM_TENANT_ID) ids.add(record.tenantId);
+  }
+  return [...ids].filter((id) => {
+    const tenant = platform.tenants().find((candidate) => candidate.id === id);
+    return tenant && !tenant.closedAt;
+  });
+}
+
+export async function sweepCommercialRisk(platform: Platform, now = new Date()): Promise<SweepOutcome> {
+  const day = now.toISOString().slice(0, 10);
+  const week = isoWeek(day);
+  const outcome: SweepOutcome = { at: now.toISOString(), tenants: 0, snapshots: [], escalations: [], failures: [] };
+  for (const tenantId of tenantsInScope(platform)) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    try {
+      outcome.escalations.push(...(await evaluateTenant(platform, tenantId)));
+      const governance = platform.context(systemAuth(tenantId), `${tenantId}-governance`, { source: 'SYSTEM', correlationId: `commercial-risk-${ulid()}` });
+      if (!snapshotTaken(governance, week)) outcome.snapshots.push(takeSnapshot(governance, day).snapshotId);
+      outcome.tenants += 1;
+    } catch (error) {
+      outcome.failures.push({ tenantId, because: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  last = outcome;
+  return outcome;
+}
+
+export function commercialRiskSweepPosition(): { enabled: boolean; intervalMinutes: number; last?: SweepOutcome } {
+  return { enabled: config.commercialRisk.sweepEnabled && config.commercialRisk.sweepIntervalMinutes > 0, intervalMinutes: config.commercialRisk.sweepIntervalMinutes, ...(last ? { last } : {}) };
+}
+
+/** Test isolation only. */
+export function resetCommercialRiskSweep(): void {
+  last = undefined;
+}
+
+/**
+ * Re-evaluate a tenancy after any commercial event, coalesced per tenancy and
+ * run on the next turn of the event loop — never inside the write that
+ * triggered it.
+ */
+export function watchCommercialEvents(platform: Platform): void {
+  const pending = new Map<string, Set<string>>();
+  platform.ledger.subscribe((event: GoldenThreadEvent) => {
+    if (OWN_EVENTS.has(event.eventType) || event.tenantId === PLATFORM_TENANT_ID) return;
+    if (lookupEventType(event.eventType)?.group !== 'COMMERCIAL') return;
+    const first = !pending.has(event.tenantId);
+    const projects = pending.get(event.tenantId) ?? new Set<string>();
+    if (!event.projectId.endsWith('-governance')) projects.add(event.projectId);
+    pending.set(event.tenantId, projects);
+    if (!first) return;
+    setImmediate(() => {
+      const touched = pending.get(event.tenantId);
+      pending.delete(event.tenantId);
+      void evaluateTenant(platform, event.tenantId, touched ? [...touched] : []).catch((error: unknown) => {
+        process.stderr.write(`[commercial-risk] evaluation failed: ${error instanceof Error ? error.message : String(error)}\n`);
+      });
+    });
+  });
+}
+
+export function startCommercialRiskSweep(platform: Platform): () => void {
+  if (!config.commercialRisk.sweepEnabled || config.commercialRisk.sweepIntervalMinutes <= 0 || timer) return () => {};
+  watchCommercialEvents(platform);
+  timer = setInterval(() => {
+    void sweepCommercialRisk(platform).catch((error: unknown) => {
+      process.stderr.write(`[commercial-risk] sweep failed: ${error instanceof Error ? error.message : String(error)}\n`);
+    });
+  }, config.commercialRisk.sweepIntervalMinutes * 60_000);
+  timer.unref();
+  return () => {
+    if (timer) clearInterval(timer);
+    timer = undefined;
+  };
+}
