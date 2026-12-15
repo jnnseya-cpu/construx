@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { config } from '../config.ts';
 import { DomainError, ForbiddenError } from '../core/errors.ts';
 import { ulid } from '../core/ids.ts';
 import { authorise, write, type EngineContext } from '../engines/context.ts';
@@ -115,6 +117,16 @@ export type Decision = {
   note: string;
   /** For the commercial approval, the price it approved, so a re-run price shows it as stale. */
   snapshot?: Record<string, string | number> | null;
+  /**
+   * What exactly was approved: a digest of the assessment, its challenges and
+   * answers, and the area's snapshot. A change to any of them is a different
+   * thing from what was approved.
+   */
+  digest?: string;
+  /** The approval policy in force when it was given; a new policy asks again. */
+  policyVersion?: string;
+  /** An approval is good for a stated time, not for ever. */
+  expiresAt?: string;
 };
 type AreaRecord = { assessments: Assessment[]; challenges: Challenge[]; decisions: Decision[] };
 type AcceptanceState = { id: string; projectId: string; areas: Record<AcceptanceArea, AreaRecord> };
@@ -177,6 +189,13 @@ function snapshotFor(ctx: EngineContext, area: AcceptanceArea): Record<string, s
 
 const sameSnapshot = (a: Decision['snapshot'], b: Decision['snapshot']) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
+/** The content an approval is bound to: the assessment, every challenge and answer to it, and the area's snapshot. */
+function digestOf(area: AcceptanceArea, assessment: Assessment, challenges: Challenge[], snapshot: Decision['snapshot']): string {
+  return createHash('sha256')
+    .update(JSON.stringify({ area, assessment: { id: assessment.id, findings: assessment.findings, conclusion: assessment.conclusion, conditions: assessment.conditions ?? null }, challenges: challenges.map((entry) => [entry.id, entry.points, entry.response?.text ?? null]), snapshot: snapshot ?? null }))
+    .digest('hex');
+}
+
 function assertArea(area: string): asserts area is AcceptanceArea {
   if (!(ACCEPTANCE_AREAS as readonly string[]).includes(area)) {
     throw new DomainError('ACCEPTANCE_AREA_INVALID', `An approval is one of ${ACCEPTANCE_AREAS.join(', ')}.`, 422, [{ field: 'area', message: 'choose one' }]);
@@ -226,6 +245,15 @@ function positionOfArea(ctx: EngineContext, area: AcceptanceArea, record: AreaRe
     }
     if (!sameSnapshot(decision.snapshot, snapshotFor(ctx, area))) {
       return { ...base, decision, status: 'STALE', next: 'The price has changed since this was approved. Assess it again.' };
+    }
+    if (decision.policyVersion !== config.commercialRisk.approvalPolicyVersion) {
+      return { ...base, decision, status: 'STALE', next: `Approved under policy ${decision.policyVersion ?? 'none'}; policy ${config.commercialRisk.approvalPolicyVersion} is in force. Decide it again.` };
+    }
+    if (decision.expiresAt && decision.expiresAt < new Date().toISOString()) {
+      return { ...base, decision, status: 'STALE', next: `The approval expired on ${decision.expiresAt.slice(0, 10)}. Decide it again.` };
+    }
+    if (decision.digest !== digestOf(area, assessment, challenges, decision.snapshot ?? null)) {
+      return { ...base, decision, status: 'STALE', next: 'What was approved has changed since. Decide it again.' };
     }
     return { ...base, decision, status: 'APPROVED', next: 'Approved.' };
   }
@@ -420,6 +448,9 @@ export function decide(ctx: EngineContext, input: { area: string; decision: stri
     decision: input.decision,
     note: text(input.note, 10, 'note', 'Say what the decision rests on.'),
     snapshot: snapshotFor(ctx, area),
+    digest: digestOf(area, assessment, challenges, snapshotFor(ctx, area)),
+    policyVersion: config.commercialRisk.approvalPolicyVersion,
+    expiresAt: new Date(Date.now() + config.commercialRisk.approvalValidityDays * 86_400_000).toISOString(),
   };
   save(ctx, { eventType: 'CONTRACT_ACCEPTANCE_DECIDED', state: { ...state, areas: { ...state.areas, [area]: { ...record, decisions: [...record.decisions, entry] } } }, reason: `${label(area)} ${input.decision.toLowerCase()}: ${entry.note}` });
   return entry;

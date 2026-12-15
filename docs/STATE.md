@@ -41737,13 +41737,52 @@ Tests `tests/liquidity.test.ts` (12, T06–T08, T11, T13). Walked: the acceptanc
 walk releases funding through the panel; the commercial risk walk proposes a
 capacity through its form and chooses a scenario.
 
+**Approvals bound to what they approved (the specification's C07).** Each of
+the five decisions carries a digest of the assessment, every challenge and
+answer to it and the area's snapshot; the policy version in force
+(`COMMERCIAL_APPROVAL_POLICY_VERSION`, 2026-12); and an expiry
+(`COMMERCIAL_APPROVAL_VALIDITY_DAYS`, 90). A changed digest, a new policy or an
+expired approval is stale and is decided again. Submitting, signing, ordering
+and mobilising were already separate permissions (`PROCUREMENT_AWARD`,
+agreement signing, purchasing authority, `mobilisation.authoriseStart`).
+
+**Changes and their clocks (C08)** (`changes.ts`, panel *Changes and their
+clocks* on a live project's Control screen): a change logged the shift it is
+found, with the instruction and programme activity; separate early warning and
+compensation reviews — closing one never closes the other; commercial told at
+once on logging (`commercial.change_logged`), the impact due in 48 hours or by
+the contract's own deadline and clause where that is sooner, in which case the
+directors are told in the same breath (`commercial.change_deadline`, mandatory);
+an impact overdue is escalated once by the sweep. Service is recorded as
+evidence — channel, recipient, time, proof — never in the future and never by an
+email leaving. Submitted, assessed, certified, agreed and paid are the
+existing value chain's (`domain/valuechain.ts`), recorded against the change's
+reference — one record of what a change is worth; unrecovered cost, which the
+value chain does not hold, is kept on the change. Only certified and unpaid is
+cash (T09: £100k submitted, £30k certified, £10k paid → £20k owed, the
+unsupported £70k worth nothing, the compensation review still open after the
+early warning closes); a role not shown commercial values sees the change and
+its clocks, not its money. A change can name the change request it became
+(`claims.submitChangeRequest`, `/v1/projects/:id/changes`): that record keeps
+change control, this one (`/v1/projects/:id/change-events`) the clocks and the
+reviews. There is no universal NEC or JCT timer: the deadline is the
+contract's, entered with its clause.
+
+**Cost to complete by work code (C09)** (`costtocomplete.ts`, same screen):
+posted costs and accruals net of reversals read from the postings (an accrual
+replaced by its invoice counts once — T10), remaining orders read from the
+purchasing budget (committed less recognised), and the uncommitted quantities
+at forecast rates, remaining time charges and residual risks a person forecasts
+per work code, versioned and attributed. Absent sources are named.
+Tests `tests/changes.test.ts` (6). Walked: the commercial risk walk logs a
+change through the panel with a contract deadline inside 48 hours.
+
 **What is partial, against the uploaded specification** (CONSTRUX Commercial Risk
 Specification): this section and the five approvals cover its C01 buyer and
-score, C02 pricing and quotation coverage, C05/C06 liquidity and loss capacity, C07 approvals, C09 forecasts and dissent, the C10
+score, C02 pricing and quotation coverage, C05/C06 liquidity and loss capacity, C07 bound approvals, C08 changes and clocks, C09 forecasts, dissent and cost to complete, the C10
 runway/margin/change/bonding/concentration metrics and part of C12. Not yet
 built, and recorded so it is not mistaken for done: C02 purchase-order
-revalidation and expected value; C07 approval digests, policy
-versions and expiry; C08 early-warning and compensation reviews with 24/48-hour
-routing; C09 cost to complete per work code; C10 collections and bid return; C11
-intervention levels; the tenant issue register with closure proof; fixtures T04, T05,
-T09 and T12.
+revalidation and expected value; C07 contract comparison at award
+reopening changes from the tender terms; C10 collections and bid return; C11
+intervention levels; the tenant issue register with closure proof; fixtures T04, T05
+and T12.

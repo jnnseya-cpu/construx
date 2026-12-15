@@ -143,6 +143,18 @@ try {
   if (third.errors.length) fail('no script errors for the director', third.errors.join('; '));
   await third.close();
 
+  // A change logged on site, through the panel: commercial is told at once.
+  const logger = await as(pm, 'control', '[data-changes-panel]');
+  await logger.page.click('[data-change="log"]');
+  const soon = new Date(Date.now() + 12 * 3_600_000 - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+  await submitForm(logger.page, { description: 'Uncharted water main across the trench line at chainage 240.', shift: 'Day', deadline: soon, clause: 'Clause 61.3 as amended', earlyWarning: true, compensation: true });
+  await logger.page.waitForFunction(() => /Commercial told/.test(document.querySelector('[data-changes-panel]')?.textContent ?? ''), null, { timeout: 10_000 });
+  const changeText = await logger.page.locator('[data-changes-panel]').innerText();
+  if (/contract, Clause 61\.3/.test(changeText) && /early warning/i.test(changeText) && /compensation/i.test(changeText)) ok('a change is logged through the panel, commercial is told, and the contract deadline governs the impact');
+  else fail('the change is logged with its clocks and reviews', changeText.slice(0, 300));
+  if (logger.errors.length) fail('no script errors on the change', logger.errors.join('; '));
+  await logger.close();
+
   const fourth = await as(director, 'commercialRisk', 'h1');
   await fourth.page.waitForFunction(() => /Live projects/.test(document.body.textContent ?? ''), null, { timeout: 15_000 });
   const page = await fourth.page.locator('#view').innerText();

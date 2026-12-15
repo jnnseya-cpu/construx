@@ -1,6 +1,7 @@
 import { config } from '../config.ts';
 import { ulid } from '../core/ids.ts';
 import { evaluateEscalation, isoWeek, snapshotTaken, takeSnapshot } from '../domain/commercialrisk/dashboard.ts';
+import { markRouted, positionOfChange, type Change } from '../domain/commercialrisk/changes.ts';
 import { evaluateLossEscalation } from '../domain/commercialrisk/forecasts.ts';
 import { liveProjects } from '../domain/structure.ts';
 import { lookupEventType } from '../goldenthread/eventTypes.ts';
@@ -8,6 +9,7 @@ import type { GoldenThreadEvent } from '../goldenthread/types.ts';
 import type { AuthContext } from '../identity/auth.ts';
 import { scopesForRoles } from '../identity/scopes.ts';
 import * as notifyEngine from '../notifications/notify.ts';
+import { entriesByCodePrefix } from '../notifications/outbox.ts';
 import { PLATFORM_BRANDING } from '../notifications/render.ts';
 import { PLATFORM_TENANT_ID, type Platform } from '../platform.ts';
 
@@ -79,6 +81,66 @@ async function tell(platform: Platform, tenantId: string, code: string, payload:
   return recipients.length;
 }
 
+const COMMERCIAL_ROLES = ['COMMERCIAL_MANAGER', 'QS', 'OWNER'];
+
+/**
+ * A change logged on site goes to commercial at once, and the record says it
+ * went. Where the contract's own deadline falls inside the 48 hours, the
+ * directors are told in the same breath: a time bar does not wait.
+ */
+export async function routeChange(platform: Platform, ctx: Parameters<typeof markRouted>[0], change: Change): Promise<{ commercial: number; escalated: number }> {
+  const project = platform.ledger.get({ refType: 'Project', refId: change.projectId });
+  const projectLabel = String(project?.state.name ?? change.projectId);
+  const people = platform
+    .users(ctx.tenantId)
+    .filter((user) => user.status === 'ACTIVE' && user.email && user.roles.some((role) => COMMERCIAL_ROLES.includes(role)))
+    .map((user) => ({ id: user.id, name: user.name, email: user.email, tenantId: user.tenantId }));
+  const branding = platform.exports.brandingIfConfigured(ctx.tenantId) ?? PLATFORM_BRANDING;
+  if (people.length > 0) {
+    await notifyEngine.notify(platform, {
+      code: 'commercial.change_logged',
+      recipients: people,
+      payload: { reference: change.reference, project: projectLabel, detail: `${change.description} Discovered ${change.discoveredAt.slice(0, 16).replace('T', ' ')} (${change.shift}). Impact due by ${change.clocks.impactBy.slice(0, 16).replace('T', ' ')}.`, actionUrl: '/app/#/control', actionLabel: 'Open the change' },
+      branding,
+      actorId: COMMERCIAL_RISK_ACTOR,
+      correlationId: `change-${ulid()}`,
+    });
+    markRouted(ctx, change.id);
+  }
+  let escalated = 0;
+  if (change.clocks.impactDeadlineSource === 'CONTRACT') {
+    escalated = await tell(platform, ctx.tenantId, 'commercial.change_deadline', {
+      reference: change.reference,
+      project: projectLabel,
+      why: `contract deadline ${change.legalDeadline!.at.slice(0, 16).replace('T', ' ')} under ${change.legalDeadline!.clause}`,
+      changeMark: `${change.id}|deadline`,
+      detail: `The contract's deadline falls before the 48 hours: the impact and any notice are due by ${change.clocks.impactBy.slice(0, 16).replace('T', ' ')}.`,
+    });
+  }
+  return { commercial: people.length, escalated };
+}
+
+/** Changes whose impact is now overdue, told to the directors once each. */
+async function escalateOverdueChanges(platform: Platform, tenantId: string): Promise<number> {
+  const told = new Set(entriesByCodePrefix(platform, 'commercial.change_deadline', Number.MAX_SAFE_INTEGER).map((entry) => String(entry.payload.changeMark ?? '')));
+  let count = 0;
+  for (const record of platform.ledger.entitiesOfType('ChangeEvent').filter((entry) => entry.tenantId === tenantId)) {
+    const change = positionOfChange(record.state as unknown as Change);
+    const mark = `${change.id}|impact-overdue`;
+    if (change.clockStatus.impact !== 'OVERDUE' || told.has(mark)) continue;
+    const project = platform.ledger.get({ refType: 'Project', refId: change.projectId });
+    await tell(platform, tenantId, 'commercial.change_deadline', {
+      reference: change.reference,
+      project: String(project?.state.name ?? change.projectId),
+      why: `impact overdue since ${change.clocks.impactBy.slice(0, 16).replace('T', ' ')}`,
+      changeMark: mark,
+      detail: `${change.description} No impact assessment has been recorded.`,
+    });
+    count += 1;
+  }
+  return count;
+}
+
 /** Evaluate one tenancy's funding and every live project's forecasts; tell the directors of anything newly escalated. */
 export async function evaluateTenant(platform: Platform, tenantId: string, projectIds?: string[]): Promise<EscalationOutcome[]> {
   const outcomes: EscalationOutcome[] = [];
@@ -114,7 +176,7 @@ export async function evaluateTenant(platform: Platform, tenantId: string, proje
   return outcomes;
 }
 
-export type SweepOutcome = { at: string; tenants: number; snapshots: string[]; escalations: EscalationOutcome[]; failures: Array<{ tenantId: string; because: string }> };
+export type SweepOutcome = { at: string; tenants: number; snapshots: string[]; escalations: EscalationOutcome[]; overdueChanges: number; failures: Array<{ tenantId: string; because: string }> };
 
 let last: SweepOutcome | undefined;
 let timer: NodeJS.Timeout | undefined;
@@ -122,7 +184,7 @@ let timer: NodeJS.Timeout | undefined;
 /** Tenancies that use the module: a financial position, a forecast or a bond on record. */
 function tenantsInScope(platform: Platform): string[] {
   const ids = new Set<string>();
-  for (const refType of ['CompanyFinancialPosition', 'ProjectForecast', 'BondGuarantee']) {
+  for (const refType of ['CompanyFinancialPosition', 'ProjectForecast', 'BondGuarantee', 'ChangeEvent']) {
     for (const record of platform.ledger.entitiesOfType(refType)) if (record.tenantId !== PLATFORM_TENANT_ID) ids.add(record.tenantId);
   }
   return [...ids].filter((id) => {
@@ -134,11 +196,12 @@ function tenantsInScope(platform: Platform): string[] {
 export async function sweepCommercialRisk(platform: Platform, now = new Date()): Promise<SweepOutcome> {
   const day = now.toISOString().slice(0, 10);
   const week = isoWeek(day);
-  const outcome: SweepOutcome = { at: now.toISOString(), tenants: 0, snapshots: [], escalations: [], failures: [] };
+  const outcome: SweepOutcome = { at: now.toISOString(), tenants: 0, snapshots: [], escalations: [], overdueChanges: 0, failures: [] };
   for (const tenantId of tenantsInScope(platform)) {
     await new Promise<void>((resolve) => setImmediate(resolve));
     try {
       outcome.escalations.push(...(await evaluateTenant(platform, tenantId)));
+      outcome.overdueChanges += await escalateOverdueChanges(platform, tenantId);
       const governance = platform.context(systemAuth(tenantId), `${tenantId}-governance`, { source: 'SYSTEM', correlationId: `commercial-risk-${ulid()}` });
       if (!snapshotTaken(governance, week)) outcome.snapshots.push(takeSnapshot(governance, day).snapshotId);
       outcome.tenants += 1;

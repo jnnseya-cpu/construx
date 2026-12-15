@@ -2190,6 +2190,14 @@ export const config = {
     fundingBalanceStaleDays: num('COMMERCIAL_FUNDING_BALANCE_STALE_DAYS', 7),
     /** How long a funding reservation holds before the award must be released again. */
     reservationDays: num('COMMERCIAL_FUNDING_RESERVATION_DAYS', 30),
+    /**
+     * The approval policy the five approvals are given under. Changing it —
+     * new limits, new points, a new rule — leaves every approval given under
+     * the old one stale, so nothing is accepted on a policy no longer in force.
+     */
+    approvalPolicyVersion: str('COMMERCIAL_APPROVAL_POLICY_VERSION', '2026-12'),
+    /** How long one of the five approvals stands before it must be given again. */
+    approvalValidityDays: num('COMMERCIAL_APPROVAL_VALIDITY_DAYS', 90),
     /** The sweep that takes the weekly dashboard and escalates a forecast funding deficit. */
     sweepEnabled: bool('COMMERCIAL_RISK_SWEEP_ENABLED', true),
     sweepIntervalMinutes: num('COMMERCIAL_RISK_SWEEP_INTERVAL_MINUTES', 60),

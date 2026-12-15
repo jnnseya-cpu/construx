@@ -392,11 +392,13 @@ import * as contractAcceptance from '../domain/contractacceptance.ts';
 import * as riskDashboard from '../domain/commercialrisk/dashboard.ts';
 import * as riskForecasts from '../domain/commercialrisk/forecasts.ts';
 import * as riskOpportunity from '../domain/commercialrisk/opportunity.ts';
+import * as riskChanges from '../domain/commercialrisk/changes.ts';
+import * as riskCostToComplete from '../domain/commercialrisk/costtocomplete.ts';
 import * as riskLiquidity from '../domain/commercialrisk/liquidity.ts';
 import * as riskOverrides from '../domain/commercialrisk/overrides.ts';
 import * as riskPricing from '../domain/commercialrisk/pricing.ts';
 import * as riskRegisters from '../domain/commercialrisk/registers.ts';
-import { evaluateTenant as evaluateCommercialRisk } from '../ops/commercialrisk.ts';
+import { evaluateTenant as evaluateCommercialRisk, routeChange } from '../ops/commercialrisk.ts';
 import { readConsent, resolveAudience, resolveUnsubscribe, setConsent } from '../messaging/audience.ts';
 import {
   deliveriesFor,
@@ -12752,6 +12754,107 @@ export const ROUTES: Route[] = [
     description: 'Release funding: re-run every control and reserve the peak against the pool, or hold; the same request again returns the same decision',
     schema: { type: 'object', required: ['expectedDigest'], properties: { expectedDigest: { type: 'string', maxLength: 64 } }, additionalProperties: false },
     handler: (platform, ctx) => riskLiquidity.releaseFunding(projectContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/change-events',
+    readOnly: true,
+    description: 'Changes as discovered, with their clocks, early warning and compensation reviews, served notices, the value chain\'s submitted, agreed, certified and paid figures, and unrecovered cost',
+    handler: (platform, ctx) => riskChanges.changeRegister(projectContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/change-events',
+    description: 'Log a change the shift it is found; commercial is told at once, the directors too where the contract deadline falls inside 48 hours',
+    schema: {
+      type: 'object',
+      required: ['description', 'discoveredAt', 'shift', 'reviews'],
+      properties: {
+        description: { type: 'string', maxLength: 4000 },
+        discoveredAt: { type: 'string', maxLength: 40 },
+        shift: { type: 'string', maxLength: 40 },
+        instructionRef: { type: 'string', maxLength: 200 },
+        activityRef: { type: 'string', maxLength: 200 },
+        legalDeadline: { type: 'object', required: ['at', 'clause'], properties: { at: { type: 'string', maxLength: 40 }, clause: { type: 'string', maxLength: 200 } }, additionalProperties: false },
+        reviews: { type: 'array', maxItems: 2, items: { type: 'string', enum: [...riskChanges.REVIEW_KINDS] } },
+        changeRequestId: { type: 'string', maxLength: 100 },
+      },
+      additionalProperties: false,
+    },
+    handler: async (platform, ctx) => {
+      const project = projectContext(platform, ctx);
+      const change = riskChanges.logChange(project, body(ctx));
+      try {
+        await routeChange(platform, project, change);
+      } catch (error) {
+        process.stderr.write(`[commercial-risk] routing change ${change.reference} failed: ${error instanceof Error ? error.message : String(error)}\n`);
+      }
+      return riskChanges.changeRegister(project).changes.find((entry) => entry.id === change.id);
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/change-events/:changeId/reviews/:kind/closure',
+    description: 'Close the early warning or the compensation review of a change — the other stays as it is',
+    schema: { type: 'object', required: ['outcome', 'evidence'], properties: { outcome: { type: 'string', maxLength: 1000 }, evidence: { type: 'string', maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskChanges.closeReview(projectContext(platform, ctx), String(ctx.params.changeId), String(ctx.params.kind) as never, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/change-events/:changeId/impact',
+    description: 'Record the impact of a change: cost and time',
+    schema: { type: 'object', required: ['costMinor', 'timeDays', 'note'], properties: { costMinor: { type: 'integer', minimum: 0 }, timeDays: { type: 'integer', minimum: 0 }, note: { type: 'string', maxLength: 2000 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskChanges.recordImpact(projectContext(platform, ctx), String(ctx.params.changeId), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/change-events/:changeId/service',
+    description: 'Record service of a notice: the contract channel, the recipient, the time and the proof',
+    schema: {
+      type: 'object',
+      required: ['notice', 'channel', 'recipient', 'servedAt', 'evidence'],
+      properties: { notice: { type: 'string', maxLength: 200 }, channel: { type: 'string', maxLength: 100 }, recipient: { type: 'string', maxLength: 200 }, servedAt: { type: 'string', maxLength: 40 }, evidence: { type: 'string', maxLength: 1000 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => riskChanges.recordService(projectContext(platform, ctx), String(ctx.params.changeId), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/change-events/:changeId/unrecovered-cost',
+    description: 'Record the cost incurred on a change and not recovered',
+    schema: { type: 'object', required: ['amountMinor', 'note'], properties: { amountMinor: { type: 'integer', minimum: 0 }, note: { type: 'string', maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskChanges.recordUnrecoveredCost(projectContext(platform, ctx), String(ctx.params.changeId), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/cost-to-complete',
+    readOnly: true,
+    description: 'Cost to complete by work code: posted, accrued, remaining orders, uncommitted quantities at forecast rates, time charges and residual risk',
+    handler: (platform, ctx) => riskCostToComplete.costToComplete(projectContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/cost-to-complete',
+    description: 'Forecast, per work code, the uncommitted quantities and their rates, the remaining time charges and the residual risks',
+    schema: {
+      type: 'object',
+      required: ['lines'],
+      properties: {
+        lines: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 1000,
+          items: {
+            type: 'object',
+            required: ['costCode', 'uncommittedQuantity', 'forecastRateMinor', 'remainingTimeChargeMinor', 'residualRiskMinor'],
+            properties: { costCode: { type: 'string', maxLength: 40 }, uncommittedQuantity: { type: 'number', minimum: 0 }, forecastRateMinor: { type: 'integer', minimum: 0 }, remainingTimeChargeMinor: { type: 'integer', minimum: 0 }, residualRiskMinor: { type: 'integer', minimum: 0 }, note: { type: 'string', maxLength: 500 } },
+            additionalProperties: false,
+          },
+        },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => riskCostToComplete.recordWorkCodeForecasts(projectContext(platform, ctx), body(ctx)),
   },
   {
     method: 'GET',
