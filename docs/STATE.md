@@ -41920,6 +41920,56 @@ Tests `tests/commercialdecisions.test.ts` (5) and an assertion in
 `tests/subcoord.test.ts`. Walked: the acceptance walk records the win
 probability through the panel and reads £63,478.26 on the offer panel.
 
+**Specification v2: the scenario engine (pages 11–21)** (`scenarioengine.ts`,
+section *Scenarios* on the Commercial Risk page). A scenario is an opening — an
+amount at a stated date with its evidence, or the approved funding pool — a
+protected floor, a scope (the company, or named projects), the time a
+mitigation needs, and optionally the income of unsigned work left out (its
+committed spending stays). On it sit **shocks**, each a set of **deltas**
+against named movements on the liquidity ledger, each keyed by scenario, shock
+and position: SHIFT (all or part of a movement to another date, keeping its
+source and original date), REPLACE (a new amount), REMOVE, SCHEDULE (dated parts
+that must sum to the movement), ADD (an increment, counted only where evidenced)
+and RESTRICT (cash held from a date, released on a date or not at all — a
+restriction, not a payment). Each ordinary shock runs on its own against the
+same opening, all of them together by date, and any shock marked as a remedy
+on top of them; closing balances are never added up. Two ordinary shocks
+touching one movement or restriction are refused (`CONTRADICTORY_DELTAS`); a
+remedy may adjust them. Every run returns the earliest date spendable cash
+falls below the floor, the lowest ordered balance and its date, 13 week and 18
+month closes, the funding needed, the change in profit (a date shift and a
+restriction are not a loss; a replacement or an increment is), evidence status
+and failed rules (`S_FLOOR_BREACH`, `C05_HEADROOM`, `EVIDENCE_MISSING`), with the
+reconciliation stated — opening plus flows is closing cash, restrictions beside
+it. No date is ever assumed. A snapshot freezes the result with its input
+digest and supersedes the last, which is kept; a snapshot that breaches the
+floor tells the directors at once (`commercial.liquidity_breach`, mandatory)
+and raises a serious issue for the owner, and the sweep tells them once more on
+the date the mitigation lead time runs out — never on the breach date itself.
+Worked against the specification's own figures (`tests/scenarios.test.ts`, 10):
+S01 (W3 £155k → −£25k, the low −£45k because payments leave first; an on-time
+£60k part lifts it to £15k, the same part after the debit keeps −£45k), S05
+(£48k on day 1 and day 15, the day-45 debit gone, the end £84k), S07 (month-ends
+£200k…£50k, the £60k floor breached on 15 June, neither an unsigned £2m award
+nor a framework moves it, July's £10k cannot repair June, the alert due 1 May)
+and S10 (each shock alone on the same £230k; combined −£55k on its date; a
+remedy advancing £30k against the later receipt and restricting £25k instead of
+£60k lifts the trough to £10k and ends at £145k).
+
+**Allocations (v2 §21, S01, S05)** (`allocations.ts`, section *Bank and
+receivables*). A bank movement is recorded once under the bank's reference —
+the same message again is a replay, a different movement under it is refused.
+An allocation joins it to one expected movement by source and payer (cash
+events now carry an optional counterparty; a mismatched payer or direction is
+refused), never past what is left of the bank movement or the obligation
+(`OVER_ALLOCATED`) — so a deposit spent on one invoice cannot pay another and an
+invoice cannot be paid past its value. The settled part replaces the expected
+one and the rest stays expected (`settleCashEvent`, which is now replay-safe on
+the same bank reference and amount). A reversal is a record of its own naming
+the allocation and puts the amount back as expected on a stated date.
+Promises sit beside a receivable — certified, promised and settled kept apart —
+and never clear overdue. Tests `tests/allocations.test.ts` (5).
+
 **What is partial, against the uploaded specification** (CONSTRUX Commercial Risk
 Specification): C01–C12 and fixtures T01–T13 are built. Two things are narrower
 than the text, and recorded so they are not mistaken for more: at purchase

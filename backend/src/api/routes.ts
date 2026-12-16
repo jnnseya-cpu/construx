@@ -398,7 +398,9 @@ import * as riskLiquidity from '../domain/commercialrisk/liquidity.ts';
 import * as riskOverrides from '../domain/commercialrisk/overrides.ts';
 import * as riskPricing from '../domain/commercialrisk/pricing.ts';
 import * as riskRegisters from '../domain/commercialrisk/registers.ts';
-import { announceIntervention, evaluateTenant as evaluateCommercialRisk, routeChange } from '../ops/commercialrisk.ts';
+import { announceIntervention, announceScenarioBreach, evaluateTenant as evaluateCommercialRisk, routeChange } from '../ops/commercialrisk.ts';
+import * as riskScenarios from '../domain/commercialrisk/scenarioengine.ts';
+import * as riskAllocations from '../domain/commercialrisk/allocations.ts';
 import * as riskIssues from '../domain/commercialrisk/issues.ts';
 import * as riskIntervention from '../domain/commercialrisk/intervention.ts';
 import * as riskCloseout from '../domain/commercialrisk/closeout.ts';
@@ -12690,6 +12692,7 @@ export const ROUTES: Route[] = [
         status: { type: 'string', enum: ['EXPECTED', 'SETTLED'] },
         currency: { type: 'string', maxLength: 3 },
         evidence: { type: 'string', maxLength: 1000 },
+        counterparty: { type: 'string', maxLength: 200 },
       },
       additionalProperties: false,
     },
@@ -12891,6 +12894,139 @@ export const ROUTES: Route[] = [
     description: 'Decide a change between the tender and the award contract: accepted, to be renegotiated, or declined',
     schema: { type: 'object', required: ['key', 'decision', 'note'], properties: { key: { type: 'string', maxLength: 80 }, decision: { type: 'string', enum: [...riskAward.AWARD_DECISIONS] }, note: { type: 'string', maxLength: 2000 } }, additionalProperties: false },
     handler: (platform, ctx) => riskAward.decideAwardChange(projectContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/commercial-risk/bank-movements',
+    readOnly: true,
+    description: 'Movements at the bank, each with what of it is allocated and what is not',
+    handler: (platform, ctx) => riskAllocations.bankMovements(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/bank-movements',
+    description: 'Record a movement at the bank under its own reference; the same message again is a replay, never a second movement',
+    schema: { type: 'object', required: ['bankRef', 'date', 'amountMinor', 'counterparty', 'evidence'], properties: { bankRef: { type: 'string', maxLength: 200 }, date: { type: 'string', maxLength: 10 }, amountMinor: { type: 'integer' }, counterparty: { type: 'string', maxLength: 200 }, evidence: { type: 'string', maxLength: 500 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskAllocations.recordBankMovement(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/allocations',
+    description: 'Allocate a bank movement to the exact movement it pays, by source and payer: never more than is left of either',
+    schema: { type: 'object', required: ['bankRef', 'sourceId', 'amountMinor'], properties: { bankRef: { type: 'string', maxLength: 200 }, sourceId: { type: 'string', maxLength: 200 }, amountMinor: { type: 'integer', minimum: 1 } }, additionalProperties: false },
+    handler: async (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      const allocation = riskAllocations.allocate(company, body(ctx));
+      await escalateCommercialRisk(platform, company.tenantId, []);
+      return allocation;
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/allocations/:allocationId/reversal',
+    description: 'Reverse an allocation by a record of its own naming the original; the amount is expected again on the date stated',
+    schema: { type: 'object', required: ['reason', 'expectedOn'], properties: { reason: { type: 'string', maxLength: 500 }, expectedOn: { type: 'string', maxLength: 10 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskAllocations.reverseAllocation(tenantContext(platform, ctx), String(ctx.params.allocationId), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/promises',
+    description: 'Record a promise to pay against a receivable. It is kept beside the receivable and never settles or clears it',
+    schema: { type: 'object', required: ['sourceId', 'amountMinor', 'promisedFor', 'evidence'], properties: { sourceId: { type: 'string', maxLength: 200 }, amountMinor: { type: 'integer', minimum: 1 }, promisedFor: { type: 'string', maxLength: 10 }, evidence: { type: 'string', maxLength: 500 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskAllocations.recordPromise(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/commercial-risk/receivables',
+    readOnly: true,
+    description: 'Receivables with certified, promised and settled balances apart; a promise never clears overdue',
+    handler: (platform, ctx) => riskAllocations.receivables(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/commercial-risk/scenarios',
+    readOnly: true,
+    description: 'Liquidity scenarios: each an opening, a floor and shocks against named movements, with their snapshots',
+    handler: (platform, ctx) => riskScenarios.scenarios(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/scenarios',
+    description: 'Define a scenario: an opening amount at a stated date (or the approved pool), a protected floor, its scope and the time a mitigation needs',
+    schema: {
+      type: 'object',
+      required: ['name', 'ownerId', 'opening', 'floorMinor'],
+      properties: {
+        name: { type: 'string', maxLength: 200 },
+        ownerId: { type: 'string', maxLength: 100 },
+        opening: { type: 'object', required: ['fromPool'], properties: { fromPool: { type: 'boolean' }, amountMinor: { type: 'integer' }, asOf: { type: 'string', maxLength: 10 }, evidence: { type: 'string', maxLength: 500 } }, additionalProperties: false },
+        floorMinor: { type: 'integer', minimum: 0 },
+        excludeUnsignedIncome: { type: 'boolean' },
+        projectIds: { type: 'array', maxItems: 200, items: { type: 'string', maxLength: 100 } },
+        mitigationLeadDays: { type: 'integer', minimum: 0, maximum: 365 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => {
+      const people = platform.users(auth(ctx).tenantId).map((user) => ({ id: user.id, status: user.status }));
+      return riskScenarios.defineScenario(tenantContext(platform, ctx), body(ctx), people);
+    },
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/commercial-risk/scenarios/:scenarioId',
+    readOnly: true,
+    description: 'Run a scenario: the base, each shock alone, all of them combined by date and any remedy on top — earliest affected date, lowest balance, peak funding, change in profit, evidence and failed rules',
+    handler: (platform, ctx) => riskScenarios.runScenario(tenantContext(platform, ctx), String(ctx.params.scenarioId)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/scenarios/:scenarioId/shocks',
+    description: 'Add a shock — or, marked as a remedy, a proposed response — as deltas against named movements: shift, replace, remove, schedule, add or restrict',
+    schema: {
+      type: 'object',
+      required: ['key', 'name', 'deltas'],
+      properties: {
+        key: { type: 'string', maxLength: 40 },
+        name: { type: 'string', maxLength: 200 },
+        remedy: { type: 'boolean' },
+        deltas: { type: 'array', minItems: 1, maxItems: 50, items: {
+            type: 'object',
+            required: ['kind'],
+            properties: {
+              kind: { type: 'string', enum: [...riskScenarios.DELTA_KINDS] },
+              sourceId: { type: 'string', maxLength: 200 },
+              key: { type: 'string', maxLength: 80 },
+              toDate: { type: 'string', maxLength: 10 },
+              date: { type: 'string', maxLength: 10 },
+              from: { type: 'string', maxLength: 10 },
+              releaseOn: { type: 'string', maxLength: 10 },
+              amountMinor: { type: 'integer' },
+              category: { type: 'string', maxLength: 40 },
+              parts: { type: 'array', maxItems: 24, items: { type: 'object', required: ['date', 'amountMinor'], properties: { date: { type: 'string', maxLength: 10 }, amountMinor: { type: 'integer' } }, additionalProperties: false } },
+              evidence: { type: 'string', maxLength: 500 },
+            },
+            additionalProperties: false,
+          } },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => riskScenarios.addShock(tenantContext(platform, ctx), String(ctx.params.scenarioId), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/scenarios/:scenarioId/snapshots',
+    description: 'Freeze the result as it stands, superseding the last snapshot. A breach of the floor tells the directors now and raises an issue for the owner',
+    schema: { type: 'object', required: ['note'], properties: { note: { type: 'string', maxLength: 1000 } }, additionalProperties: false },
+    handler: async (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      const frozen = riskScenarios.snapshotScenario(company, String(ctx.params.scenarioId), body(ctx));
+      const alert = await announceScenarioBreach(platform, company, frozen.scenario, frozen.snapshot).catch((error: unknown) => {
+        process.stderr.write(`[commercial-risk] scenario alert failed: ${error instanceof Error ? error.message : String(error)}\n`);
+        return { told: 0, issueId: null };
+      });
+      return { snapshot: frozen.snapshot, alert };
+    },
   },
   {
     method: 'GET',

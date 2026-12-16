@@ -59,6 +59,8 @@ export type CashEvent = {
   status: 'EXPECTED' | 'SETTLED';
   currency: string;
   evidence: string;
+  /** Who pays or is paid — a settlement is matched to this payer, never to a reference number alone. */
+  counterparty?: string;
   settlementRef?: string;
   recordedBy: string;
   recordedAt: string;
@@ -79,7 +81,7 @@ export function cashEvents(ctx: EngineContext): CashEvent[] {
     .map((record) => record.state as unknown as CashEvent);
 }
 
-type CashInput = { sourceId: string; projectId?: string; date: string; sequence?: number; amountMinor: number; category: CashCategory; status: 'EXPECTED' | 'SETTLED'; currency?: string; evidence: string };
+type CashInput = { sourceId: string; projectId?: string; date: string; sequence?: number; amountMinor: number; category: CashCategory; status: 'EXPECTED' | 'SETTLED'; currency?: string; evidence: string; counterparty?: string };
 
 function normaliseEvent(ctx: EngineContext, input: CashInput): Omit<CashEvent, 'id' | 'recordedBy' | 'recordedAt'> {
   const sequence = input.sequence === undefined || input.sequence === null ? null : input.sequence;
@@ -99,11 +101,12 @@ function normaliseEvent(ctx: EngineContext, input: CashInput): Omit<CashEvent, '
     status: oneOf(input.status, 'status', ['EXPECTED', 'SETTLED'] as const),
     currency,
     evidence: text(input.evidence, 'evidence', 3, 1000),
+    ...(input.counterparty ? { counterparty: text(input.counterparty, 'counterparty', 2, 200) } : {}),
   };
 }
 
 const samePayload = (a: Omit<CashEvent, 'id' | 'recordedBy' | 'recordedAt'>, b: CashEvent) =>
-  a.projectId === b.projectId && a.date === b.date && a.sequence === b.sequence && a.amountMinor === b.amountMinor && a.category === b.category && a.status === b.status && a.currency === b.currency;
+  a.projectId === b.projectId && a.date === b.date && a.sequence === b.sequence && a.amountMinor === b.amountMinor && a.category === b.category && a.status === b.status && a.currency === b.currency && (a.counterparty ?? null) === (b.counterparty ?? null);
 
 /**
  * Record a movement. The source id is the deduplication key: the same id and
@@ -137,7 +140,14 @@ export function settleCashEvent(ctx: EngineContext, sourceId: string, input: { a
   const record = ctx.ledger.get(ref);
   if (!record || record.tenantId !== ctx.tenantId) throw new DomainError('CASH_EVENT_NOT_FOUND', `No movement with source ${sourceId}`, 404);
   const expected = record.state as unknown as CashEvent;
-  if (expected.status === 'SETTLED') throw new DomainError('ALREADY_SETTLED', `${sourceId} is already settled.`, 409);
+  if (expected.status === 'SETTLED') {
+    // The same bank message again is a replay: the settlement it made, once.
+    if (expected.settlementRef === String(input.settlementRef ?? '').trim() && expected.amountMinor === input.amountMinor) {
+      const remainder = ctx.ledger.get(eventRef(ctx, `${sourceId}#remainder`));
+      return { settled: expected, remainder: remainder && remainder.tenantId === ctx.tenantId ? (remainder.state as unknown as CashEvent) : null };
+    }
+    throw new DomainError('ALREADY_SETTLED', `${sourceId} is already settled.`, 409);
+  }
   const amountMinor = signedMinor(input.amountMinor, 'amountMinor');
   if (Math.sign(amountMinor) !== Math.sign(expected.amountMinor) || Math.abs(amountMinor) > Math.abs(expected.amountMinor)) {
     throw new DomainError('FIELD_INVALID', 'amountMinor: a settlement is the same direction as the movement and no larger than it — a larger amount is a new movement', 422, [{ field: 'amountMinor', message: 'Same sign, not larger' }]);

@@ -42,7 +42,7 @@ export async function commercialRisk(root) {
       return 'BASE';
     }
   })();
-  const [bonds, concerns, liabilities, overrides, thresholds, stress, users, buyerRegister, secured, cash, interventionView, issueRegister, closeouts, hires, payouts] = await Promise.all([
+  const [bonds, concerns, liabilities, overrides, thresholds, stress, users, buyerRegister, secured, cash, interventionView, issueRegister, closeouts, hires, payouts, scenarioRegister, bank, receivableList] = await Promise.all([
     guarded('/v1/commercial-risk/bonds'),
     guarded('/v1/commercial-risk/supplier-concerns'),
     guarded('/v1/commercial-risk/liabilities'),
@@ -58,7 +58,13 @@ export async function commercialRisk(root) {
     guarded('/v1/commercial-risk/closeouts'),
     guarded('/v1/commercial-risk/hiring-tests'),
     guarded('/v1/commercial-risk/distributions'),
+    guarded('/v1/commercial-risk/scenarios'),
+    guarded('/v1/commercial-risk/bank-movements'),
+    guarded('/v1/commercial-risk/receivables'),
   ]);
+  // The five most recent scenarios, each run as the record stands now.
+  const scenarioList = Array.isArray(scenarioRegister) ? scenarioRegister.slice(0, 5) : [];
+  const scenarioRuns = await Promise.all(scenarioList.map((entry) => guarded(`/v1/commercial-risk/scenarios/${entry.id}`)));
   const people = users.users ?? [];
   const nameOf = (id) => people.find((person) => person.id === id)?.name ?? id;
   const projects = view.projects.map((row) => ({ value: row.projectId, label: row.name }));
@@ -424,6 +430,75 @@ export async function commercialRisk(root) {
         <div class="metric-sub" style="margin-top:6px">Collections, ${date(view.collections.fromDate)} to ${date(view.collections.toDate)}: ${view.collections.percent === null ? 'N/A — nothing fell due' : `${view.collections.percent.toFixed(1)}% settled`} · due ${exact(view.collections.dueMinor)} · disputed ${exact(view.collections.disputedMinor)} · overdue ${exact(view.collections.overdueMinor)}</div>
       </section>
 
+      <section class="card" style="margin-bottom:14px" data-bank>
+        <h2>Bank and receivables</h2>
+        <p class="metric-sub">Each bank movement joined to the exact movement it pays, by its source and the payer — never past what is left of either, and once however often the bank message arrives. A promise to pay sits beside a receivable and never clears it.</p>
+        ${failed(receivableList, 'Receivables')}
+        ${table({
+          headers: ['Receivable', 'Due', 'Certified', 'Promised', 'Settled', 'Outstanding', ''],
+          align: ['', '', 'num', 'num', 'num', 'num', ''],
+          rows: (Array.isArray(receivableList) ? receivableList : []).map((entry) => [
+            html`<b>${entry.rootSourceId}</b>${entry.counterparty ? html`<div class="metric-sub">${entry.counterparty}</div>` : ''}`,
+            html`${entry.originalDueDate}${entry.overdue ? html` ${badge('Overdue', 'bad')}` : ''}`,
+            exact(entry.certifiedMinor),
+            exact(entry.promisedMinor),
+            exact(entry.settledMinor),
+            exact(entry.outstandingMinor),
+            html`${update && entry.outstandingMinor > 0 ? html`<button class="btn quiet sm" data-risk="promise" data-id="${entry.rootSourceId}">Promise</button>` : ''}${approve ? entry.allocations.filter((allocation) => !allocation.reversal && !entry.allocations.some((other) => other.reversal?.of === allocation.id)).map((allocation) => html`<button class="btn quiet sm" data-risk="reverseAllocation" data-id="${allocation.id}">Reverse ${allocation.bankRef}</button>`) : ''}`,
+          ]),
+          empty: 'No receivable is on the ledger',
+          emptyDetail: 'Expected receipts recorded on the liquidity ledger appear here.',
+        })}
+        ${failed(bank, 'Bank movements')}
+        ${table({
+          headers: ['Reference', 'Date', 'Counterparty', 'Amount', 'Unallocated', ''],
+          align: ['', '', '', 'num', 'num', ''],
+          rows: (Array.isArray(bank) ? bank : []).map((entry) => [entry.bankRef, entry.date, entry.counterparty, exact(entry.amountMinor), exact(entry.unallocatedMinor), update && entry.unallocatedMinor > 0 ? html`<button class="btn quiet sm" data-risk="allocate" data-id="${entry.bankRef}">Allocate</button>` : '']),
+          empty: 'No bank movement recorded',
+          emptyDetail: 'Record each movement under the bank’s own reference.',
+        })}
+        ${update ? html`<div class="actions" style="margin-top:10px"><button class="btn quiet sm" data-risk="bankMovement">Record a bank movement</button></div>` : ''}
+      </section>
+
+      <section class="card" style="margin-bottom:14px" data-scenarios>
+        <h2>Scenarios</h2>
+        <p class="metric-sub">One opening and floor, shocks against named movements — a receipt moved, a cost replaced, cash restricted — each run on its own, then all together by date, then with any remedy on top. Closing balances are never added together. An increment counts only where it is evidenced, and no date is assumed.</p>
+        ${failed(scenarioRegister, 'Scenarios')}
+        ${scenarioList.length === 0
+          ? html`<div class="metric-sub">No scenario has been defined.</div>`
+          : scenarioList.map((entry, index) => {
+              const result = scenarioRuns[index];
+              if (!result || result.error) return notice(`${entry.name} could not be run: ${result?.error?.message ?? 'unknown'}`, 'warn');
+              const runs = [result.base, ...result.shocks, result.combined, ...(result.withRemedies ? [result.withRemedies] : [])];
+              const worst = result.withRemedies ?? result.combined;
+              const latest = entry.snapshots.filter((snap) => !snap.supersededBy).at(-1);
+              return html`<div style="margin-top:12px" data-scenario-id="${entry.id}">
+                <h3>${entry.name}</h3>
+                ${worst.earliestAffectedDate
+                  ? notice(html`<b>${worst.earliestAffectedDate}:</b> spendable cash falls to ${exact(worst.lowestMinor)}, ${exact(worst.peakFundingMinor)} below the floor of ${exact(entry.floorMinor)}. Owner: ${nameOf(entry.ownerId)}.`, 'err')
+                  : html`<div class="metric-sub">Stays above the floor of ${exact(entry.floorMinor)} throughout.</div>`}
+                ${table({
+                  headers: ['View', 'Earliest affected', 'Lowest', 'Funding needed', 'Profit change', 'Closing spendable', 'Restricted', 'Evidence', 'Rules failed'],
+                  align: ['', '', 'num', 'num', 'num', 'num', 'num', '', ''],
+                  rows: runs.map((run) => [
+                    html`<b>${run.key === 'BASE' ? 'Base' : run.key === 'COMBINED' ? 'All shocks' : run.key === 'WITH_REMEDIES' ? 'With remedies' : run.key}</b>`,
+                    run.earliestAffectedDate ?? '—',
+                    html`${exact(run.lowestMinor)}${run.lowestAt ? html`<div class="metric-sub">${run.lowestAt}</div>` : ''}`,
+                    exact(run.peakFundingMinor),
+                    exact(run.profitChangeMinor),
+                    exact(run.closingSpendableMinor),
+                    exact(run.restrictedAtCloseMinor),
+                    run.evidence === 'EVIDENCED' ? badge('Evidenced', 'ok') : html`${badge('Incomplete', 'warn')}<div class="metric-sub">${run.unevidenced.join('; ')}</div>`,
+                    run.failedRules.length ? run.failedRules.join(', ') : 'None',
+                  ]),
+                })}
+                <div class="metric-sub">Opens ${entry.opening.fromPool ? 'at the approved pool' : `at ${exact(entry.opening.amountMinor)}`} on ${entry.opening.asOf}. Shocks: ${entry.shocks.length ? entry.shocks.map((shock) => `${shock.key}${shock.remedy ? ' (remedy)' : ''} — ${shock.name}`).join('; ') : 'none yet'}.${latest ? ` Last frozen ${date(latest.at)} by ${nameOf(latest.by)}.` : ''}</div>
+                ${update ? html`<div class="actions" style="margin-top:6px"><button class="btn quiet sm" data-risk="shock" data-id="${entry.id}">Add a shock or remedy</button><button class="btn quiet sm" data-risk="freezeScenario" data-id="${entry.id}">Freeze a snapshot</button></div>` : ''}
+              </div>`;
+            })}
+        ${update ? html`<div class="actions" style="margin-top:10px"><button class="btn quiet sm" data-risk="scenario">Define a scenario</button></div>` : ''}
+      </section>
+
       <section class="card" style="margin-bottom:14px" data-capital>
         <h2>Hiring and distributions</h2>
         <p class="metric-sub">A hire is tested against the contribution secured and not already spent — a year of fixed overhead and every hire passed in the last twelve months — and passes at 1.5 times its annual loaded cost. A distribution is proposed by finance and approved for the board by somebody else, each time against legal availability, stressed liquidity and the company’s obligations.</p>
@@ -501,7 +576,112 @@ export async function commercialRisk(root) {
   };
   const projectField = (required) => ({ name: 'projectId', label: 'Project', type: 'select', options: required ? projects : [{ value: '', label: 'None — company-wide' }, ...projects], required });
 
+  /** One adjustment a line, fields separated by semicolons; amounts in pounds, negative for money out. */
+  const parseDeltas = (text) =>
+    String(text ?? '')
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const parts = line.split(';').map((part) => part.trim());
+        const kind = (parts[0] ?? '').toUpperCase();
+        const money = (value) => (value === undefined || value === '' ? undefined : toMinor(value));
+        const evidence = (value) => (value ? { evidence: value } : {});
+        if (kind === 'SHIFT') return { kind, sourceId: parts[1], toDate: parts[2], ...(parts[3] ? { amountMinor: Math.abs(money(parts[3])) } : {}), ...evidence(parts[4]) };
+        if (kind === 'REPLACE') return { kind, sourceId: parts[1], amountMinor: money(parts[2]), ...evidence(parts[3]) };
+        if (kind === 'REMOVE') return { kind, sourceId: parts[1], ...evidence(parts[2]) };
+        if (kind === 'SCHEDULE') return { kind, sourceId: parts[1], parts: String(parts[2] ?? '').split(',').map((piece) => { const [when, amount] = piece.split('=').map((x) => x.trim()); return { date: when, amountMinor: money(amount) }; }), ...evidence(parts[3]) };
+        if (kind === 'ADD') return { kind, key: parts[1], date: parts[2], amountMinor: money(parts[3]), category: (parts[4] ?? 'OTHER').toUpperCase(), ...evidence(parts[5]) };
+        if (kind === 'RESTRICT') return { kind, key: parts[1], amountMinor: Math.abs(money(parts[2]) ?? 0), from: parts[3], ...(parts[4] ? { releaseOn: parts[4] } : {}), ...evidence(parts[5]) };
+        return { kind };
+      });
   const actions = {
+    bankMovement: () =>
+      run({
+        title: 'Record a bank movement',
+        intent: 'Under the bank’s own reference. The same message again is a replay; the same reference with a different amount is refused.',
+        path: '/v1/commercial-risk/bank-movements',
+        submitLabel: 'Record',
+        fields: [
+          { name: 'bankRef', label: 'Bank reference', type: 'text', required: true },
+          { name: 'date', label: 'Date', type: 'date', value: today(), required: true },
+          { name: 'amount', label: 'Amount (£; negative for out)', type: 'number', step: '0.01', required: true },
+          { name: 'counterparty', label: 'Counterparty', type: 'text', required: true },
+          { name: 'evidence', label: 'Evidence', type: 'text', required: true },
+        ],
+        transform: (values) => ({ bankRef: values.bankRef, date: values.date, amountMinor: toMinor(values.amount), counterparty: values.counterparty, evidence: values.evidence }),
+      }),
+    allocate: (button) =>
+      run({
+        title: `Allocate ${button.dataset.id}`,
+        intent: 'To the exact movement it pays, by its source. The payer must be the one the movement names.',
+        path: '/v1/commercial-risk/allocations',
+        submitLabel: 'Allocate',
+        fields: [
+          { name: 'sourceId', label: 'Movement it pays (source)', type: 'select', options: (cash.events ?? []).filter((event) => event.status === 'EXPECTED').map((event) => ({ value: event.sourceId, label: `${event.sourceId} — ${event.date}${event.counterparty ? `, ${event.counterparty}` : ''}` })), required: true },
+          { name: 'amount', label: 'Amount (£)', type: 'number', step: '0.01', required: true },
+        ],
+        transform: (values) => ({ bankRef: button.dataset.id, sourceId: values.sourceId, amountMinor: Math.abs(toMinor(values.amount)) }),
+      }),
+    reverseAllocation: (button) =>
+      run({ title: 'Reverse an allocation', intent: 'A record of its own naming the original. The amount is expected again on the date you state.', path: `/v1/commercial-risk/allocations/${button.dataset.id}/reversal`, submitLabel: 'Reverse', fields: [{ name: 'reason', label: 'Why', type: 'textarea', required: true }, { name: 'expectedOn', label: 'Expected again on', type: 'date', required: true }] }),
+    promise: (button) =>
+      run({
+        title: 'Record a promise to pay',
+        intent: 'Kept beside the receivable. It settles nothing and does not clear overdue.',
+        path: '/v1/commercial-risk/promises',
+        submitLabel: 'Record',
+        fields: [
+          { name: 'amount', label: 'Amount promised (£)', type: 'number', step: '0.01', required: true },
+          { name: 'promisedFor', label: 'Promised for', type: 'date', required: true },
+          { name: 'evidence', label: 'Evidence', type: 'text', required: true },
+        ],
+        transform: (values) => ({ sourceId: button.dataset.id, amountMinor: toMinor(values.amount), promisedFor: values.promisedFor, evidence: values.evidence }),
+      }),
+    scenario: () =>
+      run({
+        title: 'Define a scenario',
+        intent: 'An opening at a stated date — never assumed to be today — or the approved pool, a protected floor, and the time a mitigation needs before the breach.',
+        path: '/v1/commercial-risk/scenarios',
+        submitLabel: 'Define',
+        fields: [
+          { name: 'name', label: 'Name', type: 'text', required: true },
+          { name: 'ownerId', label: 'Owner', type: 'select', options: activePeople, required: true },
+          { name: 'fromPool', label: 'Open at the approved funding pool', type: 'checkbox', required: false },
+          { name: 'opening', label: 'Or an opening amount (£)', type: 'number', step: '0.01', required: false },
+          { name: 'asOf', label: 'As at', type: 'date', required: false },
+          { name: 'evidence', label: 'Evidence of the opening amount', type: 'text', required: false },
+          { name: 'floor', label: 'Protected floor (£)', type: 'number', step: '0.01', value: 0, required: true },
+          { name: 'lead', label: 'Days a mitigation needs', type: 'number', step: '1', value: 0, required: false },
+          { name: 'unsigned', label: 'Leave out the income of work not signed', type: 'checkbox', required: false },
+          { name: 'projectIds', label: 'Projects (none selected: the whole company)', type: 'multiselect', options: projects, required: false },
+        ],
+        transform: (values) => ({
+          name: values.name,
+          ownerId: values.ownerId,
+          opening: values.fromPool ? { fromPool: true } : { fromPool: false, amountMinor: toMinor(values.opening), asOf: values.asOf, evidence: values.evidence },
+          floorMinor: toMinor(values.floor || 0),
+          ...(values.lead ? { mitigationLeadDays: Number(values.lead) } : {}),
+          excludeUnsignedIncome: Boolean(values.unsigned),
+          ...((values.projectIds ?? []).length ? { projectIds: values.projectIds } : {}),
+        }),
+      }),
+    shock: (button) =>
+      run({
+        title: 'Add a shock or a remedy',
+        intent: 'One adjustment a line, fields separated by semicolons, amounts in pounds. SHIFT; source; to date; amount (blank: all); evidence — REPLACE; source; new amount; evidence — REMOVE; source; evidence — SCHEDULE; source; date=amount, date=amount; evidence — ADD; key; date; amount; category; evidence — RESTRICT; key; amount; from; release date (blank: none); evidence.',
+        path: `/v1/commercial-risk/scenarios/${button.dataset.id}/shocks`,
+        submitLabel: 'Add',
+        fields: [
+          { name: 'key', label: 'Key', type: 'text', required: true },
+          { name: 'name', label: 'What it is', type: 'text', required: true },
+          { name: 'remedy', label: 'A proposed remedy, run on top of the shocks', type: 'checkbox', required: false },
+          { name: 'deltas', label: 'Adjustments', type: 'textarea', required: true },
+        ],
+        transform: (values) => ({ key: values.key, name: values.name, remedy: Boolean(values.remedy), deltas: parseDeltas(values.deltas) }),
+      }),
+    freezeScenario: (button) =>
+      run({ title: 'Freeze a snapshot', intent: 'The result as it stands is kept, superseding the last. A breach of the floor tells the directors now and raises an issue for the owner.', path: `/v1/commercial-risk/scenarios/${button.dataset.id}/snapshots`, submitLabel: 'Freeze', fields: [{ name: 'note', label: 'Why now', type: 'textarea', required: true }] }, (result) => [result.alert.told ? 'Frozen — directors told' : 'Frozen', result.snapshot.combined.earliestAffectedDate ? `Breach on ${result.snapshot.combined.earliestAffectedDate}` : 'No breach']),
     hire: () =>
       run({
         title: 'Test a hire',

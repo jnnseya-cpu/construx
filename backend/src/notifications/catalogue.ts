@@ -307,6 +307,9 @@ def('commercial.change_deadline', 'Change deadline at risk', '{{reference}}: {{w
 // whose financial record is still open is a weekly reminder until it closes.
 def('commercial.intervention', 'Intervention declared', 'Level {{level}} intervention — {{scope}}', 'CRITICAL', [E, I], MANDATORY);
 def('commercial.closeout_open', 'Financial record still open', 'Financial record open — {{project}}', 'WARNING', [E, I]);
+// A liquidity scenario that breaches its floor: told when the forecast is made,
+// and again before the time a mitigation needs has run out — never on the day.
+def('commercial.liquidity_breach', 'Liquidity floor breached in a scenario', '{{scenario}}: {{shortfall}} short on {{date}}', 'CRITICAL', [E, I], MANDATORY);
 // Subcontractor coordination (`ops/coordinationalerts.ts`): an exception routed
 // to its owner and the supplier people on the package, and the same exception
 // escalated. A critical one — a stop, work started on a reopened interface, a

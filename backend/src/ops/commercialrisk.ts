@@ -5,6 +5,8 @@ import { markRouted, positionOfChange, type Change } from '../domain/commercialr
 import { evaluateLossEscalation } from '../domain/commercialrisk/forecasts.ts';
 import { openCloseoutsOf } from '../domain/commercialrisk/closeout.ts';
 import type { Intervention } from '../domain/commercialrisk/intervention.ts';
+import { alertByOf, scenariosOf, type LiquidityScenario, type Snapshot } from '../domain/commercialrisk/scenarioengine.ts';
+import { raiseIssue } from '../domain/commercialrisk/issues.ts';
 import { liveProjects } from '../domain/structure.ts';
 import { lookupEventType } from '../goldenthread/eventTypes.ts';
 import type { GoldenThreadEvent } from '../goldenthread/types.ts';
@@ -154,6 +156,62 @@ export async function announceIntervention(platform: Platform, intervention: Int
   });
 }
 
+/**
+ * A scenario snapshot whose combined result breaches the floor: the directors
+ * are told now, with the first date, the shortfall, the owner and the alert
+ * date, and an issue is raised for the owner — a human assessment with a
+ * logged follow-up, never an automatic decision.
+ */
+export async function announceScenarioBreach(platform: Platform, ctx: Parameters<typeof raiseIssue>[0], scenario: LiquidityScenario, snapshot: Snapshot): Promise<{ told: number; issueId: string | null }> {
+  const summary = snapshot.combined;
+  if (!summary.earliestAffectedDate) return { told: 0, issueId: null };
+  const owner = platform.users(scenario.tenantId).find((user) => user.id === scenario.ownerId);
+  const alertBy = alertByOf(scenario, summary);
+  const told = await tell(platform, scenario.tenantId, 'commercial.liquidity_breach', {
+    scenario: scenario.name,
+    shortfall: String(summary.peakFundingMinor),
+    date: summary.earliestAffectedDate,
+    scenarioMark: `${scenario.id}|${snapshot.id}|created`,
+    detail: `Spendable cash falls below the floor of ${summary.floorMinor} on ${summary.earliestAffectedDate}, to ${summary.lowestMinor}${summary.lowestAt ? ` on ${summary.lowestAt}` : ''}. Owner: ${owner?.name ?? scenario.ownerId}. Mitigation must be in place by ${alertBy}. Rules failed: ${summary.failedRules.join(', ')}.`,
+  });
+  const issue = raiseIssue(
+    ctx,
+    {
+      title: `Liquidity: ${scenario.name}`,
+      severity: 'SERIOUS',
+      ownerId: scenario.ownerId,
+      amountAtRiskMinor: summary.peakFundingMinor,
+      action: `Assess the scenario and record the mitigation: ${summary.peakFundingMinor} short on ${summary.earliestAffectedDate}.`,
+      dueDate: alertBy && alertBy > new Date().toISOString().slice(0, 10) ? alertBy : new Date().toISOString().slice(0, 10),
+    },
+    platform.users(scenario.tenantId).map((user) => ({ id: user.id, status: user.status })),
+  );
+  return { told, issueId: issue.id };
+}
+
+/** The second alert: once the date a mitigation needed to start has come, for the latest snapshot still breaching. */
+async function remindScenarioLeadTimes(platform: Platform, tenantId: string, day: string): Promise<number> {
+  const told = new Set(entriesByCodePrefix(platform, 'commercial.liquidity_breach', Number.MAX_SAFE_INTEGER).map((entry) => String(entry.payload.scenarioMark ?? '')));
+  const governance = platform.context(systemAuth(tenantId), `${tenantId}-governance`, { source: 'SYSTEM', correlationId: `commercial-risk-${ulid()}` });
+  let count = 0;
+  for (const scenario of scenariosOf(governance)) {
+    const latest = scenario.snapshots.filter((entry) => !entry.supersededBy).at(-1);
+    if (!latest?.combined.earliestAffectedDate) continue;
+    const alertBy = alertByOf(scenario, latest.combined);
+    const mark = `${scenario.id}|${latest.id}|lead`;
+    if (!alertBy || day < alertBy || told.has(mark)) continue;
+    await tell(platform, tenantId, 'commercial.liquidity_breach', {
+      scenario: scenario.name,
+      shortfall: String(latest.combined.peakFundingMinor),
+      date: latest.combined.earliestAffectedDate,
+      scenarioMark: mark,
+      detail: `The time a mitigation needs has run out: the breach on ${latest.combined.earliestAffectedDate} is ${scenario.mitigationLeadDays} days away or less, and the latest snapshot still shows it.`,
+    });
+    count += 1;
+  }
+  return count;
+}
+
 /** Completed projects whose financial record is still open, told to the directors once a week each, with why. */
 async function remindOpenCloseouts(platform: Platform, tenantId: string, week: string): Promise<number> {
   const told = new Set(entriesByCodePrefix(platform, 'commercial.closeout_open', Number.MAX_SAFE_INTEGER).map((entry) => String(entry.payload.closeoutMark ?? '')));
@@ -207,7 +265,7 @@ export async function evaluateTenant(platform: Platform, tenantId: string, proje
   return outcomes;
 }
 
-export type SweepOutcome = { at: string; tenants: number; snapshots: string[]; escalations: EscalationOutcome[]; overdueChanges: number; closeoutReminders: number; failures: Array<{ tenantId: string; because: string }> };
+export type SweepOutcome = { at: string; tenants: number; snapshots: string[]; escalations: EscalationOutcome[]; overdueChanges: number; closeoutReminders: number; scenarioAlerts: number; failures: Array<{ tenantId: string; because: string }> };
 
 let last: SweepOutcome | undefined;
 let timer: NodeJS.Timeout | undefined;
@@ -215,7 +273,7 @@ let timer: NodeJS.Timeout | undefined;
 /** Tenancies that use the module: a financial position, a forecast or a bond on record. */
 function tenantsInScope(platform: Platform): string[] {
   const ids = new Set<string>();
-  for (const refType of ['CompanyFinancialPosition', 'ProjectForecast', 'BondGuarantee', 'ChangeEvent', 'CompletionRecord']) {
+  for (const refType of ['CompanyFinancialPosition', 'ProjectForecast', 'BondGuarantee', 'ChangeEvent', 'CompletionRecord', 'LiquidityScenario']) {
     for (const record of platform.ledger.entitiesOfType(refType)) if (record.tenantId !== PLATFORM_TENANT_ID) ids.add(record.tenantId);
   }
   return [...ids].filter((id) => {
@@ -227,13 +285,14 @@ function tenantsInScope(platform: Platform): string[] {
 export async function sweepCommercialRisk(platform: Platform, now = new Date()): Promise<SweepOutcome> {
   const day = now.toISOString().slice(0, 10);
   const week = isoWeek(day);
-  const outcome: SweepOutcome = { at: now.toISOString(), tenants: 0, snapshots: [], escalations: [], overdueChanges: 0, closeoutReminders: 0, failures: [] };
+  const outcome: SweepOutcome = { at: now.toISOString(), tenants: 0, snapshots: [], escalations: [], overdueChanges: 0, closeoutReminders: 0, scenarioAlerts: 0, failures: [] };
   for (const tenantId of tenantsInScope(platform)) {
     await new Promise<void>((resolve) => setImmediate(resolve));
     try {
       outcome.escalations.push(...(await evaluateTenant(platform, tenantId)));
       outcome.overdueChanges += await escalateOverdueChanges(platform, tenantId);
       outcome.closeoutReminders += await remindOpenCloseouts(platform, tenantId, week);
+      outcome.scenarioAlerts += await remindScenarioLeadTimes(platform, tenantId, day);
       const governance = platform.context(systemAuth(tenantId), `${tenantId}-governance`, { source: 'SYSTEM', correlationId: `commercial-risk-${ulid()}` });
       if (!snapshotTaken(governance, week)) outcome.snapshots.push(takeSnapshot(governance, day).snapshotId);
       outcome.tenants += 1;
