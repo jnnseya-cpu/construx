@@ -80,7 +80,7 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   GroupPurchase: { area: 'BILLING_ACU', sensitivity: 'COMMERCIAL_L3' },
   // A commercial add-on's two halves. The AddonGrant is the operator's provision,
   // written on the platform tenancy and classified like a ModuleGrant (operator
-  // decision); the AddonSeat is the company's own assignment of a paid seat.
+  // decision); the AddonSeat is a named seat from when add-ons were sold per seat, kept classified for the records written then.
   AddonGrant: { area: 'PLATFORM_ADMINISTRATION', sensitivity: 'COMMERCIAL_L3' },
   AddonSeat: { area: 'BILLING_ACU', sensitivity: 'COMMERCIAL_L3' },
   AIRequest: { area: 'AI_EXECUTION' },

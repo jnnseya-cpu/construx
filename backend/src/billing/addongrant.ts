@@ -24,8 +24,12 @@ export type AddonGrantRecord = {
   adminGrant: boolean;
   /** The billing provider's status, from verified provisioning or reconciliation — never from a client. */
   providerStatus: ProviderStatus;
-  /** The number of named seats the company has paid for (the base always includes one). */
-  paidQuantity: number;
+  /**
+   * The named seats a provision recorded before the add-on became a flat fee for
+   * the whole company. Present only on those older records, kept so the register
+   * still says what was provisioned then; nothing reads it to price or to admit.
+   */
+  paidQuantity?: number;
   /** Which price version this provision was recorded against. */
   priceVersion: string;
   updatedBy: string;

@@ -10,6 +10,8 @@ import { DEMO_TENANCY } from '../seed.ts';
 import { page } from './layout.ts';
 import { MEDIA_SLOTS, slotFile } from './media.ts';
 import { STANDARDS, lifecycleWithStages } from '../domain/standards.ts';
+import { config } from '../config.ts';
+import { addonCards, addonPriceText } from './addons.ts';
 
 /**
  * The landing page.
@@ -681,6 +683,94 @@ ${figure('command-centre')}
       And it invents nothing. Statutory interest runs at base rate plus 8%; the base rate is a fact about the outside
       world this platform is not connected to, so the entitlement is stated and the amount is not.
     </p>
+  </div>
+</section>
+
+<!--
+  Commercial risk, said in what it does rather than what it is called.
+
+  Every line below is a behaviour with tests behind it (docs/STATE.md, "Commercial
+  risk and financial control"). The tolerance is read from the configuration the
+  platform enforces, so the page cannot quote a figure the forecasts are not held to.
+-->
+<section class="proof" id="commercial-risk">
+  <div class="wrap">
+    <div class="statute-mark">Commercial risk and financial control</div>
+    <h2 class="section-h">Know a contract is losing money before the bank does</h2>
+    <p class="section-lede">
+      Contractors do not fail on one bad job. They fail on a forecast nobody challenged, a change nobody priced in time
+      and cash that was promised twice. The record answers all three, and refuses to report a profit it cannot defend.
+    </p>
+    <div class="proof-grid">
+      <article>
+        <h3>Three forecasts, and a director for the gap</h3>
+        <p>
+          The project manager's, the commercial forecast from a different person, and a downside the platform builds
+          from the record — agreed value only, cost no lower than spent and committed, open risks and distressed
+          suppliers priced in. A range wider than ${config.commercialRisk.forecastRangeTolerancePercent}% of the
+          contract sum is resolved by a director who wrote neither, and nothing is reported until it is.
+        </p>
+      </article>
+      <article>
+        <h3>A loss escalates on the write</h3>
+        <p>
+          Any forecast below zero, or a forecast funding deficit, reaches the owners and directors the moment it is
+          recorded — not at month end. Adopting a profit better than the evidence supports is written to the
+          management override register, with the reason and the name.
+        </p>
+      </article>
+      <article>
+        <h3>Cash that cannot be promised twice</h3>
+        <p>
+          Dated liquidity from cash movements and credit facilities, with bond collateral kept as restricted cash until
+          its return is recorded. Funding is released against the figures it was read from; two releases against the
+          same pool at the same moment have exactly one winner, and an unused reservation expires.
+        </p>
+      </article>
+      <article>
+        <h3>Scenarios before they happen</h3>
+        <p>
+          Stress tests for margin erosion, late payment, lost income, a supplier failing and the largest bond called.
+          A delay, a cost review or a supplier failure is priced as a project case and signed off by somebody
+          independent of it.
+        </p>
+      </article>
+      <article>
+        <h3>Changes on their clocks</h3>
+        <p>
+          A change is logged the shift it is found, with its contractual deadline; commercial is told at once and the
+          impact is chased until it is assessed. A variation rejected in part, disputed or settled keeps the split on
+          the record.
+        </p>
+      </article>
+      <article>
+        <h3>Approvals that go stale</h3>
+        <p>
+          No won tender becomes a live contract without five approvals — strategic, technical, commercial, contractual
+          and financial — each bound to what it approved, with an expiry. Change the figures or the policy and it is
+          decided again. The weekly dashboard reads "not measured" where the record cannot support
+          an indicator — never green.
+        </p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!--
+  The add-ons, read from the module catalogue and the billing figures so this page
+  cannot list one the platform does not have or quote a price it does not charge.
+-->
+<section class="engines" id="add-ons">
+  <div class="wrap">
+    <h2 class="section-h">Add-ons, for any company on a paid package</h2>
+    <p class="section-lede">
+      ${esc(addonPriceText())}, with no per-seat charge — everybody in the company may use it. Added or removed by your
+      administrator on the Billing screen, on the same record as everything else.
+    </p>
+    ${addonCards()}
+    <div class="cta-row">
+      <a class="btn ghost" href="/get-started#add-ons">How add-ons are charged</a>
+    </div>
   </div>
 </section>
 

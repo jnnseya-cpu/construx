@@ -1010,6 +1010,14 @@ export function costBlock(quote) {
     </div>
     ${quote.exempt ? `<div class="notice" style="margin-bottom:8px">${esc(exemptText(quote))}</div>` : ''}
     <div class="metric-sub">${esc(quoteBasisText(quote))}</div>
+    ${
+      // Add-on AI is charged at a higher rate than ordinary AI, and the price
+      // above already includes it. Said beside the price so a higher figure
+      // than the same work elsewhere is explained rather than discovered.
+      quote.addon && quote.addonRateFactor
+        ? `<div class="metric-sub">Add-on AI — charged at ${esc(String(quote.addonRateFactor))}× the rate of ordinary AI work.</div>`
+        : ''
+    }
     ${disclosureBlock(quote.disclosure)}
     ${blocked ? `<div class="notice warn">${esc(quoteBlockedText(quote))}</div>` : ''}
     ${overrun ? `<div class="notice warn">${esc(quoteOverrunText(quote))}</div>` : ''}

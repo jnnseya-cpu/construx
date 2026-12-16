@@ -1354,6 +1354,11 @@ term ends) and `tests/addon.test.ts` (the free-exempt override in the pure contr
 grant/status are recorded from verified provisioning or reconciliation, **never from a
 client** and never from a manual write standing in for a verified payment.
 
+> **Named seats retired (2026-12).** Add-ons are now one flat fee for the whole
+> company; the seat routes, the seat panel and `requireModuleSeat` are gone and
+> `GRID_CONNECTION_ENFORCE_SEATS` became `GRID_CONNECTION_ENFORCE_ENTITLEMENT`.
+> See *2026-12 Add-ons* at the end of this file. Slices 5b/5c below are history.
+
 **Slice 5c — the seat console reads for a human, not an id (done).** The Grid Connection
 screen's seat panel (`frontend/pages/grid.js`) was asking for a raw user id, which nobody
 knows, and started at zero seats. It now (1) assigns a seat by **choosing a person** from a
@@ -36305,6 +36310,10 @@ cost box shows the real classification and never offers an uncleared provider.
 
 ## 2026-11 Every private module is a monthly item on the subscription
 
+> **Superseded on price, seats and who may add one** by *2026-12 Add-ons: one
+> flat fee, the whole company, offered to everybody* below. Billing with the
+> package, usable while paid and who pays still hold as written.
+
 The owner's decision: every private module sold to customers — Grid Connection,
 Planning, the Management System and Contracts Studio — is paid monthly on the
 company's subscription, at the price Grid Connection was already sold at.
@@ -42094,3 +42103,119 @@ extending the record, so the "lock" of §22 is the process itself, and a second
 writer would need the Postgres primary's row locks; and pilot workstream E (two
 reconciled valuation cycles, a signed go-live record) is an activity with a
 customer, not software.
+
+## 2026-12 Add-ons: one flat fee, the whole company, offered to everybody
+
+The owner's decisions (16 December 2026):
+- Every add-on except ETABLIX and Bid-On, which stay the owner's own, is **£100
+  a month, flat, for the whole company**, with no per-seat charge.
+- It is open to everybody in the company that holds it. The owner chose the
+  whole company over paid seats only, so the free participants are included.
+- **AI work inside an add-on costs twice** the ACUs of the same work outside
+  one.
+- **Add-ons are part of the platform, offered to every customer**, not
+  something reserved for the owner's companies.
+
+**Price** (`billing/addon.ts` `ADDON_MONTHLY_FEE_MINOR`, `billing/modules.ts`):
+- `moduleCharges` raises one flat line per billed module held. The invoice line
+  reads "— monthly, for the whole company".
+- The commercial terms state the flat fee and the add-on AI rate.
+- The company's subscription items now show each add-on's price, read from the
+  invoice lines. Before this they said "not on the price list" for modules that
+  were charged.
+
+**No named seats anywhere.**
+- Gone: `setModuleGrant`'s `seats`, `MODULE_SEATS_INVALID`, the Grid
+  provision's `paidQuantity` and the strand-a-seat refusal.
+- Gone: `allocateSeat`, `revokeSeat`, the two `/v1/billing/addons/seats` routes,
+  the Grid screen's seat panel and the admin form's seats field.
+- `requireModuleSeat` became `requireAddon`, a gate on the company: grant and
+  billing.
+- `GRID_CONNECTION_ENFORCE_SEATS` is now `GRID_CONNECTION_ENFORCE_ENTITLEMENT`,
+  still off by default.
+- Old journals still replay:
+  - `ADDON_SEAT_ASSIGNED/REVOKED` stay in the catalogue, listed under
+    `NOT_EMITTED` as retired.
+  - `AddonSeat` stays classified.
+  - Older grants and provisions keep their `seats` and `paidQuantity` as
+    history; nothing reads them to price or to admit.
+
+**The add-on AI rate** (`billing/addonai.ts`, `config.billing.addonAiRateFactor`,
+`ADDON_AI_RATE_FACTOR`, default 2; `assertConfig` advises below 1).
+- **Which runs count as add-on work.** One table maps task-type prefixes to
+  add-ons: `ims_`, `planning_`, `coordination_`, `grid_step:`,
+  `contract_prefill`.
+- **Where the rate is applied.** The orchestrator reads that table in both
+  `quote` and `execute`. The wallet multiplies the band's multiplier by the
+  factor in `quote` and `reserve`. The hold fixes the factor, so `settle`
+  charges at the rate quoted.
+- **What the record shows.**
+  - `effectiveMultiplier` on the entry is the rate actually charged.
+  - The HOLD and DEBIT entries carry `addon`.
+  - The quote returns `addon` and `addonRateFactor`.
+  - The console's price box says "Add-on AI — charged at 2× the rate of
+    ordinary AI work".
+- **What is enforced.** A factor below 1 is refused (`ACU_RATE_INVALID`).
+  `tests/addonai.test.ts` reads the source both ways: every `runAI` in an
+  add-on's directory is matched (17 runs), and none outside one is. Treasury &
+  Earned Value runs no AI.
+
+**Offered to every company** (`platform.companyAddons` / `setCompanyAddon`):
+- **Routes:**
+  - `GET /v1/company/addons` — billing read;
+  - `POST /v1/company/addons/:moduleId` — add;
+  - `POST /v1/company/addons/:moduleId/remove` — remove.
+- **Who may change them.** Adding or removing needs billing update, as buying a
+  seat does. The platform operator and guests from other organisations are
+  refused.
+- **Paying for it.** Adding needs a paid package or a free-exempt account
+  (`ADDON_NEEDS_PAID_PACKAGE`), an ACTIVE subscription
+  (`ADDON_SUBSCRIPTION_NOT_ACTIVE`) and a tenancy that may write. Removing is
+  always allowed: a company in arrears may reduce what it owes.
+- **Same register as the operator's.** It writes the same `ModuleGrant` register
+  the operator's allocation writes. The reason reads "Added by the company…", so
+  there is one record of who holds what and the charge reads it the same way.
+- **What the company sees.**
+  - The **Add-ons** card on the Billing screen lists each add-on with its price,
+    whether it is held, and Add or Remove buttons.
+  - After a change the context reloads, so the add-on's screens appear or go at
+    once.
+- **The catalogue.** The six billed modules' registry reads `visibility:
+  'offered'`, `customerSelfActivation: true`. ETABLIX and Bid-On stay
+  `restricted`, operator-only, and invisible to a tenancy that does not hold
+  them; the permission matrix still lists only what a tenancy holds.
+- **How it bills.** Like a bought seat, an add-on is usable at once and charged
+  on the monthly subscription for as long as it is held. There is no proration.
+
+**Public information.**
+- **The home page** gains *Commercial risk and financial control*, six claims
+  each traceable to the section above, with the range tolerance read from
+  config. It also gains *Add-ons*, read from the catalogue
+  (`site/addons.ts`).
+- **Get started** gains an *Add-ons* section with the terms and cards, and the
+  arithmetic paragraph publishes the add-on AI rate.
+- **The Terms of Service** (updated 16 December 2026) state the add-on fee in
+  §4 and the add-on AI rate beside the published multiplier in §5.
+- **Kept off every page:** ETABLIX and Bid-On (`tests/sitefacts.test.ts`).
+
+**Tests:**
+
+| File | Tests |
+|---|---|
+| `tests/addonai.test.ts` | 8 |
+| `tests/companyaddons.test.ts` | 7 |
+| `tests/modulebilling.test.ts` | rewritten for the flat fee, plus subscription items |
+| `tests/addonstore.test.ts` | rewritten: company-wide gate, no seat routes |
+| `tests/addon.test.ts` | rewritten |
+| `tests/sitefacts.test.ts` | +4 |
+
+`npm test` passes 9,693 tests and typecheck is clean. The owner's 34 screens pass
+`tools/a11y.mjs` and `tools/screenreader.mjs` with the Add-ons card on Billing,
+and a browser walk adds and removes an add-on from that card.
+
+**Not done:**
+- An add-on added mid-period is charged from the next monthly charge, the same
+  as a bought seat. There is no proration in either direction.
+- Whether the live site at www.construxvg.com is running this commit cannot be
+  checked from the build environment. Its network policy does not reach that
+  host, and `/healthz` there reports the running commit.

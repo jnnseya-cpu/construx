@@ -1,38 +1,30 @@
 /**
- * The Grid Connection AI add-on — the commercial contract as pure, tested logic.
+ * The commercial contract every billed add-on is sold under, as pure, tested logic.
  *
- * Spec §1–2: a recurring module sold per business tenant at **£100 per month**
- * (one named module seat included) plus **£50 per additional named seat per month**,
- * governed by three independently-auditable states — the Platform Admin's grant, the
- * billing provider's status, and the effective entitlement computed from both.
+ * **£100 a month per add-on, flat, for the whole company.** One price whatever the
+ * size of the company: everybody in the organisation that holds the add-on may use
+ * it — the people on its paid seats and the participants the platform never charges
+ * for alike — with no named module seat to buy, assign or run out of. Holding an
+ * add-on is a company decision, not a per-person one, so it is priced as one.
  *
- * This module is the money maths and the state machine only. It creates no charge,
- * calls no provider and persists nothing; the persisted grant/seat store and the
- * (flagged, sign-off-gated) live Stripe wiring sit on top of it. Price and
- * entitlement are decided here, server-side, never from a client.
+ * Two add-ons are not sold at all: ETABLIX and Bid-On are exclusive to the platform
+ * owner's own companies (`billed: false` in `identity/modules.ts`).
+ *
+ * AI work done inside an add-on is charged at `config.billing.addonAiRateFactor`
+ * times the rate of the same work outside one (`billing/addonai.ts`). That is the
+ * add-on's usage price; this file is its monthly one.
+ *
+ * Entitlement for the Grid Connection add-on is governed by three independently
+ * auditable states — the Platform Admin's grant, the billing provider's status, and
+ * the effective entitlement computed from both. This module is the money maths and
+ * the state machine only. It creates no charge, calls no provider and persists
+ * nothing. Price and entitlement are decided here, server-side, never from a client.
  */
 
 export const GRID_MODULE_KEY = 'grid_connection_ai';
 
-/** £100 base (one seat included) and £50 per additional seat, in GBP minor units. */
-export const ADDON_BASE_FEE_MINOR = 10_000;
-export const ADDON_ADDITIONAL_SEAT_FEE_MINOR = 5_000;
-
-/** The monthly fee for a given number of *additional* seats (beyond the included one). */
-export function addonMonthlyMinor(additionalSeats: number): number {
-  if (!Number.isInteger(additionalSeats) || additionalSeats < 0) {
-    throw new Error(`additionalSeats must be a non-negative integer, got ${additionalSeats}`);
-  }
-  return ADDON_BASE_FEE_MINOR + ADDON_ADDITIONAL_SEAT_FEE_MINOR * additionalSeats;
-}
-
-/** The monthly fee for a total named-seat count (the base fee always includes one). */
-export function addonMonthlyMinorForSeats(totalSeats: number): number {
-  if (!Number.isInteger(totalSeats) || totalSeats < 1) {
-    throw new Error(`totalSeats must be an integer ≥ 1, got ${totalSeats}`);
-  }
-  return addonMonthlyMinor(totalSeats - 1);
-}
+/** £100 a month per add-on, in GBP minor units, whatever the size of the company. */
+export const ADDON_MONTHLY_FEE_MINOR = 10_000;
 
 /** The billing provider's status for the subscription (the provider is authoritative for billing). */
 export type ProviderStatus =
@@ -94,14 +86,4 @@ export function moduleUsable(effective: Effective): boolean {
 /** Whether entitled history may still be read (grace and stopped keep read access; locked does not). */
 export function historyReadable(effective: Effective): boolean {
   return effective !== 'LOCKED';
-}
-
-/** Seat capacity: a new allocation is permitted only within the paid quantity (spec §2 seat rules). */
-export function canAllocateSeat(paidQuantity: number, activeSeats: number): boolean {
-  return activeSeats < paidQuantity;
-}
-
-/** How many assignments must be released before a decrease to `newQuantity` is valid. */
-export function seatsToUnassign(activeSeats: number, newQuantity: number): number {
-  return Math.max(0, activeSeats - Math.max(0, newQuantity));
 }

@@ -2,12 +2,18 @@ import { modulePriceSentence } from '../billing/modules.ts';
 import { DomainError, ForbiddenError } from '../core/errors.ts';
 
 /**
- * Private modules, and which tenancies hold them.
+ * Modules, and which tenancies hold them.
  *
- * CONSTRUX is one product every customer gets. A **module** is the exception:
- * a body of capability that exists in the same codebase, runs against the same
- * ledger and the same permission matrix, and is visible only to the tenancies a
- * platform operator has explicitly granted it to.
+ * CONSTRUX is one product every customer gets. A **module** is a body of
+ * capability that exists in the same codebase and runs against the same ledger
+ * and the same permission matrix, and that a tenancy uses only while it holds it.
+ *
+ * Two kinds. **Add-ons** (`billed: true`) are part of the platform and offered to
+ * every customer: a company adds one to its own subscription, or the operator
+ * allocates it, at one flat monthly fee for the whole company. The **owner's own
+ * modules** (ETABLIX, Bid-On; `billed: false`) are allocated by the operator alone
+ * to the platform owner's companies, and a tenancy that does not hold one is
+ * never told it exists.
  *
  * ---
  *
@@ -59,13 +65,16 @@ import { DomainError, ForbiddenError } from '../core/errors.ts';
  * matters.
  */
 /**
- * How every private module is paid for, said once. Each is a monthly item on the
- * company's subscription at the same price (`billing/modules.ts`); the operator
- * decides who holds one, and holding it is what puts it on the bill.
+ * How every add-on is paid for, said once. Add-ons are part of the platform,
+ * offered to every customer: each is a monthly item on the company's subscription
+ * at the same flat price (`billing/modules.ts`), taken by the company itself or
+ * allocated by the operator, and holding it is what puts it on the bill.
  */
 const BILLED =
-  `Charged on the company’s monthly subscription at ${modulePriceSentence()}, and usable while that subscription is paid. ` +
-  'Allocated by the operator and not offered for sale on the pricing page; a free-exempt account holds it free.';
+  `An add-on offered to every company on a paid package: charged on the company’s monthly subscription at ` +
+  `${modulePriceSentence()}, open to everybody in the company, and usable while that subscription is paid. AI work inside ` +
+  'it is charged at the add-on AI rate. A company’s administrator adds or removes it on the Billing screen, and the ' +
+  'operator may allocate it too; a free-exempt account holds it free.';
 
 /** The two modules kept for the platform owner's own companies: allocated, never sold, never billed. */
 const OWN_COMPANIES =
@@ -162,8 +171,8 @@ export const MODULES = {
   /**
    * Grid Connection AI — the HV grid-connection delivery module.
    *
-   * A paid add-on (£100/month, one seat; £50 per further seat — `billing/addon.ts`), but
-   * the *grant* is still an operator decision taken here, off the pricing page: the admin
+   * A paid add-on (£100/month for the whole company — `billing/addon.ts`), but
+   * the *grant* is still an operator decision taken here, not a self-serve purchase: the admin
    * allocates the module to a company, exactly as for ETABLIX and Bid-On, and that grant is
    * the Platform-Admin grant the add-on's three-state entitlement needs (`billing/addonstore.ts`).
    * Whether the company then pays or is covered free — a free-exemption group account makes
@@ -182,10 +191,10 @@ export const MODULES = {
     registry: {
       moduleKey: 'construx.grid.connection_ai',
       productCode: 'construx',
-      visibility: 'restricted',
+      visibility: 'offered',
       requires: ['construx.core'],
       eligibilityPolicy: 'explicit_tenant_grant',
-      customerSelfActivation: false,
+      customerSelfActivation: true,
     },
   },
   /**
@@ -213,10 +222,10 @@ export const MODULES = {
     registry: {
       moduleKey: 'construx.planning.consent',
       productCode: 'construx',
-      visibility: 'restricted',
+      visibility: 'offered',
       requires: ['construx.core'],
       eligibilityPolicy: 'explicit_tenant_grant',
-      customerSelfActivation: false,
+      customerSelfActivation: true,
     },
   },
   /**
@@ -239,10 +248,10 @@ export const MODULES = {
     registry: {
       moduleKey: 'construx.ims.management_system',
       productCode: 'construx',
-      visibility: 'restricted',
+      visibility: 'offered',
       requires: ['construx.core'],
       eligibilityPolicy: 'explicit_tenant_grant',
-      customerSelfActivation: false,
+      customerSelfActivation: true,
     },
   },
   CONTRACTS_STUDIO: {
@@ -259,10 +268,10 @@ export const MODULES = {
     registry: {
       moduleKey: 'construx.contracts.studio',
       productCode: 'construx',
-      visibility: 'restricted',
+      visibility: 'offered',
       requires: ['construx.core'],
       eligibilityPolicy: 'explicit_tenant_grant',
-      customerSelfActivation: false,
+      customerSelfActivation: true,
     },
   },
   TREASURY_EVM: {
@@ -279,10 +288,10 @@ export const MODULES = {
     registry: {
       moduleKey: 'construx.treasury.evm',
       productCode: 'construx',
-      visibility: 'restricted',
+      visibility: 'offered',
       requires: ['construx.core'],
       eligibilityPolicy: 'explicit_tenant_grant',
-      customerSelfActivation: false,
+      customerSelfActivation: true,
     },
   },
   /**
@@ -306,10 +315,10 @@ export const MODULES = {
     registry: {
       moduleKey: 'construx.subcontractor.coordination',
       productCode: 'construx',
-      visibility: 'restricted',
+      visibility: 'offered',
       requires: ['construx.core'],
       eligibilityPolicy: 'explicit_tenant_grant',
-      customerSelfActivation: false,
+      customerSelfActivation: true,
     },
   },
 } as const;
@@ -350,9 +359,9 @@ export type ModuleGrant = {
    */
   agreementRef?: string;
   /**
-   * The named seats the company pays for, one included in the base fee. Set by
-   * the operator with the allocation; absent on a grant made before modules
-   * were billed, which is read as the one included seat.
+   * The named seats an allocation carried while modules were priced per seat.
+   * Present only on grants made then; the module is now a flat fee for the whole
+   * company and nothing reads this to price or to admit.
    */
   seats?: number;
   grantedBy: string;

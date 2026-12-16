@@ -9,6 +9,7 @@ import { demo, developers, about, getStarted, policies, privacy, terms } from '.
 import { demoInput, renderLanding } from '../src/site/index.ts';
 import { sitemap } from '../src/site/discovery.ts';
 import { config } from '../src/config.ts';
+import { MODULES } from '../src/identity/modules.ts';
 import { channelStatus } from '../src/notifications/notify.ts';
 
 /**
@@ -292,5 +293,41 @@ describe('what a crawler is told about', () => {
         );
       }
     }
+  });
+});
+
+describe('the add-ons, as the site sells them', () => {
+  /*
+   * Every add-on is part of the platform and offered to any company on a paid
+   * package, at one flat fee for the whole company, with its AI at the add-on rate.
+   * The pages read those facts from the catalogue and the configuration; these hold
+   * them to it, and hold the owner's own modules off the public pages.
+   */
+  const billed = Object.values(MODULES).filter((definition) => definition.billed);
+
+  it('lists every add-on, with its price, on the home page and on Get started', () => {
+    for (const page of [landing, getStarted()]) {
+      for (const definition of billed) assert.ok(page.includes(definition.name.replace(/^CONSTRUX /, '').replace(/&/g, '&amp;')), `${definition.name} is missing`);
+      assert.ok(page.includes('£100.00 a month each, for the whole company'), 'the add-on price is missing');
+    }
+    assert.ok(getStarted().includes('id="add-ons"'), 'the home page links to an anchor that does not exist');
+    assert.ok(landing.includes('href="/get-started#add-ons"'));
+  });
+
+  it('publishes the add-on AI rate where the Terms and the pricing page state the multiplier', () => {
+    assert.ok(getStarted().includes(`<b>${config.billing.addonAiRateFactor}×</b>`));
+    assert.ok(terms().includes(`inside an add-on is charged at ${config.billing.addonAiRateFactor} times that multiplier`));
+    assert.ok(terms().includes('£100.00 a month each, for the whole company'));
+  });
+
+  it('never offers the owner’s own modules', () => {
+    for (const page of [landing, getStarted(), terms()]) {
+      assert.doesNotMatch(page, /ETABLIX|Bid-On/);
+    }
+  });
+
+  it('describes commercial risk with the tolerance the forecasts are held to', () => {
+    assert.ok(landing.includes('id="commercial-risk"'));
+    assert.ok(landing.includes(`wider than ${config.commercialRisk.forecastRangeTolerancePercent}% of the`));
   });
 });

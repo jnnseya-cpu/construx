@@ -470,7 +470,7 @@ import { PERMISSION_MATRIX, type CapabilityArea, type PermissionCode,
 } from '../identity/roles.ts';
 import { customRoleRegister, GRANTABLE_AREAS } from '../identity/customroles.ts';
 import { roleExpertise, expertRole } from '../ai/expertise.ts';
-import { authorise, AUTHZ_OPTIONS, currentPhase, registerEvidence, write, type EngineContext } from '../engines/context.ts';
+import { assertMayWrite, authorise, AUTHZ_OPTIONS, currentPhase, registerEvidence, write, type EngineContext } from '../engines/context.ts';
 import { ulid } from '../core/ids.ts';
 import { LIFECYCLE_ORDER, PHASE_GATES } from '../lifecycle/phases.ts';
 import { COMMERCIAL_OUTCOMES, DELIVERY_STATUSES, LIFECYCLE_STATES, LIFECYCLE_STATE_CODES } from '../lifecycle/state.ts';
@@ -1008,7 +1008,7 @@ function exportingContext(platform: Platform, ctx: RequestContext) {
 
 function gridWriteContext(platform: Platform, ctx: RequestContext) {
   const pctx = projectContext(platform, ctx);
-  if (config.ops.gridConnectionEnforceSeats) addonstore.requireModuleSeat(pctx, pctx.auth.actorId);
+  if (config.ops.gridConnectionEnforceEntitlement) addonstore.requireAddon(pctx);
   return pctx;
 }
 
@@ -3415,8 +3415,6 @@ export const ROUTES: Route[] = [
         // be omitted; a grant with neither is from now, open-ended.
         validFrom: { type: 'string' },
         validTo: { type: 'string' },
-        // The named seats the company pays for, one included in the monthly fee.
-        seats: { type: 'integer', minimum: 1, maximum: 500 },
       },
       additionalProperties: false,
     },
@@ -3433,7 +3431,7 @@ export const ROUTES: Route[] = [
       if (!isModuleId(moduleId)) {
         throw new DomainError('MODULE_UNKNOWN', `${moduleId} is not a module this platform has`, 404);
       }
-      const input = body<{ status: 'ACTIVE' | 'REVOKED'; reason: string; agreementRef?: string; validFrom?: string; validTo?: string; seats?: number }>(ctx);
+      const input = body<{ status: 'ACTIVE' | 'REVOKED'; reason: string; agreementRef?: string; validFrom?: string; validTo?: string }>(ctx);
       const grant = platform.setModuleGrant({
         moduleId,
         tenantId: ctx.params.tenantId!,
@@ -3443,7 +3441,6 @@ export const ROUTES: Route[] = [
         ...(input.agreementRef ? { agreementRef: input.agreementRef } : {}),
         ...(input.validFrom ? { validFrom: input.validFrom } : {}),
         ...(input.validTo ? { validTo: input.validTo } : {}),
-        ...(input.seats !== undefined ? { seats: input.seats } : {}),
       });
       return {
         ...grant,
@@ -5542,14 +5539,13 @@ export const ROUTES: Route[] = [
   {
     method: 'POST',
     pattern: '/v1/admin/tenants/:tenantId/addons/grid',
-    description: 'Grid Connection AI add-on — provision (platform operator only): record the Platform-Admin grant, the verified billing-provider status and the paid seat quantity for a tenant. Entitlement is derived from the grant AND the provider status; neither is taken from a client. A decrease below the seats already assigned is refused.',
+    description: 'Grid Connection AI add-on — provision (platform operator only): record the Platform-Admin grant and the verified billing-provider status for a tenant. Entitlement is derived from the grant AND the provider status; neither is taken from a client. There is no seat quantity: the add-on is open to the whole company.',
     schema: {
       type: 'object',
-      required: ['adminGrant', 'providerStatus', 'paidQuantity'],
+      required: ['adminGrant', 'providerStatus'],
       properties: {
         adminGrant: { type: 'boolean' },
         providerStatus: { type: 'string', enum: ['PENDING', 'ACTIVE', 'PAST_DUE_GRACE', 'SUSPENDED', 'EXPIRED', 'CANCEL_AT_PERIOD_END'] },
-        paidQuantity: { type: 'integer', minimum: 1 },
         priceVersion: { type: 'string', maxLength: 32 },
       },
       additionalProperties: false,
@@ -5564,47 +5560,21 @@ export const ROUTES: Route[] = [
       const input = body<{
         adminGrant: boolean;
         providerStatus: 'PENDING' | 'ACTIVE' | 'PAST_DUE_GRACE' | 'SUSPENDED' | 'EXPIRED' | 'CANCEL_AT_PERIOD_END';
-        paidQuantity: number;
         priceVersion?: string;
       }>(ctx);
       return platform.setAddonGrant({
         tenantId: ctx.params.tenantId!,
         adminGrant: input.adminGrant,
         providerStatus: input.providerStatus,
-        paidQuantity: input.paidQuantity,
         ...(input.priceVersion ? { priceVersion: input.priceVersion } : {}),
         decidedBy: actor.actorId,
       });
     },
   },
   {
-    method: 'POST',
-    pattern: '/v1/billing/addons/seats',
-    description: 'Grid Connection AI add-on — allocate a named module seat to a user within the paid quantity. Idempotent for a user who already holds one. Requires the tenant to hold an active grant.',
-    schema: {
-      type: 'object',
-      required: ['userId'],
-      properties: { userId: { type: 'string', minLength: 1, maxLength: 200 } },
-      additionalProperties: false,
-    },
-    handler: (platform, ctx) => addonstore.allocateSeat(tenantContext(platform, ctx), body(ctx)),
-  },
-  {
-    method: 'POST',
-    pattern: '/v1/billing/addons/seats/revoke',
-    description: 'Grid Connection AI add-on — revoke a user’s named module seat, releasing capacity.',
-    schema: {
-      type: 'object',
-      required: ['userId'],
-      properties: { userId: { type: 'string', minLength: 1, maxLength: 200 } },
-      additionalProperties: false,
-    },
-    handler: (platform, ctx) => addonstore.revokeSeat(tenantContext(platform, ctx), body(ctx)),
-  },
-  {
     method: 'GET',
     pattern: '/v1/billing/addons/entitlement',
-    description: 'Grid Connection AI add-on — this tenant’s effective entitlement and seat usage: the admin grant, the provider status, the derived entitlement, whether new module use is permitted, and the assigned/available seats.',
+    description: 'Grid Connection AI add-on — this tenant’s effective entitlement: the admin grant, the provider status, the derived entitlement, and whether new module use is permitted. The add-on is open to everybody in the company; there are no seats to assign.',
     handler: (platform, ctx) => addonstore.addonEntitlement(tenantContext(platform, ctx)),
   },
   {
@@ -9756,6 +9726,53 @@ export const ROUTES: Route[] = [
       };
     },
   },
+  {
+    method: 'GET',
+    pattern: '/v1/company/addons',
+    money: 'PUBLISHED',
+    description: 'The add-ons every company may take — each at a flat monthly fee for the whole company — and which of them this company holds',
+    handler: (platform, ctx) => {
+      const actor = auth(ctx);
+      if (actor.roles.includes('PLATFORM_ADMIN')) {
+        throw new ForbiddenError('Platform operators are barred from customer delivery data', 'ACCOUNT_LAYER_SEPARATION');
+      }
+      externalsRefused(platform, actor, 'what this organisation subscribes to');
+      const engineCtx = platform.context(actor, `${actor.tenantId}-governance`, { correlationId: ctx.correlationId, source: sourceOf(ctx) });
+      authorise(engineCtx, 'BILLING_ACU', 'R');
+      return {
+        addons: platform.companyAddons(actor.tenantId),
+        aiRateFactor: config.billing.addonAiRateFactor,
+      };
+    },
+  },
+  ...(['ADD', 'REMOVE'] as const).map((action) => ({
+    method: 'POST' as const,
+    pattern: action === 'ADD' ? '/v1/company/addons/:moduleId' : '/v1/company/addons/:moduleId/remove',
+    description:
+      action === 'ADD'
+        ? 'Add an add-on to this company’s own subscription: usable at once by everybody in the company, and charged at its flat monthly fee for as long as it is held'
+        : 'Take an add-on off this company’s own subscription: it closes for the company and comes off the monthly charge; what was written stays on the record',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform: Platform, ctx: RequestContext) => {
+      const actor = auth(ctx);
+      if (actor.roles.includes('PLATFORM_ADMIN')) {
+        throw new ForbiddenError('Platform operators are barred from customer delivery data', 'ACCOUNT_LAYER_SEPARATION');
+      }
+      externalsRefused(platform, actor, 'what this organisation subscribes to');
+      // Committing the company to a recurring charge, or ending one, is an approval on billing.
+      const engineCtx = platform.context(actor, `${actor.tenantId}-governance`, { correlationId: ctx.correlationId, source: sourceOf(ctx) });
+      authorise(engineCtx, 'BILLING_ACU', 'U');
+      // Adding needs a tenancy that may change things; taking a charge off does
+      // not — a company in arrears may always reduce what it owes.
+      if (action === 'ADD') assertMayWrite(engineCtx);
+      const grant = platform.setCompanyAddon({ tenantId: actor.tenantId, moduleId: ctx.params.moduleId!, held: action === 'ADD', decidedBy: actor.actorId });
+      return {
+        moduleId: grant.moduleId,
+        held: grant.status === 'ACTIVE',
+        addons: platform.companyAddons(actor.tenantId),
+      };
+    },
+  })),
   {
     method: 'GET',
     pattern: '/v1/permissions/matrix',

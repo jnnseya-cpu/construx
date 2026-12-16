@@ -1,6 +1,6 @@
 import { AIOrchestrator } from './ai/orchestrator.ts';
 import { IssueRegister } from './ops/issues.ts';
-import { MODULE_INCLUDED_SEATS, MODULE_MAX_SEATS, moduleCharges, type ModuleCharge } from './billing/modules.ts';
+import { moduleCharges, MODULE_MONTHLY_FEE_MINOR, type ModuleCharge } from './billing/modules.ts';
 import { grantedClearance } from './domain/aiclearance.ts';
 import { heldIdentities } from './domain/subcoord/retention.ts';
 import { bindIdentityProviders } from './identity/federation.ts';
@@ -3017,14 +3017,7 @@ export class Platform {
     /** Scheduled start and expiry (Enterprise / Group v1.0 §7). Omitted: from now, open-ended. */
     validFrom?: string;
     validTo?: string;
-    /** The named seats paid for, one included. Omitted: as before, or the one included seat. */
-    seats?: number;
   }): ModuleGrant {
-    if (input.seats !== undefined && (!Number.isInteger(input.seats) || input.seats < MODULE_INCLUDED_SEATS || input.seats > MODULE_MAX_SEATS)) {
-      throw new DomainError('MODULE_SEATS_INVALID', `Seats are a whole number from ${MODULE_INCLUDED_SEATS} to ${MODULE_MAX_SEATS}; one is included in the monthly fee.`, 422, [
-        { field: 'seats', message: `${MODULE_INCLUDED_SEATS}–${MODULE_MAX_SEATS}` },
-      ]);
-    }
     if (input.validFrom !== undefined && Number.isNaN(Date.parse(input.validFrom))) {
       throw new DomainError('MODULE_DATES_INVALID', 'validFrom is an ISO date-time');
     }
@@ -3076,10 +3069,7 @@ export class Platform {
     // The same decision again is idempotent — unless it carries new dates,
     // which is a re-grant on new terms and is recorded as one.
     const sameDates = existing?.validFrom === input.validFrom && existing?.validTo === input.validTo;
-    // A change of seats is a change of what the company is billed, so it is recorded like new dates are.
-    const seats = input.seats ?? existing?.seats ?? MODULE_INCLUDED_SEATS;
-    const sameSeats = (existing?.seats ?? MODULE_INCLUDED_SEATS) === seats;
-    if (existing && existing.status === input.status && (input.status === 'REVOKED' || (sameDates && sameSeats))) return existing;
+    if (existing && existing.status === input.status && (input.status === 'REVOKED' || sameDates)) return existing;
     if (!existing && input.status === 'REVOKED') {
       // There is nothing to take back. Refused rather than recorded, because a
       // revocation with no grant behind it would have to name a grantor who
@@ -3103,7 +3093,6 @@ export class Platform {
           ...(input.validFrom ? { validFrom: new Date(input.validFrom).toISOString() } : {}),
           ...(input.validTo ? { validTo: new Date(input.validTo).toISOString() } : {}),
           ...((input.agreementRef ?? '').trim() ? { agreementRef: input.agreementRef!.trim() } : {}),
-          seats,
           grantedBy: input.decidedBy,
           grantedAt: decidedAt,
           reason: input.reason,
@@ -3143,45 +3132,27 @@ export class Platform {
 
   /**
    * Provision (or re-provision) a commercial add-on for a tenant: the Platform-Admin
-   * grant, the verified billing-provider status and the paid seat quantity. The
-   * operator-side half of the three states — written on the platform tenancy, never
-   * the customer's, for the same reason `setModuleGrant` is. The named seats are a
-   * separate, tenant-side act; this only sets how many have been paid for.
+   * grant and the verified billing-provider status. The operator-side half of the
+   * three states — written on the platform tenancy, never the customer's, for the
+   * same reason `setModuleGrant` is. There is no seat quantity: the add-on is a flat
+   * monthly fee for the whole company (`billing/addon.ts`).
    *
    * It takes a provider status rather than deriving one: the status is a fact from
    * verified provisioning or reconciliation, which this records. It never activates
-   * an add-on from a client assertion, and a decrease below the seats already
-   * assigned is refused so a provision cannot strand a live seat (spec A05).
+   * an add-on from a client assertion.
    */
   setAddonGrant(input: {
     tenantId: string;
     moduleKey?: string;
     adminGrant: boolean;
     providerStatus: ProviderStatus;
-    paidQuantity: number;
     priceVersion?: string;
     decidedBy: string;
   }): AddonGrantRecord {
     const moduleKey = input.moduleKey ?? GRID_MODULE_KEY;
-    if (!Number.isInteger(input.paidQuantity) || input.paidQuantity < 1) {
-      throw new DomainError('BAD_SEAT_QUANTITY', 'paidQuantity must be an integer of at least 1 (the base seat)');
-    }
     // The tenancy has to exist, for the same reason a module grant's does: a typo
     // in a tenant id would write a provision against a company that does not exist.
     this.tenant(input.tenantId);
-
-    // A decrease that would strand assignments is refused. The seats live on the
-    // customer's own ledger, so they are counted there.
-    const activeSeats = this.ledger
-      .listByTenant(input.tenantId, 'AddonSeat')
-      .map((r) => r.state as { moduleKey: string; active: boolean })
-      .filter((s) => s.moduleKey === moduleKey && s.active).length;
-    if (input.paidQuantity < activeSeats) {
-      throw new DomainError(
-        'SEAT_CAPACITY_EXCEEDED',
-        `${activeSeats} seats are assigned; unassign ${activeSeats - input.paidQuantity} before reducing to ${input.paidQuantity}`,
-      );
-    }
 
     const ref = addonGrantRef(moduleKey, input.tenantId);
     const existing = this.#addonGrants.get(ref);
@@ -3195,7 +3166,6 @@ export class Platform {
       existing &&
       existing.adminGrant === input.adminGrant &&
       existing.providerStatus === input.providerStatus &&
-      existing.paidQuantity === input.paidQuantity &&
       existing.priceVersion === priceVersion
     ) {
       return existing;
@@ -3205,7 +3175,6 @@ export class Platform {
       tenantId: input.tenantId,
       adminGrant: input.adminGrant,
       providerStatus: input.providerStatus,
-      paidQuantity: input.paidQuantity,
       priceVersion,
       updatedBy: input.decidedBy,
       updatedAt: new Date().toISOString(),
@@ -3441,6 +3410,99 @@ export class Platform {
           .map((grant) => grant.moduleId),
       ),
     ];
+  }
+
+  /**
+   * The add-ons every company may take, and which of them this one holds.
+   *
+   * Add-ons are part of the platform, offered to every customer: each billed
+   * module, at its flat monthly fee, open to everybody in the company that adds
+   * it. The platform owner's own modules (ETABLIX, Bid-On) are not add-ons and
+   * are never listed here — a company that does not hold them is still never
+   * told they exist.
+   */
+  companyAddons(tenantId: string, now = new Date()): Array<{
+    id: ModuleId;
+    name: string;
+    summary: string;
+    monthlyPriceMinor: number;
+    held: boolean;
+    since?: string;
+    /** Whether this company would be charged for it: not on a free-exempt account. */
+    charged: boolean;
+  }> {
+    const held = new Set(this.grantedModules(tenantId, now.toISOString()));
+    const exempt = this.#subscriptions.has(tenantId) && this.#addonFreeExempt(tenantId, now);
+    return (Object.keys(MODULES) as ModuleId[])
+      .filter((moduleId) => MODULES[moduleId].billed)
+      .map((moduleId) => {
+        const grant = this.#moduleGrants.get(grantRef(moduleId, tenantId));
+        return {
+          id: moduleId,
+          name: MODULES[moduleId].name,
+          summary: MODULES[moduleId].summary,
+          monthlyPriceMinor: MODULE_MONTHLY_FEE_MINOR,
+          held: held.has(moduleId),
+          ...(held.has(moduleId) && grant ? { since: grant.grantedAt } : {}),
+          charged: !exempt,
+        };
+      });
+  }
+
+  /**
+   * A company adds an add-on to its own subscription, or takes it off.
+   *
+   * The same act the operator's allocation is, written to the same register, so
+   * there is one record of who holds what and the monthly charge reads it the
+   * same way whoever decided (`moduleCharges`). It is a commitment to a recurring
+   * charge, so the route authorises it as an approval on billing, and it follows
+   * the rule bought seats follow: usable at once, and on the monthly charge for
+   * as long as it is held.
+   *
+   * Refused for a module that is not an add-on — the owner's own are allocated
+   * by the operator alone — and for a company that is not on a paid package or
+   * whose subscription is not in good standing: a monthly fee needs a monthly
+   * charge to sit on, and a trial or an unpaid account has none.
+   */
+  setCompanyAddon(input: { tenantId: string; moduleId: string; held: boolean; decidedBy: string }): ModuleGrant {
+    if (!isModuleId(input.moduleId) || !MODULES[input.moduleId].billed) {
+      throw new DomainError('ADDON_NOT_OFFERED', `${input.moduleId} is not an add-on a company can take`, 404);
+    }
+    const moduleId = input.moduleId;
+    if (input.held) {
+      const subscription = this.subscription(input.tenantId);
+      const paid = subscription.grantedFree === true || PACKAGES[subscription.package].monthlyPriceMinor > 0;
+      if (!paid) {
+        throw new DomainError(
+          'ADDON_NEEDS_PAID_PACKAGE',
+          `${MODULES[moduleId].name} is added to a paid package’s monthly charge, and ${PACKAGES[subscription.package].label} has none. Choose a paid package first.`,
+          409,
+        );
+      }
+      if (subscription.status !== 'ACTIVE') {
+        throw new DomainError(
+          'ADDON_SUBSCRIPTION_NOT_ACTIVE',
+          `The subscription is ${subscription.status.toLowerCase().replace('_', ' ')}. Settle it before adding ${MODULES[moduleId].name}.`,
+          402,
+        );
+      }
+    }
+    const current = this.#moduleGrants.get(grantRef(moduleId, input.tenantId));
+    const holding = current !== undefined && grantLifecycle(current) === 'ACTIVE';
+    if (input.held === holding) {
+      throw new DomainError(
+        input.held ? 'ADDON_ALREADY_HELD' : 'ADDON_NOT_HELD',
+        input.held ? `This company already holds ${MODULES[moduleId].name}.` : `This company does not hold ${MODULES[moduleId].name}.`,
+        409,
+      );
+    }
+    return this.setModuleGrant({
+      moduleId,
+      tenantId: input.tenantId,
+      status: input.held ? 'ACTIVE' : 'REVOKED',
+      reason: input.held ? 'Added by the company to its own subscription' : 'Removed by the company from its own subscription',
+      decidedBy: input.decidedBy,
+    });
   }
 
   // --- Accessors -------------------------------------------------------------
@@ -3949,10 +4011,8 @@ export class Platform {
   /**
    * The month's charges for the private modules a company holds.
    *
-   * Every module held now, at the seats it was allocated with — Grid at the
-   * larger of that and the seats its add-on provisioning records as paid, so a
-   * company provisioned for three Grid seats before modules were billed this
-   * way is billed for three. None for a free-exempt account, judged on the same
+   * Every billed module held now, one flat line each — the add-on is the
+   * company's, so there is no seat count in it. None for a free-exempt account, judged on the same
    * line the add-on has always drawn (`#addonFreeExempt`), and none for a
    * tenancy with no subscription.
    */
@@ -3960,10 +4020,7 @@ export class Platform {
     if (!this.#subscriptions.has(tenantId)) return [];
     // ETABLIX and Bid-On are held only by the platform owner's own companies and are never billed.
     const held = this.grantedModules(tenantId, now.toISOString()).filter((moduleId) => MODULES[moduleId].billed).map((moduleId) => {
-      const grant = this.#moduleGrants.get(grantRef(moduleId, tenantId));
-      const allocated = grant?.seats ?? MODULE_INCLUDED_SEATS;
-      const seats = moduleId === 'GRID_CONNECTION' ? Math.max(allocated, this.addonGrant(tenantId)?.paidQuantity ?? 0) : allocated;
-      return { moduleId, name: MODULES[moduleId].name, seats };
+      return { moduleId, name: MODULES[moduleId].name };
     });
     return moduleCharges(held, this.#addonFreeExempt(tenantId, now));
   }

@@ -3,7 +3,7 @@ import { ulid } from '../core/ids.ts';
 import { currencySymbol, formatMoney as exactMoney, toMajor } from '../domain/locale.ts';
 import type { ACUWallet } from './acu.ts';
 import { STORAGE_BLOCK_GB } from './storage.ts';
-import { MODULE_ADDITIONAL_SEAT_FEE_MINOR, MODULE_BASE_FEE_MINOR, MODULE_INCLUDED_SEATS, type ModuleCharge } from './modules.ts';
+import { MODULE_MONTHLY_FEE_MINOR, type ModuleCharge } from './modules.ts';
 import { monthlySubscriptionCharge, type PurchasedSeat, type Subscription, TIERS } from './subscription.ts';
 
 /**
@@ -121,14 +121,13 @@ export function buildInvoice(
     });
   }
 
-  // The private modules held, one line each: the base fee with its included
-  // seat, and the further seats at their own price, so the line explains itself.
+  // The private modules held, one flat line each: the add-on is the company's,
+  // open to everybody in it, so there is no seat count to explain.
   let modulesMinor = 0;
   for (const charge of modules) {
     modulesMinor += charge.amountMinor;
-    const extra = charge.seats - MODULE_INCLUDED_SEATS;
     lines.push({
-      description: `${charge.name} — monthly, ${charge.seats} named seat${charge.seats === 1 ? '' : 's'}${extra > 0 ? ` (one included, ${extra} at ${exactMoney(MODULE_ADDITIONAL_SEAT_FEE_MINOR, currency)})` : ''}`,
+      description: `${charge.name} — monthly, for the whole company`,
       quantity: 1,
       unitMinor: charge.amountMinor,
       amountMinor: charge.amountMinor,
@@ -208,11 +207,12 @@ export function buildInvoice(
       'Seats bought beyond the package are charged monthly at the seat price in force when they were bought, for as long as they are held.',
       'The package’s seats are Controller seats. Participants take no seat, and a person from another organisation is never charged for here unless a Project Controller Pass is bought for them.',
       'A Project Controller Pass is charged monthly for as long as it runs and stops with the appointment it was bought for.',
-      `Each private module held is charged monthly at ${exactMoney(MODULE_BASE_FEE_MINOR, currency)} including one named seat, plus ${exactMoney(MODULE_ADDITIONAL_SEAT_FEE_MINOR, currency)} for each additional seat, for as long as it is held.`,
+      `Each add-on module held is charged monthly at ${exactMoney(MODULE_MONTHLY_FEE_MINOR, currency)} for the whole company, with no per-seat charge, for as long as it is held.`,
       'AI services are prepaid: credit is purchased in advance and drawn down as it is consumed.',
       'AI usage shown on this invoice has already been paid for at the point credit was purchased, and is stated here for transparency rather than charged again.',
       'Each ACU represents the underlying third-party AI compute cost incurred by CONSTRUX.',
       'AI credit is sold at a fixed multiplier over underlying compute cost, applied uniformly to all client categories.',
+      `AI work done inside an add-on module is charged at ${config.billing.addonAiRateFactor} times the rate of the same work outside one, and each such charge names the add-on on its own entry.`,
       'Subscription fees include no AI usage entitlement beyond the monthly allowance stated on the plan.',
       'Additional evidence storage is charged monthly for as long as it is held.',
       'AI usage limits, alerts and hard caps may be configured by the client for budget predictability.',

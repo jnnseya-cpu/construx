@@ -89,6 +89,12 @@ export type ACUEntry = {
    * record rather than from a counter beside it.
    */
   sponsorshipId?: string;
+  /**
+   * The billed add-on this AI work was done in, where it was. Such work is charged
+   * at the add-on rate (`billing/addonai.ts`), and `effectiveMultiplier` above is
+   * the rate it was actually raised at; this says why that rate is higher.
+   */
+  addon?: string;
 };
 
 export type ACUCaps = {
@@ -340,6 +346,10 @@ export type Hold = {
    * half. It travels onto the settlement entry so the invoice line says why.
    */
   authorisedOverrun?: string;
+  /** The add-on rate factor this run is charged at (1 for ordinary AI work), fixed when it was reserved. */
+  rateFactor?: number;
+  /** The billed add-on the run belongs to, where it is add-on work. */
+  addon?: string;
 };
 
 export type WalletSnapshot = {
@@ -575,6 +585,13 @@ export class ACUWallet {
      * right", so an empty wallet still blocks one.
      */
     runToCompletion = false,
+    /**
+     * What this work's rate is multiplied by: the add-on AI rate for work done
+     * inside a billed add-on, 1 otherwise. Decided by the orchestrator from the
+     * task (`billing/addonai.ts`), and passed to `reserve` the same way, so the
+     * quote and the charge are raised at the same rate.
+     */
+    rateFactor = 1,
   ): {
     chargeMinor: number;
     multiplier: number;
@@ -595,7 +612,7 @@ export class ACUWallet {
      */
     overrunReason?: string;
   } {
-    const multiplier = effectiveMultiplier(this.monthRawSpendMinor(), this.#volumeIncentive);
+    const multiplier = effectiveMultiplier(this.monthRawSpendMinor(), this.#volumeIncentive) * rateFactor;
     // Quoted at nil for an exempt tenancy, because that is what `settle` will
     // take. The disclosure before the button and the charge after it are read
     // from the same rule, so a customer cannot be shown a price they will not
@@ -660,6 +677,10 @@ export class ACUWallet {
      * refuses one, exactly as before.
      */
     runToCompletion?: boolean;
+    /** The add-on rate factor, from the same decision the quote used (`billing/addonai.ts`). 1 when absent. */
+    rateFactor?: number;
+    /** The billed add-on this run belongs to, carried onto the entries. */
+    addon?: string;
   }): Hold {
     if (this.#frozen) {
       throw new DomainError(
@@ -668,7 +689,9 @@ export class ACUWallet {
         409,
       );
     }
-    const multiplier = effectiveMultiplier(this.monthRawSpendMinor(), this.#volumeIncentive);
+    const rateFactor = input.rateFactor ?? 1;
+    if (!(rateFactor >= 1)) throw new DomainError('ACU_RATE_INVALID', `An AI rate factor is at least 1, got ${rateFactor}`);
+    const multiplier = effectiveMultiplier(this.monthRawSpendMinor(), this.#volumeIncentive) * rateFactor;
     const exempt = this.unmetered();
     // Nothing is reserved against a balance that is not going to be charged.
     // Holding the notional amount would work — the settlement bills nil either
@@ -735,6 +758,8 @@ export class ACUWallet {
       feature: input.feature,
       ...(input.sponsorshipId ? { sponsorshipId: input.sponsorshipId } : {}),
       ...(authorisedOverrun ? { authorisedOverrun } : {}),
+      ...(rateFactor !== 1 ? { rateFactor } : {}),
+      ...(input.addon ? { addon: input.addon } : {}),
     };
     this.#holds.set(hold.holdId, hold);
     this.#record({
@@ -749,6 +774,7 @@ export class ACUWallet {
       feature: input.feature,
       aiRequestId: input.aiRequestId,
       ...(input.sponsorshipId ? { sponsorshipId: input.sponsorshipId } : {}),
+      ...(input.addon ? { addon: input.addon } : {}),
     });
     return hold;
   }
@@ -789,7 +815,9 @@ export class ACUWallet {
       );
     }
 
-    const multiplier = effectiveMultiplier(this.monthRawSpendMinor(), this.#volumeIncentive);
+    // At the rate fixed when the run was reserved: an add-on's run is charged at
+    // the add-on rate it was quoted and held at, whatever happens in between.
+    const multiplier = effectiveMultiplier(this.monthRawSpendMinor(), this.#volumeIncentive) * (hold.rateFactor ?? 1);
     const billedMinor = Math.ceil(actualRawCostMinor * multiplier);
 
     // An execution that overruns its estimate was capped at the held amount, so
@@ -841,6 +869,7 @@ export class ACUWallet {
       feature: hold.feature,
       aiRequestId: hold.aiRequestId,
       ...(hold.sponsorshipId ? { sponsorshipId: hold.sponsorshipId } : {}),
+      ...(hold.addon ? { addon: hold.addon } : {}),
       // Named on the entry rather than left to be inferred from the arithmetic.
       // An overrun is the one case where a customer is charged more than they
       // were quoted, and it has to be visible on the invoice line rather than

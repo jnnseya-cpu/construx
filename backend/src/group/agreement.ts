@@ -268,15 +268,20 @@ export function tenantSubscriptionItems(platform: Platform, tenantId: string): {
       end: null,
     },
   ];
+  // What each module is charged this month, read from the same lines the invoice
+  // is raised from, so the two cannot disagree: a billed add-on at its flat fee
+  // (nil for a free-exempt account), the owner's own modules not at all.
+  const charged = platform.moduleCharges(tenantId);
   for (const moduleId of platform.grantedModules(tenantId)) {
     const grant = platform.moduleGrants().find((held) => held.moduleId === moduleId && held.tenantId === tenantId);
+    const billed = MODULES[moduleId].billed;
     items.push({
       code: MODULES[moduleId].registry.moduleKey,
       kind: 'MODULE',
       label: MODULES[moduleId].name,
       billingUnit: 'MODULE_GRANT',
-      priceMinor: null,
-      priceVersion: 'restricted: not on the price list',
+      priceMinor: billed ? (charged.find((line) => line.moduleId === moduleId)?.amountMinor ?? 0) : null,
+      priceVersion: billed ? 'add-on: flat monthly fee for the whole company' : 'own companies only: not billed',
       seats: null,
       start: grant?.grantedAt ?? subscription.startedAt,
       end: null,

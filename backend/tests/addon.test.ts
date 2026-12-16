@@ -1,34 +1,15 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import {
-  addonMonthlyMinor,
-  addonMonthlyMinorForSeats,
-  canAllocateSeat,
-  effectiveEntitlement,
-  historyReadable,
-  moduleUsable,
-  seatsToUnassign,
-} from '../src/billing/addon.ts';
+import { ADDON_MONTHLY_FEE_MINOR, effectiveEntitlement, historyReadable, moduleUsable } from '../src/billing/addon.ts';
 
 /**
- * The Grid Connection AI commercial contract (spec §1–2) as pure logic: the £100 +
- * £50×seat money maths, the three-state entitlement machine, and seat capacity.
+ * The add-on commercial contract as pure logic: one flat monthly fee for the whole
+ * company, and the three-state entitlement machine.
  */
 
-describe('add-on pricing (spec §1)', () => {
-  it('is £100 + £50 per additional seat', () => {
-    assert.equal(addonMonthlyMinor(0), 10_000); // 1 seat → £100
-    assert.equal(addonMonthlyMinor(1), 15_000); // 2 seats → £150
-    assert.equal(addonMonthlyMinor(2), 20_000); // 3 seats → £200
-    assert.equal(addonMonthlyMinor(4), 30_000); // 5 seats → £300
-  });
-
-  it('prices by total seat count (the base always includes one)', () => {
-    assert.equal(addonMonthlyMinorForSeats(1), 10_000);
-    assert.equal(addonMonthlyMinorForSeats(3), 20_000);
-    assert.throws(() => addonMonthlyMinorForSeats(0));
-    assert.throws(() => addonMonthlyMinor(-1));
-    assert.throws(() => addonMonthlyMinor(1.5));
+describe('add-on pricing', () => {
+  it('is £100 a month, flat, for the whole company', () => {
+    assert.equal(ADDON_MONTHLY_FEE_MINOR, 10_000);
   });
 });
 
@@ -79,18 +60,5 @@ describe('effective entitlement (spec §2 — grant AND provider)', () => {
     assert.equal(historyReadable('GRACE'), true);
     assert.equal(historyReadable('STOPPED'), true);
     assert.equal(historyReadable('LOCKED'), false);
-  });
-});
-
-describe('seat capacity (spec §2 seat rules)', () => {
-  it('allows a new allocation only within the paid quantity', () => {
-    assert.equal(canAllocateSeat(3, 2), true);
-    assert.equal(canAllocateSeat(3, 3), false);
-  });
-
-  it('computes how many seats must be unassigned before a decrease', () => {
-    assert.equal(seatsToUnassign(3, 1), 2); // decreasing 3→1 with 3 active needs 2 released
-    assert.equal(seatsToUnassign(2, 3), 0); // increasing never forces a release
-    assert.equal(seatsToUnassign(1, 1), 0);
   });
 });

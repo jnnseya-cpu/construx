@@ -47,6 +47,9 @@ export async function billing(root) {
     // grants. Refused to an operator account, which has no company to decide for.
     api.get('/v1/ai/clearance').catch(() => null),
   ]);
+  // The add-ons every company may take, and which this one holds. Refused to an
+  // operator and to a guest, who have no company subscription to change here.
+  const addons = await api.read('/v1/company/addons', 'BILLING_ACU').catch(() => null);
   // The subscription itself: what the platform costs, whether it is paid, and
   // how an unpaid period can be paid. Read after the rest so a refusal here —
   // a tenancy waiting for its first month has a wallet of zero and nothing
@@ -492,6 +495,31 @@ export async function billing(root) {
         </div>
       </div>
 
+      ${addons
+        ? html`<div class="card">
+            <h2>Add-ons</h2>
+            <div class="metric-sub" style="margin:6px 0 10px">
+              Part of the platform, for any company on a paid package. Each is one flat monthly fee for the whole
+              company — everybody in it may use it — added to your subscription and charged for as long as it is held.
+              AI work inside an add-on is charged at ${addons.aiRateFactor}× the rate of ordinary AI work, and the price
+              is shown before every run.
+            </div>
+            ${table({
+              headers: ['Add-on', 'Price', 'Status', ''],
+              rows: addons.addons.map((addon) => [
+                html`<b>${addon.name}</b><div class="metric-sub">${addon.summary}</div>`,
+                addon.charged ? `${exact(addon.monthlyPriceMinor)} / month` : html`<span class="metric-sub">included free on your account</span>`,
+                addon.held ? badge(`held since ${addon.since ? addon.since.slice(0, 10) : '—'}`, 'ok') : badge('not held', 'neutral'),
+                can('BILLING_ACU', 'U')
+                  ? addon.held
+                    ? html`<button class="btn sm ghost" data-addon-remove="${addon.id}" aria-label="Remove ${addon.name}">Remove</button>`
+                    : html`<button class="btn sm" data-addon-add="${addon.id}" aria-label="Add ${addon.name}">Add</button>`
+                  : '',
+              ]),
+            })}
+          </div>`
+        : ''}
+
       ${items
         ? html`<div class="card">
             <h2>Subscription line items</h2>
@@ -541,6 +569,30 @@ export async function billing(root) {
       })}
     `,
   );
+
+  // Add or remove an add-on. Named as recurring in the confirmation, because it
+  // is, and the screen reloads its context afterwards so the add-on's own screens
+  // appear (or go) in the navigation at once.
+  const changeAddon = async (moduleId, adding) => {
+    const addon = addons?.addons.find((entry) => entry.id === moduleId);
+    if (!addon) return;
+    const result = await command({
+      title: `${adding ? 'Add' : 'Remove'} ${addon.name}`,
+      intent: adding
+        ? `${addon.charged ? `${exact(addon.monthlyPriceMinor)} a month on your subscription, for as long as it is held. ` : 'Included free on your account. '}` +
+          'Everybody in your company may use it from now. AI work inside it is charged at the add-on rate, shown before every run.'
+        : 'It closes for your company now and comes off the monthly charge. What was written in it stays on the record and readable.',
+      path: adding ? `/v1/company/addons/${moduleId}` : `/v1/company/addons/${moduleId}/remove`,
+      submitLabel: adding ? 'Add to subscription' : 'Remove from subscription',
+      fields: [],
+    });
+    if (!result) return;
+    toast(adding ? 'Add-on added' : 'Add-on removed', `${addon.name} ${adding ? 'is now open to everybody in your company' : 'is off your subscription'}`, 'ok');
+    await refreshContext();
+    await billing(root);
+  };
+  root.querySelectorAll('[data-addon-add]').forEach((button) => button.addEventListener('click', () => changeAddon(button.dataset.addonAdd, true)));
+  root.querySelectorAll('[data-addon-remove]').forEach((button) => button.addEventListener('click', () => changeAddon(button.dataset.addonRemove, false)));
 
   document.getElementById('buy-storage')?.addEventListener('click', async () => {
     // Named as recurring in the confirmation, because it is. A person clicking

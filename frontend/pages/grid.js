@@ -24,56 +24,14 @@ export async function grid(root) {
   let engagementId = null;
   let board = null;
   let entitlement = null;
-  let people = [];
-  let autoSeatTried = false;
 
   const loadList = async () => {
     try { engagements = (await api.get(`/v1/projects/${projectId}/grid/engagements`)).engagements ?? []; } catch { engagements = []; }
   };
-  const loadPeople = async () => {
-    // The company's own people, so a seat is assigned by name rather than by
-    // asking somebody to know another person's internal id. A failure (an
-    // external or operator context) leaves the list empty and the picker falls
-    // back to showing ids.
-    try { people = (await api.get('/v1/users')).users ?? []; } catch { people = []; }
-  };
-  // A seat holder's readable name, falling back to the raw id if the person is
-  // not in the loaded list (an id kept from before they left, say).
-  const nameOf = (id) => people.find((p) => p.id === id)?.name ?? id;
   const loadEntitlement = async () => {
     // Every role may read the entitlement; a tenancy with no add-on provision reads
     // an un-granted, LOCKED one. A failure (e.g. an operator context) leaves it null.
     try { entitlement = await api.read('/v1/billing/addons/entitlement', 'BILLING_ACU'); } catch { entitlement = null; }
-  };
-  // The base fee includes one named seat, so a usable add-on should not sit at
-  // zero: the first seat is assigned automatically to the admin setting it up,
-  // once, silently, who can then release it or seat someone else. Only when the
-  // module is usable, the viewer may assign seats, and nobody holds one yet.
-  const ensureIncludedSeat = async () => {
-    if (autoSeatTried) return;
-    autoSeatTried = true;
-    const me = state.me?.user?.id ?? state.session?.user?.id;
-    const e = entitlement;
-    if (!me || !e || !e.adminGrant || !e.usable || e.assignedSeats > 0 || !can('BILLING_ACU', 'U')) return;
-    if (!e.freeExempt && e.availableSeats <= 0) return; // no included capacity to take
-    try {
-      await api.post('/v1/billing/addons/seats', { userId: me });
-      await loadEntitlement();
-    } catch { /* capacity race or a stricter rule — the manual picker remains */ }
-  };
-  const assignSeat = async (userId) => {
-    try {
-      await api.post('/v1/billing/addons/seats', { userId });
-      toast('Seat assigned', `${nameOf(userId)} may now use the module`, 'ok');
-      await loadEntitlement(); draw();
-    } catch (error) { toast('Could not assign the seat', `${error.code ? `${error.code} — ` : ''}${error.message}`, 'warn'); }
-  };
-  const releaseSeat = async (userId) => {
-    try {
-      await api.post('/v1/billing/addons/seats/revoke', { userId });
-      toast('Seat released', `${nameOf(userId)} no longer holds a seat`, 'ok');
-      await loadEntitlement(); draw();
-    } catch (error) { toast('Could not release the seat', `${error.code ? `${error.code} — ` : ''}${error.message}`, 'warn'); }
   };
   const loadBoard = async () => {
     if (!engagementId) { board = null; return; }
@@ -154,11 +112,11 @@ export async function grid(root) {
       <p class="muted" style="margin:0">The HV grid-connection delivery playbook — 42 agent-run steps across eight gates (G0 Agreement → G7 Handover). An electrical gate (G4–G7) advances only on a verified authority record; agents never switch, set points or operate plant.</p>
     </div>`);
 
-    // The add-on entitlement and named seats (spec §2). Grant and provider status are
-    // set by the platform operator; a company assigns its own paid seats here.
+    // The add-on entitlement (spec §2). Grant and provider status are set by the
+    // platform operator; once the company holds the add-on, everybody in it may
+    // use it — there are no named seats to assign.
     if (entitlement) {
       const e = entitlement;
-      const canSeat = can('BILLING_ACU', 'U');
       const effTone = e.effective === 'ACTIVE' || e.effective === 'ENDING' ? 'ok' : e.effective === 'GRACE' ? 'warn' : 'bad';
       parts.push(html`<div class="card pad" style="margin-top:14px">
         <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
@@ -166,32 +124,10 @@ export async function grid(root) {
           ${badge(e.effective, effTone)}
           ${badge(e.usable ? 'new use permitted' : 'read-only', e.usable ? 'ok' : 'warn')}
           <span class="muted">Grant ${e.adminGrant ? 'held' : 'none'} · ${e.freeExempt ? 'included free' : `provider ${e.providerStatus}`}</span>
-          <span style="margin-left:auto">${e.freeExempt ? html`Seats ${e.assignedSeats} assigned · included free (no cap)` : html`Seats ${e.assignedSeats}/${e.paidQuantity} (${e.availableSeats} available)`}</span>
         </div>
-        ${e.adminGrant ? html`<p class="muted" style="margin:8px 0 0;font-size:0.85em">A named seat is one person in your company who may use Grid Connection AI. The base includes ${e.includedSeats} seat${e.includedSeats === 1 ? '' : 's'}${e.freeExempt ? ' (free on your account)' : '; further seats are £50/month each'}.</p>` : ''}
-        ${e.seatUserIds.length ? html`<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">
-          ${e.seatUserIds.map((u) => html`<span class="badge neutral" style="display:inline-flex;gap:6px;align-items:center">${nameOf(u)}${canSeat ? html` <button class="btn quiet xs" data-seat-revoke="${u}">release</button>` : ''}</span>`)}
-        </div>` : html`<p class="muted" style="margin:8px 0 0">No named seats assigned yet.</p>`}
-        ${canSeat && e.adminGrant ? (() => {
-          const seated = new Set(e.seatUserIds);
-          const assignable = people.filter((p) => !seated.has(p.id));
-          const atCap = !e.freeExempt && e.availableSeats <= 0;
-          // Everyone already seated: say so, rather than showing a picker with
-          // nobody in it or a raw id box that reads like it still wants one.
-          if (people.length && assignable.length === 0) {
-            return html`<p class="muted" style="margin:10px 0 0;font-size:0.85em">Everyone in your company already holds a seat. To seat more people, add them on the Team screen first.</p>`;
-          }
-          return html`<form id="seat-form" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;align-items:end">
-          <label class="field" style="flex:1;min-width:220px"><span>Add a seat — choose a person</span>
-            ${assignable.length ? html`<select name="userId" required>
-              <option value="">— choose a person —</option>
-              ${assignable.map((p) => html`<option value="${p.id}">${p.name}${p.email ? ` · ${p.email}` : ''}</option>`)}
-            </select>` : html`<input name="userId" placeholder="user id" required>`}
-          </label>
-          <button class="btn sm" type="submit" ${atCap ? 'disabled' : ''}>Add seat</button>
-        </form>${assignable.length === 0 ? html`<p class="muted" style="margin:6px 0 0;font-size:0.8em">Your team list couldn’t load, so enter a user id directly — or add people on the Team screen.</p>` : ''}${atCap ? html`<p class="muted" style="margin:6px 0 0;font-size:0.85em">All paid seats are assigned. Add a seat (£50/month) by provisioning more, or release one above.</p>` : ''}`;
-        })() : ''}
-        ${!e.adminGrant ? html`<p class="muted" style="margin:8px 0 0">This tenancy holds no Grid Connection AI grant. The platform operator provisions the add-on before seats can be assigned.</p>` : ''}
+        ${e.adminGrant
+          ? html`<p class="muted" style="margin:8px 0 0;font-size:0.85em">Grid Connection AI is your company’s, open to everybody in it${e.freeExempt ? ', and free on your account' : ' for one monthly fee on your subscription'}. AI work inside it is charged at the add-on rate, shown before every run.</p>`
+          : html`<p class="muted" style="margin:8px 0 0">This tenancy holds no Grid Connection AI grant. The platform operator allocates the add-on to a company on request.</p>`}
       </div>`);
     }
 
@@ -309,12 +245,8 @@ export async function grid(root) {
       ev.preventDefault();
       decideGate(f.dataset.gate, new FormData(f).get('authorityRef'));
     }));
-    const sf = root.querySelector('#seat-form');
-    if (sf) sf.addEventListener('submit', (ev) => { ev.preventDefault(); assignSeat(String(new FormData(sf).get('userId') || '').trim()); });
-    root.querySelectorAll('[data-seat-revoke]').forEach((b) => b.addEventListener('click', () => releaseSeat(b.dataset.seatRevoke)));
   }
 
-  await Promise.all([loadList(), loadEntitlement(), loadPeople()]);
-  await ensureIncludedSeat();
+  await Promise.all([loadList(), loadEntitlement()]);
   draw();
 }

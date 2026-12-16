@@ -12,6 +12,7 @@ import { ROUTES } from '../api/routes.ts';
 import { AGENTS } from '../agents/registry.ts';
 import { accountTypes } from '../identity/signup.ts';
 import { absolute, cards, cta, jsonLd, organisation, page, pageHead, SITE_PAGES } from './layout.ts';
+import { addonCards, addonPriceText, addonTerms } from './addons.ts';
 import { addressBlock, businessDetails, emailLink, phoneLink, socialLinks } from './business.ts';
 import { POSTS, longDate } from './posts.ts';
 import { publishedPost, publishedPosts } from './blog.ts';
@@ -977,6 +978,17 @@ export function getStarted(): string {
       not a licence we sell.
     </p>
 
+    <h2 id="add-ons">Add-ons</h2>
+    <p>
+      Add-ons are part of the platform, for any company on a paid package — not a separate product and not reserved for
+      anybody. ${addonTerms().map((term) => esc(term)).join(' ')}
+    </p>
+  </div>
+  <div class="wrap">
+    ${addonCards()}
+  </div>
+  <div class="wrap narrow">
+
     <h2>How AI is paid for</h2>
     <p>
       Every paid plan credits an AI allowance the moment each month's subscription is paid, and you can top it up
@@ -1017,7 +1029,8 @@ export function getStarted(): string {
       <b>${config.billing.maxMarkupMultiplier}</b>, and where in that range depends on one thing only: how much AI the
       account has used this calendar month. The smallest consumers pay the top of it, because a run whose provider cost
       is a fraction of a penny still takes the same routing, reservation, ledger append and settlement as a large one;
-      the rate steps down as monthly usage grows, and the bottom of the range is a floor that nothing goes below. The
+      the rate steps down as monthly usage grows, and the bottom of the range is a floor that nothing goes below. AI work
+      done inside an add-on is charged at <b>${config.billing.addonAiRateFactor}×</b> whatever that rate is. The
       rate is the same on every package and every bundle — a larger bundle is fewer transactions and one purchase order,
       not a lower rate, and nothing in the product should imply otherwise. The multiplier each charge was raised at is
       recorded on its own ledger entry, so what you actually paid is a read rather than an inference. Each paid package credits
@@ -1179,7 +1192,7 @@ function legal(meta: { title: string; description: string; path: string; updated
  * Move only the one whose document actually changed.
  */
 const UPDATED = {
-  terms: '6 September 2026',
+  terms: '16 December 2026',
   privacy: '17 November 2026',
   policies: '6 September 2026',
 } as const;
@@ -1225,10 +1238,18 @@ export function terms(): string {
       trial governs, records and computes and cannot export or print. Where a limit applies, the platform states it in
       commercial terms rather than as a permission failure.
     </p>
+    <p>
+      An add-on is ${esc(addonPriceText())}, with no per-seat charge, and is open to everybody in the company that holds
+      it. A company on a paid package may add or remove one itself; it is charged on the monthly subscription for as
+      long as it is held, and stops being usable when that subscription is not paid. The add-ons and their price are
+      stated on <a href="/get-started#add-ons">Get started</a>.
+    </p>
 
     <h2>5. AI usage and charging</h2>
     <p>
-      AI actions are charged in ACUs against the provider cost actually incurred, at the published multiplier. No
+      AI actions are charged in ACUs against the provider cost actually incurred, at the published multiplier; AI work
+      done inside an add-on is charged at ${config.billing.addonAiRateFactor} times that multiplier, and the quote and
+      the charge both say so. No
       provider is called on an empty wallet, and no charge is made without a corresponding ledger entry. Before an
       action runs, its cost is quoted from what that action has actually cost on your account — where it has never run,
       the quote says so and states the provider's floor rather than presenting a floor as a forecast.

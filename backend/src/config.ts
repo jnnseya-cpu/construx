@@ -693,15 +693,17 @@ export const config = {
     paymentDeadlineLeadDays: num('PAYMENT_DEADLINE_LEAD_DAYS', 3),
     paymentDeadlineIntervalMinutes: num('PAYMENT_DEADLINE_INTERVAL_MINUTES', 360),
     /**
-     * Whether the Grid Connection AI add-on's delivery routes are hard-gated on a
-     * live entitlement and a named seat (spec §2, A01). The entitlement machinery —
-     * the Platform-Admin grant, the verified provider status, the paid quantity and
-     * the per-user seats — is always live and provisionable; this switch only decides
-     * whether the grid *delivery* routes refuse an unseated user. Off by default so a
-     * deployment provisions and assigns seats before enforcement bites; an operator
-     * turns it on when the add-on goes commercial. No billing is charged either way.
+     * Whether the Grid Connection AI add-on's delivery routes are hard-gated on the
+     * company's live entitlement (spec §2, A01): the Platform-Admin grant AND billing
+     * that permits new use. The entitlement machinery is always live and
+     * provisionable; this switch only decides whether the grid *delivery* routes
+     * refuse a company that does not hold the add-on. There is no per-person seat —
+     * the add-on is open to everybody in a company that holds it. Off by default so a
+     * deployment provisions the billing side before enforcement bites; an operator
+     * turns it on when the add-on goes commercial. The monthly fee is charged on the
+     * subscription either way (`billing/modules.ts`).
      */
-    gridConnectionEnforceSeats: bool('GRID_CONNECTION_ENFORCE_SEATS', false),
+    gridConnectionEnforceEntitlement: bool('GRID_CONNECTION_ENFORCE_ENTITLEMENT', false),
     /**
      * Whether the Trend Intelligence AI layer invisibly re-prioritises the marketing
      * automation's daily topic choice by live demand. Off by default, so the automation
@@ -1502,6 +1504,20 @@ export const config = {
      * range, and `assertConfig` refuses to boot on one.
      */
     maxMarkupMultiplier: num('ACU_MAX_MARKUP_MULTIPLIER', 10),
+    /**
+     * What AI work done inside an add-on module costs, as a multiple of the
+     * same work outside one.
+     *
+     * 2 means an add-on's AI run is charged at twice the rate the account's
+     * band would charge for ordinary AI work — the band's multiplier times this.
+     * Which runs are add-on work is decided in one table, `billing/addonai.ts`,
+     * and the quote a person reads before pressing the button and the charge
+     * after it are both raised at it, so the price shown is the price paid.
+     *
+     * Below 1 would sell an add-on's AI more cheaply than the platform's own,
+     * which is the opposite of the rule; `assertConfig` says so at boot.
+     */
+    addonAiRateFactor: num('ADDON_AI_RATE_FACTOR', 2),
     /**
      * The company's required profit on every AI transaction, as a percentage
      * of what the provider charged.
@@ -2503,6 +2519,15 @@ export function productionSafetyWarnings(): ProductionWarning[] {
         `ACU_MAX_MARKUP_MULTIPLIER (${config.billing.maxMarkupMultiplier}) is below ACU_MARKUP_MULTIPLIER ` +
           `(${config.billing.markupMultiplier}) — the AI price range is inverted, so heavy consumers are charged more than light ` +
           'ones. The floor still holds, so nothing sells at a loss; the ladder is simply upside down.',
+      );
+    }
+    // An add-on's AI is the platform's AI with the add-on's work behind it, so it
+    // is never sold for less. Below 1 the rule is inverted, silently: every
+    // charge still clears the profit floor and nothing fails.
+    if (!(config.billing.addonAiRateFactor >= 1)) {
+      advise(
+        `ADDON_AI_RATE_FACTOR (${config.billing.addonAiRateFactor}) is below 1 — AI work inside an add-on would be charged ` +
+          'less than the same work outside one.',
       );
     }
     // The rate every mobile-money credit is divided by. Zero or negative would

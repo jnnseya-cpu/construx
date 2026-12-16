@@ -53,6 +53,12 @@ const NOT_EMITTED: Record<string, string> = {
   ACU_CONSUMED: 'Debited in the ACU ledger.',
   ACU_RELEASED: 'Released in the ACU ledger.',
 
+  // --- Retired, kept so old journals replay ----------------------------------
+  ADDON_SEAT_ASSIGNED:
+    'Add-ons are a flat monthly fee open to the whole company, so there are no named module seats to assign. Kept in the catalogue because a journal written while seats were sold carries these, and replay refuses an event type it does not know.',
+  ADDON_SEAT_REVOKED:
+    'Retired with ADDON_SEAT_ASSIGNED, for the same reason: no named seats exist to revoke, and old journals must still replay.',
+
   // --- Platform internals ---------------------------------------------------
   REPLAY_SNAPSHOT_TAKEN:
     'Replay recomputes from the head of the chain rather than from a snapshot. Snapshotting is a performance measure with no measured bottleneck behind it.',

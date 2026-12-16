@@ -457,7 +457,7 @@ export async function tenants(root) {
                   // is the question the reference exists to answer, and a
                   // register that held it without showing it would not answer
                   // it.
-                  html`${grant.moduleName}${grant.agreementRef ? html`<div class="metric-sub">${grant.agreementRef}</div>` : ''}${grant.status === 'ACTIVE' ? html`<div class="metric-sub">${register.modules.find((definition) => definition.id === grant.moduleId)?.billed === false ? 'own companies only — not billed' : (grant.seats ?? 1) + ' named seat' + ((grant.seats ?? 1) === 1 ? '' : 's') + ', billed monthly'}</div>` : ''}`,
+                  html`${grant.moduleName}${grant.agreementRef ? html`<div class="metric-sub">${grant.agreementRef}</div>` : ''}${grant.status === 'ACTIVE' ? html`<div class="metric-sub">${register.modules.find((definition) => definition.id === grant.moduleId)?.billed === false ? 'own companies only — not billed' : 'whole company, billed monthly'}</div>` : ''}`,
                   badge(grant.status.toLowerCase(), grant.status === 'ACTIVE' ? 'ok' : 'warn'),
                   html`${date(grant.grantedAt)}<div class="metric-sub">${grant.grantedByName}</div>`,
                   grant.status === 'ACTIVE' ? grant.reason : grant.revokedReason ?? grant.reason,
@@ -1489,8 +1489,8 @@ export async function tenants(root) {
         intent: revoke
           ? 'The module closes for this tenancy on its next request: routes, commands and agents alike, and it comes off their monthly subscription. What was written stays on the ledger. The reason is recorded against the decision.'
           : agreement
-            ? 'The module reopens for this tenancy under the agreement named below, and returns to their monthly subscription at the seats it held. The earlier grant and revocation stay on the register, and so does the agreement each was made under.'
-            : 'The module reopens for this tenancy and returns to their monthly subscription at the seats it held. The earlier grant and revocation stay on the register.',
+            ? 'The module reopens for this tenancy under the agreement named below, and returns to their monthly subscription for the whole company. The earlier grant and revocation stay on the register, and so does the agreement each was made under.'
+            : 'The module reopens for this tenancy and returns to their monthly subscription for the whole company. The earlier grant and revocation stay on the register.',
         path: `/v1/admin/tenants/${tenant}/modules/${module}`,
         submitLabel: revoke ? 'Revoke' : 'Grant',
         fields: [
@@ -1610,7 +1610,6 @@ export async function tenants(root) {
               ? `The signed contract or order reference. Required for ${agreementModules.join(', ')}; ignored by the rest, and never asked for on a revocation.`
               : 'The signed contract or order reference, where the module is allocated under one.',
           },
-          { name: 'seats', label: 'Named seats (one is included in the monthly fee)', type: 'number', step: '1', min: 1, required: false, hint: 'Each further seat is charged monthly on top of the module’s fee. Leave blank to keep what the company holds, or one for a new grant.' },
           { name: 'validFrom', label: 'Starts (optional — scheduled until then)', type: 'date', iso: true, required: false },
           { name: 'validTo', label: 'Expires (optional — closes from that day)', type: 'date', iso: true, required: false },
         ],
@@ -1623,7 +1622,6 @@ export async function tenants(root) {
           ...(values.agreementRef ? { agreementRef: values.agreementRef } : {}),
           ...(values.validFrom ? { validFrom: values.validFrom } : {}),
           ...(values.validTo ? { validTo: values.validTo } : {}),
-          ...(values.seats ? { seats: Number(values.seats) } : {}),
         }),
       });
 

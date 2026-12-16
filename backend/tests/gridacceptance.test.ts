@@ -13,10 +13,12 @@ import { GRID_CONDUCT } from '../src/domain/grid/store.ts';
  * honestly — this file does not assert a behaviour the engine does not implement.
  *
  *   A01  no grant → module unusable ............ gated on Slice 5b (persisted entitlement)†
- *   A02  seat pricing £100 → £200 .............. tests/addon.test.ts (pure price table)
- *   A03  last-seat contention, one wins ........ tests/addon.test.ts (canAllocateSeat) + 5b persistence†
+ *   A02  seat pricing £100 → £200 .............. superseded: a flat £100 for the whole company
+ *                                                (tests/addon.test.ts, tests/modulebilling.test.ts)
+ *   A03  last-seat contention, one wins ........ superseded: no named seats exist to contend for
+ *                                                (tests/addonstore.test.ts — everybody is admitted)
  *   A04  duplicate / out-of-order webhooks ..... gated on Slice 5b (provider reconciliation)†
- *   A05  seat decrease with excess assignments . tests/addon.test.ts (seatsToUnassign) + 5b persistence†
+ *   A05  seat decrease with excess assignments . superseded: no seat quantity is provisioned
  *   A06  payment fails mid-run → pause ......... tests/addon.test.ts (moduleUsable) + 5b runtime gate†
  *   A07  platform admin ≠ project role ......... platform account-layer separation (tenantContext bars
  *                                                PLATFORM_ADMIN; QUALITY_COMMISSIONING authorise gate here)

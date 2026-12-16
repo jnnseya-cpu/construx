@@ -5,6 +5,7 @@ import type { LifecyclePhase } from '../lifecycle/phases.ts';
 import { DomainError, ForbiddenError , NotFoundError } from '../core/errors.ts';
 import { ulid } from '../core/ids.ts';
 import type { ACUWallet, CapBreach } from '../billing/acu.ts';
+import { addonOfTask, aiRateFactor } from '../billing/addonai.ts';
 import type { AIProvider, EntityRef } from '../goldenthread/types.ts';
 import { outputStandardSchema } from './outputstandard.ts';
 import { configuredEmbeddingAdapter } from './providers/embedding.ts';
@@ -341,6 +342,13 @@ export type CostQuote = {
   /** The dearest it has been. Absent where nothing has been measured. */
   highChargeMinor?: number;
   multiplier: number;
+  /**
+   * The billed add-on this action's AI belongs to, and the factor its rate is
+   * multiplied by for it (`billing/addonai.ts`). Absent for ordinary AI work.
+   * `multiplier` above already includes the factor; these say why it is higher.
+   */
+  addon?: string;
+  addonRateFactor?: number;
   availableMinor: number;
   balanceAfterMinor: number;
   affordable: boolean;
@@ -965,7 +973,10 @@ export class AIOrchestrator {
 
     // Quoted as AI work, which is what it is: the disclosure a person reads
     // before pressing the button has to match what the reservation will do.
-    const priced = input.wallet.quote(estimatedRawCostMinor, input.projectId, input.engine, undefined, true);
+    // At the add-on rate where this is add-on work — the same decision `execute`
+    // makes, from the same task type, so the quote and the charge agree.
+    const addon = addonOfTask(input.taskType);
+    const priced = input.wallet.quote(estimatedRawCostMinor, input.projectId, input.engine, undefined, true, aiRateFactor(input.taskType));
     const charge = (rawMinor: number): number => Math.ceil(rawMinor * priced.multiplier);
 
     return {
@@ -980,6 +991,7 @@ export class AIOrchestrator {
       lowChargeMinor: basis === 'MEASURED' ? charge(observed[0]! * passes) : charge(floorRawMinor * passes),
       highChargeMinor: basis === 'MEASURED' ? charge(observed[observed.length - 1]! * passes) : undefined,
       multiplier: priced.multiplier,
+      ...(addon ? { addon, addonRateFactor: aiRateFactor(input.taskType) } : {}),
       availableMinor: priced.availableMinor,
       balanceAfterMinor: Math.max(0, priced.availableMinor - priced.chargeMinor),
       affordable: priced.blockedReason === undefined,
@@ -1075,6 +1087,9 @@ export class AIOrchestrator {
       feature: input.taskType,
       runToCompletion: true,
       ...(input.sponsorshipId ? { sponsorshipId: input.sponsorshipId } : {}),
+      // Add-on work is charged at the add-on rate (`billing/addonai.ts`).
+      rateFactor: aiRateFactor(input.taskType),
+      ...(addonOfTask(input.taskType) ? { addon: addonOfTask(input.taskType) } : {}),
     });
     aiRequest.status = 'HELD';
 
