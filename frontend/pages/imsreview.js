@@ -35,8 +35,8 @@ export function overviewCard(view) {
       ${tiles.map(([label, value, tone, sub]) => html`<div><h3>${label}</h3><p style="margin:4px 0">${badge(String(value), tone)}</p><p class="metric-sub">${sub}</p></div>`)}
     </div>
     <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:end;margin:10px 0">
-      <label style="font-size:12px">From <input type="date" data-ims-from value="${view.position.period.from}"></label>
-      <label style="font-size:12px">To <input type="date" data-ims-to value="${view.position.period.to}"></label>
+      <div class="field" style="margin:0"><label for="ims-from">From</label><input id="ims-from" type="date" data-ims-from value="${view.position.period.from}"></div>
+      <div class="field" style="margin:0"><label for="ims-to">To</label><input id="ims-to" type="date" data-ims-to value="${view.position.period.to}"></div>
       <button class="btn quiet sm" data-ims-period>Show this period</button>
     </div>
     <div data-ims-position>${positionTable(view.position)}</div>

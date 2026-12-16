@@ -508,7 +508,11 @@ export async function billing(root) {
               headers: ['Add-on', 'Price', 'Status', ''],
               rows: addons.addons.map((addon) => [
                 html`<b>${addon.name}</b><div class="metric-sub">${addon.summary}</div>`,
-                addon.charged ? `${exact(addon.monthlyPriceMinor)} / month` : html`<span class="metric-sub">included free on your account</span>`,
+                addon.charged
+                  ? `${exact(addon.monthlyPriceMinor)} / month`
+                  : addon.demonstration
+                    ? html`${exact(addon.monthlyPriceMinor)} / month<div class="metric-sub">demonstration — not collected</div>`
+                    : html`<span class="metric-sub">included free on your account</span>`,
                 addon.held ? badge(`held since ${addon.since ? addon.since.slice(0, 10) : '—'}`, 'ok') : badge('not held', 'neutral'),
                 can('BILLING_ACU', 'U')
                   ? addon.held
@@ -531,7 +535,11 @@ export async function billing(root) {
               rows: items.items.map((item) => [
                 html`<code>${item.code}</code><div class="metric-sub">${item.label}</div>`,
                 item.kind.toLowerCase(),
-                item.priceMinor === null ? html`<span class="metric-sub">${item.priceVersion}</span>` : `${exact(item.priceMinor, items.currency)} / month`,
+                item.priceMinor === null
+                  ? html`<span class="metric-sub">${item.priceVersion}</span>`
+                  : item.demonstrationPriceMinor
+                    ? html`${exact(item.demonstrationPriceMinor, items.currency)} / month<div class="metric-sub">demonstration — not collected</div>`
+                    : `${exact(item.priceMinor, items.currency)} / month`,
                 item.seats ? `${item.seats.used}${item.seats.included === null ? '' : ` / ${item.seats.included}`}` : '—',
                 new Date(item.start).toISOString().slice(0, 10),
               ]),

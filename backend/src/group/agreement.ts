@@ -1,6 +1,7 @@
 import { DomainError, NotFoundError } from '../core/errors.ts';
 import { ulid } from '../core/ids.ts';
 import { PACKAGES } from '../billing/seats.ts';
+import { MODULE_MONTHLY_FEE_MINOR } from '../billing/modules.ts';
 import type { AuthContext } from '../identity/auth.ts';
 import { MODULES } from '../identity/modules.ts';
 import type { Platform } from '../platform.ts';
@@ -235,6 +236,12 @@ export type SubscriptionItem = {
   /** List price per period in the tenancy's currency; a restricted module has no list price. */
   priceMinor: number | null;
   priceVersion: string;
+  /**
+   * The published demonstration company only: the price every customer pays for
+   * this item, shown beside a `priceMinor` of nil because nothing is collected
+   * from a demonstration.
+   */
+  demonstrationPriceMinor?: number;
   seats: { included: number | null; used: number } | null;
   start: string;
   end: string | null;
@@ -272,6 +279,7 @@ export function tenantSubscriptionItems(platform: Platform, tenantId: string): {
   // is raised from, so the two cannot disagree: a billed add-on at its flat fee
   // (nil for a free-exempt account), the owner's own modules not at all.
   const charged = platform.moduleCharges(tenantId);
+  const demonstration = platform.isDemonstrationTenant(tenantId);
   for (const moduleId of platform.grantedModules(tenantId)) {
     const grant = platform.moduleGrants().find((held) => held.moduleId === moduleId && held.tenantId === tenantId);
     const billed = MODULES[moduleId].billed;
@@ -282,6 +290,7 @@ export function tenantSubscriptionItems(platform: Platform, tenantId: string): {
       billingUnit: 'MODULE_GRANT',
       priceMinor: billed ? (charged.find((line) => line.moduleId === moduleId)?.amountMinor ?? 0) : null,
       priceVersion: billed ? 'add-on: flat monthly fee for the whole company' : 'own companies only: not billed',
+      ...(billed && demonstration ? { demonstrationPriceMinor: MODULE_MONTHLY_FEE_MINOR } : {}),
       seats: null,
       start: grant?.grantedAt ?? subscription.startedAt,
       end: null,

@@ -3,8 +3,10 @@ import type { Server } from 'node:http';
 import { after, before, describe, it } from 'node:test';
 import { createGateway } from '../src/api/gateway.ts';
 import { issueTokens } from '../src/identity/auth.ts';
+import { tenantSubscriptionItems } from '../src/group/agreement.ts';
 import { MODULES } from '../src/identity/modules.ts';
 import { Platform } from '../src/platform.ts';
+import { ensureDemonstrationExtras, seedDemoProject } from '../src/seed.ts';
 
 /**
  * Add-ons are part of the platform, offered to every company: a company's own
@@ -124,5 +126,31 @@ describe('a company adds an add-on itself', () => {
     assert.equal(reply.status, 409);
     assert.equal(reply.body.title, 'ADDON_NEEDS_PAID_PACKAGE');
     assert.ok(!platform.grantedModules(trial).includes('PLANNING'));
+  });
+});
+
+describe('the published demonstration shows the price a customer pays', () => {
+  it('shows each add-on at £100 a month, and collects nothing', async () => {
+    const demo = new Platform();
+    const { tenantId } = await seedDemoProject(demo);
+    await ensureDemonstrationExtras(demo);
+    assert.equal(demo.subscription(tenantId).grantedFree, true, 'nothing is ever collected from the demonstration');
+    const admin = demo.users(tenantId).find((user) => user.roles.includes('ENTERPRISE_ADMIN'))!;
+    if (!demo.grantedModules(tenantId).includes('PLANNING')) {
+      demo.setCompanyAddon({ tenantId, moduleId: 'PLANNING', held: true, decidedBy: admin.id });
+    }
+
+    const rows = demo.companyAddons(tenantId);
+    assert.ok(rows.every((row) => row.monthlyPriceMinor === 10_000 && row.demonstration === true && row.charged === false));
+
+    const item = tenantSubscriptionItems(demo, tenantId).items.find((line) => line.label === MODULES.PLANNING.name)!;
+    assert.equal(item.demonstrationPriceMinor, 10_000, 'shown at the price every customer pays');
+    assert.equal(item.priceMinor, 0, 'and not charged');
+    assert.deepEqual(demo.moduleCharges(tenantId), [], 'nothing goes on its monthly charge');
+  });
+
+  it('marks nothing as a demonstration on a real company', () => {
+    assert.ok(platform.companyAddons(paying).every((row) => row.demonstration === undefined));
+    assert.ok(tenantSubscriptionItems(platform, paying).items.every((line) => line.demonstrationPriceMinor === undefined));
   });
 });

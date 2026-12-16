@@ -42209,7 +42209,21 @@ The owner's decisions (16 December 2026):
 | `tests/addon.test.ts` | rewritten |
 | `tests/sitefacts.test.ts` | +4 |
 
-`npm test` passes 9,693 tests and typecheck is clean. The owner's 34 screens pass
+**The published demonstration shows the price.** Meridian's package is granted
+free, because nothing is ever collected from a demonstration. Until now its
+Add-ons card therefore read "included free on your account". It now shows each
+add-on at £100.00 / month, marked "demonstration — not collected", and so does a
+held add-on in its subscription line items (`demonstrationPriceMinor`, beside a
+`priceMinor` of nil). Nothing is put on its monthly charge: a real charge on an
+account with no card could only fall into arrears and lock the demonstration.
+A real company never carries the flag (`tests/companyaddons.test.ts`, +2).
+
+The IMS review's two period inputs were 21 px tall, below the 24 px target. The
+owner audit had never reached that screen, because the demonstration does not
+hold IMS until somebody adds it. They now use the same `field` markup as the
+Bid-On date filters.
+
+`npm test` passes 9,695 tests and typecheck is clean. The owner's 35 screens pass
 `tools/a11y.mjs` and `tools/screenreader.mjs` with the Add-ons card on Billing,
 and a browser walk adds and removes an add-on from that card.
 

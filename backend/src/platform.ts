@@ -3430,9 +3430,16 @@ export class Platform {
     since?: string;
     /** Whether this company would be charged for it: not on a free-exempt account. */
     charged: boolean;
+    /**
+     * The published demonstration company: shown at the price every customer pays,
+     * and never collected — a demonstration is not a customer and holds no card,
+     * so a real charge on it could only fall into arrears and lock it.
+     */
+    demonstration?: true;
   }> {
     const held = new Set(this.grantedModules(tenantId, now.toISOString()));
     const exempt = this.#subscriptions.has(tenantId) && this.#addonFreeExempt(tenantId, now);
+    const demonstration = this.isDemonstrationTenant(tenantId);
     return (Object.keys(MODULES) as ModuleId[])
       .filter((moduleId) => MODULES[moduleId].billed)
       .map((moduleId) => {
@@ -3445,6 +3452,7 @@ export class Platform {
           held: held.has(moduleId),
           ...(held.has(moduleId) && grant ? { since: grant.grantedAt } : {}),
           charged: !exempt,
+          ...(demonstration ? { demonstration: true as const } : {}),
         };
       });
   }
