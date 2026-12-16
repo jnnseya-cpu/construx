@@ -36,6 +36,8 @@ export function fundingPanel(evaluation) {
       align: ['', '', 'num', 'num', ''],
       rows: evaluation.checks.map((check) => [check.rule, check.passed ? badge('Pass', 'ok') : badge(check.rule === 'UNKNOWN' ? 'Unknown' : 'Hold', check.rule === 'UNKNOWN' ? 'warn' : 'bad'), check.actualMinor === null ? '—' : exact(check.actualMinor), check.limitMinor === null ? '—' : exact(check.limitMinor), html`${check.detail}${check.passed ? '' : html`<div class="metric-sub">${check.remediation}</div>`}`]),
     })}
+    ${reserved ? html`<div class="metric-sub">Reserved until ${String(reserved.expiresAt).slice(0, 10)}. An unused reservation then expires; one with an order out to a supplier is kept until the order is reconciled.</div>` : ''}
+    ${reserved && reserved.expiresAt < new Date().toISOString() ? notice('The reservation has expired. Release it again before the award.', 'warn') : ''}
     ${reserved && reserved.digest !== evaluation.digest ? notice('The figures have changed since the funding was released. Release it again.', 'warn') : ''}
     <div class="actions" style="margin-top:10px">
       ${can('BUDGET_COST', 'U') || can('BUDGET_COST', 'A') ? html`<button class="btn quiet sm" data-funding="movement">Record a cash movement</button>` : ''}

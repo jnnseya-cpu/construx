@@ -5,6 +5,7 @@ import { ulid } from '../../core/ids.ts';
 import { authorise, authoriseAny, write, type EngineContext } from '../../engines/context.ts';
 import { governanceProject, isoDate, minor, oneOf, optionalText, personOnly, signedMinor, tenantProject, text, today } from './common.ts';
 import { activeFreezes } from './intervention.ts';
+import { facilityPosition } from './facilities.ts';
 import { bondRegister, supplierConcerns } from './registers.ts';
 
 /**
@@ -353,7 +354,7 @@ export type Reservation = {
   projectId: string;
   amountMinor: number;
   stressedLossMinor: number;
-  status: 'ACTIVE' | 'CONVERTED' | 'RELEASED';
+  status: 'ACTIVE' | 'CONVERTED' | 'EXPIRED';
   digest: string;
   decisionId: string;
   createdBy: string;
@@ -379,6 +380,12 @@ export type CapacityPosition = {
   reservedMinor: number;
   remainingMinor: number | null;
   lossCapitalMinor: number | null;
+  /** Unrestricted cash, with any facility draw since the balances' date. */
+  cashMinor: number | null;
+  /** What can be drawn today: from the facility register where it holds an approved facility, else the revision. */
+  drawableMinor: number | null;
+  /** The register's figures, for the digest a funding release is bound to; null where the register holds none. */
+  facilityDigest: string | null;
 };
 
 export function capacityPositionOf(ctx: EngineContext, day = today()): CapacityPosition {
@@ -399,8 +406,13 @@ export function capacityPositionOf(ctx: EngineContext, day = today()): CapacityP
   const foreign = cashEvents(ctx).filter((event) => approved && event.currency !== approved.currency);
   if (foreign.length > 0) unknown.push({ input: 'exchange rates', remediation: `${foreign.length} movement${foreign.length === 1 ? ' is' : 's are'} in another currency and no rate is held; record them in ${approved!.currency}.` });
   const known = approved && unknown.length === 0;
-  const drawable = approved && (!approved.drawableUntil || approved.drawableUntil >= day) ? approved.undrawnFacilitiesMinor : 0;
-  const poolMinor = known ? approved!.unrestrictedCashMinor + drawable - approved!.reserveMinor! - approved!.existingNeedsMinor! - approved!.protectedMinor! : null;
+  // Where the facility register holds an approved facility it governs what is
+  // drawable, by each facility's own dates; a draw since the balances' date has
+  // moved that money into cash.
+  const register = approved ? facilityPosition(ctx, approved.asOf, approved.proposedAt, day) : null;
+  const drawable = register?.governs ? register.drawableMinor : approved && (!approved.drawableUntil || approved.drawableUntil >= day) ? approved.undrawnFacilitiesMinor : 0;
+  const cashMinor = approved ? approved.unrestrictedCashMinor + (register?.governs ? register.drawnSinceMinor : 0) : 0;
+  const poolMinor = known ? cashMinor + drawable - approved!.reserveMinor! - approved!.existingNeedsMinor! - approved!.protectedMinor! : null;
   const reservedMinor = reservations(ctx).filter((entry) => entry.status === 'ACTIVE').reduce((sum, entry) => sum + entry.amountMinor, 0);
   return {
     current: approved,
@@ -412,6 +424,9 @@ export function capacityPositionOf(ctx: EngineContext, day = today()): CapacityP
     reservedMinor,
     remainingMinor: poolMinor === null ? null : poolMinor - reservedMinor,
     lossCapitalMinor: approved?.lossCapitalMinor ?? null,
+    cashMinor: approved ? cashMinor : null,
+    drawableMinor: approved ? drawable : null,
+    facilityDigest: register?.digest ?? null,
   };
 }
 
@@ -578,7 +593,7 @@ export function releaseEvaluationOf(ctx: EngineContext, day = today()): ReleaseE
   const existing = activeReservation(ctx, projectId);
   const mine = existing?.status === 'ACTIVE' ? existing : null;
   const digest = createHash('sha256')
-    .update(JSON.stringify({ capacity: capacity.current?.id ?? null, approval: capacity.current?.approval?.at ?? null, events: base.map((m) => [m.sourceId, m.date, m.sequence, m.amountMinor]), stressed: stressed.map((m) => [m.date, m.amountMinor]) }))
+    .update(JSON.stringify({ capacity: capacity.current?.id ?? null, approval: capacity.current?.approval?.at ?? null, events: base.map((m) => [m.sourceId, m.date, m.sequence, m.amountMinor]), stressed: stressed.map((m) => [m.date, m.amountMinor]), ...(capacity.facilityDigest ? { facilities: capacity.facilityDigest } : {}) }))
     .digest('hex');
   const checks: ReleaseCheck[] = [];
   // A level 3 or 4 intervention's freeze: no new work is committed to while it holds.
@@ -657,7 +672,14 @@ export function releaseEvaluation(ctx: EngineContext): ReleaseEvaluation {
  * was made against; if they have changed, it is refused and the refusal logged.
  * The same request again returns the same decision.
  */
-export function releaseFunding(ctx: EngineContext, input: { expectedDigest: string }): { decisionId: string; status: 'RESERVED'; reservation: Reservation; evaluation: ReleaseEvaluation } {
+export type PoolVersion = { poolMinor: number | null; reservedMinor: number; remainingMinor: number | null };
+
+const poolVersionOf = (ctx: EngineContext): PoolVersion => {
+  const capacity = capacityPositionOf(ctx);
+  return { poolMinor: capacity.poolMinor, reservedMinor: capacity.reservedMinor, remainingMinor: capacity.remainingMinor };
+};
+
+export function releaseFunding(ctx: EngineContext, input: { expectedDigest: string }): { decisionId: string; status: 'RESERVED'; reservation: Reservation; evaluation: ReleaseEvaluation; pool: PoolVersion } {
   authorise(ctx, 'BUDGET_COST', 'A', L3);
   personOnly(ctx, 'A funding release');
   const expected = text(input.expectedDigest, 'expectedDigest', 64, 64);
@@ -671,8 +693,10 @@ export function releaseFunding(ctx: EngineContext, input: { expectedDigest: stri
     });
     throw new DomainError('STALE_REQUEST', 'The figures have changed since this request was prepared. Read the evaluation again and release against it.', 409);
   }
-  if (evaluation.reservation && evaluation.reservation.digest === evaluation.digest) {
-    return { decisionId: evaluation.reservation.decisionId, status: 'RESERVED', reservation: evaluation.reservation, evaluation };
+  // The same request again is the same decision — while the reservation is in
+  // force. One past its expiry is released again as a new decision.
+  if (evaluation.reservation && evaluation.reservation.digest === evaluation.digest && evaluation.reservation.expiresAt > new Date().toISOString()) {
+    return { decisionId: evaluation.reservation.decisionId, status: 'RESERVED', reservation: evaluation.reservation, evaluation, pool: poolVersionOf(ctx) };
   }
   const decisionId = ulid();
   if (evaluation.status !== 'PASS') {
@@ -704,7 +728,37 @@ export function releaseFunding(ctx: EngineContext, input: { expectedDigest: stri
     expiresAt: new Date(Date.now() + config.commercialRisk.reservationDays * 86_400_000).toISOString(),
   };
   write(ctx, { eventType: 'FUNDING_RESERVED', entity: reservationRef(ctx.projectId), nextState: reservation as unknown as Record<string, unknown>, reason: `Reserved ${reservation.amountMinor}` });
-  return { decisionId, status: 'RESERVED', reservation, evaluation: releaseEvaluationOf(ctx) };
+  return { decisionId, status: 'RESERVED', reservation, evaluation: releaseEvaluationOf(ctx), pool: poolVersionOf(ctx) };
+}
+
+/** Orders on the project that may have reached a supplier: issued or acknowledged, not cancelled or closed. */
+function ordersOut(ctx: EngineContext, projectId: string): string[] {
+  return ctx.ledger
+    .list(projectId, 'PurchaseOrder')
+    .filter((record) => record.tenantId === ctx.tenantId && (record.state.status === 'ISSUED' || record.state.status === 'ACKNOWLEDGED'))
+    .map((record) => String(record.state.number ?? record.refId));
+}
+
+/**
+ * Reservations past their expiry. Only an unused one expires: where an order
+ * on the project may have reached a supplier, the funding is kept until that
+ * order is reconciled — cancelled, closed, or the award converts it — and is
+ * returned as retained, never released silently after a time-out.
+ */
+export function expireReservations(ctx: EngineContext, now = new Date()): { expired: Reservation[]; retained: Array<{ reservation: Reservation; orders: string[] }> } {
+  const expired: Reservation[] = [];
+  const retained: Array<{ reservation: Reservation; orders: string[] }> = [];
+  for (const reservation of reservations(ctx).filter((entry) => entry.status === 'ACTIVE' && entry.expiresAt <= now.toISOString())) {
+    const orders = ordersOut(ctx, reservation.projectId);
+    if (orders.length > 0) {
+      retained.push({ reservation, orders });
+      continue;
+    }
+    const next: Reservation = { ...reservation, status: 'EXPIRED' };
+    write({ ...ctx, projectId: reservation.projectId }, { eventType: 'FUNDING_RESERVATION_EXPIRED', entity: reservationRef(reservation.projectId), nextState: next as unknown as Record<string, unknown>, reason: `Unused past ${reservation.expiresAt}` });
+    expired.push(next);
+  }
+  return { expired, retained };
 }
 
 /** What the award gate needs: a reservation in force against the figures as they stand. */

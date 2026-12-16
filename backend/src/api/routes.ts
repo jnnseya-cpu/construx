@@ -398,9 +398,12 @@ import * as riskLiquidity from '../domain/commercialrisk/liquidity.ts';
 import * as riskOverrides from '../domain/commercialrisk/overrides.ts';
 import * as riskPricing from '../domain/commercialrisk/pricing.ts';
 import * as riskRegisters from '../domain/commercialrisk/registers.ts';
-import { announceIntervention, announceScenarioBreach, evaluateTenant as evaluateCommercialRisk, routeChange } from '../ops/commercialrisk.ts';
+import { announceFacilityWithdrawal, announceIntervention, announceScenarioBreach, evaluateTenant as evaluateCommercialRisk, routeChange } from '../ops/commercialrisk.ts';
 import * as riskScenarios from '../domain/commercialrisk/scenarioengine.ts';
 import * as riskAllocations from '../domain/commercialrisk/allocations.ts';
+import * as riskFacilities from '../domain/commercialrisk/facilities.ts';
+import * as riskCollateral from '../domain/commercialrisk/collateral.ts';
+import * as riskCases from '../domain/commercialrisk/projectcases.ts';
 import * as riskIssues from '../domain/commercialrisk/issues.ts';
 import * as riskIntervention from '../domain/commercialrisk/intervention.ts';
 import * as riskCloseout from '../domain/commercialrisk/closeout.ts';
@@ -12897,6 +12900,109 @@ export const ROUTES: Route[] = [
   },
   {
     method: 'GET',
+    pattern: '/v1/commercial-risk/facilities',
+    readOnly: true,
+    description: 'Credit facilities: limit, drawn, undrawn and drawable dates; only an approved facility counts toward the pool',
+    handler: (platform, ctx) => riskFacilities.facilities(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/facilities',
+    description: 'Record a facility from its letter: lender, limit, drawable dates, repayment and what is already drawn',
+    schema: { type: 'object', required: ['lender', 'reference', 'limitMinor', 'availableFrom', 'availableUntil', 'evidence'], properties: { lender: { type: 'string', maxLength: 200 }, reference: { type: 'string', maxLength: 120 }, limitMinor: { type: 'integer', minimum: 1 }, availableFrom: { type: 'string', maxLength: 10 }, availableUntil: { type: 'string', maxLength: 10 }, repaymentOn: { type: 'string', maxLength: 10 }, drawnMinor: { type: 'integer', minimum: 0 }, drawnOn: { type: 'string', maxLength: 10 }, evidence: { type: 'string', maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskFacilities.recordFacility(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/facilities/:facilityId/approval',
+    description: 'Approve a facility against its letter — somebody other than who recorded it',
+    schema: { type: 'object', required: ['note'], properties: { note: { type: 'string', maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskFacilities.approveFacility(tenantContext(platform, ctx), String(ctx.params.facilityId), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/facilities/:facilityId/draws',
+    description: 'Draw on a facility: undrawn falls and cash rises by the same, total resources unchanged',
+    schema: { type: 'object', required: ['amountMinor', 'date', 'bankRef'], properties: { amountMinor: { type: 'integer', minimum: 1 }, date: { type: 'string', maxLength: 10 }, bankRef: { type: 'string', maxLength: 200 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskFacilities.drawFacility(tenantContext(platform, ctx), String(ctx.params.facilityId), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/facilities/:facilityId/withdrawal',
+    description: 'Record the lender withdrawing undrawn availability; every live reservation is evaluated again and the directors told which no longer pass',
+    schema: { type: 'object', required: ['effectiveOn', 'evidence'], properties: { effectiveOn: { type: 'string', maxLength: 10 }, evidence: { type: 'string', maxLength: 1000 } }, additionalProperties: false },
+    handler: async (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      const facility = riskFacilities.withdrawFacility(company, String(ctx.params.facilityId), body(ctx));
+      const effect = await announceFacilityWithdrawal(platform, company.tenantId, facility).catch((error: unknown) => {
+        process.stderr.write(`[commercial-risk] facility notice failed: ${error instanceof Error ? error.message : String(error)}\n`);
+        return { told: 0, reservationsShort: [] };
+      });
+      await escalateCommercialRisk(platform, company.tenantId, []);
+      return { facility, ...effect };
+    },
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/commercial-risk/collateral',
+    readOnly: true,
+    description: 'Each bond’s face value, collateral required and posted, what is returnable, premium, demands and pending step-downs',
+    handler: (platform, ctx) => riskCollateral.collateralPositions(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/bonds/:bondId/collateral-terms',
+    description: 'Set the surety’s collateral percentage of the face value and the premium',
+    schema: { type: 'object', required: ['collateralPercent', 'premiumMinor', 'evidence'], properties: { collateralPercent: { type: 'number', minimum: 0, maximum: 100 }, premiumMinor: { type: 'integer', minimum: 0 }, evidence: { type: 'string', maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskCollateral.setCollateralTerms(tenantContext(platform, ctx), String(ctx.params.bondId), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/bonds/:bondId/collateral-postings',
+    description: 'Post cash collateral: restricted from its date, not a project cost',
+    schema: { type: 'object', required: ['amountMinor', 'date', 'bankRef', 'evidence'], properties: { amountMinor: { type: 'integer', minimum: 1 }, date: { type: 'string', maxLength: 10 }, bankRef: { type: 'string', maxLength: 200 }, evidence: { type: 'string', maxLength: 500 } }, additionalProperties: false },
+    handler: async (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      const bond = riskCollateral.postCollateral(company, String(ctx.params.bondId), body(ctx));
+      await escalateCommercialRisk(platform, company.tenantId, []);
+      return bond;
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/bonds/:bondId/collateral-returns',
+    description: 'Record collateral coming back, once, against its bank movement — the only thing that makes it spendable again',
+    schema: { type: 'object', required: ['amountMinor', 'date', 'bankRef', 'evidence'], properties: { amountMinor: { type: 'integer', minimum: 1 }, date: { type: 'string', maxLength: 10 }, bankRef: { type: 'string', maxLength: 200 }, evidence: { type: 'string', maxLength: 500 } }, additionalProperties: false },
+    handler: async (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      const bond = riskCollateral.returnCollateral(company, String(ctx.params.bondId), body(ctx));
+      await escalateCommercialRisk(platform, company.tenantId, []);
+      return bond;
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/bonds/:bondId/step-downs',
+    description: 'Propose a step-down of the face value, conditional until every named party accepts in writing',
+    schema: { type: 'object', required: ['newFaceMinor', 'effectiveOn', 'parties', 'evidence'], properties: { newFaceMinor: { type: 'integer', minimum: 1 }, effectiveOn: { type: 'string', maxLength: 10 }, parties: { type: 'array', minItems: 1, maxItems: 10, items: { type: 'string', maxLength: 120 } }, evidence: { type: 'string', maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskCollateral.proposeStepDown(tenantContext(platform, ctx), String(ctx.params.bondId), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/bonds/:bondId/step-downs/:stepDownId/confirmations',
+    description: 'Record one party’s written acceptance of a step-down; it takes effect only when every party has accepted',
+    schema: { type: 'object', required: ['party', 'evidence'], properties: { party: { type: 'string', maxLength: 120 }, evidence: { type: 'string', maxLength: 500 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskCollateral.confirmStepDown(tenantContext(platform, ctx), String(ctx.params.bondId), String(ctx.params.stepDownId), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/bonds/:bondId/demands',
+    description: 'Record an actual demand on a bond, distinct from its contingent face value',
+    schema: { type: 'object', required: ['amountMinor', 'date', 'evidence'], properties: { amountMinor: { type: 'integer', minimum: 1 }, date: { type: 'string', maxLength: 10 }, evidence: { type: 'string', maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskCollateral.recordDemand(tenantContext(platform, ctx), String(ctx.params.bondId), body(ctx)),
+  },
+  {
+    method: 'GET',
     pattern: '/v1/commercial-risk/bank-movements',
     readOnly: true,
     description: 'Movements at the bank, each with what of it is allocated and what is not',
@@ -13062,6 +13168,153 @@ export const ROUTES: Route[] = [
     description: 'The board approves a distribution — somebody other than the proposer, every check passing as things stand',
     schema: { type: 'object', required: ['note'], properties: { note: { type: 'string', maxLength: 2000 } }, additionalProperties: false },
     handler: (platform, ctx) => riskCapital.approveDistribution(tenantContext(platform, ctx), String(ctx.params.distributionId), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/cases',
+    readOnly: true,
+    description: 'The project’s cost reviews, supplier failures and delay cases, each with its inputs, result and sign-off',
+    handler: (platform, ctx) => riskCases.projectCases(projectContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/cost-reviews',
+    description: 'Rebuild the final cost on a stated basis — growth on the whole budget or on what is left — with supportable and management revenue apart',
+    schema: {
+      type: 'object',
+      required: ['basis', 'contractValueMinor', 'budgetMinor', 'incurredMinor', 'remainingMinor', 'growthPercent', 'reasons', 'forecastDate'],
+      properties: {
+        basis: { type: 'string', enum: ['WHOLE_BUDGET', 'REMAINING_ONLY'] },
+        contractValueMinor: { type: 'integer', minimum: 1 },
+        budgetMinor: { type: 'integer', minimum: 1 },
+        incurredMinor: { type: 'integer', minimum: 0 },
+        remainingMinor: { type: 'integer', minimum: 0 },
+        growthPercent: { type: 'number', minimum: 0, maximum: 500 },
+        reasons: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'string', maxLength: 80 } },
+        agreedRecoveryMinor: { type: 'integer', minimum: 0 },
+        expectedRecoveryMinor: { type: 'integer', minimum: 0 },
+        savingsMinor: { type: 'integer', minimum: 0 },
+        productivity: { type: 'array', maxItems: 100, items: { type: 'object', required: ['task', 'units', 'hours'], properties: { task: { type: 'string', maxLength: 200 }, units: { type: 'number' }, hours: { type: 'number' } }, additionalProperties: false } },
+        drawingIds: { type: 'array', maxItems: 100, items: { type: 'string', maxLength: 100 } },
+        forecastDate: { type: 'string', maxLength: 10 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => riskCases.prepareCostReview(projectContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/cost-reviews/:caseId/sign-off',
+    description: 'Independent sign-off of a cost review — refused if the drawings it was built on have since been revised',
+    schema: { type: 'object', required: ['note'], properties: { note: { type: 'string', maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskCases.signOffCostReview(projectContext(platform, ctx), String(ctx.params.caseId), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/supplier-failures',
+    description: 'Record a subcontractor that can no longer resource the work: completed, unearned, disputed and settlement figures apart, the replacement priced, the supplier flagged on every other site',
+    schema: {
+      type: 'object',
+      required: ['supplier', 'orderRef', 'orderValueMinor', 'completedValueMinor', 'replacementQuoteMinor', 'distinctCostsMinor', 'contributionBeforeMinor', 'indicators'],
+      properties: {
+        supplier: { type: 'string', maxLength: 200 },
+        orderRef: { type: 'string', maxLength: 120 },
+        orderValueMinor: { type: 'integer', minimum: 1 },
+        completedValueMinor: { type: 'integer', minimum: 0 },
+        disputedMinor: { type: 'integer', minimum: 0 },
+        settlementLiabilityMinor: { type: 'integer', minimum: 0 },
+        replacementQuoteMinor: { type: 'integer', minimum: 1 },
+        distinctCostsMinor: { type: 'integer', minimum: 0 },
+        contributionBeforeMinor: { type: 'integer' },
+        advancePaidCarriedRecoverableMinor: { type: 'integer', minimum: 0 },
+        otherProjectIds: { type: 'array', maxItems: 100, items: { type: 'string', maxLength: 100 } },
+        indicators: { type: 'string', maxLength: 2000 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => riskCases.recordSupplierFailure(projectContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/supplier-failures/:caseId/replacement',
+    description: 'Release the replacement: a recorded authority, a fresh competency review and its written capacity confirmation in date',
+    schema: { type: 'object', required: ['supplier', 'authority', 'competencyReview', 'capacityConfirmation', 'capacityExpiresOn'], properties: { supplier: { type: 'string', maxLength: 200 }, authority: { type: 'string', maxLength: 1000 }, competencyReview: { type: 'string', maxLength: 1000 }, capacityConfirmation: { type: 'string', maxLength: 500 }, capacityExpiresOn: { type: 'string', maxLength: 10 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskCases.releaseReplacement(projectContext(platform, ctx), String(ctx.params.caseId), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/supplier-failures/:caseId/reconciliation',
+    description: 'The old commitment is reconciled at law; until then it stands',
+    schema: { type: 'object', required: ['note'], properties: { note: { type: 'string', maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskCases.reconcileOldCommitment(projectContext(platform, ctx), String(ctx.params.caseId), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/supplier-failures/:caseId/sign-off',
+    description: 'Independent sign-off of a supplier failure case',
+    schema: { type: 'object', required: ['note'], properties: { note: { type: 'string', maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskCases.signOffSupplierFailure(projectContext(platform, ctx), String(ctx.params.caseId), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/delay-cases',
+    description: 'Price a programme extension as two exclusive cases — stay or demobilise — with management never counted twice and the restart in the demobilise case only',
+    schema: {
+      type: 'object',
+      required: ['event', 'weeks', 'lines', 'demobiliseMinor', 'restartMinor', 'contributionBeforeMinor'],
+      properties: {
+        event: { type: 'string', maxLength: 500 },
+        weeks: { type: 'integer', minimum: 1, maximum: 260 },
+        lines: { type: 'array', minItems: 1, maxItems: 40, items: { type: 'object', required: ['label', 'weeklyMinor', 'retainedWhenDemobilised'], properties: { label: { type: 'string', maxLength: 120 }, weeklyMinor: { type: 'integer', minimum: 0 }, includesManagement: { type: 'boolean' }, isManagement: { type: 'boolean' }, retainedWhenDemobilised: { type: 'boolean' } }, additionalProperties: false } },
+        demobiliseMinor: { type: 'integer', minimum: 0 },
+        restartMinor: { type: 'integer', minimum: 0 },
+        contributionBeforeMinor: { type: 'integer' },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => riskCases.prepareDelayCase(projectContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/delay-cases/:caseId/relief',
+    description: 'Record signed relief: days of time and money of compensation apart, both completion dates kept',
+    schema: { type: 'object', required: ['timeDays', 'compensationMinor', 'originalCompletion', 'revisedCompletion', 'evidence'], properties: { timeDays: { type: 'integer', minimum: 0 }, compensationMinor: { type: 'integer', minimum: 0 }, originalCompletion: { type: 'string', maxLength: 10 }, revisedCompletion: { type: 'string', maxLength: 10 }, evidence: { type: 'string', maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskCases.recordDelayRelief(projectContext(platform, ctx), String(ctx.params.caseId), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/delay-cases/:caseId/decision',
+    description: 'Choose stay or demobilise, with the critical resource plan, the review date and the date the forecast changes from',
+    schema: { type: 'object', required: ['option', 'resourcePlan', 'reviewOn', 'forecastFrom'], properties: { option: { type: 'string', enum: ['STAY', 'DEMOBILISE'] }, resourcePlan: { type: 'string', maxLength: 2000 }, reviewOn: { type: 'string', maxLength: 10 }, forecastFrom: { type: 'string', maxLength: 10 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskCases.decideDelayCase(projectContext(platform, ctx), String(ctx.params.caseId), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/delay-cases/:caseId/sign-off',
+    description: 'Independent sign-off of a delay case',
+    schema: { type: 'object', required: ['note'], properties: { note: { type: 'string', maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskCases.signOffDelayCase(projectContext(platform, ctx), String(ctx.params.caseId), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/change-events/:changeId/rejections',
+    description: 'Record the part of a change the client rejected; agreed, certified and settled amounts stand',
+    schema: { type: 'object', required: ['amountMinor', 'note'], properties: { amountMinor: { type: 'integer', minimum: 1 }, note: { type: 'string', maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskChanges.recordRejection(projectContext(platform, ctx), String(ctx.params.changeId), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/change-events/:changeId/dispute-closure',
+    description: 'Close the upstream dispute full and final, by a person, naming the subcontract claims that stay open until closed on their own',
+    schema: { type: 'object', required: ['fullAndFinal', 'confirmation'], properties: { fullAndFinal: { type: 'boolean' }, confirmation: { type: 'string', maxLength: 2000 }, downstreamClaimRefs: { type: 'array', maxItems: 50, items: { type: 'string', maxLength: 120 } } }, additionalProperties: false },
+    handler: (platform, ctx) => riskChanges.closeChangeDispute(projectContext(platform, ctx), String(ctx.params.changeId), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/change-events/:changeId/downstream-claims/closure',
+    description: 'Close one subcontract claim flowing from a change',
+    schema: { type: 'object', required: ['ref', 'note'], properties: { ref: { type: 'string', maxLength: 120 }, note: { type: 'string', maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskChanges.closeDownstreamClaim(projectContext(platform, ctx), String(ctx.params.changeId), body(ctx)),
   },
   {
     method: 'GET',

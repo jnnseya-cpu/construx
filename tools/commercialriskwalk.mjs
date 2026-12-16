@@ -157,6 +157,24 @@ try {
   if (logger.errors.length) fail('no script errors on the change', logger.errors.join('; '));
   await logger.close();
 
+  // S08 through the screen: a programme extending 16 weeks priced as stay or demobilise.
+  const delayer = await as(director, 'control', '[data-cases-panel]');
+  await delayer.page.click('[data-case="delay"]');
+  await submitForm(delayer.page, {
+    event: 'OEM release delayed for the Midlands substation',
+    weeks: '16',
+    lines: 'Site preliminaries including site management; 8000; no; includes\nPlant; 2500; yes; no\nAdditional security; 1000; yes; no',
+    demobilise: '38000',
+    restart: '20000',
+    contribution: '150000',
+  });
+  await delayer.page.waitForFunction(() => /OEM release delayed/.test(document.querySelector('[data-cases-panel]')?.textContent ?? ''), null, { timeout: 10_000 });
+  const delayText = await delayer.page.locator('[data-cases-panel]').innerText();
+  if (/£184,000\.00/.test(delayText) && /£114,000\.00/.test(delayText) && /£70,000\.00/.test(delayText) && /-£34,000\.00|−£34,000\.00/.test(delayText)) ok('a 16-week extension is priced through the panel: stay £184,000, demobilise £114,000, £70,000 apart, −£34,000 staying');
+  else fail('the delay case reads £184,000 / £114,000 / £70,000 / −£34,000', delayText.slice(0, 500));
+  if (delayer.errors.length) fail('no script errors on the delay case', delayer.errors.join('; '));
+  await delayer.close();
+
   // T04 through the screen: a 24-month hire at £25,000 a month that began six months ago.
   const hirer = await as(director, 'control', '[data-termination-panel]');
   await hirer.page.click('[data-closeout="obligation"]');

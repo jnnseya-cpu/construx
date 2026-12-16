@@ -42,7 +42,7 @@ export async function commercialRisk(root) {
       return 'BASE';
     }
   })();
-  const [bonds, concerns, liabilities, overrides, thresholds, stress, users, buyerRegister, secured, cash, interventionView, issueRegister, closeouts, hires, payouts, scenarioRegister, bank, receivableList] = await Promise.all([
+  const [bonds, concerns, liabilities, overrides, thresholds, stress, users, buyerRegister, secured, cash, interventionView, issueRegister, closeouts, hires, payouts, scenarioRegister, bank, receivableList, facilityList, collateralList] = await Promise.all([
     guarded('/v1/commercial-risk/bonds'),
     guarded('/v1/commercial-risk/supplier-concerns'),
     guarded('/v1/commercial-risk/liabilities'),
@@ -61,6 +61,8 @@ export async function commercialRisk(root) {
     guarded('/v1/commercial-risk/scenarios'),
     guarded('/v1/commercial-risk/bank-movements'),
     guarded('/v1/commercial-risk/receivables'),
+    guarded('/v1/commercial-risk/facilities'),
+    guarded('/v1/commercial-risk/collateral'),
   ]);
   // The five most recent scenarios, each run as the record stands now.
   const scenarioList = Array.isArray(scenarioRegister) ? scenarioRegister.slice(0, 5) : [];
@@ -430,6 +432,44 @@ export async function commercialRisk(root) {
         <div class="metric-sub" style="margin-top:6px">Collections, ${date(view.collections.fromDate)} to ${date(view.collections.toDate)}: ${view.collections.percent === null ? 'N/A — nothing fell due' : `${view.collections.percent.toFixed(1)}% settled`} · due ${exact(view.collections.dueMinor)} · disputed ${exact(view.collections.disputedMinor)} · overdue ${exact(view.collections.overdueMinor)}</div>
       </section>
 
+      <section class="card" style="margin-bottom:14px" data-facilities>
+        <h2>Facilities and collateral</h2>
+        <p class="metric-sub">Only an approved facility counts toward the pool, and only between its dates. A draw moves money from undrawn to cash; a withdrawal removes only what is undrawn. Collateral is a share of a bond’s face value, restricted until its return is recorded — a release or an agreed step-down does not bring the cash back on its own.</p>
+        ${failed(facilityList, 'Facilities')}
+        ${table({
+          headers: ['Facility', 'Limit', 'Drawn', 'Undrawn', 'Drawable', 'Status', ''],
+          align: ['', 'num', 'num', 'num', '', '', ''],
+          rows: (Array.isArray(facilityList) ? facilityList : []).map((entry) => [
+            html`<b>${entry.lender}</b> ${entry.reference}`,
+            exact(entry.limitMinor),
+            exact(entry.drawnMinor),
+            exact(entry.undrawnMinor),
+            html`${entry.availableFrom} to ${entry.availableUntil}${entry.expiringSoon ? html` ${badge('Expiring', 'warn')}` : ''}`,
+            entry.withdrawal ? badge(`Withdrawn ${entry.withdrawal.effectiveOn}`, 'bad') : entry.approval ? badge('Approved', 'ok') : badge('Not approved — not counted', 'warn'),
+            html`${approve && !entry.approval ? html`<button class="btn quiet sm" data-risk="approveFacility" data-id="${entry.id}">Approve</button>` : ''}${approve && entry.approval && !entry.withdrawal ? html`<button class="btn quiet sm" data-risk="drawFacility" data-id="${entry.id}">Draw</button>` : ''}${update && !entry.withdrawal ? html`<button class="btn quiet sm" data-risk="withdrawFacility" data-id="${entry.id}">Withdrawn</button>` : ''}`,
+          ]),
+          empty: 'No facility is recorded',
+          emptyDetail: 'Until one is, the drawable figure on the funding capacity is used.',
+        })}
+        ${failed(collateralList, 'Collateral')}
+        ${table({
+          headers: ['Bond', 'Face value', 'Required', 'Posted', 'Returnable', 'Demanded', ''],
+          align: ['', 'num', 'num', 'num', 'num', 'num', ''],
+          rows: (Array.isArray(collateralList) ? collateralList : []).map((entry) => [
+            html`<b>${entry.reference}</b>${entry.collateralPercent !== null ? html`<div class="metric-sub">${entry.collateralPercent}% of face value</div>` : ''}${entry.pendingStepDowns.map((step) => html`<div class="metric-sub">Step-down to ${exact(step.newFaceMinor)} awaiting ${step.parties.filter((party) => !step.confirmations.some((done) => done.party === party)).join(', ')} ${update ? html`<button class="btn quiet sm" data-risk="confirmStepDown" data-id="${entry.bondId}" data-step="${step.id}">Acceptance</button>` : ''}</div>`)}${entry.expiredUnreturned ? html` ${badge('Expired, not returned', 'bad')}` : ''}`,
+            exact(entry.faceMinor),
+            entry.requiredMinor === null ? 'No terms' : exact(entry.requiredMinor),
+            exact(entry.postedMinor),
+            exact(entry.returnableMinor),
+            exact(entry.demandedMinor),
+            update ? html`<button class="btn quiet sm" data-risk="collateralTerms" data-id="${entry.bondId}">Terms</button><button class="btn quiet sm" data-risk="postCollateral" data-id="${entry.bondId}">Post</button><button class="btn quiet sm" data-risk="returnCollateral" data-id="${entry.bondId}">Returned</button><button class="btn quiet sm" data-risk="stepDown" data-id="${entry.bondId}">Step-down</button>${approve ? html`<button class="btn quiet sm" data-risk="demand" data-id="${entry.bondId}">Demand</button>` : ''}` : '',
+          ]),
+          empty: 'No bond is on the register',
+          emptyDetail: 'Record bonds in the bond register below.',
+        })}
+        ${update ? html`<div class="actions" style="margin-top:10px"><button class="btn quiet sm" data-risk="facility">Record a facility</button></div>` : ''}
+      </section>
+
       <section class="card" style="margin-bottom:14px" data-bank>
         <h2>Bank and receivables</h2>
         <p class="metric-sub">Each bank movement joined to the exact movement it pays, by its source and the payer — never past what is left of either, and once however often the bank message arrives. A promise to pay sits beside a receivable and never clears it.</p>
@@ -595,7 +635,55 @@ export async function commercialRisk(root) {
         if (kind === 'RESTRICT') return { kind, key: parts[1], amountMinor: Math.abs(money(parts[2]) ?? 0), from: parts[3], ...(parts[4] ? { releaseOn: parts[4] } : {}), ...evidence(parts[5]) };
         return { kind };
       });
+  const collateralMove = (title, path) => ({
+    title,
+    intent: 'Against its bank movement, once.',
+    path,
+    submitLabel: 'Record',
+    fields: [
+      { name: 'amount', label: 'Amount (£)', type: 'number', step: '0.01', required: true },
+      { name: 'date', label: 'Date', type: 'date', value: today(), required: true },
+      { name: 'bankRef', label: 'Bank reference', type: 'text', required: true },
+      { name: 'evidence', label: 'Evidence', type: 'text', required: true },
+    ],
+    transform: (values) => ({ amountMinor: toMinor(values.amount), date: values.date, bankRef: values.bankRef, evidence: values.evidence }),
+  });
   const actions = {
+    facility: () =>
+      run({
+        title: 'Record a credit facility',
+        intent: 'From the facility letter. It counts toward the pool only once somebody else has approved it.',
+        path: '/v1/commercial-risk/facilities',
+        submitLabel: 'Record',
+        fields: [
+          { name: 'lender', label: 'Lender', type: 'text', required: true },
+          { name: 'reference', label: 'Reference', type: 'text', required: true },
+          { name: 'limit', label: 'Limit (£)', type: 'number', step: '0.01', required: true },
+          { name: 'availableFrom', label: 'Drawable from', type: 'date', required: true },
+          { name: 'availableUntil', label: 'Drawable until', type: 'date', required: true },
+          { name: 'repaymentOn', label: 'Repayment date', type: 'date', required: false },
+          { name: 'drawn', label: 'Already drawn (£)', type: 'number', step: '0.01', value: 0, required: false },
+          { name: 'drawnOn', label: 'Drawn on', type: 'date', required: false },
+          { name: 'evidence', label: 'Evidence', type: 'text', required: true },
+        ],
+        transform: (values) => ({ lender: values.lender, reference: values.reference, limitMinor: toMinor(values.limit), availableFrom: values.availableFrom, availableUntil: values.availableUntil, ...(values.repaymentOn ? { repaymentOn: values.repaymentOn } : {}), ...(values.drawn && Number(values.drawn) > 0 ? { drawnMinor: toMinor(values.drawn), drawnOn: values.drawnOn } : {}), evidence: values.evidence }),
+      }),
+    approveFacility: (button) =>
+      run({ title: 'Approve the facility', intent: 'You checked it against the facility letter. It then counts toward the pool between its dates.', path: `/v1/commercial-risk/facilities/${button.dataset.id}/approval`, submitLabel: 'Approve', fields: [{ name: 'note', label: 'What you checked', type: 'textarea', required: true }] }),
+    drawFacility: (button) =>
+      run({ title: 'Draw on the facility', intent: 'Undrawn falls and cash rises by the same amount.', path: `/v1/commercial-risk/facilities/${button.dataset.id}/draws`, submitLabel: 'Draw', fields: [{ name: 'amount', label: 'Amount (£)', type: 'number', step: '0.01', required: true }, { name: 'date', label: 'Date', type: 'date', value: today(), required: true }, { name: 'bankRef', label: 'Bank reference', type: 'text', required: true }], transform: (values) => ({ amountMinor: toMinor(values.amount), date: values.date, bankRef: values.bankRef }) }),
+    withdrawFacility: (button) =>
+      run({ title: 'The lender has withdrawn it', intent: 'Only the undrawn balance goes; what is drawn stays owed. Every live reservation is checked again and the directors told which no longer pass.', path: `/v1/commercial-risk/facilities/${button.dataset.id}/withdrawal`, submitLabel: 'Record', fields: [{ name: 'effectiveOn', label: 'Effective on', type: 'date', required: true }, { name: 'evidence', label: 'Lender’s notice', type: 'text', required: true }] }, (result) => ['Withdrawal recorded', result.reservationsShort.length ? `${result.reservationsShort.length} reservation(s) no longer pass` : 'Every reservation still passes']),
+    collateralTerms: (button) =>
+      run({ title: 'Collateral terms', intent: 'The surety’s percentage of the bond’s face value, and the premium.', path: `/v1/commercial-risk/bonds/${button.dataset.id}/collateral-terms`, submitLabel: 'Set', fields: [{ name: 'percent', label: 'Collateral (% of face value)', type: 'number', step: '0.1', required: true }, { name: 'premium', label: 'Premium (£)', type: 'number', step: '0.01', value: 0, required: true }, { name: 'evidence', label: 'Surety terms', type: 'text', required: true }], transform: (values) => ({ collateralPercent: Number(values.percent), premiumMinor: toMinor(values.premium), evidence: values.evidence }) }),
+    postCollateral: (button) => run(collateralMove('Post collateral', `/v1/commercial-risk/bonds/${button.dataset.id}/collateral-postings`)),
+    returnCollateral: (button) => run(collateralMove('Collateral returned', `/v1/commercial-risk/bonds/${button.dataset.id}/collateral-returns`)),
+    stepDown: (button) =>
+      run({ title: 'Propose a step-down', intent: 'Conditional until every party named accepts it in writing.', path: `/v1/commercial-risk/bonds/${button.dataset.id}/step-downs`, submitLabel: 'Propose', fields: [{ name: 'face', label: 'New face value (£)', type: 'number', step: '0.01', required: true }, { name: 'effectiveOn', label: 'Effective on', type: 'date', required: true }, { name: 'parties', label: 'Parties who must accept, one a line', type: 'textarea', required: true }, { name: 'evidence', label: 'Basis', type: 'text', required: true }], transform: (values) => ({ newFaceMinor: toMinor(values.face), effectiveOn: values.effectiveOn, parties: String(values.parties).split('\n').map((line) => line.trim()).filter(Boolean), evidence: values.evidence }) }),
+    confirmStepDown: (button) =>
+      run({ title: 'A party’s acceptance', intent: 'It takes effect only when every party has accepted.', path: `/v1/commercial-risk/bonds/${button.dataset.id}/step-downs/${button.dataset.step}/confirmations`, submitLabel: 'Record', fields: [{ name: 'party', label: 'Party', type: 'text', required: true }, { name: 'evidence', label: 'Written acceptance', type: 'text', required: true }] }),
+    demand: (button) =>
+      run({ title: 'A demand on the bond', intent: 'An actual call, kept apart from the contingent face value.', path: `/v1/commercial-risk/bonds/${button.dataset.id}/demands`, submitLabel: 'Record', fields: [{ name: 'amount', label: 'Amount (£)', type: 'number', step: '0.01', required: true }, { name: 'date', label: 'Date', type: 'date', value: today(), required: true }, { name: 'evidence', label: 'The demand', type: 'text', required: true }], transform: (values) => ({ amountMinor: toMinor(values.amount), date: values.date, evidence: values.evidence }) }),
     bankMovement: () =>
       run({
         title: 'Record a bank movement',

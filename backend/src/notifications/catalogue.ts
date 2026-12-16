@@ -310,6 +310,11 @@ def('commercial.closeout_open', 'Financial record still open', 'Financial record
 // A liquidity scenario that breaches its floor: told when the forecast is made,
 // and again before the time a mitigation needs has run out — never on the day.
 def('commercial.liquidity_breach', 'Liquidity floor breached in a scenario', '{{scenario}}: {{shortfall}} short on {{date}}', 'CRITICAL', [E, I], MANDATORY);
+// A lender withdrawing undrawn credit, with the reservations it leaves short;
+// collateral still held against a bond past its expiry with no return recorded.
+def('commercial.facility_withdrawn', 'Credit facility withdrawn', '{{facility}}: {{removed}} of undrawn credit withdrawn', 'CRITICAL', [E, I], MANDATORY);
+def('commercial.collateral_unreturned', 'Collateral not returned', '{{reference}}: collateral held past expiry', 'WARNING', [E, I]);
+def('commercial.reservation_retained', 'Funding kept for an order', '{{project}}: funding kept past its expiry', 'WARNING', [E, I]);
 // Subcontractor coordination (`ops/coordinationalerts.ts`): an exception routed
 // to its owner and the supplier people on the package, and the same exception
 // escalated. A critical one — a stop, work started on a reopened interface, a

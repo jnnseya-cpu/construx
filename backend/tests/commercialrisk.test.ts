@@ -4,6 +4,7 @@ import { after, before, describe, it } from 'node:test';
 import { createGateway } from '../src/api/gateway.ts';
 import { config } from '../src/config.ts';
 import * as acceptance from '../src/domain/contractacceptance.ts';
+import * as collateral from '../src/domain/commercialrisk/collateral.ts';
 import * as dashboard from '../src/domain/commercialrisk/dashboard.ts';
 import * as forecasts from '../src/domain/commercialrisk/forecasts.ts';
 import * as overrides from '../src/domain/commercialrisk/overrides.ts';
@@ -361,6 +362,9 @@ describe('the weekly executive dashboard', () => {
     assert.ok(deliveries(platform, seed.tenantId, 500).some((delivery) => delivery.code === 'commercial.funding_shortfall'));
     assert.equal((await evaluateTenant(platform, seed.tenantId, [])).filter((outcome) => outcome.kind === 'FUNDING').length, 0, 'not re-announced');
     registers.releaseBond(company(qs), bond.id, { releasedOn: '2026-12-01', note: 'Advance repaid; bond returned by the client.' });
+    // Releasing the bond does not bring the cash back: the collateral is restricted until its return is recorded.
+    assert.equal((await evaluateTenant(platform, seed.tenantId, [])).filter((outcome) => outcome.kind === 'FUNDING').length, 0, 'still in deficit until the cash returns');
+    collateral.returnCollateral(company(qs), bond.id, { amountMinor: gbp(990_000), date: '2026-12-03', bankRef: 'SURETY-RETURN-1', evidence: 'Surety remittance of the cash collateral' });
     const cleared = await evaluateTenant(platform, seed.tenantId, []);
     assert.equal(cleared.find((outcome) => outcome.kind === 'FUNDING')?.action, 'CLEARED');
   });

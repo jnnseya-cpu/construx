@@ -7,6 +7,9 @@ import { openCloseoutsOf } from '../domain/commercialrisk/closeout.ts';
 import type { Intervention } from '../domain/commercialrisk/intervention.ts';
 import { alertByOf, scenariosOf, type LiquidityScenario, type Snapshot } from '../domain/commercialrisk/scenarioengine.ts';
 import { raiseIssue } from '../domain/commercialrisk/issues.ts';
+import { collateralPositionsOf } from '../domain/commercialrisk/collateral.ts';
+import { expireReservations, reservations, releaseEvaluationOf } from '../domain/commercialrisk/liquidity.ts';
+import type { Facility } from '../domain/commercialrisk/facilities.ts';
 import { liveProjects } from '../domain/structure.ts';
 import { lookupEventType } from '../goldenthread/eventTypes.ts';
 import type { GoldenThreadEvent } from '../goldenthread/types.ts';
@@ -212,6 +215,66 @@ async function remindScenarioLeadTimes(platform: Platform, tenantId: string, day
   return count;
 }
 
+/**
+ * A facility withdrawn: every live reservation is evaluated again against the
+ * pool as it now stands, and the directors are told which no longer pass —
+ * binding duties stay visible; nothing is released or cancelled for them.
+ */
+export async function announceFacilityWithdrawal(platform: Platform, tenantId: string, facility: Facility): Promise<{ told: number; reservationsShort: Array<{ projectId: string; name: string; rules: string[] }> }> {
+  const governance = platform.context(systemAuth(tenantId), `${tenantId}-governance`, { source: 'SYSTEM', correlationId: `commercial-risk-${ulid()}` });
+  const short: Array<{ projectId: string; name: string; rules: string[] }> = [];
+  for (const reservation of reservations(governance).filter((entry) => entry.status === 'ACTIVE')) {
+    const ctx = platform.context(systemAuth(tenantId), reservation.projectId, { source: 'SYSTEM', correlationId: `commercial-risk-${ulid()}` });
+    const evaluation = releaseEvaluationOf(ctx);
+    const failed = evaluation.checks.filter((check) => !check.passed).map((check) => check.rule);
+    if (failed.length > 0) short.push({ projectId: reservation.projectId, name: String(platform.ledger.get({ refType: 'Project', refId: reservation.projectId })?.state.name ?? reservation.projectId), rules: failed });
+  }
+  const told = await tell(platform, tenantId, 'commercial.facility_withdrawn', {
+    facility: `${facility.lender} ${facility.reference}`,
+    removed: String(facility.withdrawal?.undrawnRemovedMinor ?? 0),
+    detail: `Undrawn availability is withdrawn from ${facility.withdrawal?.effectiveOn}. ${short.length === 0 ? 'Every live funding reservation still passes against the pool as it now stands.' : `Reservations that no longer pass: ${short.map((entry) => `${entry.name} (${entry.rules.join(', ')})`).join('; ')}. Their binding obligations remain; decide each.`}`,
+  });
+  return { told, reservationsShort: short };
+}
+
+/** Collateral still held against a bond past its expiry with no return recorded, told once per bond. */
+async function escalateUnreturnedCollateral(platform: Platform, tenantId: string, day: string): Promise<number> {
+  const told = new Set(entriesByCodePrefix(platform, 'commercial.collateral_unreturned', Number.MAX_SAFE_INTEGER).map((entry) => String(entry.payload.bondMark ?? '')));
+  const governance = platform.context(systemAuth(tenantId), `${tenantId}-governance`, { source: 'SYSTEM', correlationId: `commercial-risk-${ulid()}` });
+  let count = 0;
+  for (const position of collateralPositionsOf(governance, day).filter((entry) => entry.expiredUnreturned)) {
+    const mark = `${position.bondId}|expired`;
+    if (told.has(mark)) continue;
+    await tell(platform, tenantId, 'commercial.collateral_unreturned', { reference: position.reference, bondMark: mark, detail: `${position.postedMinor} of cash collateral is still held against ${position.reference} after its expiry, and no return is recorded. It stays out of spendable cash until it is.` });
+    count += 1;
+  }
+  return count;
+}
+
+/**
+ * Funding reservations past their expiry: an unused one expires; one whose
+ * project has an order out to a supplier is kept, and the directors are told
+ * once that it is waiting for that order to be reconciled.
+ */
+async function expireFundingReservations(platform: Platform, tenantId: string, now: Date): Promise<{ expired: number; retained: number }> {
+  const told = new Set(entriesByCodePrefix(platform, 'commercial.reservation_retained', Number.MAX_SAFE_INTEGER).map((entry) => String(entry.payload.reservationMark ?? '')));
+  const governance = platform.context(systemAuth(tenantId), `${tenantId}-governance`, { source: 'SYSTEM', correlationId: `commercial-risk-${ulid()}` });
+  const { expired, retained } = expireReservations(governance, now);
+  let notices = 0;
+  for (const { reservation, orders } of retained) {
+    const mark = `${reservation.id}|${reservation.decisionId}`;
+    if (told.has(mark)) continue;
+    const project = platform.ledger.get({ refType: 'Project', refId: reservation.projectId });
+    await tell(platform, tenantId, 'commercial.reservation_retained', {
+      project: String(project?.state.name ?? reservation.projectId),
+      reservationMark: mark,
+      detail: `The funding reservation of ${reservation.amountMinor} expired on ${reservation.expiresAt.slice(0, 10)}, but ${orders.length === 1 ? 'an order is' : `${orders.length} orders are`} out to a supplier (${orders.join(', ')}). It stays reserved until the order is cancelled, closed or converted at the award.`,
+    });
+    notices += 1;
+  }
+  return { expired: expired.length, retained: notices };
+}
+
 /** Completed projects whose financial record is still open, told to the directors once a week each, with why. */
 async function remindOpenCloseouts(platform: Platform, tenantId: string, week: string): Promise<number> {
   const told = new Set(entriesByCodePrefix(platform, 'commercial.closeout_open', Number.MAX_SAFE_INTEGER).map((entry) => String(entry.payload.closeoutMark ?? '')));
@@ -265,7 +328,7 @@ export async function evaluateTenant(platform: Platform, tenantId: string, proje
   return outcomes;
 }
 
-export type SweepOutcome = { at: string; tenants: number; snapshots: string[]; escalations: EscalationOutcome[]; overdueChanges: number; closeoutReminders: number; scenarioAlerts: number; failures: Array<{ tenantId: string; because: string }> };
+export type SweepOutcome = { at: string; tenants: number; snapshots: string[]; escalations: EscalationOutcome[]; overdueChanges: number; closeoutReminders: number; scenarioAlerts: number; collateralAlerts: number; reservationsExpired: number; reservationsRetained: number; failures: Array<{ tenantId: string; because: string }> };
 
 let last: SweepOutcome | undefined;
 let timer: NodeJS.Timeout | undefined;
@@ -273,7 +336,7 @@ let timer: NodeJS.Timeout | undefined;
 /** Tenancies that use the module: a financial position, a forecast or a bond on record. */
 function tenantsInScope(platform: Platform): string[] {
   const ids = new Set<string>();
-  for (const refType of ['CompanyFinancialPosition', 'ProjectForecast', 'BondGuarantee', 'ChangeEvent', 'CompletionRecord', 'LiquidityScenario']) {
+  for (const refType of ['CompanyFinancialPosition', 'ProjectForecast', 'BondGuarantee', 'ChangeEvent', 'CompletionRecord', 'LiquidityScenario', 'CreditFacility', 'FundingReservation']) {
     for (const record of platform.ledger.entitiesOfType(refType)) if (record.tenantId !== PLATFORM_TENANT_ID) ids.add(record.tenantId);
   }
   return [...ids].filter((id) => {
@@ -285,7 +348,7 @@ function tenantsInScope(platform: Platform): string[] {
 export async function sweepCommercialRisk(platform: Platform, now = new Date()): Promise<SweepOutcome> {
   const day = now.toISOString().slice(0, 10);
   const week = isoWeek(day);
-  const outcome: SweepOutcome = { at: now.toISOString(), tenants: 0, snapshots: [], escalations: [], overdueChanges: 0, closeoutReminders: 0, scenarioAlerts: 0, failures: [] };
+  const outcome: SweepOutcome = { at: now.toISOString(), tenants: 0, snapshots: [], escalations: [], overdueChanges: 0, closeoutReminders: 0, scenarioAlerts: 0, collateralAlerts: 0, reservationsExpired: 0, reservationsRetained: 0, failures: [] };
   for (const tenantId of tenantsInScope(platform)) {
     await new Promise<void>((resolve) => setImmediate(resolve));
     try {
@@ -293,6 +356,10 @@ export async function sweepCommercialRisk(platform: Platform, now = new Date()):
       outcome.overdueChanges += await escalateOverdueChanges(platform, tenantId);
       outcome.closeoutReminders += await remindOpenCloseouts(platform, tenantId, week);
       outcome.scenarioAlerts += await remindScenarioLeadTimes(platform, tenantId, day);
+      outcome.collateralAlerts += await escalateUnreturnedCollateral(platform, tenantId, day);
+      const funding = await expireFundingReservations(platform, tenantId, now);
+      outcome.reservationsExpired += funding.expired;
+      outcome.reservationsRetained += funding.retained;
       const governance = platform.context(systemAuth(tenantId), `${tenantId}-governance`, { source: 'SYSTEM', correlationId: `commercial-risk-${ulid()}` });
       if (!snapshotTaken(governance, week)) outcome.snapshots.push(takeSnapshot(governance, day).snapshotId);
       outcome.tenants += 1;

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { withholdMoney, withholdsMoney } from '../identity/money.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { config } from '../config.ts';
@@ -77,6 +77,8 @@ export type RequestContext = {
    */
   device?: DeviceRecord;
   idempotencyKey?: string;
+  /** The request's fingerprint, taken before the handler runs so a handler that reshapes the body cannot make a retry look different. */
+  requestFingerprint?: string;
   /**
    * The entity version the caller believes it is amending — §15.1.
    *
@@ -507,7 +509,7 @@ export function validateRequest(ctx: RequestContext, schema: Schema | undefined,
 
 // --- Idempotency ------------------------------------------------------------
 
-const idempotencyCache = new Map<string, { status: number; body: unknown; storedAt: number }>();
+const idempotencyCache = new Map<string, { status: number; body: unknown; storedAt: number; request: string }>();
 const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
 
 /**
@@ -551,16 +553,35 @@ function idempotencyScope(key: string, ctx: RequestContext): string {
   return `${tenantId} ${actorId} ${ctx.method} ${ctx.routeId ?? ctx.path} ${key}`;
 }
 
+/**
+ * What the request asked for, so a key reused for a different request is
+ * caught rather than answered with the first one's outcome. A caller who
+ * retries sends the same body; one who sends a different body under the same
+ * key has made a new request with an old key, and returning the stored answer
+ * would tell them a release, an order or a payment they did not ask for had
+ * been made.
+ */
+function requestFingerprint(ctx: RequestContext): string {
+  const hash = createHash('sha256');
+  hash.update(JSON.stringify(ctx.body ?? null));
+  if (ctx.rawBody) hash.update(ctx.rawBody);
+  return hash.digest('hex');
+}
+
 export function readIdempotent(
   key: string | undefined,
   ctx: RequestContext,
 ): { status: number; body: unknown } | undefined {
   if (!key) return undefined;
+  ctx.requestFingerprint = requestFingerprint(ctx);
   const cached = idempotencyCache.get(idempotencyScope(key, ctx));
   if (!cached) return undefined;
   if (Date.now() - cached.storedAt > IDEMPOTENCY_TTL_MS) {
     idempotencyCache.delete(idempotencyScope(key, ctx));
     return undefined;
+  }
+  if (cached.request !== ctx.requestFingerprint) {
+    throw new DomainError('IDEMPOTENCY_CONFLICT', 'That Idempotency-Key was already used for a different request. Use a new key for a new request.', 409);
   }
   return { status: cached.status, body: cached.body };
 }
@@ -576,7 +597,7 @@ export function storeIdempotent(
   // fixed their request and retried with the same key — which is what a retry
   // looks like from a phone with one bar — gets the old error back for a day.
   if (status >= 400) return;
-  idempotencyCache.set(idempotencyScope(key, ctx), { status, body, storedAt: Date.now() });
+  idempotencyCache.set(idempotencyScope(key, ctx), { status, body, storedAt: Date.now(), request: ctx.requestFingerprint ?? requestFingerprint(ctx) });
 }
 
 /** Cleared between tests; the cache is process-local and holds no durable state. */

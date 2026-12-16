@@ -263,7 +263,8 @@ export function bondRegister(ctx: EngineContext): BondRegister {
     bonds,
     facilityUsedMinor: active.filter((bond) => bond.usesFacility).reduce((sum, bond) => sum + bond.amountMinor, 0),
     outstandingMinor: active.reduce((sum, bond) => sum + bond.amountMinor, 0),
-    restrictedCashMinor: active.reduce((sum, bond) => sum + bond.cashCollateralMinor, 0),
+    // Collateral is restricted until its return is recorded — releasing a bond does not bring the cash back.
+    restrictedCashMinor: bonds.reduce((sum, bond) => sum + bond.cashCollateralMinor, 0),
     unvalued,
   };
 }

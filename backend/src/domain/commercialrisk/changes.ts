@@ -61,6 +61,12 @@ export type Change = {
   unrecoveredCost?: { amountMinor: number; note: string; by: string; at: string };
   /** The change request it became, where it went into change control. */
   changeRequestId?: string;
+  /** Parts the client rejected outright, each with its basis. Rejecting a part never rolls back what was agreed or settled. */
+  rejections?: Array<{ amountMinor: number; note: string; by: string; at: string }>;
+  /** The upstream dispute closed full and final by a person — which closes nothing downstream. */
+  disputeClosure?: { fullAndFinal: boolean; confirmation: string; by: string; at: string };
+  /** Subcontract claims flowing from the change; each stays open until closed on its own. */
+  downstreamClaims?: Array<{ ref: string; status: 'OPEN' | 'CLOSED'; note?: string; closedBy?: string; closedAt?: string }>;
   routedToCommercialAt?: string;
   loggedBy: string;
   loggedAt: string;
@@ -80,9 +86,14 @@ function save(ctx: EngineContext, input: { eventType: string; change: Change; re
   return input.change;
 }
 
+/**
+ * A date and time with its offset stated — `Z` or `±hh:mm`. Without one the
+ * time would be read in the server's zone, which is a guess: across the clock
+ * change an hour either way can move a contractual deadline.
+ */
 function instant(value: unknown, field: string): string {
-  if (typeof value !== 'string' || Number.isNaN(Date.parse(value)) || !/^\d{4}-\d{2}-\d{2}T/.test(value)) {
-    throw new DomainError('FIELD_INVALID', `${field}: a date and time`, 422, [{ field, message: 'A date and time' }]);
+  if (typeof value !== 'string' || Number.isNaN(Date.parse(value)) || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(value)) {
+    throw new DomainError('FIELD_INVALID', `${field}: a date and time with its offset (Z or ±hh:mm)`, 422, [{ field, message: 'A date and time with its offset' }]);
   }
   return new Date(value).toISOString();
 }
@@ -190,10 +201,65 @@ export function recordUnrecoveredCost(ctx: EngineContext, changeId: string, inpu
   return save(ctx, { eventType: 'CHANGE_UNRECOVERED_COST_RECORDED', change: { ...change, unrecoveredCost }, reason: unrecoveredCost.note });
 }
 
+/** The client rejects part of what was submitted; agreed and settled amounts stand. */
+export function recordRejection(ctx: EngineContext, changeId: string, input: { amountMinor: number; note: string }): ChangePosition {
+  authoriseAny(ctx, [['CHANGE_VARIATION', 'U'], ['CHANGE_VARIATION', 'A']]);
+  personOnly(ctx, 'A rejection');
+  const change = load(ctx, changeId);
+  const chain = chainOf(ctx, change) ?? null;
+  const amount = minor(input.amountMinor, 'amountMinor', { positive: true });
+  const unresolved = positionOfChange(change, chain).cash?.split.unresolvedMinor ?? 0;
+  if (amount > unresolved) throw new DomainError('MORE_THAN_UNRESOLVED', `Only ${unresolved} of the change is unresolved; agreed, certified and settled amounts are not rejected.`, 409, [{ field: 'amountMinor', message: `At most ${unresolved}` }]);
+  const entry = { amountMinor: amount, note: text(input.note, 'note', 10, 1000), by: ctx.auth.actorId, at: new Date().toISOString() };
+  const next = save(ctx, { eventType: 'CHANGE_PART_REJECTED', change: { ...change, rejections: [...(change.rejections ?? []), entry] }, reason: `${amount} rejected: ${entry.note}` });
+  return positionOfChange(next, chainOf(ctx, next));
+}
+
+/**
+ * Close the upstream dispute full and final — a person's act, never an
+ * agreement's side effect — naming the subcontract claims that flow from it,
+ * each of which stays open until it is closed on its own.
+ */
+export function closeChangeDispute(ctx: EngineContext, changeId: string, input: { fullAndFinal: boolean; confirmation: string; downstreamClaimRefs?: string[] }): ChangePosition {
+  authorise(ctx, 'CHANGE_VARIATION', 'A');
+  personOnly(ctx, 'Closing a dispute');
+  const change = load(ctx, changeId);
+  if (change.disputeClosure) throw new DomainError('DISPUTE_CLOSED', 'Already closed.', 409);
+  if (input.fullAndFinal !== true) throw new DomainError('CONFIRMATION_REQUIRED', 'Closing full and final needs your explicit confirmation that it is full and final.', 422, [{ field: 'fullAndFinal', message: 'Confirm it' }]);
+  const downstream = (input.downstreamClaimRefs ?? []).map((value, index) => ({ ref: text(value, `downstreamClaimRefs[${index}]`, 2, 120), status: 'OPEN' as const }));
+  const next = save(ctx, { eventType: 'CHANGE_DISPUTE_CLOSED', change: { ...change, disputeClosure: { fullAndFinal: true, confirmation: text(input.confirmation, 'confirmation', 20, 2000), by: ctx.auth.actorId, at: new Date().toISOString() }, downstreamClaims: [...(change.downstreamClaims ?? []), ...downstream] }, reason: 'Closed full and final upstream' });
+  return positionOfChange(next, chainOf(ctx, next));
+}
+
+export function closeDownstreamClaim(ctx: EngineContext, changeId: string, input: { ref: string; note: string }): ChangePosition {
+  authorise(ctx, 'CHANGE_VARIATION', 'A');
+  personOnly(ctx, 'Closing a downstream claim');
+  const change = load(ctx, changeId);
+  const claim = (change.downstreamClaims ?? []).find((entry) => entry.ref === input.ref);
+  if (!claim) throw new DomainError('CLAIM_NOT_FOUND', `No downstream claim ${input.ref} on this change.`, 404);
+  if (claim.status === 'CLOSED') throw new DomainError('CLAIM_CLOSED', 'Already closed.', 409);
+  const downstreamClaims = (change.downstreamClaims ?? []).map((entry) => (entry.ref === input.ref ? { ...entry, status: 'CLOSED' as const, note: text(input.note, 'note', 10, 1000), closedBy: ctx.auth.actorId, closedAt: new Date().toISOString() } : entry));
+  const next = save(ctx, { eventType: 'CHANGE_DOWNSTREAM_CLAIM_CLOSED', change: { ...change, downstreamClaims }, reason: `${input.ref} closed` });
+  return positionOfChange(next, chainOf(ctx, next));
+}
+
+export type SettlementSplit = {
+  /** Submitted, neither agreed nor rejected. */
+  unresolvedMinor: number;
+  agreedUncertifiedMinor: number;
+  certifiedUnpaidMinor: number;
+  settledMinor: number;
+  rejectedMinor: number;
+  /** The five parts sum to what was submitted. */
+  reconciles: boolean;
+  /** The change's cost not yet covered by what has been paid: the exposure at cost if nothing more is paid. */
+  costAtRiskMinor: number;
+};
+
 export type ChangePosition = Change & {
   clockStatus: { commercial: 'ROUTED' | 'DUE' | 'OVERDUE'; impact: 'PREPARED' | 'DUE' | 'OVERDUE'; escalate: boolean };
   /** Null where the role is not shown commercial values. */
-  cash: { submittedMinor: number; agreedMinor: number; certifiedMinor: number; paidMinor: number; outstandingCertifiedMinor: number; unsupportedMinor: number; eligibleBaseCashMinor: number; unrecoveredCostMinor: number } | null;
+  cash: { submittedMinor: number; agreedMinor: number; certifiedMinor: number; paidMinor: number; outstandingCertifiedMinor: number; unsupportedMinor: number; eligibleBaseCashMinor: number; unrecoveredCostMinor: number; split: SettlementSplit } | null;
 };
 
 type Chain = { submittedMinor?: number; agreedMinor?: number; certifiedMinor?: number; paidMinor?: number } | null;
@@ -222,8 +288,25 @@ export function positionOfChange(change: Change, chain: Chain | undefined = null
             // Only what is certified and unpaid is owed on a date the contract fixes.
             eligibleBaseCashMinor: Math.max(0, certified - paid),
             unrecoveredCostMinor: change.unrecoveredCost?.amountMinor ?? 0,
+            split: splitOf(change, chain),
           },
   };
+}
+
+/**
+ * Where the submitted value stands, in five parts that add back to it: not yet
+ * resolved, agreed but not certified, certified but not paid, settled, and
+ * rejected. The agreed, certified and paid figures are the value chain's own.
+ */
+function splitOf(change: Change, chain: Chain): SettlementSplit {
+  const submitted = chain?.submittedMinor ?? 0;
+  const paid = chain?.paidMinor ?? 0;
+  const certified = Math.max(chain?.certifiedMinor ?? 0, paid);
+  const agreed = Math.max(chain?.agreedMinor ?? 0, certified);
+  const rejected = (change.rejections ?? []).reduce((sum, entry) => sum + entry.amountMinor, 0);
+  const unresolved = Math.max(0, submitted - agreed - rejected);
+  const parts = { unresolvedMinor: unresolved, agreedUncertifiedMinor: agreed - certified, certifiedUnpaidMinor: certified - paid, settledMinor: paid, rejectedMinor: rejected };
+  return { ...parts, reconciles: Object.values(parts).reduce((sum, value) => sum + value, 0) === submitted, costAtRiskMinor: Math.max(0, (change.impact?.costMinor ?? 0) - paid) };
 }
 
 /** The value chain for the change, or undefined where this role is not shown commercial values. */

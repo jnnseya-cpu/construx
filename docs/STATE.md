@@ -41970,6 +41970,113 @@ the allocation and puts the amount back as expected on a stated date.
 Promises sit beside a receivable — certified, promised and settled kept apart —
 and never clear overdue. Tests `tests/allocations.test.ts` (5).
 
+**Facilities (v2 S04)** (`facilities.ts`, section *Facilities and collateral*).
+A credit facility is recorded with its limit, its availability conditions and
+its expiry, and approved by somebody other than the person who recorded it
+(`APPROVAL_NOT_INDEPENDENT`). Once one is approved the register governs
+capacity: what is drawable comes from it, not from the funding pool's own
+figure, and a draw — recorded once under the bank's reference — moves the
+amount from drawable to cash, so drawing never adds capacity. A draw dated after
+the balances, or on their date but recorded after them, counts as new cash; one
+already in the balances is never counted twice. A withdrawal removes only the
+undrawn part, from its effective date; every active reservation is evaluated
+again and the directors are told (`commercial.facility_withdrawn`, mandatory).
+The facility digest is part of the release digest, so a release approved
+against one facility position is stale once it changes.
+
+**Bond collateral (v2 S09)** (`collateral.ts`). A bond's collateral terms state
+the share of face value the surety holds in cash; posting and return are bank
+movements recorded once under the bank's reference. Cash collateral is
+restricted cash until it is **returned** — releasing a bond no longer frees it
+(the register now sums collateral over every bond, active or not). While the
+bond is live only the excess over what the terms require is returnable
+(`NOT_RETURNABLE`). A step-down is proposed and applies only once every party
+named has confirmed it; a demand is recorded as its own record, never inferred.
+A bond past expiry with collateral not returned is escalated once by the sweep
+(`commercial.collateral_unreturned`). Tests `tests/facilities.test.ts`: S04 (a
+pool falling from £150k to £10k, a 40% loss capacity of £4k, a draw that keeps
+capacity at £320k, a withdrawal that removes £100k and changes the digest) and
+S09 (£125k required on a £500k bond at 25%; a conditional step-down to £75k
+leaves £50k returnable; restricted cash unchanged until the return is
+recorded; a replayed return counted once; escalation once after expiry).
+
+**Project cases (v2 S02, S03, S08)** (`projectcases.ts`, panel *Project cases*
+on a live project's Control screen, `GET /v1/projects/:id/cases`). Each is
+recorded with its inputs, worked out the same way every time and signed off by
+somebody other than its preparer (`REVIEW_NOT_INDEPENDENT`, BUDGET_COST A).
+*Cost review* (S02): the final cost rebuilt on a stated basis — growth on the
+whole budget or only on what is left — with supportable revenue counting only
+recovery agreed in writing and management's expectation kept beside it;
+savings shown, never netted; a productivity line with no units refused
+(`ZERO_UNITS`); a budget that is not incurred plus remaining refused; the
+drawings it rests on recorded by revision, and a later revision reopens it
+(`CASE_REOPENED` on sign-off). *Supplier failure* (S03): completed, unearned,
+disputed and settlement figures apart; the replacement price replaces the
+superseded value, distinct costs added once, an advance carried as recoverable
+written out of the recovery once with no new outflow; recorded again under the
+same order it is the same record; the supplier gets a serious-distress concern
+on this and every other site named; the old order stands until reconciled at
+law; the replacement is released only with an authority, a fresh competency
+review and a capacity confirmation still in date
+(`CAPACITY_CONFIRMATION_EXPIRED`). *Delay case* (S08): stay and demobilise as
+exclusive cases, a line that includes site management refused beside a
+separate management line (`DUPLICATED_COST`), the restart in the demobilise
+case only; time relief and compensation recorded apart with both completion
+dates — time alone brings no cash; the decision records the resource plan, the
+review date and the date the forecast changes from.
+
+**Variations rejected in part (v2 S06)** (`changes.ts`, the *Changes* panel). A
+change's cash now carries the split of everything submitted — unresolved,
+agreed but not certified, certified but unpaid, settled, rejected — with the
+proof that the parts add back to the submission, and the cost still at risk.
+A rejection is recorded against the unresolved part only
+(`MORE_THAN_UNRESOLVED`); what is agreed or settled is never rolled back.
+Closing the dispute full and final is a person's explicit confirmation
+(`CONFIRMATION_REQUIRED`), and the subcontract claims named with it stay open
+until each is closed on its own. Tests `tests/projectcases.test.ts` (8): S02
+(£2.07m and a £70k loss on the whole budget, £10k loss supportable with £60k
+agreed; £1.92m and £80k profit on the remainder), S03 (+£100k to −£15k, −£25k
+after the £10k advance), S06 (£120k split £70k/£20k/£10k/£20k, a £70k rejection
+leaving £50k agreed and £20k settled) and S08 (stay £184k, demobilise £114k,
+£70k apart; −£34k with time only, £6k with £40k agreed).
+
+**The release transaction (v2 §22)** (`liquidity.ts`, `api/middleware.ts`). A
+funding release names the digest of the figures it was read against — the
+If-Match of this transaction — and is refused, with a record, once they have
+changed (`STALE_REQUEST`). The user, the authority and the tenant come from the
+session; every amount is recalculated on the server. Decided after the "lock":
+commands run one at a time in the process, so a second request is evaluated on
+the pool as the first left it — the specification's race (two £50k requests
+against a £150k pool and a 40% ceiling) has exactly one winner in either order,
+the loser is held on `C05_PEAK` at £40k with a denial record and no
+reservation, and the pool is as the winner left it. A success returns the
+decision, the reservation with its expiry, and the new pool version. The same
+request again returns the stored decision while the reservation is in force.
+**Idempotency-Key** now refuses a different request under a key already used
+(`IDEMPOTENCY_CONFLICT`, 409) everywhere in the API, not only on the commands
+that kept their own key record: the cache stores a fingerprint of the request
+taken before the handler runs. **Expiry**: the sweep expires an ACTIVE
+reservation past its date only when it is unused
+(`FUNDING_RESERVATION_EXPIRED`); where the project has an order issued or
+acknowledged to a supplier the funding is kept and the directors told once
+(`commercial.reservation_retained`) until the order is cancelled, closed or
+converted at the award. A release after expiry is a new decision. **Roles
+(§23)**: a viewer — the platform's read-only role — is refused every release and
+approval and leaves no decision behind; it is withheld commercial L3 figures
+like every role outside commercial, so an external auditor reads the record
+and the audit export, not the funding figures. **Operational tests (§24)**:
+R01 stale balances make a release UNKNOWN, fresh approved balances restore it,
+and neither the restore nor the sweep releases anything; R02 a change clock
+across the clock change is counted in real hours, and a change, deadline or
+service time without its offset is now refused rather than read in the
+server's zone; R03 is covered where sessions and links live
+(`tests/securityaudit.test.ts`: a deactivated person's tokens refused, an
+evidence link dead once its issuer is deactivated); R04 a restored record has
+the same reservations and a resubmission is the same decision; R05 with no AI a
+change is captured, valued and split by people, and serving a notice is
+refused to an AI actor by the catalogue and the ledger. Tests
+`tests/releasetransaction.test.ts` (11).
+
 **What is partial, against the uploaded specification** (CONSTRUX Commercial Risk
 Specification): C01–C12 and fixtures T01–T13 are built. Two things are narrower
 than the text, and recorded so they are not mistaken for more: at purchase
@@ -41979,3 +42086,11 @@ purchase-order line carries no key back to a tender quotation to compare
 against; and the award comparison compares the terms both sides state in
 comparable form (sum, form, defects period, qualifications), listing the
 tender's other clauses for a person to read rather than judging them.
+Against v2: no reviewed working-day calendar computes a contract deadline — a
+deadline is stated by a person with its offset and its source and validated by
+another, so nothing is guessed, but R02's "verify against the reviewed
+calendar" is a person's check, not the platform's; there is one process
+extending the record, so the "lock" of §22 is the process itself, and a second
+writer would need the Postgres primary's row locks; and pilot workstream E (two
+reconciled valuation cycles, a signed go-live record) is an activity with a
+customer, not software.

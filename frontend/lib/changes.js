@@ -18,6 +18,18 @@ const nowLocal = () => {
   return new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 };
 
+/** Where every pound submitted now sits; the server proves the parts add back to the submission. */
+function splitLine(split) {
+  if (!split) return '';
+  return html`<div class="metric-sub">Unresolved ${exact(split.unresolvedMinor)} · agreed, not certified ${exact(split.agreedUncertifiedMinor)} · certified, unpaid ${exact(split.certifiedUnpaidMinor)} · settled ${exact(split.settledMinor)}${split.rejectedMinor ? ` · rejected ${exact(split.rejectedMinor)}` : ''}${split.reconciles ? '' : ' — does not reconcile'}${split.costAtRiskMinor ? `; ${exact(split.costAtRiskMinor)} of cost at risk` : ''}</div>`;
+}
+
+function disputeLine(change) {
+  const claims = change.downstreamClaims ?? [];
+  if (!change.disputeClosure && !claims.length) return '';
+  return html`<div class="metric-sub">${change.disputeClosure ? html`${badge('Closed full and final', 'ok')} ` : ''}${claims.map((claim) => html`${badge(`${claim.ref} ${claim.status === 'OPEN' ? 'open' : 'closed'}`, claim.status === 'OPEN' ? 'warn' : 'ok')} `)}</div>`;
+}
+
 export async function loadChanges(projectId) {
   const [register, cost] = await Promise.all([
     api.read(`/v1/projects/${projectId}/change-events`, 'CHANGE_VARIATION').catch((error) => ({ error })),
@@ -46,9 +58,9 @@ export function changesPanel(data) {
               change.reviews.length ? html`${change.reviews.map((review) => html`<div>${words(review.kind)}: ${badge(words(review.status), review.status === 'OPEN' ? 'warn' : 'ok')}${review.status === 'OPEN' && manage ? html` <button class="btn quiet sm" data-change="close" data-id="${change.id}" data-kind="${review.kind}">Close</button>` : ''}</div>`)}` : 'None opened',
               change.services.length ? change.services.map((service) => `${service.notice} by ${service.channel}, ${local(service.servedAt)}`).join('; ') : '—',
               change.cash
-                ? html`Submitted ${exact(change.cash.submittedMinor)} · certified ${exact(change.cash.certifiedMinor)} · paid ${exact(change.cash.paidMinor)}<div class="metric-sub">Cash owed ${exact(change.cash.eligibleBaseCashMinor)}; ${exact(change.cash.unsupportedMinor)} unsupported counts for nothing${change.cash.unrecoveredCostMinor ? `; ${exact(change.cash.unrecoveredCostMinor)} cost not recovered` : ''}</div>`
+                ? html`Submitted ${exact(change.cash.submittedMinor)} · certified ${exact(change.cash.certifiedMinor)} · paid ${exact(change.cash.paidMinor)}<div class="metric-sub">Cash owed ${exact(change.cash.eligibleBaseCashMinor)}; ${exact(change.cash.unsupportedMinor)} unsupported counts for nothing${change.cash.unrecoveredCostMinor ? `; ${exact(change.cash.unrecoveredCostMinor)} cost not recovered` : ''}</div>${splitLine(change.cash.split)}${disputeLine(change)}`
                 : html`<span class="metric-sub">Withheld from your role</span>`,
-              html`${log ? html`<button class="btn quiet sm" data-change="service" data-id="${change.id}">Record service</button>` : ''}${log && !change.impact ? html`<button class="btn quiet sm" data-change="impact" data-id="${change.id}">Record impact</button>` : ''}${value ? html`<button class="btn quiet sm" data-change="value" data-id="${change.id}" data-reference="${change.reference}">Record value</button>` : ''}${manage ? html`<button class="btn quiet sm" data-change="unrecovered" data-id="${change.id}">Unrecovered cost</button>` : ''}`,
+              html`${log ? html`<button class="btn quiet sm" data-change="service" data-id="${change.id}">Record service</button>` : ''}${log && !change.impact ? html`<button class="btn quiet sm" data-change="impact" data-id="${change.id}">Record impact</button>` : ''}${value ? html`<button class="btn quiet sm" data-change="value" data-id="${change.id}" data-reference="${change.reference}">Record value</button>` : ''}${manage ? html`<button class="btn quiet sm" data-change="unrecovered" data-id="${change.id}">Unrecovered cost</button>` : ''}${manage && change.cash?.split?.unresolvedMinor > 0 ? html`<button class="btn quiet sm" data-change="reject" data-id="${change.id}">Record a rejection</button>` : ''}${can('CHANGE_VARIATION', 'A') && !change.disputeClosure ? html`<button class="btn quiet sm" data-change="dispute" data-id="${change.id}">Close full and final</button>` : ''}${can('CHANGE_VARIATION', 'A') ? (change.downstreamClaims ?? []).filter((claim) => claim.status === 'OPEN').map((claim) => html`<button class="btn quiet sm" data-change="downstream" data-id="${change.id}" data-ref="${claim.ref}">Close ${claim.ref}</button>`) : ''}`,
             ]),
             empty: 'No change has been logged',
             emptyDetail: 'Log a change the shift it is found, with the instruction and the activity it touches.',
@@ -157,6 +169,40 @@ export async function changeAction(projectId, data, button) {
       submitLabel: 'Record',
       fields: [{ name: 'amount', label: 'Amount (£)', type: 'number', step: '0.01', required: true }, { name: 'note', label: 'What it is', type: 'text', required: true }],
       transform: (values) => ({ amountMinor: toMinor(values.amount), note: values.note }),
+    });
+  }
+  if (kind === 'reject') {
+    return command({
+      title: 'Record a rejection',
+      intent: 'Only the unresolved part can be rejected; what is agreed, certified or settled stands and is never rolled back.',
+      path: `/v1/projects/${projectId}/change-events/${id}/rejections`,
+      submitLabel: 'Record',
+      fields: [{ name: 'amount', label: 'Rejected (£)', type: 'number', step: '0.01', required: true }, { name: 'note', label: 'The client’s written response', type: 'textarea', required: true }],
+      transform: (values) => ({ amountMinor: toMinor(values.amount), note: values.note }),
+    });
+  }
+  if (kind === 'dispute') {
+    return command({
+      title: 'Close the dispute full and final',
+      intent: 'Your confirmation, not a side effect of an agreement. Subcontract claims named here stay open until each is closed on its own.',
+      path: `/v1/projects/${projectId}/change-events/${id}/dispute-closure`,
+      submitLabel: 'Close full and final',
+      fields: [
+        { name: 'fullAndFinal', label: 'I confirm this settles the change full and final', type: 'checkbox', required: false },
+        { name: 'confirmation', label: 'The settlement and where it is recorded', type: 'textarea', required: true },
+        { name: 'downstream', label: 'Subcontract claims that flow from it, one a line', type: 'textarea', required: false },
+      ],
+      transform: (values) => ({ fullAndFinal: values.fullAndFinal === true, confirmation: values.confirmation, downstreamClaimRefs: String(values.downstream ?? '').split('\n').map((line) => line.trim()).filter(Boolean) }),
+    });
+  }
+  if (kind === 'downstream') {
+    return command({
+      title: `Close ${button.dataset.ref}`,
+      intent: 'The subcontract claim closes on its own record.',
+      path: `/v1/projects/${projectId}/change-events/${id}/downstream-claims/closure`,
+      submitLabel: 'Close',
+      fields: [{ name: 'note', label: 'How it was settled', type: 'textarea', required: true }],
+      transform: (values) => ({ ref: button.dataset.ref, note: values.note }),
     });
   }
   if (kind === 'forecast') {

@@ -22,6 +22,7 @@ import { loadOffer, offerAction, offerPanel } from '../lib/offer.js';
 import { fundingAction, fundingPanel, loadFunding } from '../lib/funding.js';
 import { changeAction, changesPanel, loadChanges } from '../lib/changes.js';
 import { closeoutAction, closeoutPanel, loadCloseout } from '../lib/closeout.js';
+import { caseAction, casesPanel, loadCases } from '../lib/cases.js';
 
 /**
  * Corporate project control.
@@ -470,6 +471,8 @@ export async function control(root) {
   const changeData = ['CONSTRUCTION', 'COMMISSIONING', 'HANDOVER'].includes(project.phase) && (can('CHANGE_VARIATION', 'R') || can('BUDGET_COST', 'R')) ? await loadChanges(projectId) : null;
   // The financial record after completion, and what supplier obligations would outlive a cancellation.
   const closeoutData = ['CONSTRUCTION', 'COMMISSIONING', 'HANDOVER', 'OPERATIONS'].includes(project.phase) && can('BUDGET_COST', 'R') ? await loadCloseout(projectId) : null;
+  // Cost reviews, supplier failures and delay cases on a live contract.
+  const caseData = ['CONSTRUCTION', 'COMMISSIONING', 'HANDOVER'].includes(project.phase) && can('BUDGET_COST', 'R') ? await loadCases(projectId) : null;
   const people = forecasts && !forecasts.error ? ((await api.get('/v1/users').catch(() => ({ users: [] }))).users ?? []) : [];
   const nameOf = (id) => people.find((person) => person.id === id)?.name ?? id;
 
@@ -788,6 +791,7 @@ export async function control(root) {
       ${acceptancePanel(acceptance)}
       ${forecastPanel(forecasts, nameOf)}
       ${changesPanel(changeData)}
+      ${casesPanel(caseData)}
       ${closeoutPanel(closeoutData)}
 
       ${workstreamPanel(workstreams)}
@@ -2059,6 +2063,12 @@ export async function control(root) {
     const button = event.target.closest('[data-change]');
     if (!button) return;
     if (await changeAction(projectId, changeData, button)) await draw();
+  });
+
+  root.addEventListener('click', async (event) => {
+    const button = event.target.closest('[data-case]');
+    if (!button) return;
+    if (await caseAction(projectId, caseData, button)) await draw();
   });
 
   root.addEventListener('click', async (event) => {
