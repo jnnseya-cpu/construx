@@ -89,6 +89,8 @@ export function packageRegister(ctx: EngineContext, at = new Date().toISOString(
     interfaces: faces.map((face) => ({
       ...face,
       late: lateness(face, at),
+      // Standby accrues per week started while the interface is late, where the week's cost is recorded.
+      standbyExposureMinor: face.weeklyStandbyCostMinor === undefined ? null : Math.ceil(lateness(face, at) / 7) * face.weeklyStandbyCostMinor,
       actions: INTERFACE_ACTIONS[face.state],
       // A producer on another project, named as that project and its package code.
       ...(face.producer.projectId

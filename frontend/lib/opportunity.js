@@ -64,13 +64,26 @@ export function opportunityPanel(position) {
     <div class="actions" style="margin-top:10px">
       ${score ? html`<button class="btn quiet sm" data-opportunity="score">${scoring ? 'Score again' : 'Score the opportunity'}</button>` : ''}
       ${confirm ? html`<button class="btn sm" data-opportunity="confirm">Confirm the score</button>` : ''}
-      ${score ? html`<button class="btn quiet sm" data-opportunity="stage">Record the stage</button><button class="btn quiet sm" data-opportunity="cost">Record bid cost</button>` : ''}
+      ${score ? html`<button class="btn quiet sm" data-opportunity="stage">Record the stage</button><button class="btn quiet sm" data-opportunity="cost">Record bid cost</button><button class="btn quiet sm" data-opportunity="probability">Win probability</button>` : ''}
     </div>
   </section>`;
 }
 
 export async function opportunityAction(projectId, position, button) {
   const kind = button.dataset.opportunity;
+  if (kind === 'probability') {
+    return command({
+      title: 'Chance of winning',
+      intent: 'What the expected value of the bid is weighted by. The latest stands; earlier ones stay on the record.',
+      path: `/v1/projects/${projectId}/opportunity-score/win-probability`,
+      submitLabel: 'Record',
+      fields: [
+        { name: 'percent', label: 'Chance of winning (%)', type: 'number', step: '1', value: position.winProbability?.percent ?? '', required: true },
+        { name: 'basis', label: 'On what grounds', type: 'textarea', required: true },
+      ],
+      transform: (values) => ({ percent: Number(values.percent), basis: values.basis }),
+    });
+  }
   if (kind === 'score') {
     const current = position.scoring?.ratings ?? {};
     return command({

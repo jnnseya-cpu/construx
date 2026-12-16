@@ -225,7 +225,7 @@ export async function coordination(root) {
             html`${face.reference}<div class="sub">${face.title}</div>`,
             html`${face.producerProject ? `${face.producerProject}: ${face.producerCode}` : codeOf(face.producer.packageId)} ${face.producer.scopeKey} → ${codeOf(face.receiver.packageId)} ${face.receiver.scopeKey}${face.required ? '' : html`<div class="sub">Not required for release</div>`}${superseded.get(face.id) ? html`<div class="sub">${badge('Scope changed', 'warn')} ${superseded.get(face.id).key} became ${superseded.get(face.id).successors.join(', ') || 'nothing'}</div>` : ''}`,
             badge(humanise(face.state), statusTone(face.state)),
-            html`${date(face.dueAt)}${face.late ? html`<div class="sub">${badge(`${face.late} day${face.late === 1 ? '' : 's'} late`, 'bad')}</div>` : ''}`,
+            html`${date(face.dueAt)}${face.late ? html`<div class="sub">${badge(`${face.late} day${face.late === 1 ? '' : 's'} late`, 'bad')}</div>` : ''}${face.standbyExposureMinor ? html`<div class="sub">Standby so far ${exact(face.standbyExposureMinor)}</div>` : ''}${face.reliefClause ? html`<div class="sub">Relief: ${face.reliefClause}</div>` : ''}`,
             html`${face.producerLead} → ${face.receiverLead ?? html`<span class="sub">no receiver named</span>`}<div class="sub">Host: ${face.hostOwner}</div>`,
             html`${actions}`,
           ];
@@ -934,6 +934,8 @@ export async function coordination(root) {
           { name: 'dueAt', label: 'Due', type: 'date', required: true },
           { name: 'lagDays', label: 'Lag in days', type: 'number', required: false, value: '0' },
           { name: 'required', label: 'Required before the receiving work is released', type: 'select', required: true, options: [{ value: 'yes', label: 'Yes' }, { value: 'no', label: 'No' }] },
+          { name: 'reliefClause', label: 'Relief clause if it is late', type: 'text', required: false },
+          { name: 'weeklyStandby', label: 'Standby cost a week if it is late (£)', type: 'number', step: '0.01', required: false },
         ],
         transform: (values) => ({
           reference: values.reference,
@@ -947,6 +949,8 @@ export async function coordination(root) {
           dueAt: values.dueAt,
           lagDays: Number(values.lagDays || 0),
           required: values.required !== 'no',
+          ...(values.reliefClause ? { reliefClause: values.reliefClause } : {}),
+          ...(values.weeklyStandby !== '' && values.weeklyStandby !== undefined && values.weeklyStandby !== null ? { weeklyStandbyCostMinor: Math.round(Number(values.weeklyStandby) * 100) } : {}),
         }),
       },
       'Interface recorded',

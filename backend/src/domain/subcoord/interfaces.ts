@@ -65,6 +65,10 @@ export type TradeInterface = {
   dueAt: string;
   lagDays: number;
   required: boolean;
+  /** The clause that relieves the receiver if the producer is late — an OEM load, an outage, an energisation. */
+  reliefClause?: string;
+  /** What a week of the receiver standing by costs, while the interface is late. */
+  weeklyStandbyCostMinor?: number;
   state: InterfaceState;
   reopened: boolean;
   submissions: Array<{ at: string; by: string; note: string; evidence: Array<{ evidenceId: string; hash: string; description: string }>; capturedAt?: string; staleAgainst?: Array<{ reference: string; seen: string; current: string }> }>;
@@ -189,6 +193,8 @@ export type InterfaceInput = {
   dueAt: string;
   lagDays?: number;
   required?: boolean;
+  reliefClause?: string;
+  weeklyStandbyCostMinor?: number;
 };
 
 export function recordInterface(ctx: EngineContext, input: InterfaceInput, idempotencyKey: string | undefined): { interfaceId: string; version: number; state: InterfaceState } {
@@ -222,6 +228,8 @@ export function recordInterface(ctx: EngineContext, input: InterfaceInput, idemp
   const criteria = (input.criteria ?? []).map((criterion, index) => text(criterion, `criteria[${index}]`, 3, 500));
   const lagDays = input.lagDays ?? 0;
   if (!Number.isInteger(lagDays) || lagDays < 0 || lagDays > 365) throw new DomainError('FIELD_INVALID', 'lagDays must be a whole number of days from 0 to 365.', 422);
+  const standby = input.weeklyStandbyCostMinor;
+  if (standby !== undefined && (!Number.isSafeInteger(standby) || standby < 0)) throw new DomainError('FIELD_INVALID', 'weeklyStandbyCostMinor must be a whole number of pence, not negative.', 422, [{ field: 'weeklyStandbyCostMinor', message: 'Whole pence, not negative' }]);
   const id = `${reference}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
   const at = new Date().toISOString();
   write(ctx, {
@@ -241,6 +249,8 @@ export function recordInterface(ctx: EngineContext, input: InterfaceInput, idemp
       dueAt: isoInstant(input.dueAt, 'dueAt'),
       lagDays,
       required,
+      ...(input.reliefClause ? { reliefClause: text(input.reliefClause, 'reliefClause', 2, 300) } : {}),
+      ...(standby !== undefined ? { weeklyStandbyCostMinor: standby } : {}),
       state: 'DRAFT',
       reopened: false,
       submissions: [],

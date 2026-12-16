@@ -4,6 +4,7 @@ import { authorise, write, type EngineContext } from '../engines/context.ts';
 import type { Signatory } from '../group/profile.ts';
 import type { BidResponsePack } from './bidresponse.ts';
 import type { TenderDeliverable } from './tenderintake.ts';
+import { offerEvaluationOf } from './commercialrisk/pricing.ts';
 import { projectTender } from './tenderregister.ts';
 import type { ContractObligation } from './tenderreview.ts';
 
@@ -87,8 +88,18 @@ function current(ctx: EngineContext, invitationId: string): SignOffState {
 export function signOffSnapshot(ctx: EngineContext, area: SignOffArea): { snapshot?: Snapshot; missing?: string } {
   if (area === 'COMMERCIAL') {
     const estimate = ctx.ledger.list(ctx.projectId, 'Estimate').map((record) => record.state).at(-1);
-    if (!estimate) return { missing: 'The job has not been priced.' };
-    return { snapshot: { estimateId: String(estimate.id), totalMinor: Number(estimate.totalMinor ?? 0) } };
+    // The price build-up and the quotations behind it (`commercialrisk/pricing.ts`):
+    // a changed scope line or supplier price changes its digest, and the
+    // commercial approval — at submission here, at award in the contract
+    // acceptance — is stale until given again.
+    const offer = offerEvaluationOf(ctx).digest;
+    if (!estimate && !offer) return { missing: 'The job has not been priced.' };
+    return {
+      snapshot: {
+        ...(estimate ? { estimateId: String(estimate.id), totalMinor: Number(estimate.totalMinor ?? 0) } : {}),
+        ...(offer ? { offer } : {}),
+      },
+    };
   }
   if (area === 'PROGRAMME') {
     const programme = ctx.ledger

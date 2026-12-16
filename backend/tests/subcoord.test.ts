@@ -355,7 +355,7 @@ describe('sponsored seats', () => {
 describe('the interface between civils and electrical', () => {
   it('refuses an interface inside one package, and one that closes a loop', () => {
     refused(() => faces.recordInterface(as('pm'), { reference: 'IF-0', title: 'Self', producer: { packageId: CIV, scopeKey: 'CIV-DUCT-ROUTE' }, receiver: { packageId: CIV, scopeKey: 'CIV-DUCT-TEST' }, producerLead: 'Dan Hale', hostOwner: 'Priya Shah', criteria: ['x x x'], dueAt: iso(5) }, key()), 'INTERFACE_SELF_LINK');
-    duct = faces.recordInterface(as('pm'), { reference: 'IF-DUCT', title: 'Duct route ready for cable pull', producer: { packageId: CIV, scopeKey: 'CIV-DUCT-ROUTE' }, receiver: { packageId: ELE, scopeKey: 'ELE-PULL' }, producerLead: 'Dan Hale', hostOwner: 'Priya Shah', criteria: ['Mandrel proven on every duct', 'Clearance to DWG-C-100 C1'], dueAt: iso(-2) }, key()).interfaceId;
+    duct = faces.recordInterface(as('pm'), { reference: 'IF-DUCT', title: 'Duct route ready for cable pull', producer: { packageId: CIV, scopeKey: 'CIV-DUCT-ROUTE' }, receiver: { packageId: ELE, scopeKey: 'ELE-PULL' }, producerLead: 'Dan Hale', hostOwner: 'Priya Shah', criteria: ['Mandrel proven on every duct', 'Clearance to DWG-C-100 C1'], dueAt: iso(-2), reliefClause: 'Clause 60.1(5) — the client’s other contractor', weeklyStandbyCostMinor: 250_000 }, key()).interfaceId;
     faces.recordInterface(as('pm'), { reference: 'IF-VENT', title: 'Cable in before vent ducting', producer: { packageId: ELE, scopeKey: 'ELE-PULL' }, receiver: { packageId: MEC, scopeKey: 'MEC-VENT' }, producerLead: 'Kim Lowe', receiverLead: 'Ola Price', hostOwner: 'Priya Shah', criteria: ['Cable tray clear'], dueAt: iso(20) }, key());
     assert.throws(
       () => faces.recordInterface(as('pm'), { reference: 'IF-LOOP', title: 'Loop', producer: { packageId: MEC, scopeKey: 'MEC-VENT' }, receiver: { packageId: CIV, scopeKey: 'CIV-DUCT-ROUTE' }, producerLead: 'Ola Price', hostOwner: 'Priya Shah', criteria: ['x x x'], dueAt: iso(5) }, key()),
@@ -367,6 +367,10 @@ describe('the interface between civils and electrical', () => {
     const exceptions = board.exceptionBoard(as('pm')).exceptions;
     assert.ok(exceptions.some((row) => row.rule === 'RECEIVER_MISSING' && row.subject === 'IF-DUCT'));
     assert.ok(exceptions.some((row) => row.rule === 'INTERFACE_LATE' && row.subject === 'IF-DUCT' && row.escalateTo === 'Planner'));
+    // Two days late: a week of standby started, at the cost recorded, with the relief clause carried.
+    const face = board.packageRegister(as('pm')).interfaces.find((entry) => entry.reference === 'IF-DUCT')!;
+    assert.equal(face.standbyExposureMinor, 250_000);
+    assert.match(face.reliefClause ?? '', /60\.1\(5\)/);
     refused(() => faces.agreeInterface(as('pm', v('TradeInterface', duct)), duct, {}, key()), 'INTERFACE_INCOMPLETE');
     faces.agreeInterface(as('pm', v('TradeInterface', duct)), duct, { receiverLead: 'Kim Lowe' }, key());
   });

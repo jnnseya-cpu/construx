@@ -8,6 +8,7 @@ import { signOffSnapshot } from './bidsignoff.ts';
 import { evaluationOf } from './commercialrisk/opportunity.ts';
 import { fundingBlockers } from './commercialrisk/liquidity.ts';
 import { offerEvaluationOf } from './commercialrisk/pricing.ts';
+import { awardComparisonOf } from './commercialrisk/awardcomparison.ts';
 import { quotationPosition } from './commercialrisk/registers.ts';
 
 /**
@@ -180,11 +181,10 @@ function stateOf(ctx: EngineContext): AcceptanceState {
 
 function snapshotFor(ctx: EngineContext, area: AcceptanceArea): Record<string, string | number> | null {
   if (area !== 'COMMERCIAL') return null;
-  const base = signOffSnapshot(ctx, 'COMMERCIAL').snapshot ?? null;
-  // The price build-up and the quotations behind it: a changed build-up or a
-  // changed supplier price leaves the commercial approval stale.
-  const offer = offerEvaluationOf(ctx).digest;
-  return offer ? { ...(base ?? {}), offer } : base;
+  // The same commercial snapshot the bid sign-off takes: the estimate and the
+  // price build-up's digest, so a changed build-up or supplier price leaves the
+  // commercial approval stale here as it does at submission.
+  return signOffSnapshot(ctx, 'COMMERCIAL').snapshot ?? null;
 }
 
 const sameSnapshot = (a: Decision['snapshot'], b: Decision['snapshot']) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
@@ -286,6 +286,8 @@ export function acceptancePosition(ctx: EngineContext): AcceptancePosition {
   const funding = fundingBlockers(ctx);
   for (const line of funding) blockers.push(`Funding: ${line}`);
   for (const line of opportunity) blockers.push(`Opportunity: ${line}`);
+  // C07: a change between the tender and the award contract is reopened until decided.
+  for (const change of awardComparisonOf(ctx).open) blockers.push(`Award: ${change.term} changed from the tender (${change.tender}) to ${change.award} — decide it.`);
   return {
     projectId: ctx.projectId,
     areas,

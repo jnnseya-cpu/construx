@@ -404,6 +404,9 @@ import * as riskIntervention from '../domain/commercialrisk/intervention.ts';
 import * as riskCloseout from '../domain/commercialrisk/closeout.ts';
 import * as riskTermination from '../domain/commercialrisk/termination.ts';
 import { recheck as recheckIssueRule } from '../domain/commercialrisk/rules.ts';
+import * as riskEconomics from '../domain/commercialrisk/economics.ts';
+import * as riskAward from '../domain/commercialrisk/awardcomparison.ts';
+import * as riskCapital from '../domain/commercialrisk/capital.ts';
 import { readConsent, resolveAudience, resolveUnsubscribe, setConsent } from '../messaging/audience.ts';
 import {
   deliveriesFor,
@@ -12862,6 +12865,69 @@ export const ROUTES: Route[] = [
     handler: (platform, ctx) => riskCostToComplete.recordWorkCodeForecasts(projectContext(platform, ctx), body(ctx)),
   },
   {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/opportunity-score/win-probability',
+    description: 'Record the chance of winning, on stated grounds — what the expected value of the bid is weighted by',
+    schema: { type: 'object', required: ['percent', 'basis'], properties: { percent: { type: 'number', minimum: 0, maximum: 100 }, basis: { type: 'string', maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskOpportunity.recordWinProbability(projectContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/offer/economics',
+    readOnly: true,
+    description: 'Win probability × expected contribution less bid spend, with peak funds, credible loss and payback shown separately',
+    handler: (platform, ctx) => riskEconomics.economics(projectContext(platform, ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/projects/:projectId/award-comparison',
+    readOnly: true,
+    description: 'The award contract against the tender: every change reopened until decided, and the clauses no rule compares',
+    handler: (platform, ctx) => riskAward.awardComparison(projectContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/projects/:projectId/award-comparison/decisions',
+    description: 'Decide a change between the tender and the award contract: accepted, to be renegotiated, or declined',
+    schema: { type: 'object', required: ['key', 'decision', 'note'], properties: { key: { type: 'string', maxLength: 80 }, decision: { type: 'string', enum: [...riskAward.AWARD_DECISIONS] }, note: { type: 'string', maxLength: 2000 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskAward.decideAwardChange(projectContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/commercial-risk/hiring-tests',
+    readOnly: true,
+    description: 'Hires tested against the contribution secured and not already allocated, at 1.5× their loaded cost',
+    handler: (platform, ctx) => riskCapital.hiringTests(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/hiring-tests',
+    description: 'Test a hire against unallocated secured contribution and 1.5× its annual loaded cost, and keep the result',
+    schema: { type: 'object', required: ['role', 'annualLoadedCostMinor', 'note'], properties: { role: { type: 'string', maxLength: 200 }, annualLoadedCostMinor: { type: 'integer', minimum: 1 }, note: { type: 'string', maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskCapital.testHiring(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/commercial-risk/distributions',
+    readOnly: true,
+    description: 'Distributions proposed by finance and reviewed by the board against legal availability, stressed liquidity and obligations',
+    handler: (platform, ctx) => riskCapital.distributions(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/distributions',
+    description: 'Propose a distribution; the checks are run and kept, and a failing check holds it',
+    schema: { type: 'object', required: ['amountMinor', 'distributableReservesMinor', 'reservesSource', 'note'], properties: { amountMinor: { type: 'integer', minimum: 1 }, distributableReservesMinor: { type: 'integer', minimum: 0 }, reservesSource: { type: 'string', maxLength: 300 }, note: { type: 'string', maxLength: 2000 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskCapital.proposeDistribution(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/commercial-risk/distributions/:distributionId/approval',
+    description: 'The board approves a distribution — somebody other than the proposer, every check passing as things stand',
+    schema: { type: 'object', required: ['note'], properties: { note: { type: 'string', maxLength: 2000 } }, additionalProperties: false },
+    handler: (platform, ctx) => riskCapital.approveDistribution(tenantContext(platform, ctx), String(ctx.params.distributionId), body(ctx)),
+  },
+  {
     method: 'GET',
     pattern: '/v1/projects/:projectId/financial-closeout',
     readOnly: true,
@@ -14240,6 +14306,8 @@ export const ROUTES: Route[] = [
         dueAt: stringField,
         lagDays: { type: 'integer', minimum: 0, maximum: 365 },
         required: { type: 'boolean' },
+        reliefClause: stringField,
+        weeklyStandbyCostMinor: { type: 'integer', minimum: 0 },
       },
       additionalProperties: false,
     },

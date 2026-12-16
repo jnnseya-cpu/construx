@@ -28,11 +28,34 @@ const status = (value) => value.toLowerCase().replace(/_/g, ' ');
 
 /** The position, or null where this person may not read it. */
 export async function loadAcceptance(projectId) {
-  const [position, quotations] = await Promise.all([
+  const [position, quotations, award] = await Promise.all([
     api.read(`/v1/projects/${projectId}/contract-acceptance`, 'PROCUREMENT_AWARD', 'COMMERCIAL_L3').catch((error) => ({ error })),
     api.read(`/v1/projects/${projectId}/quotations`, 'ESTIMATE_TENDER', 'COMMERCIAL_L3').catch(() => null),
+    api.read(`/v1/projects/${projectId}/award-comparison`, 'CONTRACTS_CLAIMS', 'LEGAL_L4').catch(() => null),
   ]);
-  return position.error ? position : { ...position, register: quotations };
+  return position.error ? position : { ...position, register: quotations, award };
+}
+
+const DECISION = { ACCEPTED: ['Accepted', 'ok'], RENEGOTIATE: ['To renegotiate', 'warn'], DECLINED: ['Declined', 'bad'] };
+
+/** The award contract against the tender: each change reopened until somebody decides it. */
+function awardSection(award) {
+  if (!award || !award.contractId) return '';
+  const decide = can('CONTRACTS_CLAIMS', 'A');
+  return html`<h3 style="margin-top:12px">The award against the tender</h3>
+    ${award.changes.length
+      ? table({
+          headers: ['Term', 'Tendered', 'Award contract', 'Decision', ''],
+          rows: award.changes.map((change) => [
+            change.term,
+            change.tender,
+            change.award,
+            change.decision ? html`${badge(...DECISION[change.decision.decision])}<div class="metric-sub">${change.decision.note}</div>` : badge('Reopened', 'warn'),
+            !change.decision && decide ? html`<button class="btn quiet sm" data-acceptance="award" data-key="${change.key}">Decide</button>` : '',
+          ]),
+        })
+      : html`<div class="metric-sub">No change between the tender and the award contract on the terms that can be compared.</div>`}
+    ${award.notCompared.length ? html`<div class="metric-sub">Read against the award contract by a person, as no rule compares them: ${award.notCompared.join(', ')}.</div>` : ''}`;
 }
 
 const ISSUE = { EXPIRED: 'Expired', UNSUPPORTED: 'No document' };
@@ -99,11 +122,25 @@ export function acceptancePanel(position) {
       : html`<div class="notice warn">Still owed: <ul>${position.blockers.map((line) => html`<li>${line}</li>`)}</ul></div>`}
     ${table({ headers: ['Approval', 'Status', 'Assessment', 'Challenge', 'Decision', ''], rows })}
     ${quotationSection(position.register)}
+    ${awardSection(position.award)}
   </section>`;
 }
 
 /** The forms, opened from the panel's buttons. Returns true when something was recorded. */
 export async function acceptanceAction(projectId, position, button) {
+  if (button.dataset.acceptance === 'award') {
+    return command({
+      title: 'Decide a change from the tender',
+      intent: 'The decision binds this change as it stands; if either side changes again it reopens.',
+      path: `/v1/projects/${projectId}/award-comparison/decisions`,
+      submitLabel: 'Decide',
+      fields: [
+        { name: 'decision', label: 'Decision', type: 'select', options: [{ value: 'ACCEPTED', label: 'Accepted' }, { value: 'RENEGOTIATE', label: 'To renegotiate' }, { value: 'DECLINED', label: 'Declined' }], required: true },
+        { name: 'note', label: 'Why', type: 'textarea', required: true },
+      ],
+      transform: (values) => ({ key: button.dataset.key, decision: values.decision, note: values.note }),
+    });
+  }
   const area = button.dataset.area;
   const entry = position?.areas?.find((item) => item.area === area);
   if (!entry) return false;

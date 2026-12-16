@@ -42,7 +42,7 @@ export async function commercialRisk(root) {
       return 'BASE';
     }
   })();
-  const [bonds, concerns, liabilities, overrides, thresholds, stress, users, buyerRegister, secured, cash, interventionView, issueRegister, closeouts] = await Promise.all([
+  const [bonds, concerns, liabilities, overrides, thresholds, stress, users, buyerRegister, secured, cash, interventionView, issueRegister, closeouts, hires, payouts] = await Promise.all([
     guarded('/v1/commercial-risk/bonds'),
     guarded('/v1/commercial-risk/supplier-concerns'),
     guarded('/v1/commercial-risk/liabilities'),
@@ -56,6 +56,8 @@ export async function commercialRisk(root) {
     guarded('/v1/commercial-risk/interventions'),
     guarded('/v1/commercial-risk/issues'),
     guarded('/v1/commercial-risk/closeouts'),
+    guarded('/v1/commercial-risk/hiring-tests'),
+    guarded('/v1/commercial-risk/distributions'),
   ]);
   const people = users.users ?? [];
   const nameOf = (id) => people.find((person) => person.id === id)?.name ?? id;
@@ -422,6 +424,42 @@ export async function commercialRisk(root) {
         <div class="metric-sub" style="margin-top:6px">Collections, ${date(view.collections.fromDate)} to ${date(view.collections.toDate)}: ${view.collections.percent === null ? 'N/A — nothing fell due' : `${view.collections.percent.toFixed(1)}% settled`} · due ${exact(view.collections.dueMinor)} · disputed ${exact(view.collections.disputedMinor)} · overdue ${exact(view.collections.overdueMinor)}</div>
       </section>
 
+      <section class="card" style="margin-bottom:14px" data-capital>
+        <h2>Hiring and distributions</h2>
+        <p class="metric-sub">A hire is tested against the contribution secured and not already spent — a year of fixed overhead and every hire passed in the last twelve months — and passes at 1.5 times its annual loaded cost. A distribution is proposed by finance and approved for the board by somebody else, each time against legal availability, stressed liquidity and the company’s obligations.</p>
+        ${failed(hires, 'Hiring tests')}
+        ${table({
+          headers: ['Role', 'Loaded cost a year', 'Unallocated', 'Required', 'Result', 'Tested'],
+          align: ['', 'num', 'num', 'num', '', ''],
+          rows: (Array.isArray(hires) ? hires : []).map((test) => [
+            html`<b>${test.role}</b><div class="metric-sub">${test.reasons.join(' ')}</div>`,
+            exact(test.annualLoadedCostMinor),
+            test.unallocatedMinor === null ? 'Unknown' : exact(test.unallocatedMinor),
+            exact(test.requiredMinor),
+            badge(words(test.result), test.result === 'PASS' ? 'ok' : test.result === 'FAIL' ? 'bad' : 'warn'),
+            `${nameOf(test.testedBy)}, ${date(test.testedAt)}`,
+          ]),
+          empty: 'No hire has been tested',
+          emptyDetail: 'Test a permanent hire before it is offered.',
+        })}
+        ${failed(payouts, 'Distributions')}
+        ${table({
+          headers: ['Amount', 'Reserves', 'Checks', 'Status', 'Proposed', ''],
+          align: ['num', 'num', '', '', '', ''],
+          rows: (Array.isArray(payouts) ? payouts : []).map((entry) => [
+            exact(entry.amountMinor),
+            html`${exact(entry.distributableReservesMinor)}<div class="metric-sub">${entry.reservesSource}</div>`,
+            html`${entry.checks.map((check) => html`<div>${badge(check.passed ? 'Met' : 'Not met', check.passed ? 'ok' : 'bad')} ${words(check.key)}<div class="metric-sub">${check.detail}</div></div>`)}`,
+            badge(words(entry.status), entry.status === 'APPROVED' ? 'ok' : entry.status === 'HELD' ? 'bad' : 'info'),
+            `${nameOf(entry.proposal.by)}, ${date(entry.proposal.at)}`,
+            approve && entry.status !== 'APPROVED' ? html`<button class="btn quiet sm" data-risk="approveDistribution" data-id="${entry.id}">Board approval</button>` : '',
+          ]),
+          empty: 'No distribution has been proposed',
+          emptyDetail: 'A dividend or other distribution is proposed here before it is paid.',
+        })}
+        ${approve ? html`<div class="actions" style="margin-top:10px"><button class="btn quiet sm" data-risk="hire">Test a hire</button><button class="btn quiet sm" data-risk="distribution">Propose a distribution</button></div>` : ''}
+      </section>
+
       <section class="card">
         <h2>Thresholds</h2>
         ${failed(thresholds, 'The thresholds')}
@@ -464,6 +502,35 @@ export async function commercialRisk(root) {
   const projectField = (required) => ({ name: 'projectId', label: 'Project', type: 'select', options: required ? projects : [{ value: '', label: 'None — company-wide' }, ...projects], required });
 
   const actions = {
+    hire: () =>
+      run({
+        title: 'Test a hire',
+        intent: 'Against the contribution the company has secured and not already allocated. The result is kept, and a pass allocates the cost for the next twelve months.',
+        path: '/v1/commercial-risk/hiring-tests',
+        submitLabel: 'Test',
+        fields: [
+          { name: 'role', label: 'Role', type: 'text', required: true },
+          { name: 'cost', label: 'Annual loaded cost (£)', type: 'number', step: '0.01', required: true },
+          { name: 'note', label: 'Why the role is needed', type: 'textarea', required: true },
+        ],
+        transform: (values) => ({ role: values.role, annualLoadedCostMinor: toMinor(values.cost), note: values.note }),
+      }, (result) => [result.result === 'PASS' ? 'Passes' : result.result === 'FAIL' ? 'Does not pass' : 'Unknown', result.reasons.join(' ')]),
+    distribution: () =>
+      run({
+        title: 'Propose a distribution',
+        intent: 'The checks are run now and kept. A check that fails holds it; the board approves only when every check passes.',
+        path: '/v1/commercial-risk/distributions',
+        submitLabel: 'Propose',
+        fields: [
+          { name: 'amount', label: 'Amount (£)', type: 'number', step: '0.01', required: true },
+          { name: 'reserves', label: 'Distributable reserves (£)', type: 'number', step: '0.01', required: true },
+          { name: 'reservesSource', label: 'Where the reserves are stated', type: 'text', required: true },
+          { name: 'note', label: 'Purpose', type: 'textarea', required: true },
+        ],
+        transform: (values) => ({ amountMinor: toMinor(values.amount), distributableReservesMinor: toMinor(values.reserves), reservesSource: values.reservesSource, note: values.note }),
+      }, (result) => [result.status === 'HELD' ? 'Held' : 'Proposed', result.checks.filter((check) => !check.passed).map((check) => check.detail).join(' ')]),
+    approveDistribution: (button) =>
+      run({ title: 'Board approval of the distribution', intent: 'Somebody other than the proposer. Every check is run again and must pass now.', path: `/v1/commercial-risk/distributions/${button.dataset.id}/approval`, submitLabel: 'Approve', fields: [{ name: 'note', label: 'Board minute', type: 'textarea', required: true }] }),
     declare: () =>
       run({
         title: 'Declare an intervention',

@@ -214,7 +214,11 @@ type EvaluationState = {
   scorings: Scoring[];
   stages: Array<{ stage: CommitmentStage; valueMinor: number; signed: boolean; note: string; by: string; at: string }>;
   bidCosts: Array<{ id: string; amountMinor: number; description: string; incurredOn: string; by: string; at: string }>;
+  /** The chance of winning, as somebody judged it on stated grounds; the latest is the one in force. */
+  winProbabilities?: WinProbability[];
 };
+
+export type WinProbability = { percent: number; basis: string; by: string; at: string };
 
 export type ScorePosition = {
   /** Unrounded: the bands are applied to this. */
@@ -338,6 +342,19 @@ export function recordBidCost(ctx: EngineContext, input: { amountMinor: number; 
   return evaluationPosition(ctx);
 }
 
+/** The chance of winning, on stated grounds — what the expected value of the bid is weighted by. */
+export function recordWinProbability(ctx: EngineContext, input: { percent: number; basis: string }): EvaluationPosition {
+  authorise(ctx, 'BUSINESS_DEVELOPMENT', 'U');
+  personOnly(ctx, 'A win probability');
+  if (typeof input.percent !== 'number' || !Number.isFinite(input.percent) || input.percent < 0 || input.percent > 100) {
+    throw new DomainError('FIELD_INVALID', 'percent: from 0 to 100', 422, [{ field: 'percent', message: 'From 0 to 100' }]);
+  }
+  const state = loadEvaluation(ctx);
+  const entry: WinProbability = { percent: input.percent, basis: text(input.basis, 'basis', 10, 1000), by: ctx.auth.actorId, at: new Date().toISOString() };
+  saveEvaluation(ctx, { eventType: 'WIN_PROBABILITY_RECORDED', state: { ...state, winProbabilities: [...(state.winProbabilities ?? []), entry] }, reason: `${entry.percent}%: ${entry.basis}` });
+  return evaluationPosition(ctx);
+}
+
 function authoriseBidCost(ctx: EngineContext): void {
   authorise(ctx, 'BUSINESS_DEVELOPMENT', 'U', L3);
 }
@@ -350,7 +367,8 @@ export type EvaluationPosition = {
   stage: EvaluationState['stages'][number] | null;
   securedMinor: number;
   bidCostMinor: number;
-  history: { scorings: number; stages: EvaluationState['stages']; bidCosts: EvaluationState['bidCosts'] };
+  winProbability: WinProbability | null;
+  history: { scorings: number; stages: EvaluationState['stages']; bidCosts: EvaluationState['bidCosts']; winProbabilities: WinProbability[] };
   /** What stands between this opportunity and the award, one line each. */
   blockers: string[];
 };
@@ -383,7 +401,8 @@ export function evaluationOf(ctx: EngineContext): EvaluationPosition {
     stage,
     securedMinor: stage && stage.signed && SECURED.has(stage.stage) ? stage.valueMinor : 0,
     bidCostMinor: state.bidCosts.reduce((sum, entry) => sum + entry.amountMinor, 0),
-    history: { scorings: state.scorings.length, stages: state.stages, bidCosts: state.bidCosts },
+    winProbability: state.winProbabilities?.at(-1) ?? null,
+    history: { scorings: state.scorings.length, stages: state.stages, bidCosts: state.bidCosts, winProbabilities: state.winProbabilities ?? [] },
     blockers,
   };
 }

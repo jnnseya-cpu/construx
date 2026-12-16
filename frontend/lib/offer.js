@@ -26,7 +26,32 @@ const COMPONENTS = [
 ];
 
 export async function loadOffer(projectId) {
-  return api.read(`/v1/projects/${projectId}/offer`, 'ESTIMATE_TENDER', 'COMMERCIAL_L3').catch((error) => ({ error }));
+  const [evaluation, economics] = await Promise.all([
+    api.read(`/v1/projects/${projectId}/offer`, 'ESTIMATE_TENDER', 'COMMERCIAL_L3').catch((error) => ({ error })),
+    api.read(`/v1/projects/${projectId}/offer/economics`, 'ESTIMATE_TENDER', 'COMMERCIAL_L3').catch(() => null),
+  ]);
+  return evaluation.error ? evaluation : { ...evaluation, economics };
+}
+
+/** The expected value of the bid, and beside it — never netted into it — peak funds, credible loss and payback. */
+function economicsSection(economics) {
+  if (!economics) return '';
+  const value = (minor) => (minor === null ? html`<span class="metric-sub">Not known</span>` : exact(minor));
+  return html`<h3 style="margin-top:12px">What the bid is worth</h3>
+    ${table({
+      headers: ['Expected value', 'Win probability', 'Expected contribution', 'Bid spend', 'Peak funds', 'Credible loss', 'Payback'],
+      align: ['num', 'num', 'num', 'num', 'num', 'num', ''],
+      rows: [[
+        value(economics.expectedValueMinor),
+        economics.winProbabilityPercent === null ? html`<span class="metric-sub">Not recorded</span>` : `${economics.winProbabilityPercent}%`,
+        value(economics.expectedContributionMinor),
+        exact(economics.bidSpendMinor),
+        html`${value(economics.peakFundsMinor)}${economics.peakDate ? html`<div class="metric-sub">${economics.peakDate}</div>` : ''}`,
+        value(economics.credibleLossMinor),
+        economics.paybackDate ?? html`<span class="metric-sub">Not within the movements</span>`,
+      ]],
+    })}
+    ${economics.missing.length ? html`<ul class="metric-sub">${economics.missing.map((line) => html`<li>${line}</li>`)}</ul>` : ''}`;
 }
 
 export function offerPanel(evaluation) {
@@ -58,6 +83,7 @@ export function offerPanel(evaluation) {
           })}
           <div class="metric-sub">Coverage: ${evaluation.coverage.percent === null ? 'no material' : `${evaluation.coverage.percent}% of ${exact(evaluation.coverage.materialMinor)}`}</div>`
       : notice('No build-up has been recorded. The commercial approval is assessed on the estimate alone until one is.', 'info')}
+    ${economicsSection(evaluation.economics)}
     <div class="actions" style="margin-top:10px">
       ${build ? html`<button class="btn quiet sm" data-offer="build">${evaluation.build ? 'Record a new version' : 'Record the build-up'}</button>` : ''}
       <button class="btn quiet sm" data-offer="compare">Markup or margin?</button>

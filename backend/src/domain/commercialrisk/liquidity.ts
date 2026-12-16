@@ -538,7 +538,7 @@ export type ReleaseEvaluation = {
 };
 
 /** The project's own movements, base and stressed. Its stress is its own STRESS-scenario movements where recorded, else the combined library. */
-function projectMovements(ctx: EngineContext, projectId: string): { base: Movement[]; stressed: Movement[] } {
+export function projectMovements(ctx: EngineContext, projectId: string): { base: Movement[]; stressed: Movement[] } {
   const events = cashEvents(ctx).filter((event) => event.projectId === projectId);
   const base = events.filter((event) => !event.sourceId.startsWith('stress:'));
   const explicit = events.filter((event) => event.sourceId.startsWith('stress:'));

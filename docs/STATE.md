@@ -41866,15 +41866,66 @@ records the T04 hire on the Control screen (£450,000, £350,000 unmatched,
 awaiting finance), declares a level 3 intervention with its freeze and closes
 an issue on its proof.
 
+**What a bid is worth (C02)** (`economics.ts`, on the price build-up panel):
+win probability — recorded on the opportunity with its grounds, the latest in
+force (`POST …/opportunity-score/win-probability`) — × expected contribution
+(the offered price less every cost line but allocated overhead), less the bid
+spend recorded; beside it and never netted into it, peak funds and their date
+and the credible loss from the job's dated cash movements, and payback — the
+first movement after the lowest point that brings the running balance back to
+zero. A figure the record cannot give is not known, with the reason, never
+zero. Worked: £1,108,695.65 offered on £1,020,000 of cost (£70,000 overhead) is
+£158,695.65 of contribution; at 40% with £20,000 of bid spend, £43,478.26.
+
+**Revalidation at submission and award (C02/C07).** The bid sign-off's
+commercial snapshot now carries the price build-up's digest — its version and
+every quotation's validity and amount — so a changed scope line or supplier
+price leaves the commercial approval stale at submission exactly as it already
+did at award; the contract acceptance reads the same snapshot rather than
+building its own. At purchase order the existing budget check holds every
+order to the approved budget per cost code (`COMMITMENT_EXCEEDS_BUDGET`).
+
+**The award against the tender (C07)** (`awardcomparison.ts`, on the five
+approvals panel): once the award contract is on the record it is compared with
+the tender where both sides state a term in comparable form — the contract sum
+against the tendered price (build-up, else locked bid pack, else estimate), the
+form against the form the tender named, the defects period against the
+tender's defects clause in months, and every qualification the bid was priced
+on against those the contract carries. Each difference is reopened: it blocks
+acceptance at award (`Award: …`) until somebody with contract approval
+authority decides it — accepted, to renegotiate or declined — and a decision
+binds only the change as it was, so a later move on either side reopens it.
+The tender's other stated clauses are listed by name to be read by a person.
+
+**Hiring and distributions (C11)** (`capital.ts`, section *Hiring and
+distributions*). A hire passes when secured contribution — every opportunity at
+a signed call-off or unconditionally funded stage, at its build-up's
+contribution rate — less a year of fixed overhead and every hire passed in the
+last twelve months is at least 1.5 times its annual loaded cost; a secured
+opportunity with no build-up, or no recorded overhead, makes it unknown. A
+distribution is proposed by finance and approved for the board by somebody
+else (`APPROVAL_NOT_INDEPENDENT`); both run the checks — no more than the
+distributable reserves stated, with their source; a stress test in the last 30
+days that holds with room for it; no forecast deficit, no open level 3 or 4
+intervention, no freeze, funding headroom still positive after it. A failing
+check holds it, and the board cannot approve it while one does
+(`DISTRIBUTION_CHECKS_FAIL`).
+
+**OEM dependencies (C04)**: a trade interface now carries its relief clause and
+the weekly cost of the receiver standing by; while it is late the standby
+accrues per week started and is shown on the coordination register beside the
+days late.
+
+Tests `tests/commercialdecisions.test.ts` (5) and an assertion in
+`tests/subcoord.test.ts`. Walked: the acceptance walk records the win
+probability through the panel and reads £63,478.26 on the offer panel.
+
 **What is partial, against the uploaded specification** (CONSTRUX Commercial Risk
-Specification): this section and the five approvals now cover C01, C02 pricing
-and quotation coverage, C04's termination exposure, C05–C09, C10, C11's
-intervention levels, C12 and fixtures T01–T13. Not yet built, and recorded so it
-is not mistaken for done: C02 purchase-order revalidation and expected value;
-C07 contract comparison at award reopening changes from the tender terms; C11's
-hiring test (against unallocated secured contribution and 1.5× loaded cost) and
-distribution review (finance and board review of legal availability, stressed
-liquidity and obligations); and, for C04's OEM dependencies, the relief clause
-and weekly standby cost — the trade interfaces (`subcoord/interfaces.ts`)
-already carry the controlling party, the required date, the acceptance record
-and the release block on a required interface, and not those two.
+Specification): C01–C12 and fixtures T01–T13 are built. Two things are narrower
+than the text, and recorded so they are not mistaken for more: at purchase
+order the supplier's price is held to the approved budget per cost code, not
+compared quotation by quotation with the one the tender relied on — a
+purchase-order line carries no key back to a tender quotation to compare
+against; and the award comparison compares the terms both sides state in
+comparable form (sum, form, defects period, qualifications), listing the
+tender's other clauses for a person to read rather than judging them.

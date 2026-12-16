@@ -183,6 +183,14 @@ try {
   ok('the opportunity is scored through the panel: 100.0, eligible');
   if ((await scorer.page.locator('[data-opportunity="confirm"]').count()) === 0) ok('the estimator is not offered confirming their own score');
   else fail('the estimator is not offered confirming their own score');
+  // The chance of winning, and with it the expected value on the offer panel.
+  await scorer.page.click('[data-opportunity="probability"]');
+  await submitForm(scorer.page, { percent: '40', basis: 'Shortlisted with two others on a price-quality split of 60:40.' });
+  await scorer.page.waitForFunction(() => /What the bid is worth/i.test(document.querySelector('[data-offer-panel]')?.textContent ?? '') && /40%/.test(document.querySelector('[data-offer-panel]')?.textContent ?? ''), null, { timeout: 10_000 });
+  const worth = await scorer.page.locator('[data-offer-panel]').innerText();
+  // 40% of £158,695.65 of contribution, with no bid spend recorded.
+  if (/£63,478\.26/.test(worth)) ok('the offer panel weighs the contribution by the 40% chance of winning: £63,478.26');
+  else fail('the expected value is shown', worth.slice(-500));
   await scorer.close();
   const confirmer = await as(md);
   await confirmer.page.click('[data-opportunity="confirm"]');
