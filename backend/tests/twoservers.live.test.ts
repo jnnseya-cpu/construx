@@ -123,7 +123,7 @@ async function stop(child: ChildProcess | undefined): Promise<void> {
 }
 
 let sequence = 0;
-async function registerRisk(base: string, idempotencyKey?: string): Promise<Response> {
+async function registerRisk(base: string, idempotencyKey?: string, number?: number): Promise<Response> {
   sequence += 1;
   return fetch(`${base}/v1/projects/${projectId}/risk`, {
     method: 'POST',
@@ -133,7 +133,7 @@ async function registerRisk(base: string, idempotencyKey?: string): Promise<Resp
       ...(idempotencyKey ? { 'idempotency-key': idempotencyKey } : {}),
     },
     body: JSON.stringify({
-      title: `Two servers risk ${sequence}`,
+      title: `Two servers risk ${number ?? sequence}`,
       category: 'COMMERCIAL',
       probability: 0.3,
       costImpact: { optimistic: 1_000, mostLikely: 2_000, pessimistic: 5_000 },
@@ -227,14 +227,19 @@ describe('two servers take writes on one Postgres', { skip: LIVE ? false : 'set 
 
   it('a command retried under the same Idempotency-Key through the follower is recorded once', async () => {
     const key = `two-servers-${Date.now()}`;
-    const first = await registerRisk(followerUrl, key);
-    const second = await registerRisk(followerUrl, key);
+    // A retry is the same request again: the same body under the same key.
+    const number = sequence + 1;
+    const first = await registerRisk(followerUrl, key, number);
+    const second = await registerRisk(followerUrl, key, number);
     assert.equal(first.status, 201);
     assert.equal(second.status, 201);
     const a = (await first.json()) as { riskId: string };
     const b = (await second.json()) as { riskId: string };
     assert.equal(a.riskId, b.riskId);
     assert.equal(second.headers.get('x-ledger-caught-up'), 'true');
+    // A different request under a key already used is refused, not answered with the first one's outcome.
+    const different = await registerRisk(followerUrl, key, number + 1000);
+    assert.equal(different.status, 409);
   });
 
   it('commands sent to both servers at the same moment make one record whose every chain hash verifies', async () => {
