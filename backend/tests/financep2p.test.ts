@@ -7,6 +7,7 @@ import * as cash from '../src/domain/finance/cashforecast.ts';
 import { financeAddDays, financeAddMonths } from '../src/domain/finance/calc.ts';
 import * as common from '../src/domain/finance/common.ts';
 import * as ledger from '../src/domain/finance/ledger.ts';
+import * as reports from '../src/domain/finance/reports.ts';
 import * as p2p from '../src/domain/finance/p2p.ts';
 import * as setup from '../src/domain/finance/setup.ts';
 import * as authority from '../src/domain/purchasing/authority.ts';
@@ -214,6 +215,16 @@ describe('AP-01 — PO £10k, £4k received, £4k invoiced plus VAT, paid', () =
     assert.equal(sub(p2p.GRNI_SUB, order.id, '2030'), 0, 'GRNI clears');
     assert.equal(ledger.postedLines(books(controller), { account: '5020', projectId: project }).reduce((sum, line) => sum + line.debitMinor - line.creditMinor, 0), 4_000_00, 'cost stays £4,000');
     assert.equal(sub(p2p.AP_SUB, payableId, '2000'), -4_800_00);
+  });
+
+  it('the creditor stands in the creditors ageing by its due date, with its payment-notice status and the control account beside it (§13.4)', () => {
+    const aged = reports.ageing(books(controller), { side: 'AP' });
+    const item = aged.items.find((entry) => entry.id === payableId)!;
+    assert.equal(item.owedMinor, 4_800_00);
+    assert.equal(item.party, 'Northstone Civils Ltd');
+    assert.match(item.notice, /^No payment notice on file; final date \d{4}-\d{2}-\d{2}$/);
+    assert.equal(aged.totalMinor, 4_800_00);
+    assert.deepEqual(aged.control, { accounts: ['2000', '2010'], balanceMinor: 4_800_00, differenceMinor: 0 });
   });
 
   it('the payment the bank proved clears the creditor once, however often the run is repeated', () => {

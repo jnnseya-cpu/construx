@@ -613,7 +613,10 @@ export function runPosting(ctx: EngineContext): PostingRun {
 
 // -------------------------------------------------------------------- views
 
-const ageBucket = (due: string, today: string): string => {
+export const AGE_BUCKETS = ['Not yet due', '1–30 days overdue', '31–60 days overdue', '61–90 days overdue', 'Over 90 days overdue'] as const;
+
+/** Which ageing column a balance due on `due` falls in at `today`. One definition for both ledgers. */
+export const ageBucket = (due: string, today: string): (typeof AGE_BUCKETS)[number] => {
   if (due >= today) return 'Not yet due';
   const days = Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${due}T00:00:00Z`)) / 86_400_000);
   return days <= 30 ? '1–30 days overdue' : days <= 60 ? '31–60 days overdue' : days <= 90 ? '61–90 days overdue' : 'Over 90 days overdue';
@@ -629,11 +632,15 @@ export function purchaseLedger(ctx: EngineContext, today = nowIso().slice(0, 10)
   guardRead(ctx);
   const orders = ordersById(ctx);
   const reviews = tenantList<PayableReview>(ctx, 'PayableReview');
+  const requestsById = new Map(tenantList<PaymentRequest>(ctx, 'PaymentRequest').map((request) => [request.id, request]));
   const creditors = reviews
     .map((review) => {
       const ap = review.basis === 'CONTRACT' ? SUBCONTRACT_AP : TRADE_AP;
       const balance = -subledgerBalance(ctx, { type: AP_SUB, id: review.id }, ap);
-      return { payableId: review.id, reference: review.requestReference, supplier: review.supplierName, document: review.documentReference, projectId: review.projectId, dueDate: review.dueDate, finalDate: review.finalDate, balanceMinor: balance, age: ageBucket(review.dueDate, today) };
+      // The payment notice purchasing served on the request, as served: the date and whether it was delivered.
+      const served = requestsById.get(review.requestId)?.notice;
+      const notice = served ? { servedOn: served.servedOn, outcome: served.outcome } : null;
+      return { payableId: review.id, reference: review.requestReference, supplier: review.supplierName, document: review.documentReference, projectId: review.projectId, dueDate: review.dueDate, finalDate: review.finalDate, balanceMinor: balance, age: ageBucket(review.dueDate, today), notice };
     })
     .filter((row) => row.balanceMinor !== 0)
     .sort((a, b) => a.dueDate.localeCompare(b.dueDate));

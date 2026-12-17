@@ -35,8 +35,10 @@
  * calendar and the statutory pack's filing label on the same tab; asks the
  * finance assistant for a close commentary, is shown the price first and,
  * with no provider cleared for the company's figures, is told plainly the
- * draft is written by hand; treasury pays the net pay; and a company outside
- * any group is told so.
+ * draft is written by hand; proposes the year's budget, which a director
+ * approves, and reads the month against it, the cash flow reconciled and the
+ * debtors aged, and downloads the report shown; treasury pays the net pay;
+ * and a company outside any group is told so.
  *
  *   npm install --no-save playwright-core
  *   node tools/financewalk.mjs
@@ -660,6 +662,45 @@ try {
     const text = await view(closeDecider.page);
     if (!/cleared for its commercial figures/.test(text)) throw new Error('the reason it was written by hand is not given');
     if (/I used it/.test(text)) throw new Error('a run that drafted nothing is offered as a draft');
+  });
+  await step('the controller proposes the year’s budget, and is not offered its approval', async () => {
+    await tab(closeDecider.page, 'data-fin-tab', 'budget');
+    await waitFor(closeDecider.page, /The company budget/);
+    await act(closeDecider.page, '[data-fin="budget-propose"]', { lines: '4000 | 1200000\n6010 | 30000', basis: 'The yard contract’s programme and the lease schedule for the office' });
+    await waitFor(closeDecider.page, /revision 1\s*proposed/);
+    const text = await view(closeDecider.page);
+    if (/Approve/.test(text)) throw new Error('the proposer is offered the approval of their own budget');
+    if (!/Waiting for a director who did not propose it/.test(text)) throw new Error('nothing says who must decide it');
+  });
+  const budgetSigner = await as(director, 'finance');
+  await step('a director approves the budget as proposed', async () => {
+    await tab(budgetSigner.page, 'data-fin-tab', 'budget');
+    await waitFor(budgetSigner.page, /revision 1\s*proposed/);
+    await act(budgetSigner.page, '[data-fin="budget-approve"]');
+    await waitFor(budgetSigner.page, /revision 1\s*approved/);
+  });
+  await budgetSigner.close();
+  await step('the controller reads this month against the budget, the cash flow reconciled, debtors aged, and downloads what is shown', async () => {
+    const page = closeDecider.page;
+    const monthStart = `${today.slice(0, 7)}-01`;
+    const monthEnd = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)), 0)).toISOString().slice(0, 10);
+    await tab(page, 'data-fin-tab', 'reports');
+    await page.fill('[data-fin-from]', monthStart);
+    await page.fill('[data-fin-to]', monthEnd);
+    await page.click('[data-fin-report="cmp"]');
+    await waitFor(page, /Approved budget .*-r1/);
+    if (!/Variance to budget/i.test(await view(page))) throw new Error('no variance column');
+    await page.click('[data-fin-report="cf"]');
+    await waitFor(page, /Reconciled: opening cash/);
+    await page.click('[data-fin-report="ar"]');
+    await waitFor(page, /The ledger agrees: control account 1100|control account 1100 holds .* different from the items below/);
+    await page.click('[data-fin-report="cf"]');
+    await waitFor(page, /Reconciled: opening cash/);
+    const [download] = await Promise.all([page.waitForEvent('download', { timeout: 20_000 }), page.click('[data-fin-export]')]);
+    if (!/^cash-flow-\d{4}-\d{2}-\d{2}\.csv$/.test(download.suggestedFilename())) throw new Error(`unexpected file ${download.suggestedFilename()}`);
+    const { readFileSync } = await import('node:fs');
+    const csv = readFileSync(await download.path(), 'utf8');
+    if (!/Prepared for,Financial Controller/.test(csv) || !/Drawn from posted sequence,\d+,sha256:/.test(csv) || !/Closing cash/.test(csv)) throw new Error(`the export lacks its heading or figures: ${csv.slice(0, 400)}`);
   });
   await step('the group tab says this company is in no group', async () => {
     await tab(closeDecider.page, 'data-fin-tab', 'group');

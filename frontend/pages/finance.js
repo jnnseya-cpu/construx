@@ -6,6 +6,7 @@ import { ASSIST_TABS, assistClick, assistCommands, assistView, loadAssist } from
 import { CLOSE_TABS, closeChange, closeClick, closeCommands, closeView, loadClose } from './financeclose.js';
 import { COMMERCIAL_TABS, commercialClick, commercialCommands, commercialView, loadCommercial } from './financecommercial.js';
 import { OPS_TABS, loadOps, opsClick, opsCommands, opsView } from './financeops.js';
+import { BUDGET_TABS, MORE_REPORT_BUTTONS, budgetCommands, budgetView, loadBudget, remember, reportsClick } from './financereports.js';
 
 /**
  * CONSTRUX Commercial & Finance — the company's books.
@@ -22,6 +23,7 @@ const TABS = [
   ['books', 'Books'],
   ['journals', 'Journals'],
   ['reports', 'Reports'],
+  ...BUDGET_TABS,
   ['periods', 'Periods and close'],
   ['chart', 'Chart of accounts'],
   ...COMMERCIAL_TABS,
@@ -185,6 +187,7 @@ function reportsCard() {
       <button class="btn quiet sm" data-fin-report="pnl">Profit and loss</button>
       <button class="btn quiet sm" data-fin-report="bs">Balance sheet</button>
       <button class="btn quiet sm" data-fin-report="tb">Trial balance</button>
+      ${MORE_REPORT_BUTTONS}
     </div>
     <div data-fin-report-out aria-live="polite"></div>
   </section>`;
@@ -323,6 +326,7 @@ export async function finance(root) {
   const commercial = COMMERCIAL_TABS.some(([id]) => id === tab) ? await loadCommercial(tab) : null;
   const close = CLOSE_TABS.some(([id]) => id === tab) ? await loadClose(tab) : null;
   const assist = ASSIST_TABS.some(([id]) => id === tab) ? await loadAssist() : null;
+  const budget = BUDGET_TABS.some(([id]) => id === tab) && view.settings ? await loadBudget() : null;
 
   render(
     root,
@@ -334,6 +338,7 @@ export async function finance(root) {
       ${tab === 'books' ? booksCard(view, may) : ''}
       ${tab === 'journals' ? journalsCard(view, journals.journals, may) : ''}
       ${tab === 'reports' ? (view.settings ? reportsCard() : notice('Set up the books first.', 'info')) : ''}
+      ${BUDGET_TABS.some(([id]) => id === tab) ? (budget ? budgetView(budget, may, view) : notice('Set up the books first.', 'info')) : ''}
       ${tab === 'periods' ? periodsCard(view, may) : ''}
       ${tab === 'chart' ? chartCard(chart.accounts, may, view.settings) : ''}
       ${commercial ? commercialView(tab, commercial, may, view) : ''}
@@ -350,6 +355,7 @@ export async function finance(root) {
     ...(commercial ? commercialCommands(commercial, view) : {}),
     ...(close ? closeCommands(close, view) : {}),
     ...(assist ? assistCommands(assist, view) : {}),
+    ...(budget ? budgetCommands(budget, view) : {}),
     setup: () => ({
       title: 'Set up the books',
       intent: 'The legal entity is this company. The starter chart and the first year’s twelve periods come with the set-up; a director other than you activates the books once the opening balances are posted.',
@@ -606,11 +612,15 @@ export async function finance(root) {
       await draw();
       return;
     }
+    if (await reportsClick(event, show, () => ({ ...range(), project: out('[data-fin-project]')?.value }))) return;
     const report = event.target.closest('[data-fin-report]');
     if (report) {
       const { from, to } = range();
       const project = out('[data-fin-project]')?.value;
       const kind = report.dataset.finReport;
+      if (kind === 'pnl') remember('pnl', { from, to, ...(project ? { projectId: project } : {}) });
+      if (kind === 'bs') remember('balance-sheet', { asOf: to });
+      if (kind === 'tb') remember('trial-balance', { asOf: to });
       if (kind === 'pnl') await show('[data-fin-report-out]', () => api.get(`/v1/finance/reports/pnl?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}${project ? `&projectId=${encodeURIComponent(project)}` : ''}`), pnlView);
       if (kind === 'bs') await show('[data-fin-report-out]', () => api.get(`/v1/finance/reports/balance-sheet?asOf=${encodeURIComponent(to)}`), bsView);
       if (kind === 'tb') await show('[data-fin-report-out]', () => api.get(`/v1/finance/trial-balance?asOf=${encodeURIComponent(to)}`), tbView);
@@ -619,6 +629,7 @@ export async function finance(root) {
     const gl = event.target.closest('[data-fin-gl]');
     if (gl) {
       const { from, to } = range();
+      remember('general-ledger', { account: gl.dataset.finGl, from, to });
       await show('[data-fin-report-out]', () => api.get(`/v1/finance/ledger?account=${encodeURIComponent(gl.dataset.finGl)}&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`), glView);
       return;
     }

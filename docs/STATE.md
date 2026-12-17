@@ -42703,6 +42703,60 @@ obligations calendar lists VAT and CIS periods once they have ended.
   `tools/financewalk.mjs` has the controller read the price and ask for a
   close commentary, and be told plainly it is written by hand.
 
+
+### The management reports and the company budget (specification §13.4)
+
+- **The company budget** (`budget.ts`, `/v1/finance/budgets`): one per
+  financial year, by income and expense account and period, in the sign the
+  profit and loss reads; twelve monthly figures or an annual one phased evenly
+  (the odd pence in the last month). A controller or accountant proposes it
+  with its basis; a director who did not propose it approves that exact
+  content by hash or returns it with a reason. Only one proposal waits at a
+  time; a newly approved revision supersedes the last, never edits it.
+- **Profit and loss with comparatives** (`comparativePnl`): the range beside
+  the range before it (the same number of whole periods, or of days), the
+  same range a year earlier, the year to date and the approved budget, with
+  the variance (favourable positive). A column the books cannot give — before
+  they began, or a budget for a range that is not whole periods or has no
+  approved budget — is empty with its reason, never nil. A project's report
+  has no company-budget column: it is measured on its CVR.
+- **Ageing** (`ageing`): debtors from the sales ledger and creditors from the
+  purchase ledger, as at today, in one set of columns (not yet due, 1–30,
+  31–60, 61–90, over 90 days overdue — `AGE_BUCKETS` in `p2p.ts`, used by
+  both), by party and item, with each debt's chasing and each payable's
+  payment notice (served on, delivered or failed, and its final date), and
+  the control account beside the total so a difference is seen.
+- **Direct cash flow** (`cashFlow`): every posted journal in the range that
+  touched a cash account, each line opposite the cash under what it was —
+  receipts from customers, suppliers and subcontractors, employees, taxes and
+  deductions, investing, financing, group companies, transfers in transit,
+  opening balances, suspense — reconciled from opening to closing cash (a
+  transfer between the company's own cash accounts is no flow; restricted cash
+  is in the reconciliation and shown apart), with cash conversion as
+  operating cash over operating profit and its denominator named.
+- **Export** (`POST /v1/finance/reports/export`): the report on screen — trial
+  balance, P&L, P&L with comparatives, balance sheet, a ledger account, either
+  ageing, the cash flow — as a UTF-8 CSV headed by the company, currency,
+  basis, filters, the posted sequence and hash, when it was generated and who
+  it was prepared for. It carries the figures the screen shows and no more;
+  text that opens like a formula is written as text, amounts stay numbers.
+- **Screens**: the Reports tab gains *Against budget and comparatives*, *Cash
+  flow*, *Debtors ageing*, *Creditors ageing* and *Download the report shown*;
+  a Budget tab proposes and decides the budget
+  (`frontend/pages/financereports.js`).
+- Tests: `financereports.test.ts` (the budget's proposal, refusals, approval
+  and supersession; comparatives with budget and variance; the cash flow
+  reconciled; debtors ageing with chasing and control; the export's heading,
+  watermark and formula guard; refusals), `financep2p.test.ts` (a creditor in
+  the creditors ageing with its notice status and control account).
+  `tools/financewalk.mjs` proposes a budget as the controller, approves it as
+  the director, reads the month against it, the cash flow and debtors ageing,
+  and downloads the CSV.
+- **Not built (and not claimed):** XLSX and PDF exports (CSV only — zero
+  runtime dependencies is settled; a browser prints the screen); P&L by
+  business unit or by trade (posted lines carry the project, not a business
+  unit; the trade lives on the cost code in purchasing); ageing at a past
+  date (ageing is as at today); a budget for the balance sheet or cash.
 **Recorded, not fixed (unrelated to the add-on):** `tools/walk.mjs` launches
 Chromium from a hardcoded `/opt/pw-browsers/chromium-1194/…` path, so it fails
 wherever another build is installed; the other walks read

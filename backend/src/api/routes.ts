@@ -398,6 +398,7 @@ import * as riskLiquidity from '../domain/commercialrisk/liquidity.ts';
 import * as finAssets from '../domain/finance/assets.ts';
 import * as finAssist from '../domain/finance/assist.ts';
 import * as finBank from '../domain/finance/bank.ts';
+import * as finBudget from '../domain/finance/budget.ts';
 import * as finCis from '../domain/finance/cisreturns.ts';
 import * as finCloseReview from '../domain/finance/closereview.ts';
 import * as finConsolidation from '../domain/finance/consolidation.ts';
@@ -12820,6 +12821,93 @@ export const ROUTES: Route[] = [
     readOnly: true,
     description: 'The balance sheet at a date (?asOf=)',
     handler: (platform, ctx) => finReports.balanceSheet(tenantContext(platform, ctx), { asOf: ctx.query.get('asOf') ?? new Date().toISOString().slice(0, 10) }),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/reports/comparative-pnl',
+    readOnly: true,
+    description: 'Profit and loss for a range (?from=&to=) beside the range before it, the same range a year earlier, the year to date and the approved budget with the variance; for one project (?projectId=) without the company budget',
+    handler: (platform, ctx) =>
+      finReports.comparativePnl(tenantContext(platform, ctx), { from: ctx.query.get('from') ?? '', to: ctx.query.get('to') ?? '', ...(ctx.query.get('projectId') ? { projectId: ctx.query.get('projectId')! } : {}) }),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/reports/ageing',
+    readOnly: true,
+    description: 'Debtors (?side=AR) or creditors (?side=AP) by how late, as at today, with each balance’s chasing or payment-notice status and the control account beside it',
+    handler: (platform, ctx) => finReports.ageing(tenantContext(platform, ctx), { side: ctx.query.get('side') ?? '' }),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/reports/cash-flow',
+    readOnly: true,
+    description: 'The direct cash flow for a range (?from=&to=): every journal that moved cash, by what was opposite it, reconciled from opening to closing cash, with cash conversion',
+    handler: (platform, ctx) => finReports.cashFlow(tenantContext(platform, ctx), { from: ctx.query.get('from') ?? '', to: ctx.query.get('to') ?? '' }),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/reports/export',
+    binary: true,
+    readOnly: true,
+    description: 'A finance report as a CSV file: the same figures the screen shows, headed by the company, currency, range and the posted sequence it was drawn from, and watermarked with who it was prepared for',
+    schema: {
+      type: 'object',
+      required: ['report'],
+      properties: {
+        report: { type: 'string', enum: [...finReports.EXPORTABLE] },
+        from: { type: 'string', maxLength: 10 },
+        to: { type: 'string', maxLength: 10 },
+        asOf: { type: 'string', maxLength: 10 },
+        account: { type: 'string', maxLength: 20 },
+        projectId: { type: 'string', maxLength: 200 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      const actorId = company.auth.actorId;
+      return finReports.exportReport(company, body(ctx), { id: actorId, name: platform.users(company.tenantId).find((user) => user.id === actorId)?.name ?? actorId });
+    },
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/budgets',
+    readOnly: true,
+    description: 'The company budget by financial year and revision: proposed, approved, returned and superseded',
+    handler: (platform, ctx) => finBudget.budgets(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/budgets',
+    description: 'Propose the company budget for a financial year, by income and expense account: twelve monthly amounts or one annual amount phased evenly, with the basis it was built on',
+    schema: {
+      type: 'object',
+      required: ['yearStart', 'lines', 'basis'],
+      properties: {
+        yearStart: { type: 'string', maxLength: 10 },
+        basis: { type: 'string', minLength: 10, maxLength: 2000 },
+        lines: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 120,
+          items: {
+            type: 'object',
+            required: ['account'],
+            properties: { account: { type: 'string', maxLength: 20 }, annualMinor: { type: 'integer', minimum: 0 }, monthsMinor: { type: 'array', minItems: 12, maxItems: 12, items: { type: 'integer', minimum: 0 } } },
+            additionalProperties: false,
+          },
+        },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => finBudget.proposeBudget(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/budgets/:budgetId/decision',
+    description: 'A director who did not propose the budget approves the exact content read (by hash), superseding the last approved revision, or returns it with a reason',
+    schema: { type: 'object', required: ['decision', 'contentHash'], properties: { decision: { type: 'string', enum: ['APPROVE', 'RETURN'] }, contentHash: { type: 'string', minLength: 10, maxLength: 200 }, note: { type: 'string', maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finBudget.decideBudget(tenantContext(platform, ctx), ctx.params.budgetId as string, body(ctx)),
   },
   {
     method: 'GET',

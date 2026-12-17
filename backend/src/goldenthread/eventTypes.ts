@@ -3424,6 +3424,9 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('FINANCE_LEASE_MONTH_POSTED', 'FinanceLease', 'UPDATE', 'COMMERCIAL'),
   def('FINANCE_ASSIST_RUN_RECORDED', 'FinanceAssistRun', 'CREATE', 'COMMERCIAL', { aiAllowed: true }),
   def('FINANCE_ASSIST_DRAFT_DECIDED', 'FinanceAssistRun', 'UPDATE', 'COMMERCIAL'),
+  def('FINANCE_BUDGET_PROPOSED', 'FinanceBudget', 'CREATE', 'COMMERCIAL'),
+  def('FINANCE_BUDGET_DECIDED', 'FinanceBudget', 'UPDATE', 'COMMERCIAL'),
+  def('FINANCE_BUDGET_SUPERSEDED', 'FinanceBudget', 'UPDATE', 'COMMERCIAL'),
 ];
 
 /**
