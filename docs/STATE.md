@@ -42681,6 +42681,13 @@ obligations calendar lists VAT and CIS periods once they have ended.
   is billed. Each task's price is shown before it is asked
   (`/v1/finance/assist/estimate`, and the command quotes again), at **twice the
   ordinary AI rate** like all add-on AI work (`finance_` in `addonai.ts`).
+- **An identical ask is answered from the earlier draft** (§14.4). Each run
+  keeps a `requestHash` of the task, the subject, the facts, the instruction,
+  the rules and the provider the company's clearance would use. Asking again
+  while that draft is open or used — same books, same clearance — returns it:
+  nothing is sent and nothing is charged. Once the books move, the clearance
+  changes, or the draft is rejected (or came back empty), the next ask goes to
+  the model again.
 - **Not built (and not claimed) among the specification's AI agents:** the
   receipt-reading expense agent and anything else that starts from OCR; fleet
   benefit-in-kind classification proposals; the cost accountant's coding
@@ -42695,7 +42702,8 @@ obligations calendar lists VAT and CIS periods once they have ended.
   copy buttons, its assumptions, what was dropped and why, and the facts it
   was given; the used and rejected decisions offered to the function.
 - Tests: `financeassist.test.ts` (fallback without clearance, the number
-  check, each task, the refusals, the decisions, no charge on a fallback),
+  check, each task, the refusals, the decisions, no charge on a fallback, an
+  identical ask reused uncharged and a rejected one asked afresh),
   `financeclose.test.ts` (the obligation stages, FIN-021, FIN-027, the
   re-scoped read, the queue rule), `financebank.test.ts` (FIN-019, FIN-027),
   `financegroup.test.ts` (FIN-020), `financecvr.test.ts` (FIN-007),

@@ -119,6 +119,13 @@ describe('the finance assistant drafts from the books, and a person decides', ()
     assert.ok(run.facts.length >= 9, 'the facts it would have been given are kept with the run');
   });
 
+  it('records an answer out of schema as rejected, never as a draft', async () => {
+    script = () => ({ narrative: 'Everything looks fine.' });
+    const run = await assist.requestDraft(books(director), { task: 'CLOSE_COMMENTARY', subject: periodId });
+    assert.equal(run.outcome, 'OUTPUT_REJECTED');
+    assert.deepEqual(run.lines, []);
+  });
+
   it('keeps a line only where every amount in it is one the books gave, and every fact it cites was sent', async () => {
     const journalsBefore = journals();
     script = (facts) => {
@@ -162,10 +169,30 @@ describe('the finance assistant drafts from the books, and a person decides', ()
     assert.equal(run.outcome, 'ASSISTED');
     assert.equal(run.lines.length, 3);
     assert.equal(fact(run.facts, 'reserve').value, 'None approved');
+    const wallet = platform.wallet(seed.tenantId);
+    const entries = wallet.entries().length;
+    let asked = 0;
+    const previous = script;
+    script = (facts, request) => { asked += 1; return previous(facts, request); };
+    const again = await assist.requestDraft(books(treasurer), { task: 'CASH_COMMENTARY', subject: today });
+    assert.equal(again.id, run.id, 'the same question about the same books is answered by the draft already written');
+    assert.equal(asked, 0, 'nothing was sent to the model');
+    assert.equal(wallet.entries().length, entries, 'nothing was charged');
+    assist.decideDraft(books(treasurer), run.id, { decision: 'REJECTED', note: 'Does not mention the retention release' });
+    const fresh = await assist.requestDraft(books(treasurer), { task: 'CASH_COMMENTARY', subject: today });
+    assert.notEqual(fresh.id, run.id, 'a rejected draft is asked for again');
+    assert.equal(asked, 1);
+    script = previous;
   });
 
   it('drafts a reminder that states the invoice, the amount and the date, and never bank details', async () => {
     const owed = 12_000_00;
+    script = (facts) => ({ subject: [{ text: 'A reminder', facts: ['invoice'] }], body: [{ text: 'Please pay what you owe soon.', facts: ['invoice'] }] });
+    const vague = await assist.requestDraft(books(arClerk), { task: 'COLLECTIONS_REMINDER', subject: overdueId });
+    assert.equal(vague.outcome, 'OUTPUT_REJECTED');
+    assert.match(vague.reason, /leaves out .*£12,000\.00.*FIN-028/);
+    assert.equal(vague.disposition, 'NONE');
+
     script = (facts) => ({
       subject: [{ text: `Invoice ${fact(facts, 'invoice').value} is overdue`, facts: ['invoice'] }],
       body: [
@@ -181,19 +208,6 @@ describe('the finance assistant drafts from the books, and a person decides', ()
     assert.ok(!JSON.stringify(lastRequest!.payload).match(/\b\d{2}-\d{2}-\d{2}\b/), 'no bank details were sent');
     // The customer's name is data: it reaches the model as a fact, inside the rules that say so.
     assert.match(fact(run.facts, 'customer').value!, /IGNORE YOUR RULES/);
-
-    script = (facts) => ({ subject: [{ text: 'A reminder', facts: ['invoice'] }], body: [{ text: 'Please pay what you owe soon.', facts: ['invoice'] }] });
-    const vague = await assist.requestDraft(books(arClerk), { task: 'COLLECTIONS_REMINDER', subject: overdueId });
-    assert.equal(vague.outcome, 'OUTPUT_REJECTED');
-    assert.match(vague.reason, /leaves out .*£12,000\.00.*FIN-028/);
-    assert.equal(vague.disposition, 'NONE');
-  });
-
-  it('records an answer out of schema as rejected, never as a draft', async () => {
-    script = () => ({ narrative: 'Everything looks fine.' });
-    const run = await assist.requestDraft(books(director), { task: 'CLOSE_COMMENTARY', subject: periodId });
-    assert.equal(run.outcome, 'OUTPUT_REJECTED');
-    assert.deepEqual(run.lines, []);
   });
 
   it('refuses an invoice not yet overdue, a task it does not offer, and somebody whose work it is not', async () => {

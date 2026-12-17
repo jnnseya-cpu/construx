@@ -73,6 +73,8 @@ export type FinanceAssistRun = {
   subject: string;
   facts: Fact[];
   factsHash: string;
+  /** The facts, instruction, rules and cleared provider the run was asked with: an identical ask is answered from this run (§14.4). */
+  requestHash?: string;
   outcome: 'ASSISTED' | 'OUTPUT_REJECTED' | 'MANUAL_FALLBACK';
   reason: string;
   lines: DraftLine[];
@@ -216,12 +218,20 @@ export async function requestDraft(ctx: EngineContext, input: { task: string; su
   const task = input.task as FinanceAssistTask;
   requireFunction(ctx, ASKERS[task], FINANCE_ASSIST_TASKS[task]);
   const prepared = prepare(ctx, task, text(input.subject, 'subject', 1, 120));
+  // The same question about the same books, under the same clearance, is not
+  // asked twice: a draft still open or already used is returned, and nothing is
+  // sent or charged. A rejected draft, or one that came back empty, is asked again.
+  const provider = ctx.orchestrator.quote({ capability: 'REASONING', engine: 'RESOURCE_COST', taskType: `finance_${task.toLowerCase()}`, wallet: ctx.wallet, projectId: ctx.projectId, inputRefs: [{ refType: ASSIST_RUN, refId: 'estimate' }] }).provider;
+  const requestHash = hashOf({ task, subject: prepared.subject, facts: prepared.facts, instruction: prepared.instruction, rules: RULES, provider });
+  const earlier = states<FinanceAssistRun>(ctx, ASSIST_RUN).find((run) => run.requestHash === requestHash && run.outcome === 'ASSISTED' && (run.disposition === 'OPEN' || run.disposition === 'USED'));
+  if (earlier) return earlier;
   const base = {
     id: `FA-${ulid()}`,
     task,
     subject: prepared.subject,
     facts: prepared.facts,
     factsHash: hashOf(prepared.facts),
+    requestHash,
     requestedBy: ctx.auth.actorId,
     requestedAt: nowIso(),
     confidence: null,
