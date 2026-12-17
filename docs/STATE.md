@@ -42757,6 +42757,64 @@ obligations calendar lists VAT and CIS periods once they have ended.
   business unit or by trade (posted lines carry the project, not a business
   unit; the trade lives on the cost code in purchasing); ageing at a past
   date (ageing is as at today); a budget for the balance sheet or cash.
+
+### Corporate transactions (specification §10.3)
+
+- **What they are** (`corporate.ts`, `/v1/finance/corporate`): the money
+  between the company and its owners, directors and lenders, which is never a
+  sale or an expense. Nine types, each posting what it is when treasury
+  records the money moving: a **dividend** to dividends paid (3200, equity —
+  never the P&L); a **director's loan** out of or into the loan account
+  (2320); **shares** issued for cash (3000) or a **capital contribution** to
+  an equity reserve the company adds for it; a **loan** drawn (2300) or
+  repaid with its interest split to 7000; a **grant** to other income (4900)
+  only once its conditions are met; and a sole trader's or partner's
+  **drawings** (3300), which are not salary. A company cannot record drawings;
+  a sole trader or partnership cannot record dividends, shares or a
+  director's loan.
+- **Evidence by type**: board minutes and the relevant accounts relied on for
+  a dividend; the director (a person in the company) for a director's loan;
+  the allotment for shares; the facility for a loan; how a grant's conditions
+  are met; optionally a document's SHA-256.
+- **Dividends only out of distributable profits** (Companies Act 2006 s.830):
+  the books' figure — retained earnings plus the year's profit to date, less
+  dividends paid and dividends authorised but unpaid; opening-balance equity
+  is not counted — is checked when the dividend is authorised and again on
+  the day it is paid; one whose profits have gone by then is refused and goes
+  back to the board. The screen says the directors still decide on the
+  relevant accounts (s.836); this is the books' figure, not that judgement.
+- **Directors' loans** (ss.197, 207): one that would leave the directors
+  owing the company more than £10,000 (counting loans already authorised)
+  needs the members' approval referenced on the proposal; the director a loan
+  concerns never authorises it.
+- **The road**: proposed by a controller, treasury or a director; a
+  related-party transaction (always so for a director's loan) is reviewed for
+  disclosure by an accountant who did not propose it; authorised by a
+  director who did not propose it, within their money limit, against the
+  content hash; settled by treasury or the controller with the date and the
+  bank's reference, which posts the journal; stopped with a reason by a
+  director or accountant at any point before the money moves. Nothing is paid
+  by CONSTRUX.
+- **Cash flow**: dividends, directors' loans, shares, contributions, loans and
+  interest fall under financing; grants under other operating income.
+- **Screen**: a *Company transactions* tab
+  (`frontend/pages/financecorporate.js`) with the distributable figure and
+  each transaction's evidence, review, authorisation and settlement, each step
+  offered only to its function.
+- Tests: `financecorporate.test.ts` (each type's posting, the business-type
+  rules, segregation and the stale hash, the related-party review before
+  authorisation, the dividend refused beyond distributable profits at
+  authorisation and at payment and never touching profit, directors' loans
+  either side of £10,000 and never self-authorised). `tools/financewalk.mjs`
+  has the controller propose a loan drawdown, a director authorise it and
+  treasury record it.
+- **Not built (and not claimed):** s.455 tax on an overdrawn director's loan
+  account at the year end (the tax adviser assesses it; the balance is on the
+  loan account); deferred income for a grant still conditional; dividend
+  vouchers and the register of members; share premium (an allotment above
+  nominal value is recorded whole to 3000 — split it by journal); prepayments,
+  accruals, provisions and write-offs remain manual journals and the sales
+  ledger's own write-off.
 **Recorded, not fixed (unrelated to the add-on):** `tools/walk.mjs` launches
 Chromium from a hardcoded `/opt/pw-browsers/chromium-1194/…` path, so it fails
 wherever another build is installed; the other walks read

@@ -3427,6 +3427,11 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('FINANCE_BUDGET_PROPOSED', 'FinanceBudget', 'CREATE', 'COMMERCIAL'),
   def('FINANCE_BUDGET_DECIDED', 'FinanceBudget', 'UPDATE', 'COMMERCIAL'),
   def('FINANCE_BUDGET_SUPERSEDED', 'FinanceBudget', 'UPDATE', 'COMMERCIAL'),
+  def('FINANCE_CORPORATE_PROPOSED', 'FinanceCorporateTransaction', 'CREATE', 'COMMERCIAL'),
+  def('FINANCE_CORPORATE_REVIEWED', 'FinanceCorporateTransaction', 'UPDATE', 'COMMERCIAL'),
+  def('FINANCE_CORPORATE_AUTHORISED', 'FinanceCorporateTransaction', 'UPDATE', 'COMMERCIAL'),
+  def('FINANCE_CORPORATE_SETTLED', 'FinanceCorporateTransaction', 'UPDATE', 'COMMERCIAL'),
+  def('FINANCE_CORPORATE_REJECTED', 'FinanceCorporateTransaction', 'UPDATE', 'COMMERCIAL'),
 ];
 
 /**

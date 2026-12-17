@@ -376,6 +376,7 @@ export function ageing(ctx: EngineContext, input: { side: string }) {
 
 const CASH_CATEGORIES = [
   'Receipts from customers',
+  'Grants and other operating income',
   'Payments to suppliers and subcontractors',
   'Payments to and for employees',
   'Taxes, payroll deductions and pensions',
@@ -388,19 +389,22 @@ const CASH_CATEGORIES = [
   'Other movements',
 ] as const;
 type CashCategory = (typeof CASH_CATEGORIES)[number];
-const OPERATING: readonly CashCategory[] = CASH_CATEGORIES.slice(0, 4);
+const OPERATING: readonly CashCategory[] = CASH_CATEGORIES.slice(0, 5);
 
 /** What a line opposite the cash was, for the direct cash flow. */
 function cashCategory(account: ReturnType<typeof chart>[number]): CashCategory {
   const code = account.code;
   if (['2230', '2240', '2200', '2210', '1140', '2220', '2250'].includes(code) || account.reportGroup === 'Tax on profit') return 'Taxes, payroll deductions and pensions';
   if (['2245', '2020', '1150', '5000', '6000'].includes(code)) return 'Payments to and for employees';
+  if (account.reportGroup === 'Other operating income') return 'Grants and other operating income';
   if (account.control === 'AR' || ['1110', '1120', '1130', '2060'].includes(code) || account.type === 'REVENUE') return 'Receipts from customers';
   if (['1170', '2260'].includes(code)) return 'Group companies';
   if (['1300', '1310', '1320', '1390', '1400', '7020'].includes(code)) return 'Investing: fixed assets and investments';
   if (['2300', '2310', '2320', '3000', '3100', '3200', '3300', '7000'].includes(code)) return 'Financing: loans, leases, interest, directors and shareholders';
   if (code === '1050') return 'Transfers in transit';
   if (code === '3400') return 'Opening balances';
+  // Any other equity — a capital contribution reserve the company added — is the owners' money.
+  if (account.type === 'EQUITY') return 'Financing: loans, leases, interest, directors and shareholders';
   if (code === '2390') return 'Not yet explained (suspense)';
   if (account.control === 'AP' || ['2030', '2040', '2050', '2070', '1160', '1200'].includes(code) || account.type === 'EXPENSE') return 'Payments to suppliers and subcontractors';
   return 'Other movements';

@@ -400,6 +400,7 @@ import * as finAssist from '../domain/finance/assist.ts';
 import * as finBank from '../domain/finance/bank.ts';
 import * as finBudget from '../domain/finance/budget.ts';
 import * as finCis from '../domain/finance/cisreturns.ts';
+import * as finCorporate from '../domain/finance/corporate.ts';
 import * as finCloseReview from '../domain/finance/closereview.ts';
 import * as finConsolidation from '../domain/finance/consolidation.ts';
 import * as finCt from '../domain/finance/corptax.ts';
@@ -12908,6 +12909,77 @@ export const ROUTES: Route[] = [
     description: 'A director who did not propose the budget approves the exact content read (by hash), superseding the last approved revision, or returns it with a reason',
     schema: { type: 'object', required: ['decision', 'contentHash'], properties: { decision: { type: 'string', enum: ['APPROVE', 'RETURN'] }, contentHash: { type: 'string', minLength: 10, maxLength: 200 }, note: { type: 'string', maxLength: 1000 } }, additionalProperties: false },
     handler: (platform, ctx) => finBudget.decideBudget(tenantContext(platform, ctx), ctx.params.budgetId as string, body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/corporate',
+    readOnly: true,
+    description: 'Dividends, directors’ loans, share capital, contributions, borrowings, grants and drawings: each with its evidence, review, authorisation and settlement, and the distributable profits the books show today',
+    handler: (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      return { transactions: finCorporate.corporateTransactions(company), distributable: finCorporate.distributableReserves(company, new Date().toISOString().slice(0, 10)), types: finCorporate.CORPORATE_TYPES, directorLoanApprovalThresholdMinor: finCorporate.DIRECTOR_LOAN_APPROVAL_THRESHOLD_MINOR };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/corporate',
+    description: 'Propose a corporate transaction with the evidence its type needs: the board minutes and relevant accounts for a dividend, the director for a director’s loan (and the members’ approval above £10,000), the allotment for shares, the facility for a loan, that a grant’s conditions are met',
+    schema: {
+      type: 'object',
+      required: ['type', 'amountMinor', 'plannedOn', 'bankAccount', 'evidenceReference', 'purpose'],
+      properties: {
+        type: { type: 'string', enum: [...finCorporate.CORPORATE_TYPES] },
+        amountMinor: { type: 'integer', minimum: 1 },
+        interestMinor: { type: 'integer', minimum: 0 },
+        plannedOn: { type: 'string', maxLength: 10 },
+        bankAccount: { type: 'string', maxLength: 20 },
+        counterparty: { type: 'string', maxLength: 200 },
+        directorId: { type: 'string', maxLength: 100 },
+        relatedParty: { type: 'boolean' },
+        relationship: { type: 'string', maxLength: 200 },
+        evidenceReference: { type: 'string', minLength: 5, maxLength: 300 },
+        documentHash: { type: 'string', maxLength: 64 },
+        relevantAccounts: { type: 'string', maxLength: 500 },
+        membersApproval: { type: 'string', maxLength: 300 },
+        conditionsMet: { type: 'string', maxLength: 500 },
+        reserveAccount: { type: 'string', maxLength: 20 },
+        purpose: { type: 'string', minLength: 5, maxLength: 500 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      const people = platform.users(company.tenantId).filter((user) => user.status === undefined || user.status === 'ACTIVE').map((user) => ({ id: user.id, name: user.name }));
+      return finCorporate.proposeCorporate(company, body(ctx), people);
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/corporate/:transactionId/review',
+    description: 'An accountant who did not propose it reviews a related-party transaction for disclosure',
+    schema: { type: 'object', required: ['disclosure'], properties: { disclosure: { type: 'string', minLength: 10, maxLength: 2000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finCorporate.reviewRelatedParty(tenantContext(platform, ctx), ctx.params.transactionId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/corporate/:transactionId/authorise',
+    description: 'A director who did not propose it, and is not the director it concerns, authorises the exact transaction read; a dividend beyond distributable profits, or a director’s loan above £10,000 without the members’ approval, is refused',
+    schema: { type: 'object', required: ['contentHash'], properties: { contentHash: { type: 'string', minLength: 10, maxLength: 200 } }, additionalProperties: false },
+    handler: (platform, ctx) => finCorporate.authoriseCorporate(tenantContext(platform, ctx), ctx.params.transactionId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/corporate/:transactionId/settle',
+    description: 'Treasury records the money moving with the bank’s reference, and the journal posts on that date',
+    schema: { type: 'object', required: ['settledOn', 'bankReference'], properties: { settledOn: { type: 'string', maxLength: 10 }, bankReference: { type: 'string', minLength: 3, maxLength: 120 } }, additionalProperties: false },
+    handler: (platform, ctx) => finCorporate.settleCorporate(tenantContext(platform, ctx), ctx.params.transactionId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/corporate/:transactionId/reject',
+    description: 'Stop a corporate transaction before the money moves, with the reason',
+    schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finCorporate.rejectCorporate(tenantContext(platform, ctx), ctx.params.transactionId as string, body(ctx)),
   },
   {
     method: 'GET',

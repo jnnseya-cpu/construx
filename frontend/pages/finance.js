@@ -3,6 +3,7 @@ import { command } from '../lib/command.js';
 import { badge, date, exact, html, humanise, notice, raw, render, table, toast, toMinor } from '../lib/ui.js';
 import { can, draw, state } from '../app.js';
 import { ASSIST_TABS, assistClick, assistCommands, assistView, loadAssist } from './financeassist.js';
+import { CORPORATE_TABS, corporateCommands, corporateView, loadCorporate } from './financecorporate.js';
 import { CLOSE_TABS, closeChange, closeClick, closeCommands, closeView, loadClose } from './financeclose.js';
 import { COMMERCIAL_TABS, commercialClick, commercialCommands, commercialView, loadCommercial } from './financecommercial.js';
 import { OPS_TABS, loadOps, opsClick, opsCommands, opsView } from './financeops.js';
@@ -24,6 +25,7 @@ const TABS = [
   ['journals', 'Journals'],
   ['reports', 'Reports'],
   ...BUDGET_TABS,
+  ...CORPORATE_TABS,
   ['periods', 'Periods and close'],
   ['chart', 'Chart of accounts'],
   ...COMMERCIAL_TABS,
@@ -327,6 +329,7 @@ export async function finance(root) {
   const close = CLOSE_TABS.some(([id]) => id === tab) ? await loadClose(tab) : null;
   const assist = ASSIST_TABS.some(([id]) => id === tab) ? await loadAssist() : null;
   const budget = BUDGET_TABS.some(([id]) => id === tab) && view.settings ? await loadBudget() : null;
+  const corporate = CORPORATE_TABS.some(([id]) => id === tab) && view.settings ? await loadCorporate() : null;
 
   render(
     root,
@@ -339,6 +342,7 @@ export async function finance(root) {
       ${tab === 'journals' ? journalsCard(view, journals.journals, may) : ''}
       ${tab === 'reports' ? (view.settings ? reportsCard() : notice('Set up the books first.', 'info')) : ''}
       ${BUDGET_TABS.some(([id]) => id === tab) ? (budget ? budgetView(budget, may, view) : notice('Set up the books first.', 'info')) : ''}
+      ${CORPORATE_TABS.some(([id]) => id === tab) ? (corporate ? corporateView(corporate, may, view) : notice('Set up the books first.', 'info')) : ''}
       ${tab === 'periods' ? periodsCard(view, may) : ''}
       ${tab === 'chart' ? chartCard(chart.accounts, may, view.settings) : ''}
       ${commercial ? commercialView(tab, commercial, may, view) : ''}
@@ -356,6 +360,7 @@ export async function finance(root) {
     ...(close ? closeCommands(close, view) : {}),
     ...(assist ? assistCommands(assist, view) : {}),
     ...(budget ? budgetCommands(budget, view) : {}),
+    ...(corporate ? corporateCommands(corporate, view) : {}),
     setup: () => ({
       title: 'Set up the books',
       intent: 'The legal entity is this company. The starter chart and the first year’s twelve periods come with the set-up; a director other than you activates the books once the opening balances are posted.',

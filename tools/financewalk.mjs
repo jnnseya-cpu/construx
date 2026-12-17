@@ -37,7 +37,9 @@
  * with no provider cleared for the company's figures, is told plainly the
  * draft is written by hand; proposes the year's budget, which a director
  * approves, and reads the month against it, the cash flow reconciled and the
- * debtors aged, and downloads the report shown; treasury pays the net pay;
+ * debtors aged, and downloads the report shown; proposes drawing down a bank
+ * loan, which a director authorises and treasury records as received;
+ * treasury pays the net pay;
  * and a company outside any group is told so.
  *
  *   npm install --no-save playwright-core
@@ -702,6 +704,27 @@ try {
     const csv = readFileSync(await download.path(), 'utf8');
     if (!/Prepared for,Financial Controller/.test(csv) || !/Drawn from posted sequence,\d+,sha256:/.test(csv) || !/Closing cash/.test(csv)) throw new Error(`the export lacks its heading or figures: ${csv.slice(0, 400)}`);
   });
+  await step('the controller proposes drawing down a bank loan, with the facility as evidence', async () => {
+    await tab(closeDecider.page, 'data-fin-tab', 'corporate');
+    await waitFor(closeDecider.page, /Distributable profits as the books show them today/i);
+    await act(closeDecider.page, '[data-fin="corporate-propose"]', { type: 'LOAN_DRAWDOWN', amount: '25000', bankAccount: '1000', counterparty: 'Northern Bank plc', relatedParty: 'no', evidenceReference: 'Facility letter of 1 December', purpose: 'Working capital facility' });
+    await waitFor(closeDecider.page, /Waiting for a director who did not propose it/);
+    if (/Authorise/.test(await view(closeDecider.page))) throw new Error('the proposer is offered the authorisation');
+  });
+  const corporateSigner = await as(director, 'finance');
+  await step('a director authorises it as proposed', async () => {
+    await tab(corporateSigner.page, 'data-fin-tab', 'corporate');
+    await act(corporateSigner.page, '[data-fin="corporate-authorise"]');
+    await waitFor(corporateSigner.page, /authorised by you/);
+  });
+  await corporateSigner.close();
+  const corporateTreasury = await as(treasurer, 'finance');
+  await step('treasury records the money arriving, and the journal posts to borrowings', async () => {
+    await tab(corporateTreasury.page, 'data-fin-tab', 'corporate');
+    await act(corporateTreasury.page, '[data-fin="corporate-settle"]', { bankReference: 'CHAPS-NB-0001' });
+    await waitFor(corporateTreasury.page, /settled.*paid \d{4}-\d{2}-\d{2} \(J/);
+  });
+  await corporateTreasury.close();
   await step('the group tab says this company is in no group', async () => {
     await tab(closeDecider.page, 'data-fin-tab', 'group');
     await waitFor(closeDecider.page, /not in a group/);
