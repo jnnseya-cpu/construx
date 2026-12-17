@@ -15,6 +15,16 @@
  * proposed by one person and approved by another; an advisory rate and a
  * benefit rule entered, and the payroll views read.
  *
+ * Then the commercial tabs. Purchasing has issued an order and taken a
+ * delivery on a new project (seeded through purchasing's own functions, as the
+ * buyer and the site would). The controller codes the order and posts what
+ * purchasing recorded; records a customer and proposes a revenue contract,
+ * which an independent accountant approves; works revenue on an output
+ * measure, which the accountant approves; bills part of it and issues the
+ * invoice; treasury records the customer's payment; the controller revises the
+ * project's CVR forecast and the accountant freezes its baseline; and the
+ * 13-week cash forecast is read under a scenario.
+ *
  *   npm install --no-save playwright-core
  *   node tools/financewalk.mjs
  */
@@ -37,12 +47,19 @@ const common = await import('../backend/src/domain/finance/common.ts');
 const setup = await import('../backend/src/domain/finance/setup.ts');
 const { issueTokens } = await import('../backend/src/identity/auth.ts');
 const { Platform } = await import('../backend/src/platform.ts');
+const { createHash } = await import('node:crypto');
+const authority = await import('../backend/src/domain/purchasing/authority.ts');
+const orders = await import('../backend/src/domain/purchasing/orders.ts');
+const receipts = await import('../backend/src/domain/purchasing/receipts.ts');
+const requisitions = await import('../backend/src/domain/purchasing/requisitions.ts');
+const structure = await import('../backend/src/domain/structure.ts');
+const cost = await import('../backend/src/engines/cost.ts');
 const { authOf, seedDemoProject } = await import('../backend/src/seed.ts');
 
 const platform = new Platform();
 const seed = await seedDemoProject(platform);
 const operator = platform.createOperator({ name: 'Ops', email: 'ops-financewalk@construx.example' });
-platform.setModuleGrant({ moduleId: 'FINANCE', tenantId: seed.tenantId, status: 'ACTIVE', reason: 'Finance walk', decidedBy: operator.id });
+for (const moduleId of ['FINANCE', 'TREASURY_EVM']) platform.setModuleGrant({ moduleId, tenantId: seed.tenantId, status: 'ACTIVE', reason: 'Finance walk', decidedBy: operator.id });
 const find = (id) => platform.users(seed.tenantId).find((user) => user.id === id);
 const make = (name, email, roles) => platform.createUser({ tenantId: seed.tenantId, name, email, roles });
 const owner = find(seed.users.owner.id);
@@ -53,6 +70,8 @@ const treasurer = make('Treasurer', 'treasury@financewalk.example', ['COMMERCIAL
 const payroll = make('Payroll Officer', 'payroll@financewalk.example', ['COMMERCIAL_MANAGER']);
 const fleetManager = make('Fleet Manager', 'fleet@financewalk.example', ['COMMERCIAL_MANAGER']);
 const driver = make('Site Agent Driver', 'driver@financewalk.example', ['SUPERVISOR']);
+const accountant = make('Independent Accountant', 'accountant@financewalk.example', ['COMMERCIAL_MANAGER']);
+const buyer = make('Commercial Manager', 'cm@financewalk.example', ['COMMERCIAL_MANAGER']);
 const P1 = seed.projectId;
 const P2 = seed.workingProjects[0].projectId;
 const company = (user) => platform.context(authOf(platform, user.id), `${seed.tenantId}-governance`, { source: 'WEB' });
@@ -63,9 +82,48 @@ grant(director, 'DIRECTOR', 'Signs the accounts', 10_000_000);
 grant(treasurer, 'TREASURY', 'Authorises payments', 1_000_000);
 grant(payroll, 'PAYROLL', 'Runs payroll and benefits');
 grant(fleetManager, 'FLEET_MANAGER', 'Runs the fleet');
+grant(accountant, 'ACCOUNTANT', 'Reviews revenue and the CVR');
 const today = new Date().toISOString().slice(0, 10);
 setup.setUp(company(controller), { legalName: 'Meridian Infrastructure Group Ltd', companyNumber: '01234567', firstYearStart: financeAddMonths(`${today.slice(0, 7)}-01`, -6) });
 setup.activate(company(director), { note: 'New books for the finance walk', newCompanyNoOpeningBalances: true }, false);
+
+// Purchasing's side, as the buyer and the site record it: a project of its own
+// with a budget, an approved order for 40 t of sub-base issued, and 10 t
+// accepted at the gate. Finance reads these; it does not create them.
+let walkKey = 0;
+const key = () => `financewalk-${++walkKey}`;
+const version = (refType, id) => platform.ledger.get({ refType, refId: id }).version;
+const governance = platform.context(seed.users.admin.auth, `${seed.tenantId}-governance`, { source: 'WEB' });
+const yard = structure.createProject(governance, {
+  portfolioId: String(platform.ledger.listByTenant(seed.tenantId, 'Portfolio')[0].state.id), name: 'Depot yard', sectorType: 'TRANSPORT', assetType: 'Depot yard',
+  location: { continentCode: 'EU', countryCode: 'GB', city: 'Derby' }, contractValueMinor: 2_000_000_00, currency: 'GBP',
+  plannedStart: financeAddMonths(today, -3), plannedCompletion: financeAddMonths(today, 12), startingPhase: 'CONSTRUCTION', startingPhaseReason: 'Contract awarded elsewhere; joins the lifecycle on site',
+}).projectId;
+const on = (auth, expectedVersion) => platform.context(auth, yard, { source: 'WEB', ...(expectedVersion === undefined ? {} : { expectedVersion }) });
+const buyerAuth = authOf(platform, buyer.id);
+cost.approveBudget(on(seed.users.owner.auth), { version: 'B1', byCostCode: [{ costCode: '2.1', description: 'External works', budgetMinor: 1_500_000_00 }], contingencyMinor: 0, managementReserveMinor: 0, tenderMarginPercent: 8 });
+const register = authority.prepareRegister(platform.context(seed.users.owner.auth, `${seed.tenantId}-governance`, { source: 'WEB' }), platform.users(seed.tenantId).map((user) => ({ id: user.id, status: user.status })), {
+  delegations: ['REQUISITION_APPROVAL', 'PURCHASE_ORDER_APPROVAL'].map((action) => ({ userId: buyer.id, action, currency: 'GBP', limitMinor: 1_000_000_00, effectiveFrom: '2026-01-01' })),
+  reason: 'Purchasing delegation for the finance walk',
+});
+authority.approveRegister(governance, { version: register.version, hash: register.hash, note: 'Checked against the board minute' });
+const requisition = requisitions.createRequisition(on(seed.users.qs.auth), {
+  currency: 'GBP', scope: 'Type 1 sub-base', need: 'Sub-base for the yard', deliveryLocation: 'Gate 1', deliveryDate: today, supplierPartyId: 'SUP-NORTHSTONE', quoteReference: 'Q-WALK-1',
+  lines: [{ description: 'Type 1 sub-base', quantity: '40', unit: 't', rate: '100', allocations: [{ costCode: '2.1', percent: '100' }] }],
+}, key());
+requisitions.submitRequisition(on(seed.users.qs.auth, version('Requisition', requisition.id)), requisition.id, key());
+requisitions.decideRequisition(on(buyerAuth, version('Requisition', requisition.id)), requisition.id, { decision: 'APPROVE', note: 'Within budget' }, key());
+let order = orders.createOrder(on(seed.users.qs.auth), {
+  orderType: 'GOODS', supplierPartyId: 'SUP-NORTHSTONE', terms: { paymentTermsDays: 30, deliveryTerms: 'Delivered to gate 1' }, tax: { treatment: 'STANDARD', ratePercent: '20' },
+  lines: [{ requisitionId: requisition.id, requisitionLineId: 'L1', quantity: '40', rate: '100', deliveryDate: today }],
+}, key());
+orders.submitOrder(on(seed.users.qs.auth, version('PurchaseOrder', order.id)), order.id, key());
+orders.decideOrder(on(buyerAuth, version('PurchaseOrder', order.id)), order.id, { decision: 'APPROVE', note: 'Fine', hash: orders.approvalHash(orders.orderOf(on(seed.users.qs.auth), order.id)) }, key());
+order = orders.issueOrder(on(seed.users.qs.auth, version('PurchaseOrder', order.id)), order.id, { recipient: 'Orders desk', channel: 'EMAIL' }, key());
+receipts.recordReceipt(on(seed.users.constructionManager.auth), {
+  orderId: order.id, deliveryReference: 'DN-WALK-1', receivedOn: today, lines: [{ lineId: order.revisions[0].lines[0].lineId, acceptedQuantity: '10', inspection: 'PASSED' }],
+  evidence: [{ hash: createHash('sha256').update('walk ticket').digest('hex'), description: 'Delivery ticket' }],
+}, key());
 
 const server = createGateway(platform);
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -382,6 +440,127 @@ try {
   });
   if (benefits.errors.length) fail('no script errors for payroll', benefits.errors.join('; '));
   await benefits.close();
+
+  // --- the commercial tabs
+  const books = await as(controller, 'finance');
+  await step('the controller codes the order and posts what purchasing recorded: the delivery is cost and goods received not invoiced', async () => {
+    await tab(books.page, 'data-fin-tab', 'purchases');
+    await waitFor(books.page, /Waiting to post/);
+    await act(books.page, `[data-fin="coding"][data-id="${order.id}"]`, { account: '5020', note: 'Sub-base is materials' });
+    await act(books.page, '[data-fin="p2p-run"]');
+    await waitFor(books.page, /1 posted/);
+    const text = await view(books.page);
+    if (!/Received, not invoiced/i.test(text) || !/£1,000\.00/.test(text)) throw new Error(text.replace(/\s+/g, ' ').slice(0, 900));
+  });
+  await step('a customer is recorded and a revenue contract proposed on the yard', async () => {
+    await tab(books.page, 'data-fin-tab', 'sales');
+    await act(books.page, '[data-fin="customer"]', { name: 'Midlands Transport Authority', address: '1 Station Street, Derby DE1 2AA', paymentTermsDays: '30', creditLimit: '500000', group: 'Midlands public sector' });
+    await waitFor(books.page, /Midlands Transport Authority/);
+    await tab(books.page, 'data-fin-tab', 'revenue');
+    await act(books.page, '[data-fin="rc-propose"]', {
+      projectId: yard, name: 'Depot yard works', method: 'OVER_TIME_OUTPUT',
+      assessment: 'One performance obligation: the yard works are highly interdependent and the authority controls the asset as it is built on its land.',
+      price: '2000000', priceBasis: 'Signed contract sum, no changes yet',
+    });
+    await waitFor(books.page, /Depot yard works/);
+  });
+  await step('the controller cannot approve their own revenue contract', async () => {
+    if (await books.page.locator('[data-fin="rc-approve"]').count()) throw new Error('the proposer is offered the approval');
+  });
+  if (books.errors.length) fail('no script errors for the controller on the commercial tabs', books.errors.join('; '));
+  await books.close();
+
+  const reviewer = await as(accountant, 'finance');
+  await step('an independent accountant approves the revenue contract', async () => {
+    await tab(reviewer.page, 'data-fin-tab', 'revenue');
+    await act(reviewer.page, '[data-fin="rc-approve"]', { note: 'Assessment and price agreed to the signed contract' });
+    await waitFor(reviewer.page, /approved/);
+  });
+  await reviewer.close();
+
+  const worker = await as(controller, 'finance');
+  await step('the controller works revenue at 10% on its own evidence', async () => {
+    await tab(worker.page, 'data-fin-tab', 'revenue');
+    await act(worker.page, '[data-fin="recognise"]', { periodEnd: today, progress: '10', progressEvidence: 'Surveyed quantities: 10% of the yard laid, survey ref S-12' });
+    await waitFor(worker.page, /waiting/);
+  });
+  await worker.close();
+
+  const approver = await as(accountant, 'finance');
+  await step('the accountant approves the recognition: £200,000 earned, not billed', async () => {
+    await tab(approver.page, 'data-fin-tab', 'revenue');
+    await act(approver.page, '[data-fin="recognition-decide"]', { decision: 'APPROVE', note: 'Survey agreed to the quantities' });
+    await waitFor(approver.page, /earned, not billed/);
+    if (!/£200,000\.00/.test(await view(approver.page))) throw new Error('the recognised revenue is not £200,000.00');
+  });
+  await approver.close();
+
+  const biller = await as(controller, 'finance');
+  await step('£150,000 is billed on the contract and issued as INV-000001', async () => {
+    await tab(biller.page, 'data-fin-tab', 'sales');
+    const { customerId, contractId } = await biller.page.evaluate(async () => {
+      const session = JSON.parse(localStorage.getItem('construx.session'));
+      const read = async (path) => (await fetch(path, { headers: { authorization: `Bearer ${session.accessToken}` } })).json();
+      return { customerId: (await read('/v1/finance/sales-ledger')).customerRecords[0].id, contractId: (await read('/v1/finance/revenue')).contracts[0].contract.id };
+    });
+    await act(biller.page, '[data-fin="invoice"]', { customerId, projectId: yard, contractId, lines: 'Valuation 1: yard works | 150000 | STANDARD' });
+    await waitFor(biller.page, /Drafts/);
+    await act(biller.page, '[data-fin="issue-invoice"]', { issueDate: today });
+    await waitFor(biller.page, /INV-000001/);
+  });
+  await step('the revenue tab shows billing cleared earned revenue first', async () => {
+    await tab(biller.page, 'data-fin-tab', 'revenue');
+    const text = await view(biller.page);
+    if (!/£150,000\.00/.test(text) || !/£50,000\.00/.test(text)) throw new Error(text.replace(/\s+/g, ' ').slice(0, 900));
+  });
+  await biller.close();
+
+  const collector = await as(treasurer, 'finance');
+  await step('treasury records £100,000 received; £80,000 is still owed', async () => {
+    await tab(collector.page, 'data-fin-tab', 'sales');
+    await act(collector.page, '[data-fin="receipt"]', { amount: '100000', receivedOn: today, bankReference: 'BACS-MTA-1' });
+    await waitFor(collector.page, /£80,000\.00/);
+  });
+  await collector.close();
+
+  const forecaster = await as(controller, 'finance');
+  await step('the controller opens the yard’s CVR and revises its forecast', async () => {
+    await tab(forecaster.page, 'data-fin-tab', 'cvr');
+    await forecaster.page.click(`[data-fin-cvr="${yard}"]`);
+    await waitFor(forecaster.page, /Depot yard — as at/);
+    await act(forecaster.page, '[data-fin="cvr-forecast"]', {
+      items: 'UNCOMMITTED | Perimeter fencing | 50000 | | Quote from the fencing contractor\nRISK | Ground conditions | 20000 | | Risk register entry 4',
+      note: 'First forecast: fencing to buy and the ground risk',
+    });
+    await waitFor(forecaster.page, /revision 1/);
+    const text = await view(forecaster.page);
+    // £1,000 received at cost, £3,000 still open on the order, £50,000 to buy, £20,000 risk.
+    if (!/£74,000\.00/.test(text)) throw new Error(text.replace(/\s+/g, ' ').slice(0, 1200));
+  });
+  await step('the forecast owner is not offered the baseline freeze', async () => {
+    if (await forecaster.page.locator('[data-fin="cvr-baseline"]').count()) throw new Error('the forecast owner is offered the freeze');
+  });
+  await step('the cash forecast is read, and under a 30-day delay by week', async () => {
+    await tab(forecaster.page, 'data-fin-tab', 'cash');
+    await waitFor(forecaster.page, /13-week cash forecast/);
+    if (!/INV-000001/.test(await view(forecaster.page))) throw new Error('the open invoice is not a receipt line');
+    await forecaster.page.selectOption('[data-fin-scenario]', 'DELAY_30');
+    await forecaster.page.click('[data-fin-scenario-go]');
+    await forecaster.page.waitForFunction(() => document.querySelector('[data-fin-scenario]')?.value === 'DELAY_30', null, { timeout: 15_000 });
+    await waitFor(forecaster.page, /by week/);
+  });
+  if (forecaster.errors.length) fail('no script errors on the CVR and cash tabs', forecaster.errors.join('; '));
+  await forecaster.close();
+
+  const freezer = await as(accountant, 'finance');
+  await step('the accountant freezes the yard’s baseline', async () => {
+    await tab(freezer.page, 'data-fin-tab', 'cvr');
+    await freezer.page.click(`[data-fin-cvr="${yard}"]`);
+    await waitFor(freezer.page, /Depot yard — as at/);
+    await act(freezer.page, '[data-fin="cvr-baseline"]', { note: 'Forecast reviewed with the commercial manager' });
+    await waitFor(freezer.page, /baseline \d/);
+  });
+  await freezer.close();
 
   const refused = await as(driver, 'finance', '#view');
   await step('the supervisor does not reach the company’s books, and is told so', async () => {

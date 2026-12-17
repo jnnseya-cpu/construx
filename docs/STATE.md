@@ -42408,3 +42408,73 @@ statement settles the difference as HMRC does. The manager queue is
 company-wide for the project-manager band rather than filtered to projects the
 manager runs. No receipt OCR. No filing with HMRC (P11D, PAYE) — payroll
 receives a workpaper and an export.
+
+### Purchase ledger, sales ledger, contract revenue, CVR and the cash forecast (specification §8, §9, §10.1, §12; AP-01–04, AR-01–02, CIS-01–03, REV-01–02, CVR-01–03, CASH-01)
+
+- **Purchase ledger** (`p2p.ts`) posts from what purchasing already keeps —
+  nothing is re-keyed. A **posting run** (AP clerk or controller) takes, once
+  each, in order: an accepted delivery (cost and goods received not invoiced,
+  by order), a cleared invoice or certified application (clears GRNI or posts
+  the subcontract cost, VAT input or the reverse charge, retention payable,
+  creditor by payable), and a payment the bank proved (clears the creditor and
+  the CIS withheld, owed to HMRC by tax month). An issued order posts nothing:
+  a commitment is not a cost. What cannot post waits with its reason (no open
+  period, what it undoes not posted). Each order or subcontract is **coded** to
+  a cost account; where no VAT was charged the coding says why, and a reverse
+  charge carries the end-user or intermediary evidence it rests on — never
+  inferred. Recoding moves nothing already posted.
+- **Sales ledger** (`receivables.ts`): customers with terms, VAT number, credit
+  limit and group; invoices and credit notes drafted, then **numbered only when
+  issued** (INV-/CRN-, never reused; a cancelled draft takes none); on a
+  revenue contract, billing first clears revenue already earned and the rest
+  is billed in advance; a client certificate is billed once at exactly what
+  was certified; the reverse charge needs the customer's written confirmation.
+  Receipts once per bank reference (a replay returns the invoice as it is),
+  CIS the customer withholds is recoverable, never a cost (CIS-03). Chasing,
+  escalation by days late, a credit note issued by somebody other than its
+  drafter, write-offs proposed by the controller and decided by a director who
+  did not propose them. Days sales outstanding shows its numerator and
+  denominator; concentration by customer group.
+- **Contract revenue** (`revenue.ts`): one revenue contract per performance
+  obligation — over time on cost (eligible cost read from the ledger against
+  the expected total), over time on an output measure with its own evidence,
+  or at a point in time. The price is the approved, constrained price; pending
+  changes are a scenario, never in the price. Proposer ≠ approver for the
+  contract and for each period's recognition, which names the content hash it
+  approves; a revision must be approved again. An expected loss needs an
+  accountant's onerous-contract acknowledgement. Contract asset and liability
+  per contract.
+- **CVR** (`cvr.ts`): actual cost is read from the ledger (accruals counted
+  once), commitments from purchasing (issued orders, executed subcontracts and
+  agreed domestic variations), cost matched to its commitment; the forecast
+  owner records only what is still to buy and the risk, with approved
+  cancellations. Forecast revenue may not exceed the approved price (FIN-010);
+  FIN-008 critical when profit at completion is nil or less, amber on a margin
+  fall of 3 points from the frozen baseline. A controller or accountant who did
+  not write the forecast freezes the month's baseline against the CVR hash.
+- **13-week cash forecast** (`cashforecast.ts`): by day from unrestricted cash
+  (restricted shown and excluded): open invoices at their due dates moved by
+  each customer's own record of paying late, certificates not yet invoiced at
+  what is still unpaid, creditors at the cash share with CIS to HMRC by the
+  22nd, reimbursements within 7 days, lease payments, and the dated cash
+  events commercial risk keeps — each counted once. Ten stated scenarios
+  (delays, supplier +10%, major debtor, resource delay, no tender wins,
+  combined); FIN-014 against the reserve approved in commercial risk's funding
+  capacity, FIN-013 on one group over 35% of receipts.
+- **Screens**: *Commercial & Finance* gains Purchase ledger, Sales ledger,
+  Revenue, CVR and Cash forecast tabs (`frontend/pages/financecommercial.js`),
+  each command offered only to the function the API requires.
+- Tests: `financep2p.test.ts`, `financerevenue.test.ts`, `financecvr.test.ts`,
+  `financecash.test.ts`. `tools/financewalk.mjs` now also codes and posts a
+  delivery, bills and collects on an approved revenue contract, revises a CVR
+  and freezes its baseline, and reads the cash forecast under a scenario — in
+  the browser, by the person whose job each step is.
+
+**Deliberate here:** CVR and the cash forecast are company-wide under the
+`FINANCE` area, like the rest of the books — no per-project finance scoping.
+Probability is handled by named scenarios, not by weighting lines. Unapproved
+changes are out of the base forecast by construction (so that scenario equals
+the base). **Not yet:** VAT return payments are not a cash-forecast line until
+the VAT return workpaper exists (next slice). No FX purchases, no partial
+exemption, no capitalising an asset through purchasing (the asset register
+capitalises).

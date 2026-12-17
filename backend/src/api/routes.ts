@@ -403,6 +403,11 @@ import * as finExpenses from '../domain/finance/expenses.ts';
 import * as finFleet from '../domain/finance/fleet.ts';
 import * as finLedger from '../domain/finance/ledger.ts';
 import * as finMileage from '../domain/finance/mileage.ts';
+import * as finCash from '../domain/finance/cashforecast.ts';
+import * as finCvr from '../domain/finance/cvr.ts';
+import * as finP2p from '../domain/finance/p2p.ts';
+import * as finReceivables from '../domain/finance/receivables.ts';
+import * as finRevenue from '../domain/finance/revenue.ts';
 import * as finReports from '../domain/finance/reports.ts';
 import * as finSetup from '../domain/finance/setup.ts';
 import * as riskOverrides from '../domain/commercialrisk/overrides.ts';
@@ -13429,6 +13434,322 @@ export const ROUTES: Route[] = [
     description: 'Post the next month of a lease: interest, principal and right-of-use depreciation; never a rental cost',
     schema: { type: 'object', required: ['paidOn', 'bankReference'], properties: { paidOn: { type: 'string', maxLength: 10 }, bankReference: { type: 'string', minLength: 3, maxLength: 120 } }, additionalProperties: false },
     handler: (platform, ctx) => finAssets.postLeaseMonth(tenantContext(platform, ctx), ctx.params.leaseId as string, body(ctx)),
+  },
+  // ------------------------------------------------ the purchase ledger, the sales ledger, revenue, CVR and cash
+  {
+    method: 'GET',
+    pattern: '/v1/finance/purchase-ledger',
+    readOnly: true,
+    description: 'Creditors by due date, goods received not invoiced, retention held, CIS owed by tax month, and what purchasing recorded that waits to post, with why',
+    handler: (platform, ctx) => finP2p.purchaseLedger(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/purchase-ledger/run',
+    description: 'Post what purchasing has recorded that the books do not carry — receipts, cleared payables, settlements — once each; what cannot post waits and says why',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => finP2p.runPosting(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/purchase-codings',
+    description: 'Code an order or subcontract to a cost account and, where no VAT was charged, record why — the reverse charge with its end-user evidence',
+    schema: {
+      type: 'object',
+      required: ['id', 'account', 'note'],
+      properties: {
+        id: { type: 'string', minLength: 1, maxLength: 120 },
+        account: { type: 'string', minLength: 4, maxLength: 8 },
+        vatTreatment: { type: 'string', enum: [...finP2p.NIL_VAT_TREATMENTS] },
+        drcEvidence: { type: 'string', maxLength: 2000 },
+        note: { type: 'string', minLength: 5, maxLength: 1000 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => finP2p.setCoding(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/sales-ledger',
+    readOnly: true,
+    description: 'What each customer owes and how late, credit limits and group concentration, client certificates not yet invoiced, drafts, write-offs waiting and the days sales outstanding with what it is drawn from',
+    handler: (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      return { ...finReceivables.salesLedger(company), customerRecords: finReceivables.customers(company), taxCodes: finReceivables.SALES_TAX_CODES };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/customers',
+    description: 'Record a customer: name, address, VAT number, payment terms, credit limit and group',
+    schema: {
+      type: 'object',
+      required: ['name', 'address', 'paymentTermsDays'],
+      properties: {
+        name: { type: 'string', minLength: 2, maxLength: 200 },
+        address: { type: 'string', minLength: 5, maxLength: 500 },
+        vatNumber: { type: 'string', maxLength: 20 },
+        paymentTermsDays: { type: 'integer', minimum: 0, maximum: 120 },
+        creditLimitMinor: { type: 'integer', minimum: 0 },
+        group: { type: 'string', maxLength: 120 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => finReceivables.createCustomer(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/sales-invoices',
+    description: 'Draft an invoice: on a revenue contract, or to a revenue account; on a client certificate it bills exactly what was certified, once. It takes its number only when issued',
+    schema: {
+      type: 'object',
+      required: ['customerId', 'projectId', 'lines'],
+      properties: {
+        customerId: { type: 'string', maxLength: 40 },
+        projectId: { type: 'string', maxLength: 120 },
+        contractId: { type: 'string', maxLength: 40 },
+        revenueAccount: { type: 'string', maxLength: 8 },
+        certificateId: { type: 'string', maxLength: 120 },
+        drcConfirmation: { type: 'string', maxLength: 1000 },
+        lines: {
+          type: 'array', minItems: 1, maxItems: 100,
+          items: { type: 'object', required: ['description', 'netMinor', 'taxCode'], properties: { description: { type: 'string', minLength: 3, maxLength: 300 }, netMinor: { type: 'integer', minimum: 1 }, taxCode: { type: 'string', enum: [...finReceivables.SALES_TAX_CODES] } }, additionalProperties: false },
+        },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => finReceivables.draftInvoice(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/sales-invoices/:invoiceId/credit-note',
+    description: 'Draft a credit note against an issued invoice — never more than the invoice; somebody else issues it',
+    schema: {
+      type: 'object',
+      required: ['lines', 'reason'],
+      properties: {
+        reason: { type: 'string', minLength: 10, maxLength: 1000 },
+        lines: {
+          type: 'array', minItems: 1, maxItems: 100,
+          items: { type: 'object', required: ['description', 'netMinor', 'taxCode'], properties: { description: { type: 'string', minLength: 3, maxLength: 300 }, netMinor: { type: 'integer', minimum: 1 }, taxCode: { type: 'string', enum: [...finReceivables.SALES_TAX_CODES] } }, additionalProperties: false },
+        },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => finReceivables.draftCreditNote(tenantContext(platform, ctx), ctx.params.invoiceId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/sales-invoices/:invoiceId/cancel',
+    description: 'Cancel a draft. An issued invoice keeps its number and is corrected by a credit note',
+    schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 5, maxLength: 500 } }, additionalProperties: false },
+    handler: (platform, ctx) => finReceivables.cancelDraft(tenantContext(platform, ctx), ctx.params.invoiceId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/sales-invoices/:invoiceId/issue',
+    description: 'Issue a draft: it takes the next number of its sequence and posts — billing clears earned revenue first, the rest is billed in advance',
+    schema: { type: 'object', required: ['issueDate'], properties: { issueDate: { type: 'string', maxLength: 10 }, taxPoint: { type: 'string', maxLength: 10 } }, additionalProperties: false },
+    handler: (platform, ctx) => finReceivables.issueInvoice(tenantContext(platform, ctx), ctx.params.invoiceId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/sales-invoices/:invoiceId/receipts',
+    description: 'Record money received against an invoice, once per bank reference; CIS the customer withheld is recoverable, not a cost',
+    schema: {
+      type: 'object',
+      required: ['amountMinor', 'receivedOn', 'bankReference'],
+      properties: { amountMinor: { type: 'integer', minimum: 0 }, cisSufferedMinor: { type: 'integer', minimum: 0 }, receivedOn: { type: 'string', maxLength: 10 }, bankReference: { type: 'string', minLength: 3, maxLength: 80 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => finReceivables.recordReceipt(tenantContext(platform, ctx), ctx.params.invoiceId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/sales-invoices/:invoiceId/chase',
+    description: 'Record a chase of an unpaid invoice and when to chase next',
+    schema: {
+      type: 'object',
+      required: ['on', 'method', 'note'],
+      properties: { on: { type: 'string', maxLength: 10 }, method: { type: 'string', enum: ['LETTER', 'EMAIL', 'PHONE', 'MEETING'] }, note: { type: 'string', minLength: 5, maxLength: 1000 }, nextOn: { type: 'string', maxLength: 10 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => finReceivables.recordChase(tenantContext(platform, ctx), ctx.params.invoiceId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/sales-invoices/:invoiceId/write-off',
+    description: 'Propose writing off a bad debt — the controller proposes, a director who did not decides',
+    schema: { type: 'object', required: ['amountMinor', 'reason'], properties: { amountMinor: { type: 'integer', minimum: 1 }, reason: { type: 'string', minLength: 20, maxLength: 2000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finReceivables.proposeWriteOff(tenantContext(platform, ctx), ctx.params.invoiceId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/sales-invoices/:invoiceId/write-off/decision',
+    description: 'Approve or decline a proposed write-off; approval posts it to bad debts',
+    schema: { type: 'object', required: ['decision', 'note', 'accountingDate'], properties: { decision: { type: 'string', enum: ['APPROVE', 'DECLINE'] }, note: { type: 'string', minLength: 5, maxLength: 1000 }, accountingDate: { type: 'string', maxLength: 10 } }, additionalProperties: false },
+    handler: (platform, ctx) => finReceivables.decideWriteOff(tenantContext(platform, ctx), ctx.params.invoiceId as string, body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/revenue',
+    readOnly: true,
+    description: 'Each revenue contract: price, method, revenue recognised, billed and collected, the contract asset or liability, profit to date, any expected loss, and pending changes as a scenario',
+    handler: (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      return { contracts: finRevenue.revenueWorkpaper(company), recognitions: finRevenue.recognitions(company), methods: finRevenue.METHODS };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/revenue-contracts',
+    description: 'Propose a revenue contract: the customer, project, how it is satisfied and why, and the approved price. Somebody else approves it',
+    schema: {
+      type: 'object',
+      required: ['projectId', 'customerId', 'name', 'method', 'assessment', 'transactionPriceMinor', 'priceBasis'],
+      properties: {
+        projectId: { type: 'string', maxLength: 120 },
+        customerId: { type: 'string', maxLength: 40 },
+        name: { type: 'string', minLength: 3, maxLength: 200 },
+        method: { type: 'string', enum: [...finRevenue.METHODS] },
+        assessment: { type: 'string', minLength: 40, maxLength: 4000 },
+        transactionPriceMinor: { type: 'integer', minimum: 1 },
+        priceBasis: { type: 'string', minLength: 10, maxLength: 2000 },
+        eligibleAccounts: { type: 'array', maxItems: 40, items: { type: 'string', maxLength: 8 } },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => finRevenue.proposeContract(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/revenue-contracts/:contractId/revise',
+    description: 'Revise a revenue contract — a new price, method or assessment — which must be approved again before anything recognises on it',
+    schema: {
+      type: 'object',
+      required: ['projectId', 'customerId', 'name', 'method', 'assessment', 'transactionPriceMinor', 'priceBasis', 'reason'],
+      properties: {
+        projectId: { type: 'string', maxLength: 120 },
+        customerId: { type: 'string', maxLength: 40 },
+        name: { type: 'string', minLength: 3, maxLength: 200 },
+        method: { type: 'string', enum: [...finRevenue.METHODS] },
+        assessment: { type: 'string', minLength: 40, maxLength: 4000 },
+        transactionPriceMinor: { type: 'integer', minimum: 1 },
+        priceBasis: { type: 'string', minLength: 10, maxLength: 2000 },
+        eligibleAccounts: { type: 'array', maxItems: 40, items: { type: 'string', maxLength: 8 } },
+        reason: { type: 'string', minLength: 10, maxLength: 1000 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => finRevenue.reviseContract(tenantContext(platform, ctx), ctx.params.contractId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/revenue-contracts/:contractId/approve',
+    description: 'Approve a revenue contract revision — never the person who proposed it',
+    schema: { type: 'object', required: ['note'], properties: { note: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finRevenue.approveContract(tenantContext(platform, ctx), ctx.params.contractId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/revenue-contracts/:contractId/recognitions',
+    description: 'Work revenue to a period end: cost incurred read from the ledger against the expected total, an output measure with its evidence, or the date a point-in-time obligation was satisfied',
+    schema: {
+      type: 'object',
+      required: ['periodEnd'],
+      properties: {
+        periodEnd: { type: 'string', maxLength: 10 },
+        expectedTotalCostMinor: { type: 'integer', minimum: 1 },
+        expectedCostBasis: { type: 'string', maxLength: 2000 },
+        progressBp: { type: 'integer', minimum: 0, maximum: 10000 },
+        progressEvidence: { type: 'string', maxLength: 2000 },
+        satisfiedOn: { type: 'string', maxLength: 10 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => finRevenue.proposeRecognition(tenantContext(platform, ctx), ctx.params.contractId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/recognitions/:recognitionId/decision',
+    description: 'Approve or return a recognition, naming what was read; approval posts it. An expected loss needs an accountant’s acknowledgement',
+    schema: {
+      type: 'object',
+      required: ['decision', 'contentHash', 'note'],
+      properties: { decision: { type: 'string', enum: ['APPROVE', 'RETURN'] }, contentHash: { type: 'string', minLength: 10, maxLength: 200 }, note: { type: 'string', minLength: 5, maxLength: 2000 }, lossAcknowledgement: { type: 'string', maxLength: 2000 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => finRevenue.decideRecognition(tenantContext(platform, ctx), ctx.params.recognitionId as string, body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/cvr',
+    readOnly: true,
+    description: 'Every project’s cost-value reconciliation in one line: actual, open commitment, to complete, at completion, forecast revenue, margin and its movement',
+    handler: (platform, ctx) => ({ projects: finCvr.cvrSummary(tenantContext(platform, ctx)) }),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/cvr/:projectId',
+    readOnly: true,
+    description: 'A project’s CVR as at a date (?asOf=): ledger actuals with accruals included once, commitments matched to their cost, the forecast owner’s remaining and risk, revenue, margin, scenario and warnings',
+    handler: (platform, ctx) => finCvr.projectCvr(tenantContext(platform, ctx), ctx.params.projectId as string, ctx.query.get('asOf') ?? undefined),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/cvr/:projectId/forecast',
+    description: 'Revise the project forecast: what remains to be bought, the risk, approved cancellations, and revenue — never above the approved price',
+    schema: {
+      type: 'object',
+      required: ['items', 'note'],
+      properties: {
+        note: { type: 'string', minLength: 10, maxLength: 2000 },
+        forecastRevenueMinor: { type: ['integer', 'null'], minimum: 0 },
+        scenarioRevenueMinor: { type: ['integer', 'null'], minimum: 0 },
+        items: {
+          type: 'array', maxItems: 500,
+          items: {
+            type: 'object',
+            required: ['kind', 'description', 'amountMinor', 'basis'],
+            properties: {
+              id: { type: 'string', maxLength: 20 },
+              kind: { type: 'string', enum: ['UNCOMMITTED', 'RISK'] },
+              description: { type: 'string', minLength: 3, maxLength: 300 },
+              costCode: { type: 'string', maxLength: 40 },
+              amountMinor: { type: 'integer', minimum: 0 },
+              commitment: { type: 'object', required: ['kind', 'id'], properties: { kind: { type: 'string', enum: ['ORDER', 'CONTRACT'] }, id: { type: 'string', minLength: 1, maxLength: 120 } }, additionalProperties: false },
+              basis: { type: 'string', minLength: 5, maxLength: 1000 },
+            },
+            additionalProperties: false,
+          },
+        },
+        cancellations: {
+          type: 'array', maxItems: 100,
+          items: {
+            type: 'object',
+            required: ['commitment', 'amountMinor', 'reason'],
+            properties: { commitment: { type: 'object', required: ['kind', 'id'], properties: { kind: { type: 'string', enum: ['ORDER', 'CONTRACT'] }, id: { type: 'string', minLength: 1, maxLength: 120 } }, additionalProperties: false }, amountMinor: { type: 'integer', minimum: 1 }, reason: { type: 'string', minLength: 10, maxLength: 1000 } },
+            additionalProperties: false,
+          },
+        },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => finCvr.reviseForecast(tenantContext(platform, ctx), { projectId: ctx.params.projectId as string, ...body<Record<string, unknown>>(ctx) } as Parameters<typeof finCvr.reviseForecast>[1]),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/cvr/:projectId/baseline',
+    description: 'Freeze the month’s CVR baseline, naming the CVR read (its hash) — a controller or accountant who did not write the forecast',
+    schema: { type: 'object', required: ['asOf', 'hash', 'note'], properties: { asOf: { type: 'string', maxLength: 10 }, hash: { type: 'string', minLength: 10, maxLength: 200 }, note: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finCvr.freezeBaseline(tenantContext(platform, ctx), { projectId: ctx.params.projectId as string, ...body<{ asOf: string; hash: string; note: string }>(ctx) }),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/cash-forecast',
+    readOnly: true,
+    description: 'The 13-week daily cash forecast from the ledger, the sales and purchase ledgers and the dated cash events, against the approved reserve, under each defined scenario (?scenario=)',
+    handler: (platform, ctx) => finCash.cashForecast(tenantContext(platform, ctx), { ...(ctx.query.get('scenario') ? { scenario: ctx.query.get('scenario')! } : {}) }),
   },
   // ------------------------------------------------ commercial risk and financial control
   //

@@ -525,7 +525,7 @@ export function horizonOf(ctx: EngineContext, scenario: Scenario | 'BASE', start
 }
 
 /** Projects whose work is not signed, for removing unsigned awards. */
-function unsignedProjects(ctx: EngineContext): Set<string> {
+export function unsignedProjects(ctx: EngineContext): Set<string> {
   const set = new Set<string>();
   for (const record of ctx.ledger.entitiesOfType('OpportunityEvaluation').filter((entry) => entry.tenantId === ctx.tenantId)) {
     const stage = (record.state.stages as Array<{ stage: string; signed: boolean }> | undefined)?.at(-1);
