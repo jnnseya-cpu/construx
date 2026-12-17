@@ -5,6 +5,7 @@ import { LIFECYCLE_AGENTS } from './lifecycle.ts';
 import { ETABLIX_AGENTS } from './etablix.ts';
 import { BID_ON_AGENTS } from './bidon.ts';
 import { PLANNING_AGENTS } from './planning.ts';
+import { FINANCE_AGENTS } from './finance.ts';
 import { IMS_AGENTS } from './ims.ts';
 import { riddorPosition } from '../domain/riddor.ts';
 import { FIELD_AGENTS } from './field.ts';
@@ -1473,6 +1474,7 @@ export const AGENTS: AgentDefinition[] = [
   ...PLANNING_AGENTS,
   // The management system watch, carrying `module: 'IMS'`.
   ...IMS_AGENTS,
+  ...FINANCE_AGENTS,
 ];
 
 export function agentsByDivision(division: AgentDefinition['division']): AgentDefinition[] {

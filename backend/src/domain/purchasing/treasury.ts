@@ -93,17 +93,17 @@ function requireStrongAuth(ctx: EngineContext, act: string): void {
  * read: screens show the last four characters. They are opened only to write
  * the bank file.
  */
-function seal(tenantId: string, value: string): string {
+export function seal(tenantId: string, value: string): string {
   return envelopeEnabled() ? `sealed:${encrypt(tenantId, Buffer.from(value, 'utf8')).toString('base64')}` : `plain:${value}`;
 }
 
-function unseal(tenantId: string, value: string): string {
+export function unseal(tenantId: string, value: string): string {
   if (value.startsWith('sealed:')) return decrypt(tenantId, Buffer.from(value.slice(7), 'base64')).toString('utf8');
   if (value.startsWith('plain:')) return value.slice(6);
   throw new DomainError('BANK_DETAILS_UNREADABLE', 'A stored account identifier is in no known form.', 500);
 }
 
-const mask = (value: string): string => `••••${value.slice(-4)}`;
+export const mask = (value: string): string => `••••${value.slice(-4)}`;
 
 // --- Supplier bank details ----------------------------------------------------------
 

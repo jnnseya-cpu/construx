@@ -52,6 +52,10 @@ export type Scope =
   | 'planning:write'
   | 'ims:read'
   | 'ims:write'
+  | 'finance:read'
+  | 'finance:write'
+  | 'expenses:read'
+  | 'expenses:write'
   | 'media:upload'
   | 'media:read'
   | 'admin:*';
@@ -90,6 +94,8 @@ const AREA_SCOPES: Record<CapabilityArea, { read: Scope; write: Scope }> = {
   BID_SERVICES: { read: 'bidservices:read', write: 'bidservices:write' },
   PLANNING_CONSENT: { read: 'planning:read', write: 'planning:write' },
   MANAGEMENT_SYSTEM: { read: 'ims:read', write: 'ims:write' },
+  FINANCE: { read: 'finance:read', write: 'finance:write' },
+  FINANCE_EXPENSES: { read: 'expenses:read', write: 'expenses:write' },
 };
 
 const WRITE_CODES = new Set<PermissionCode>(['C', 'U', 'A', 'I', 'G']);

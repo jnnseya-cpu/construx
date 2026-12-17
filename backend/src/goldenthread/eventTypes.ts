@@ -3276,6 +3276,26 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('SUPPLIER_ADMIN_ENDED', 'SupplierAdministrator', 'UPDATE', 'GOVERNANCE'),
   def('SUPPLIER_ACCESS_REQUESTED', 'SupplierAccessRequest', 'CREATE', 'GOVERNANCE'),
   def('SUPPLIER_ACCESS_REQUEST_DECIDED', 'SupplierAccessRequest', 'UPDATE', 'GOVERNANCE'),
+  // CONSTRUX Commercial & Finance: the company's books (domain/finance/).
+  def('FINANCE_FUNCTION_GRANTED', 'FinanceFunctionGrant', 'UPDATE', 'GOVERNANCE', { creates: true }),
+  def('FINANCE_FUNCTION_REVOKED', 'FinanceFunctionGrant', 'UPDATE', 'GOVERNANCE'),
+  def('FINANCE_SETTINGS_SET', 'FinanceSettings', 'UPDATE', 'COMMERCIAL', { creates: true }),
+  def('FINANCE_ENTITY_ACTIVATED', 'FinanceSettings', 'APPROVE', 'COMMERCIAL'),
+  def('FINANCE_ACCOUNT_ADDED', 'FinanceAccount', 'CREATE', 'COMMERCIAL'),
+  def('FINANCE_ACCOUNT_RETIRED', 'FinanceAccount', 'UPDATE', 'COMMERCIAL'),
+  def('FINANCE_TAX_REGISTRATION_RECORDED', 'FinanceTaxRegistration', 'CREATE', 'COMMERCIAL'),
+  def('FINANCE_TAX_REGISTRATION_VERIFIED', 'FinanceTaxRegistration', 'APPROVE', 'COMMERCIAL'),
+  def('FINANCE_TAX_REGISTRATION_ENDED', 'FinanceTaxRegistration', 'UPDATE', 'COMMERCIAL'),
+  def('FINANCE_PERIOD_OPENED', 'FinancePeriod', 'CREATE', 'COMMERCIAL'),
+  def('FINANCE_PERIOD_SOFT_CLOSED', 'FinancePeriod', 'UPDATE', 'COMMERCIAL'),
+  def('FINANCE_PERIOD_HARD_CLOSED', 'FinancePeriod', 'FREEZE', 'COMMERCIAL'),
+  def('FINANCE_PERIOD_REOPEN_REQUESTED', 'FinancePeriod', 'UPDATE', 'COMMERCIAL'),
+  def('FINANCE_PERIOD_REOPEN_DECLINED', 'FinancePeriod', 'REJECT', 'COMMERCIAL'),
+  def('FINANCE_PERIOD_REOPENED', 'FinancePeriod', 'APPROVE', 'COMMERCIAL'),
+  def('FINANCE_JOURNAL_PROPOSED', 'FinanceJournal', 'CREATE', 'COMMERCIAL'),
+  def('FINANCE_JOURNAL_APPROVED', 'FinanceJournal', 'APPROVE', 'COMMERCIAL'),
+  def('FINANCE_JOURNAL_RETURNED', 'FinanceJournal', 'REJECT', 'COMMERCIAL'),
+  def('FINANCE_JOURNAL_POSTED', 'FinanceJournal', 'UPDATE', 'COMMERCIAL', { creates: true }),
 ];
 
 /**

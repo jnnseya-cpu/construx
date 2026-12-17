@@ -1037,6 +1037,15 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   // The frozen concept position. Audit material: its whole purpose is to be
   // checked later against what was approved.
   ConceptBaseline: { area: 'EVIDENCE_AUDIT' },
+  // CONSTRUX Commercial & Finance — the company's books. Read through the
+  // finance routes, which also apply the finance-function rules; the generic
+  // read sees them only with the FINANCE area.
+  FinanceFunctionGrant: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  FinanceSettings: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  FinanceAccount: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  FinanceTaxRegistration: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  FinancePeriod: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  FinanceJournal: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
 };
 
 export function classifyEntity(refType: string): EntityClassification | undefined {

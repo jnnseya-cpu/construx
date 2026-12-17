@@ -42233,3 +42233,77 @@ and a browser walk adds and removes an add-on from that card.
 - Whether the live site at www.construxvg.com is running this commit cannot be
   checked from the build environment. Its network policy does not reach that
   host, and `/healthz` there reports the running commit.
+
+## 2026-12 CONSTRUX Commercial & Finance — the company's books
+
+Built from the *CONSTRUX Commercial, Finance & Accounting Control* developer
+specification (v1.0, 17 Dec 2026). A billed add-on (`FINANCE`, £100/month for
+the whole company like every other add-on), under `backend/src/domain/finance/`,
+`frontend/pages/finance.js` and `/v1/finance/...`.
+
+**Settled shape, inherited rather than invented.** The legal entity is the
+tenancy (settled decision; `group/directory.ts`), so the books are kept on the
+company record `${tenantId}-governance` and every finance record id is scoped
+`${tenantId}/…`. The specification's `/entities/{e}/…` paths are therefore
+`/v1/finance/…`. Two capability areas were added: `FINANCE` (the books) and
+`FINANCE_EXPENSES` (anybody's own claims and trips). The area is the coarse
+gate; **a finance function the company grants** (`FinanceFunctionGrant`:
+controller, AP clerk, AR clerk, treasury, payroll, fleet manager, tax,
+director, accountant, auditor — effective-dated, with a money limit) is the
+authority for each act. Being an owner or a director confers none of them. A
+person may grant themselves one only with a written statement of why nobody
+else can (the owner-operated case, §2.2); nobody is manufactured to stand in
+as a second approver. The Executive keeps its settled "approval everywhere,
+authorship nowhere" shape, so an Executive cannot write an expense claim of
+their own.
+
+### The kernel (specification §5, §11.1, §13.1, LED-01–LED-08)
+
+- **Set-up** (`setup.ts`): legal name, business type, Companies House number
+  (format-checked, never inferred), framework (FRS 102, FRS 102 1A, FRS 105;
+  IFRS recorded but unsupported for statutory packs), GBP, first financial
+  year, and **ledger of record** — `NATIVE` posts here, `INTEGRATED` names the
+  external product and *nothing posts here at all* (FIN-029). The starter chart
+  (`chart.ts`, §4.1) and twelve monthly periods come with the set-up. The books
+  are `STAGED` until the opening balances are posted (or stated nil for a new
+  company) and a **director other than the person who set them up** activates
+  them; until then only the opening-balance journal posts, and after it the
+  opening position is fixed.
+- **Tax registrations**: VAT, CIS contractor/subcontractor, PAYE, CT —
+  reference format-checked, **sealed with the treasury sealing** and only ever
+  shown masked; verified by a second person; ended, never deleted.
+- **Posting engine** (`ledger.ts`): ≥2 lines, each exactly one positive side in
+  whole pence, debits = credits, accounts active, one company and GBP, the
+  date in a period of the books; a soft-closed period takes reviewed
+  adjustments only and a hard-closed one nothing (**423**). A control account
+  line names its subledger record, a **manual** journal never touches a
+  control account, a direct-cost line names a project of this company. Two
+  roads in: a **source** journal is posted by the module that owns the record,
+  exactly once per `(type, id, revision, event)` key — a retry returns the
+  first journal even after the period closed, different lines under the key
+  are a 409; a **manual / adjustment / opening / reversal** journal is
+  proposed by one person, approved by another against its **content hash**
+  and the version read (If-Match), then posted. Posted journals are sequenced
+  and **hash-chained**; `GET /v1/finance/ledger/verify` recomputes the chain.
+  Nothing posted is edited: a manual journal is reversed by an exact-opposite
+  journal dated on or after it; a source journal only through its source.
+- **Reports** (`reports.ts`): trial balance, profit and loss (company or one
+  project; margins null with a reason when there is no turnover), balance
+  sheet (restricted cash shown separately) and the general ledger per account
+  with brought-forward balance. Income and expense open each financial year at
+  nil and earlier years' profit is presented in retained earnings, with no
+  closing journal. Every report carries the posted sequence number and chain
+  hash it was drawn from.
+- **Close** (`close.ts`): OPEN → SOFT_CLOSED → HARD_CLOSED in date order; the
+  hard close is taken by somebody other than the soft-closer, refuses while a
+  gate is blocked, and records the ledger head, trial-balance hash and gates
+  hash it closed on. A hard-closed period reopens only by a request naming
+  reason and impact, approved by a different director/accountant, and only the
+  latest hard-closed period.
+- **The books watch** (`agents/finance.ts`, `AGT-FINANCE-WATCH`): observes only
+  — journals waiting more than five days, suspense older than a week
+  (FIN-019), months open ten days after they ended, registrations unverified
+  after two weeks.
+- Tests: `financecalc.test.ts` (the specification's golden calculations) and
+  `financeledger.test.ts` (LED-01, 03, 04, 06, 07, 08, the manual road,
+  reports, retained earnings across the year boundary, the chain, FIN-029).

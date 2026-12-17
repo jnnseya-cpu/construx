@@ -207,7 +207,20 @@ export type CapabilityArea =
   // approval sits with top management and the quality and safety functions.
   // Acknowledging a procedure ("read and understood") needs only read: it is a
   // person's statement about themselves, not an edit to the system.
-  | 'MANAGEMENT_SYSTEM';
+  | 'MANAGEMENT_SYSTEM'
+  // The company's own books (Commercial & Finance module): the ledger, chart,
+  // periods and close, sales and receivables, posting from purchasing and
+  // treasury, fleet, payroll journals, assets, tax workpapers, consolidation
+  // and statutory packs. The area is the coarse gate; inside it every act that
+  // touches the ledger, payroll, tax or a filing also needs a named finance
+  // function granted to that person (`domain/finance/functions.ts`), so being
+  // a director or a project lead never confers ledger access by itself.
+  | 'FINANCE'
+  // A person's own expense claims and journeys. Every employee claims; the
+  // approve code is a project manager confirming the business purpose of a
+  // colleague's claim within the company's approval limits. Finance's own
+  // review of a claim is a finance function, not this code.
+  | 'FINANCE_EXPENSES';
 
 export const ROLE_ACCOUNT_LAYER: Record<Role, AccountLayer> = {
   PLATFORM_ADMIN: 'PLATFORM_ADMIN',
@@ -354,6 +367,8 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
     BID_SERVICES: ['R'],
     PLANNING_CONSENT: ['R'],
     MANAGEMENT_SYSTEM: ['R'],
+    FINANCE: ['R', 'C', 'U', 'A', 'I', 'G'],
+    FINANCE_EXPENSES: ['R', 'C', 'U', 'A', 'X'],
   },
 
   // The business owner: everything anybody in the tenancy can do, and nothing
@@ -392,6 +407,8 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
     BID_SERVICES: ['R', 'A'],
     PLANNING_CONSENT: ['R', 'A'],
     MANAGEMENT_SYSTEM: ['R', 'A'],
+    FINANCE: ['R', 'A'],
+    FINANCE_EXPENSES: ['R', 'A'],
   },
 
   // Authors the concept and approves none of it. Every 'A' is absent
@@ -427,6 +444,8 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
     BID_SERVICES: ['R', 'C', 'U', 'X', 'I'],
     PLANNING_CONSENT: ['R', 'C', 'U', 'I', 'X'],
     MANAGEMENT_SYSTEM: ['R'],
+    FINANCE: ['R'],
+    FINANCE_EXPENSES: ['R', 'C', 'U', 'X'],
   },
 
   // Contractor-side seniority: approves what the delivery team authors, and
@@ -459,6 +478,8 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
     SITE_SERVICES: ['R', 'C', 'U', 'A'],
     PLANNING_CONSENT: ['R', 'A'],
     MANAGEMENT_SYSTEM: ['R', 'C', 'U', 'A'],
+    FINANCE: ['R', 'C', 'U', 'A'],
+    FINANCE_EXPENSES: ['R', 'C', 'U', 'A', 'X'],
   },
 
   // Approves what the QS authors, and receives the exception when the data
@@ -488,6 +509,8 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
     BID_SERVICES: ['R'],
     PLANNING_CONSENT: ['R', 'C', 'U'],
     MANAGEMENT_SYSTEM: ['R', 'C', 'U'],
+    FINANCE: ['R', 'C', 'U', 'A', 'I', 'X'],
+    FINANCE_EXPENSES: ['R', 'C', 'U', 'A', 'X'],
   },
 
   // The CDM 2015 statutory duty holder for the pre-construction phase. This is
@@ -517,6 +540,7 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
     SITE_SERVICES: ['R', 'A'],
     PLANNING_CONSENT: ['R', 'C', 'U'],
     MANAGEMENT_SYSTEM: ['R', 'C', 'U'],
+    FINANCE_EXPENSES: ['R', 'C', 'U', 'X'],
   },
 
   EPC: {
@@ -547,6 +571,8 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
     SITE_SERVICES: ['R', 'C', 'U', 'A'],
     PLANNING_CONSENT: ['R', 'C', 'U', 'A'],
     MANAGEMENT_SYSTEM: ['R'],
+    FINANCE: ['R'],
+    FINANCE_EXPENSES: ['R', 'C', 'U', 'X'],
   },
 
   // QS authors commercial documents but must not approve the budget baseline
@@ -584,6 +610,8 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
     BID_SERVICES: ['R', 'C', 'U', 'X', 'I'],
     PLANNING_CONSENT: ['R', 'C', 'U'],
     MANAGEMENT_SYSTEM: ['R', 'C', 'U'],
+    FINANCE: ['R', 'C', 'U', 'I', 'X'],
+    FINANCE_EXPENSES: ['R', 'C', 'U', 'X'],
   },
 
   PM: {
@@ -614,6 +642,8 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
     SITE_SERVICES: ['R', 'C', 'U', 'A'],
     PLANNING_CONSENT: ['R', 'C', 'U'],
     MANAGEMENT_SYSTEM: ['R', 'C', 'U'],
+    FINANCE: ['R', 'C', 'U'],
+    FINANCE_EXPENSES: ['R', 'C', 'U', 'A', 'X'],
   },
 
   PLANNER: {
@@ -633,6 +663,7 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
     SITE_SERVICES: ['R'],
     PLANNING_CONSENT: ['R'],
     MANAGEMENT_SYSTEM: ['R'],
+    FINANCE_EXPENSES: ['R', 'C', 'U', 'X'],
   },
 
   // Safety approves RAMS but has no line of sight into Legal-L4 contract content.
@@ -653,6 +684,7 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
     SITE_SERVICES: ['R', 'C', 'U', 'A'],
     PLANNING_CONSENT: ['R'],
     MANAGEMENT_SYSTEM: ['R', 'C', 'U', 'A'],
+    FINANCE_EXPENSES: ['R', 'C', 'U', 'X'],
   },
 
   QAQC: {
@@ -670,6 +702,7 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
     SITE_SERVICES: ['R', 'C', 'U', 'A'],
     PLANNING_CONSENT: ['R'],
     MANAGEMENT_SYSTEM: ['R', 'C', 'U', 'A'],
+    FINANCE_EXPENSES: ['R', 'C', 'U', 'X'],
   },
 
   DESIGNER: {
@@ -685,6 +718,7 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
     SITE_SERVICES: ['R', 'A'],
     PLANNING_CONSENT: ['R', 'C', 'U'],
     MANAGEMENT_SYSTEM: ['R'],
+    FINANCE_EXPENSES: ['R', 'C', 'U', 'X'],
   },
 
   BIM: {
@@ -701,6 +735,7 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
     SITE_SERVICES: ['R'],
     PLANNING_CONSENT: ['R'],
     MANAGEMENT_SYSTEM: ['R'],
+    FINANCE_EXPENSES: ['R', 'C', 'U', 'X'],
   },
 
   /**
@@ -742,6 +777,8 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
     SITE_SERVICES: ['R', 'C', 'U', 'A'],
     PLANNING_CONSENT: ['R'],
     MANAGEMENT_SYSTEM: ['R', 'C', 'U'],
+    FINANCE: ['R', 'C', 'U'],
+    FINANCE_EXPENSES: ['R', 'C', 'U', 'A', 'X'],
   },
 
   SUPERVISOR: {
@@ -759,6 +796,7 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
     // releases it is the one standing on it.
     SITE_SERVICES: ['R', 'C', 'U', 'A'],
     MANAGEMENT_SYSTEM: ['R'],
+    FINANCE_EXPENSES: ['R', 'C', 'U', 'X'],
   },
 
   // FM owns the asset after handover, and cannot reach back into tender baselines.
@@ -773,6 +811,7 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
     AI_EXECUTION: ['R', 'X'],
     SITE_SERVICES: ['R', 'C', 'U', 'A', 'X'],
     MANAGEMENT_SYSTEM: ['R'],
+    FINANCE_EXPENSES: ['R', 'C', 'U', 'X'],
   },
 
   // Supplier sees only its own RFQ and its own submission (enforced by ABAC).

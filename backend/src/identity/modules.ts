@@ -295,6 +295,35 @@ export const MODULES = {
     },
   },
   /**
+   * Commercial & Finance: the company's own books. A double-entry ledger per
+   * legal entity (a company is a tenancy), posted only by deterministic posting
+   * profiles from approved source records — the purchasing, treasury, CIS and
+   * payment-cycle records already on the Golden Thread, and the expenses, fleet,
+   * sales, payroll and asset records this module adds — with period close,
+   * VAT/CIS/corporation-tax workpapers, intercompany and group consolidation,
+   * statutory packs and AI that proposes and never posts.
+   */
+  FINANCE: {
+    name: 'CONSTRUX Commercial & Finance',
+    summary:
+      'The company’s own books, kept from the Golden Thread: a double-entry ledger posted only from approved records, ' +
+      'employee expenses and mileage, company vehicles, sales invoices and receipts, revenue and CVR, bank ' +
+      'reconciliation, payroll journals, fixed assets and leases, VAT, CIS and corporation tax workpapers, month-end ' +
+      'close, intercompany and group consolidation, and statutory packs for an accountant — with AI that proposes ' +
+      'and never posts, pays or files.',
+    restricted: `Released company by company. ${BILLED}`,
+    /** Charged monthly on the subscription (`billing/modules.ts`). */
+    billed: true,
+    registry: {
+      moduleKey: 'construx.finance',
+      productCode: 'construx',
+      visibility: 'offered',
+      requires: ['construx.core'],
+      eligibilityPolicy: 'explicit_tenant_grant',
+      customerSelfActivation: true,
+    },
+  },
+  /**
    * Subcontractor coordination: packages with a code, a trade, an owner and a
    * lifecycle; scope units with one named executor each; interfaces between
    * trades accepted by the receiver; workfront releases and stops; and two

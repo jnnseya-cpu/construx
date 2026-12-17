@@ -395,6 +395,11 @@ import * as riskOpportunity from '../domain/commercialrisk/opportunity.ts';
 import * as riskChanges from '../domain/commercialrisk/changes.ts';
 import * as riskCostToComplete from '../domain/commercialrisk/costtocomplete.ts';
 import * as riskLiquidity from '../domain/commercialrisk/liquidity.ts';
+import * as finClose from '../domain/finance/close.ts';
+import * as finCommon from '../domain/finance/common.ts';
+import * as finLedger from '../domain/finance/ledger.ts';
+import * as finReports from '../domain/finance/reports.ts';
+import * as finSetup from '../domain/finance/setup.ts';
 import * as riskOverrides from '../domain/commercialrisk/overrides.ts';
 import * as riskPricing from '../domain/commercialrisk/pricing.ts';
 import * as riskRegisters from '../domain/commercialrisk/registers.ts';
@@ -12408,6 +12413,333 @@ export const ROUTES: Route[] = [
     },
     handler: (platform, ctx) =>
       contractAcceptance.decide(projectContext(platform, ctx), { area: ctx.params.area as string, ...body<{ decision: string; note: string }>(ctx) }),
+  },
+  // ------------------------------------------------ CONSTRUX Commercial & Finance: the books
+  //
+  // The company's own double-entry ledger (domain/finance/). The legal entity
+  // is the tenancy, so every route works on the company record; the FINANCE
+  // area is the coarse gate and a finance function granted to the person is the
+  // authority for each act.
+  {
+    method: 'GET',
+    pattern: '/v1/finance/overview',
+    readOnly: true,
+    description: 'The books: legal identity, framework, ledger of record, periods, tax registrations, the functions granted and the caller’s own',
+    handler: (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      const view = finSetup.overview(company);
+      const people = platform.users(company.tenantId).map((user) => ({ id: user.id, name: user.name, roles: user.roles, status: user.status }));
+      return {
+        ...view,
+        me: company.auth.actorId,
+        myFunctions: finCommon.myFunctions(company),
+        functions: finCommon.FINANCE_FUNCTIONS,
+        grants: finCommon.grants(company).map((grant) => ({ ...grant, name: people.find((person) => person.id === grant.userId)?.name ?? grant.userId })),
+        people: people.filter((person) => person.status === 'ACTIVE').map(({ id, name }) => ({ id, name })),
+        openingPosted: finLedger.journals(company).some((journal) => journal.kind === 'OPENING' && journal.status === 'POSTED'),
+        watermark: finLedger.watermark(company),
+      };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/setup',
+    description: 'Set up the company’s books: legal identity, framework, first financial year and ledger of record. Adopts the starter chart and opens twelve periods',
+    schema: {
+      type: 'object',
+      required: ['legalName', 'firstYearStart'],
+      properties: {
+        legalName: { type: 'string', minLength: 2, maxLength: 160 },
+        registrationType: { type: 'string', enum: [...finSetup.REGISTRATION_TYPES] },
+        companyNumber: { type: 'string', maxLength: 10 },
+        framework: { type: 'string', enum: Object.keys(finSetup.FRAMEWORKS) },
+        firstYearStart: { type: 'string', maxLength: 10 },
+        ledgerOfRecord: { type: 'string', enum: ['NATIVE', 'INTEGRATED'] },
+        externalLedgerName: { type: 'string', maxLength: 80 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => finSetup.setUp(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/activate',
+    description: 'A director other than the person who set them up activates the books, once the opening balances are posted or stated to be nil',
+    schema: { type: 'object', required: ['note'], properties: { note: { type: 'string', minLength: 5, maxLength: 1000 }, newCompanyNoOpeningBalances: { type: 'boolean' } }, additionalProperties: false },
+    handler: (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      const openingPosted = finLedger.journals(company).some((journal) => journal.kind === 'OPENING' && journal.status === 'POSTED');
+      return finSetup.activate(company, body(ctx), openingPosted);
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/functions/grants',
+    description: 'Grant a person a finance function for a period, with a limit. Granting yourself one needs a stated reason nobody else can',
+    schema: {
+      type: 'object',
+      required: ['userId', 'function', 'reason'],
+      properties: {
+        userId: { type: 'string', minLength: 1, maxLength: 100 },
+        function: { type: 'string', enum: [...finCommon.FINANCE_FUNCTION_LIST] },
+        limitMinor: { type: ['integer', 'null'], minimum: 0 },
+        validFrom: { type: 'string', maxLength: 10 },
+        validTo: { type: ['string', 'null'], maxLength: 10 },
+        reason: { type: 'string', minLength: 5, maxLength: 500 },
+        selfDeclaration: { type: 'string', maxLength: 1000 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      const people = platform.users(company.tenantId).map((user) => ({ id: user.id, name: user.name, roles: user.roles, status: user.status }));
+      return finCommon.grantFunction(company, body(ctx), people);
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/functions/revoke',
+    description: 'Revoke a finance function from a person',
+    schema: { type: 'object', required: ['userId', 'function', 'reason'], properties: { userId: { type: 'string', minLength: 1, maxLength: 100 }, function: { type: 'string', enum: [...finCommon.FINANCE_FUNCTION_LIST] }, reason: { type: 'string', minLength: 5, maxLength: 500 } }, additionalProperties: false },
+    handler: (platform, ctx) => finCommon.revokeFunction(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/tax-registrations',
+    description: 'Record a tax registration (VAT, CIS, PAYE, corporation tax). The reference is sealed; only a masked form is ever shown',
+    schema: {
+      type: 'object',
+      required: ['scheme', 'reference', 'effectiveFrom', 'evidenceNote'],
+      properties: {
+        scheme: { type: 'string', enum: Object.keys(finSetup.TAX_SCHEMES) },
+        reference: { type: 'string', minLength: 3, maxLength: 20 },
+        effectiveFrom: { type: 'string', maxLength: 10 },
+        vatPeriodMonths: { type: 'integer', enum: [1, 3] },
+        vatFirstPeriodEnd: { type: 'string', maxLength: 10 },
+        evidenceNote: { type: 'string', minLength: 5, maxLength: 500 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => finSetup.recordRegistration(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/tax-registrations/:registrationId/verify',
+    description: 'A second person confirms a tax registration against the authority’s own letter or account',
+    schema: { type: 'object', required: ['evidenceNote'], properties: { evidenceNote: { type: 'string', minLength: 5, maxLength: 500 } }, additionalProperties: false },
+    handler: (platform, ctx) => finSetup.verifyRegistration(tenantContext(platform, ctx), ctx.params.registrationId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/tax-registrations/:registrationId/end',
+    description: 'End a tax registration from a date',
+    schema: { type: 'object', required: ['effectiveTo', 'reason'], properties: { effectiveTo: { type: 'string', maxLength: 10 }, reason: { type: 'string', minLength: 5, maxLength: 500 } }, additionalProperties: false },
+    handler: (platform, ctx) => finSetup.endRegistration(tenantContext(platform, ctx), ctx.params.registrationId as string, body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/chart',
+    readOnly: true,
+    description: 'The chart of accounts, with each account’s balance today',
+    handler: (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      finCommon.guardRead(company);
+      return { accounts: finSetup.chart(company).map((account) => ({ ...account, balanceMinor: finLedger.accountBalance(company, account.code) })) };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/chart/accounts',
+    description: 'Add an account to the chart',
+    schema: {
+      type: 'object',
+      required: ['code', 'name', 'type', 'reportGroup', 'reason'],
+      properties: {
+        code: { type: 'string', minLength: 4, maxLength: 8 },
+        name: { type: 'string', minLength: 2, maxLength: 120 },
+        type: { type: 'string', enum: ['ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE'] },
+        reportGroup: { type: 'string', minLength: 2, maxLength: 80 },
+        reason: { type: 'string', minLength: 5, maxLength: 500 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => finSetup.addAccount(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/chart/accounts/:code/retire',
+    description: 'Retire an account that carries no balance',
+    schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 5, maxLength: 500 } }, additionalProperties: false },
+    handler: (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      const code = ctx.params.code as string;
+      return finSetup.retireAccount(company, code, body<{ reason: string }>(ctx).reason, finLedger.accountBalance(company, code));
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/years',
+    description: 'Open the next financial year’s twelve periods',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => finSetup.openNextYear(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/journals',
+    readOnly: true,
+    description: 'Journals, newest first, with what reversed each (?status=, ?period=)',
+    handler: (platform, ctx) => ({ journals: finLedger.journalList(tenantContext(platform, ctx), { ...(ctx.query.get('status') ? { status: ctx.query.get('status')! } : {}), ...(ctx.query.get('period') ? { periodId: ctx.query.get('period')! } : {}) }) }),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/journals',
+    description: 'Propose a manual journal, a reviewed adjustment or the opening balances; somebody else approves it',
+    schema: {
+      type: 'object',
+      required: ['kind', 'accountingDate', 'narrative', 'lines', 'evidenceNote'],
+      properties: {
+        kind: { type: 'string', enum: ['MANUAL', 'ADJUSTMENT', 'OPENING'] },
+        accountingDate: { type: 'string', maxLength: 10 },
+        narrative: { type: 'string', minLength: 5, maxLength: 300 },
+        evidenceNote: { type: 'string', minLength: 5, maxLength: 1000 },
+        lines: {
+          type: 'array',
+          minItems: 2,
+          maxItems: 500,
+          items: {
+            type: 'object',
+            required: ['account'],
+            properties: {
+              account: { type: 'string', minLength: 4, maxLength: 8 },
+              debitMinor: { type: 'integer', minimum: 0 },
+              creditMinor: { type: 'integer', minimum: 0 },
+              projectId: { type: 'string', maxLength: 120 },
+              costCode: { type: 'string', maxLength: 60 },
+              description: { type: 'string', maxLength: 300 },
+              taxCode: { type: 'string', maxLength: 40 },
+              subledger: { type: 'object', required: ['type', 'id'], properties: { type: { type: 'string', minLength: 1, maxLength: 60 }, id: { type: 'string', minLength: 1, maxLength: 160 } }, additionalProperties: false },
+            },
+            additionalProperties: false,
+          },
+        },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => finLedger.propose(tenantContext(platform, ctx), body(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/journals/:journalId/approve',
+    description: 'Approve a proposed journal, naming the exact content read (its hash). Never the proposer',
+    schema: { type: 'object', required: ['contentHash'], properties: { contentHash: { type: 'string', minLength: 10, maxLength: 200 } }, additionalProperties: false },
+    handler: (platform, ctx) => finLedger.approve(tenantContext(platform, ctx), ctx.params.journalId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/journals/:journalId/return',
+    description: 'Return a proposed or approved journal unposted, with the reason',
+    schema: { type: 'object', required: ['contentHash', 'reason'], properties: { contentHash: { type: 'string', minLength: 10, maxLength: 200 }, reason: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finLedger.returnJournal(tenantContext(platform, ctx), ctx.params.journalId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/journals/:journalId/post',
+    description: 'Post an approved journal into the sequence. A closed period refuses it (423)',
+    schema: { type: 'object', required: ['contentHash'], properties: { contentHash: { type: 'string', minLength: 10, maxLength: 200 } }, additionalProperties: false },
+    handler: (platform, ctx) => finLedger.post(tenantContext(platform, ctx), ctx.params.journalId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/journals/:journalId/reverse',
+    description: 'Propose the exact reversal of a posted manual, adjustment or opening journal, dated in an open period',
+    schema: { type: 'object', required: ['accountingDate', 'reason'], properties: { accountingDate: { type: 'string', maxLength: 10 }, reason: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finLedger.proposeReversal(tenantContext(platform, ctx), ctx.params.journalId as string, body(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/trial-balance',
+    readOnly: true,
+    description: 'The trial balance at a date (?asOf=), with the ledger sequence it was drawn from',
+    handler: (platform, ctx) => finReports.trialBalance(tenantContext(platform, ctx), { asOf: ctx.query.get('asOf') ?? new Date().toISOString().slice(0, 10) }),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/reports/pnl',
+    readOnly: true,
+    description: 'Profit and loss for a range (?from=&to=), for the company or one project (?projectId=)',
+    handler: (platform, ctx) =>
+      finReports.profitAndLoss(tenantContext(platform, ctx), { from: ctx.query.get('from') ?? '', to: ctx.query.get('to') ?? '', ...(ctx.query.get('projectId') ? { projectId: ctx.query.get('projectId')! } : {}) }),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/reports/balance-sheet',
+    readOnly: true,
+    description: 'The balance sheet at a date (?asOf=)',
+    handler: (platform, ctx) => finReports.balanceSheet(tenantContext(platform, ctx), { asOf: ctx.query.get('asOf') ?? new Date().toISOString().slice(0, 10) }),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/ledger',
+    readOnly: true,
+    description: 'Every posted line on one account in a range, with the balance brought forward (?account=&from=&to=&projectId=)',
+    handler: (platform, ctx) =>
+      finReports.generalLedger(tenantContext(platform, ctx), { account: ctx.query.get('account') ?? '', from: ctx.query.get('from') ?? '', to: ctx.query.get('to') ?? '', ...(ctx.query.get('projectId') ? { projectId: ctx.query.get('projectId')! } : {}) }),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/ledger/verify',
+    readOnly: true,
+    description: 'Recompute the posted sequence’s hash chain and balance of every journal',
+    handler: (platform, ctx) => finLedger.verifyChain(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/periods/:periodId/gates',
+    readOnly: true,
+    description: 'The close checks for a period, as the hard close enforces them',
+    handler: (platform, ctx) => finClose.periodGates(tenantContext(platform, ctx), ctx.params.periodId as string),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/periods/:periodId/soft-close',
+    description: 'Soft-close a period: ordinary posting stops, reviewed adjustments still post',
+    schema: { type: 'object', properties: { note: { type: 'string', maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finClose.softClose(tenantContext(platform, ctx), ctx.params.periodId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/periods/:periodId/hard-close',
+    description: 'Hard-close a soft-closed period once every close check passes; somebody other than the soft-closer',
+    schema: { type: 'object', required: ['note'], properties: { note: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finClose.hardClose(tenantContext(platform, ctx), ctx.params.periodId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/periods/:periodId/reopen',
+    description: 'Reopen a soft-closed period',
+    schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finClose.reopenSoftClose(tenantContext(platform, ctx), ctx.params.periodId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/periods/:periodId/reopen-request',
+    description: 'Request the reopening of a hard-closed period, naming the reason and the impact',
+    schema: { type: 'object', required: ['reason', 'impact'], properties: { reason: { type: 'string', minLength: 10, maxLength: 1000 }, impact: { type: 'string', minLength: 10, maxLength: 2000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finClose.requestReopen(tenantContext(platform, ctx), ctx.params.periodId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/periods/:periodId/reopen-approve',
+    description: 'Approve a requested reopening; never the person who asked',
+    schema: { type: 'object', required: ['note'], properties: { note: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finClose.approveReopen(tenantContext(platform, ctx), ctx.params.periodId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/periods/:periodId/reopen-decline',
+    description: 'Decline a requested reopening, with the reason',
+    schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finClose.declineReopen(tenantContext(platform, ctx), ctx.params.periodId as string, body(ctx)),
   },
   // ------------------------------------------------ commercial risk and financial control
   //

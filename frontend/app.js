@@ -93,6 +93,10 @@ export const NAV = [
       // funding, bonds, supplier distress, liabilities, overrides, stress tests.
       // BUDGET_COST read at the commercial level; every figure on it is.
       { id: 'commercialRisk', label: 'Commercial Risk', area: 'BUDGET_COST', icon: 'meter', tenantScoped: true, hostOnly: true },
+      // CONSTRUX Commercial & Finance: the company's own books — ledger, close,
+      // reports. Absent rather than locked for a company without the add-on;
+      // every act on it also needs a finance function the company granted.
+      { id: 'finance', label: 'Commercial & Finance', area: 'FINANCE', module: 'FINANCE', icon: 'coins', tenantScoped: true, hostOnly: true },
       // Supplier bank details and the company's paying accounts: the master data
       // treasury pays from. Recorded by one person, verified by another.
       { id: 'treasury', label: 'Supplier bank details', area: 'PAYMENT_APPLICATIONS', module: 'TREASURY_EVM', icon: 'coins', tenantScoped: true, hostOnly: true },
