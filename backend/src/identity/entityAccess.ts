@@ -1046,6 +1046,23 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   FinanceTaxRegistration: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinancePeriod: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceJournal: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  FinanceExpensePolicy: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  FinanceCardSettlement: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  FinanceAdvisoryRate: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  FinanceVehicle: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  FinanceVehicleAssignment: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  FinanceVehicleCost: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  FinanceVehicleJourney: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  FinancePlantUsage: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  FinanceBenefitRule: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  FinanceBenefitExport: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  FinanceFixedAsset: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  FinanceLease: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  FinanceEmployeeBank: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  FinanceEmployeeAdvance: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  FinanceMileageCounter: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  // A claim is its claimant's; the finance routes add the reviewer and finance rules.
+  FinanceExpenseClaim: { area: 'FINANCE_EXPENSES', sensitivity: 'COMMERCIAL_L3' },
 };
 
 export function classifyEntity(refType: string): EntityClassification | undefined {

@@ -1,7 +1,8 @@
 import { api } from '../lib/api.js';
 import { command } from '../lib/command.js';
 import { badge, date, exact, html, humanise, notice, raw, render, table, toast, toMinor } from '../lib/ui.js';
-import { can, state } from '../app.js';
+import { can, draw, state } from '../app.js';
+import { OPS_TABS, loadOps, opsClick, opsCommands, opsView } from './financeops.js';
 
 /**
  * CONSTRUX Commercial & Finance — the company's books.
@@ -20,6 +21,7 @@ const TABS = [
   ['reports', 'Reports'],
   ['periods', 'Periods and close'],
   ['chart', 'Chart of accounts'],
+  ...OPS_TABS,
 ];
 let tab = 'books';
 const today = () => new Date().toISOString().slice(0, 10);
@@ -311,7 +313,7 @@ export async function finance(root) {
   const [journals, chart] = view.settings
     ? await Promise.all([api.get('/v1/finance/journals').catch(() => ({ journals: [] })), api.get('/v1/finance/chart').catch(() => ({ accounts: [] }))])
     : [{ journals: [] }, { accounts: [] }];
-  const draw = () => finance(root);
+  const ops = OPS_TABS.some(([id]) => id === tab) ? await loadOps(tab) : null;
 
   render(
     root,
@@ -324,13 +326,15 @@ export async function finance(root) {
       ${tab === 'journals' ? journalsCard(view, journals.journals, may) : ''}
       ${tab === 'reports' ? (view.settings ? reportsCard() : notice('Set up the books first.', 'info')) : ''}
       ${tab === 'periods' ? periodsCard(view, may) : ''}
-      ${tab === 'chart' ? chartCard(chart.accounts, may, view.settings) : ''}`,
+      ${tab === 'chart' ? chartCard(chart.accounts, may, view.settings) : ''}
+      ${ops ? opsView(tab, ops, may, view) : ''}`,
   );
 
   const journalOf = (button) => journals.journals.find((journal) => journal.id === button.dataset.id);
   const periodOf = (button) => view.periods.find((period) => period.id === button.dataset.id);
   const functionOptions = Object.entries(view.functions).map(([value, label]) => ({ value, label }));
   const COMMANDS = {
+    ...(ops ? opsCommands(ops, view) : {}),
     setup: () => ({
       title: 'Set up the books',
       intent: 'The legal entity is this company. The starter chart and the first year’s twelve periods come with the set-up; a director other than you activates the books once the opening balances are posted.',
@@ -607,6 +611,7 @@ export async function finance(root) {
       );
       return;
     }
+    if (await opsClick(event, root, draw)) return;
     const finButton = event.target.closest('[data-fin]');
     if (!finButton) return;
     if (finButton.dataset.fin === 'verify-chain') {

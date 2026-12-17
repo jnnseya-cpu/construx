@@ -97,6 +97,9 @@ export const NAV = [
       // reports. Absent rather than locked for a company without the add-on;
       // every act on it also needs a finance function the company granted.
       { id: 'finance', label: 'Commercial & Finance', area: 'FINANCE', module: 'FINANCE', icon: 'coins', tenantScoped: true, hostOnly: true },
+      // Every employee's own claims, mileage and company vehicles; a reviewer's
+      // queue. Part of the Commercial & Finance add-on, so absent without it.
+      { id: 'expenses', label: 'Expenses & mileage', area: 'FINANCE_EXPENSES', module: 'FINANCE', icon: 'clipboard', tenantScoped: true, hostOnly: true },
       // Supplier bank details and the company's paying accounts: the master data
       // treasury pays from. Recorded by one person, verified by another.
       { id: 'treasury', label: 'Supplier bank details', area: 'PAYMENT_APPLICATIONS', module: 'TREASURY_EVM', icon: 'coins', tenantScoped: true, hostOnly: true },

@@ -22,7 +22,9 @@ import type { Role } from './roles.ts';
  * - a route declared `money: 'PUBLISHED'` — the platform's own prices and
  *   charges shown to the person about to pay them (an AI or export quote, seat
  *   prices), and policy thresholds. Nothing about a project's commercial
- *   position is published.
+ *   position is published;
+ * - a person's own expense claims and advances, to that person: the money is
+ *   theirs (`/v1/finance/expenses/mine`, and one claim when its claimant reads it).
  *
  * And because a screen that read `null` may send the record back, a write by
  * one of these roles keeps every amount it was not shown (`keepWithheldMoney`):

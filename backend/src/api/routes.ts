@@ -395,9 +395,14 @@ import * as riskOpportunity from '../domain/commercialrisk/opportunity.ts';
 import * as riskChanges from '../domain/commercialrisk/changes.ts';
 import * as riskCostToComplete from '../domain/commercialrisk/costtocomplete.ts';
 import * as riskLiquidity from '../domain/commercialrisk/liquidity.ts';
+import * as finAssets from '../domain/finance/assets.ts';
+import * as finCalc from '../domain/finance/calc.ts';
 import * as finClose from '../domain/finance/close.ts';
 import * as finCommon from '../domain/finance/common.ts';
+import * as finExpenses from '../domain/finance/expenses.ts';
+import * as finFleet from '../domain/finance/fleet.ts';
 import * as finLedger from '../domain/finance/ledger.ts';
+import * as finMileage from '../domain/finance/mileage.ts';
 import * as finReports from '../domain/finance/reports.ts';
 import * as finSetup from '../domain/finance/setup.ts';
 import * as riskOverrides from '../domain/commercialrisk/overrides.ts';
@@ -2054,6 +2059,106 @@ function teamPosition(platform: Platform, tenantId: string) {
  * credential, and those whose own routes apply a rule per record that a
  * type-wide read cannot — bid services' staff see only their own customers'.
  */
+/** A claim line: a receipt or a trip, split across projects (Commercial & Finance §6). */
+const FIN_ALLOCATION_SCHEMA = { type: 'object', properties: { projectId: { type: ['string', 'null'], maxLength: 120 }, overhead: { type: 'boolean' }, unmapped: { type: 'boolean' }, costCode: { type: 'string', maxLength: 60 }, grossMinor: { type: 'integer', minimum: 0 }, miles: { type: 'number', minimum: 0 } }, additionalProperties: false };
+const FIN_LINE_SCHEMA = {
+  type: 'object',
+  required: ['category', 'purpose'],
+  properties: {
+    category: { type: 'string', maxLength: 40 },
+    expenseDate: { type: 'string', maxLength: 10 },
+    merchant: { type: 'string', maxLength: 200 },
+    purpose: { type: 'string', minLength: 5, maxLength: 500 },
+    grossMinor: { type: 'integer', minimum: 0 },
+    netMinor: { type: 'integer', minimum: 0 },
+    taxMinor: { type: 'integer', minimum: 0 },
+    vatEvidence: { type: 'string', enum: ['VALID_VAT_INVOICE', 'RECEIPT_NO_VAT_DETAIL', 'NONE'] },
+    receiptHash: { type: 'string', maxLength: 80 },
+    receiptName: { type: 'string', maxLength: 200 },
+    missingReceiptDeclaration: { type: 'string', maxLength: 1000 },
+    taxCodeSuggestion: { type: 'string', maxLength: 40 },
+    clientRechargeable: { type: 'boolean' },
+    projectId: { type: ['string', 'null'], maxLength: 120 },
+    overhead: { type: 'boolean' },
+    unmapped: { type: 'boolean' },
+    costCode: { type: 'string', maxLength: 60 },
+    allocations: { type: 'array', maxItems: 20, items: FIN_ALLOCATION_SCHEMA },
+    mileage: {
+      type: 'object',
+      properties: {
+        tripDate: { type: 'string', maxLength: 10 },
+        miles: { type: 'number', exclusiveMinimum: 0, maximum: 5000 },
+        from: { type: 'string', maxLength: 200 },
+        to: { type: 'string', maxLength: 200 },
+        commuting: { type: 'boolean' },
+        vehicleId: { type: 'string', maxLength: 40 },
+        homeMiles: { type: 'number', minimum: 0 },
+        publicMiles: { type: 'number', minimum: 0 },
+        chargeSessionRefs: { type: 'array', maxItems: 50, items: { type: 'string', maxLength: 120 } },
+        separatePaymentNote: { type: 'string', maxLength: 1000 },
+      },
+      additionalProperties: false,
+    },
+  },
+  additionalProperties: false,
+};
+const FIN_DECISION_SCHEMA = {
+  type: 'object',
+  required: ['revision', 'contentHash', 'decisions'],
+  properties: {
+    revision: { type: 'integer', minimum: 1 },
+    contentHash: { type: 'string', minLength: 10, maxLength: 200 },
+    exceptionsReviewed: { type: 'boolean' },
+    accountingDate: { type: 'string', maxLength: 10 },
+    decisions: {
+      type: 'array',
+      minItems: 1,
+      maxItems: 100,
+      items: { type: 'object', required: ['lineId', 'outcome'], properties: { lineId: { type: 'string', maxLength: 20 }, outcome: { type: 'string', enum: ['APPROVE', 'REJECT', 'RETURN'] }, reason: { type: 'string', maxLength: 1000 }, taxCode: { type: 'string', maxLength: 40 }, account: { type: 'string', maxLength: 8 }, reviewNote: { type: 'string', maxLength: 1000 } }, additionalProperties: false },
+    },
+  },
+  additionalProperties: false,
+};
+const FIN_VEHICLE_SCHEMA = {
+  type: 'object',
+  required: ['registration', 'category', 'makeModel', 'acquisition', 'deliveredOn'],
+  properties: {
+    registration: { type: 'string', minLength: 2, maxLength: 12 },
+    vin: { type: 'string', maxLength: 17 },
+    category: { type: 'string', enum: ['CAR', 'VAN', 'PLANT', 'OTHER'] },
+    makeModel: { type: 'string', minLength: 2, maxLength: 120 },
+    acquisition: { type: 'string', enum: ['PURCHASE', 'HIRE_PURCHASE', 'CONTRACT_HIRE', 'LEASE', 'SHORT_TERM_RENTAL'] },
+    fuel: { type: 'string', enum: ['PETROL', 'DIESEL', 'LPG', 'ELECTRIC', 'HYBRID', 'PHEV', 'NONE'] },
+    engineCc: { type: 'integer', minimum: 0 },
+    co2GPerKm: { type: 'integer', minimum: 0 },
+    co2Source: { type: 'string', maxLength: 200 },
+    listPriceMinor: { type: 'integer', minimum: 0 },
+    optionsMinor: { type: 'integer', minimum: 0 },
+    firstRegistered: { type: 'string', maxLength: 10 },
+    deliveredOn: { type: 'string', maxLength: 10 },
+    fuelFunding: { type: 'string', enum: ['EMPLOYEE_PAID', 'FUEL_CARD', 'NONE'] },
+    motDue: { type: 'string', maxLength: 10 },
+    insuranceDue: { type: 'string', maxLength: 10 },
+    serviceDue: { type: 'string', maxLength: 10 },
+    odometerMiles: { type: 'integer', minimum: 0 },
+  },
+  additionalProperties: false,
+};
+
+const FINANCE_PERSONAL = new Set([
+  'FinanceExpenseClaim',
+  'FinanceEmployeeBank',
+  'FinanceEmployeeAdvance',
+  'FinanceMileageCounter',
+  'FinanceVehicle',
+  'FinanceVehicleAssignment',
+  'FinanceVehicleCost',
+  'FinanceVehicleJourney',
+  'FinancePlantUsage',
+  'FinanceBenefitRule',
+  'FinanceBenefitExport',
+  'FinanceTaxRegistration',
+]);
 const CREDENTIAL_BEARING = new Set(['WebhookSubscription', 'ApiKey', 'IdentityProvider', 'ScimToken', 'Device', 'Passkey', 'Authenticator', 'BidOnBid', 'BidOnEngagement']);
 
 function entityReadGate(
@@ -2071,6 +2176,12 @@ function entityReadGate(
   // reader of the company's records read its webhook signing secrets.
   if (CREDENTIAL_BEARING.has(refType)) {
     throw new ForbiddenError(`${refType} records are read through their own routes, which withhold the credential they hold`, 'CREDENTIAL_RECORD');
+  }
+  // A person's claims, bank details, car and benefits are read through the
+  // finance routes, which show them to that person, their reviewer and the
+  // finance functions — not to everybody who holds the area.
+  if (FINANCE_PERSONAL.has(refType)) {
+    throw new ForbiddenError(`${refType} records are read through the finance routes, which apply who may see whose`, 'FINANCE_PERSONAL_RECORD');
   }
 
   // An external member is confined to the projects their membership names; this
@@ -12741,6 +12852,584 @@ export const ROUTES: Route[] = [
     schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
     handler: (platform, ctx) => finClose.declineReopen(tenantContext(platform, ctx), ctx.params.periodId as string, body(ctx)),
   },
+  // ------------------------------------------------ Commercial & Finance: expenses, mileage, fleet, assets
+  //
+  // A claim is the claimant's own: the read routes show a person their claims,
+  // a reviewer the claims waiting for them, and the finance functions the
+  // rest. Every act names the finance function it needs (domain/finance/).
+  {
+    method: 'GET',
+    pattern: '/v1/finance/expenses/mine',
+    readOnly: true,
+    // Everything here is the caller's own — their claims, their advances — or
+    // a policy threshold: a supervisor sees what they claimed (identity/money.ts).
+    money: 'PUBLISHED',
+    description: 'My claims, my bank details (masked), my company vehicles, my advances, and the categories and policy in force',
+    handler: (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      const today = new Date().toISOString().slice(0, 10);
+      return {
+        claims: finExpenses.myClaims(company),
+        bank: finExpenses.myBank(company),
+        vehicles: finFleet.myVehicles(company),
+        advances: finExpenses.advances(company).filter((advance) => advance.employeeId === company.auth.actorId),
+        categories: Object.fromEntries(Object.entries(finExpenses.CATEGORIES).map(([code, meta]) => [code, { label: meta.label, mileage: 'mileage' in meta ? meta.mileage : null, reimbursable: meta.reimbursable }])),
+        paymentSources: finExpenses.PAYMENT_SOURCES,
+        vatEvidence: finExpenses.VAT_EVIDENCE,
+        policy: finExpenses.policyOn(company, today),
+        mileageThisYear: finMileage.countedHundredths(finMileage.counterOf(company, company.auth.actorId, finCalc.ukTaxYear(today))) / 100,
+        ownCarRate: finMileage.ownRateOn(today) ?? null,
+      };
+    },
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/expenses/approvals',
+    readOnly: true,
+    description: 'Claims waiting for me: manager decisions (never my own), and for finance the finance queue, payments in flight and card claims',
+    handler: (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      const names = new Map(platform.users(company.tenantId).map((user) => [user.id, user.name]));
+      const named = (list: finExpenses.ExpenseClaim[]) => list.map((claim) => ({ ...claim, claimantName: names.get(claim.claimantId) ?? claim.claimantId }));
+      const queue = finExpenses.approvalQueue(company);
+      return { manager: named(queue.manager), finance: named(queue.finance), payments: named(queue.payments), cards: named(queue.cards), recoveries: queue.recoveries.map((claim) => ({ ...claim, claimantName: names.get(claim.claimantId) ?? claim.claimantId })), myFunctions: finCommon.myFunctions(company), me: company.auth.actorId };
+    },
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/expenses/claims/:claimId',
+    readOnly: true,
+    description: 'One claim, to its claimant, a reviewer of it or finance, with the journals it posted',
+    handler: (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      const claim = finExpenses.claimOf(company, ctx.params.claimId as string);
+      // The claimant's own money is shown to the claimant, whatever their role;
+      // anybody else reading it is subject to the ordinary rule (identity/money.ts).
+      if (claim.claimantId === company.auth.actorId) ctx.moneyPublished = true;
+      return { claim, journals: finExpenses.claimJournals(company, claim.id) };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/expenses/claims',
+    description: 'Start a claim: what paid (you personally, the company card, petty cash, or an advance you were given)',
+    schema: { type: 'object', required: ['title', 'paymentSource'], properties: { title: { type: 'string', minLength: 3, maxLength: 200 }, paymentSource: { type: 'string', enum: [...finExpenses.PAYMENT_SOURCES] }, advanceId: { type: 'string', maxLength: 40 } }, additionalProperties: false },
+    handler: (platform, ctx) => finExpenses.createClaim(tenantContext(platform, ctx), body(ctx), ctx.idempotencyKey),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/expenses/claims/:claimId/lines',
+    description: 'Add a receipt or a trip to a draft claim, split across projects. Send the version you read (If-Match)',
+    schema: FIN_LINE_SCHEMA,
+    handler: (platform, ctx) => finExpenses.addLine(tenantContext(platform, ctx), ctx.params.claimId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/expenses/claims/:claimId/lines/:lineId/replace',
+    description: 'Change a line of a draft or returned claim (a returned claim starts its next revision)',
+    schema: FIN_LINE_SCHEMA,
+    handler: (platform, ctx) => finExpenses.replaceLine(tenantContext(platform, ctx), ctx.params.claimId as string, ctx.params.lineId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/expenses/claims/:claimId/lines/:lineId/remove',
+    description: 'Remove a line from a draft or returned claim',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => finExpenses.removeLine(tenantContext(platform, ctx), ctx.params.claimId as string, ctx.params.lineId as string),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/expenses/claims/:claimId/submit',
+    description: 'Sign the declaration and submit: freezes the revision, reserves own-car miles and runs the policy checks',
+    schema: { type: 'object', required: ['declaration'], properties: { declaration: { type: 'string', minLength: 20, maxLength: 1000 }, exceptionJustification: { type: 'string', maxLength: 2000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finExpenses.submit(tenantContext(platform, ctx), ctx.params.claimId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/expenses/claims/:claimId/recall',
+    description: 'Take back a claim in review to change it; any approval on it stops counting',
+    schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 5, maxLength: 500 } }, additionalProperties: false },
+    handler: (platform, ctx) => finExpenses.recall(tenantContext(platform, ctx), ctx.params.claimId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/expenses/claims/:claimId/withdraw',
+    description: 'Withdraw a claim finance has not started on; its evidence is kept',
+    schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 5, maxLength: 500 } }, additionalProperties: false },
+    handler: (platform, ctx) => finExpenses.withdraw(tenantContext(platform, ctx), ctx.params.claimId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/expenses/claims/:claimId/manager-decision',
+    description: 'Approve, reject or return each line of the exact revision, as a manager who is not the claimant',
+    schema: FIN_DECISION_SCHEMA,
+    handler: (platform, ctx) => finExpenses.managerDecide(tenantContext(platform, ctx), ctx.params.claimId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/expenses/claims/:claimId/finance-decision',
+    description: 'Decide each line’s account and VAT; approving posts the claim once',
+    schema: FIN_DECISION_SCHEMA,
+    handler: (platform, ctx) => finExpenses.financeDecide(tenantContext(platform, ctx), ctx.params.claimId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/expenses/claims/:claimId/payment/propose',
+    description: 'Propose reimbursing what is owed, to the employee’s verified account',
+    schema: { type: 'object', required: ['dueDate'], properties: { dueDate: { type: 'string', maxLength: 10 } }, additionalProperties: false },
+    handler: (platform, ctx) => finExpenses.proposePayment(tenantContext(platform, ctx), ctx.params.claimId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/expenses/claims/:claimId/payment/authorise',
+    description: 'Authorise the exact amount to the exact account — never the proposer or the claimant',
+    schema: { type: 'object', required: ['amountMinor', 'bankDetailsHash'], properties: { amountMinor: { type: 'integer', minimum: 1 }, bankDetailsHash: { type: 'string', minLength: 10, maxLength: 200 } }, additionalProperties: false },
+    handler: (platform, ctx) => finExpenses.authorisePayment(tenantContext(platform, ctx), ctx.params.claimId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/expenses/claims/:claimId/payment/sent',
+    description: 'Record that the payment was sent through the bank, with its reference. Sent is not paid',
+    schema: { type: 'object', required: ['bankReference'], properties: { bankReference: { type: 'string', minLength: 3, maxLength: 120 } }, additionalProperties: false },
+    handler: (platform, ctx) => finExpenses.markSent(tenantContext(platform, ctx), ctx.params.claimId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/expenses/claims/:claimId/payment/failed',
+    description: 'Record that the bank did not make the payment',
+    schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 5, maxLength: 500 } }, additionalProperties: false },
+    handler: (platform, ctx) => finExpenses.markFailed(tenantContext(platform, ctx), ctx.params.claimId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/expenses/claims/:claimId/payment/settled',
+    description: 'Confirm the bank settled the payment: clears the employee payable once',
+    schema: { type: 'object', required: ['settledOn', 'bankReference'], properties: { settledOn: { type: 'string', maxLength: 10 }, bankReference: { type: 'string', minLength: 3, maxLength: 120 } }, additionalProperties: false },
+    handler: (platform, ctx) => finExpenses.confirmSettlement(tenantContext(platform, ctx), ctx.params.claimId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/expenses/claims/:claimId/reverse',
+    description: 'Reverse a posted claim exactly; a paid one leaves the employee owing it back',
+    schema: { type: 'object', required: ['reason', 'accountingDate'], properties: { reason: { type: 'string', minLength: 10, maxLength: 500 }, accountingDate: { type: 'string', maxLength: 10 } }, additionalProperties: false },
+    handler: (platform, ctx) => finExpenses.reverseClaim(tenantContext(platform, ctx), ctx.params.claimId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/expenses/claims/:claimId/recovery',
+    description: 'Record money the employee paid back on a claim',
+    schema: { type: 'object', required: ['amountMinor', 'receivedOn', 'bankReference'], properties: { amountMinor: { type: 'integer', minimum: 1 }, receivedOn: { type: 'string', maxLength: 10 }, bankReference: { type: 'string', minLength: 3, maxLength: 120 } }, additionalProperties: false },
+    handler: (platform, ctx) => finExpenses.recordRecovery(tenantContext(platform, ctx), ctx.params.claimId as string, body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/expense-policies',
+    readOnly: true,
+    description: 'The expense policy revisions, and the one in force today',
+    handler: (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      finCommon.guardRead(company);
+      return { policies: finExpenses.policies(company), inForce: finExpenses.policyOn(company, new Date().toISOString().slice(0, 10)), starter: finExpenses.STARTER_POLICY, categories: finExpenses.CATEGORY_CODES };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/expense-policies',
+    description: 'Propose an expense policy revision, effective today or later; a director approves it',
+    schema: {
+      type: 'object',
+      required: ['effectiveFrom', 'submissionDays', 'exceptionAboveMinor', 'projectManagerUpToMinor', 'commercialUpToMinor', 'relatedSpendDays', 'note'],
+      properties: {
+        effectiveFrom: { type: 'string', maxLength: 10 },
+        receiptRequired: { type: 'boolean' },
+        submissionDays: { type: 'integer', minimum: 1, maximum: 365 },
+        exceptionAboveMinor: { type: 'integer', minimum: 1 },
+        projectManagerUpToMinor: { type: 'integer', minimum: 1 },
+        commercialUpToMinor: { type: 'integer', minimum: 1 },
+        categoryCapsMinor: { type: 'object', additionalProperties: { type: 'integer', minimum: 1 } },
+        ownCarPencePerMile: { type: ['integer', 'null'], minimum: 1, maximum: 200 },
+        relatedSpendDays: { type: 'integer', minimum: 0, maximum: 31 },
+        note: { type: 'string', minLength: 5, maxLength: 1000 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => finExpenses.proposePolicy(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/expense-policies/:policyId/approve',
+    description: 'A director other than the proposer approves an expense policy revision',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => finExpenses.approvePolicy(tenantContext(platform, ctx), ctx.params.policyId as string),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/my-bank',
+    description: 'Record the account your expenses are paid into. Sealed, shown masked, and unused until somebody else verifies it',
+    schema: { type: 'object', required: ['accountName', 'sortCode', 'accountNumber'], properties: { accountName: { type: 'string', minLength: 2, maxLength: 140 }, sortCode: { type: 'string', maxLength: 12 }, accountNumber: { type: 'string', maxLength: 12 } }, additionalProperties: false },
+    handler: (platform, ctx) => finExpenses.setMyBank(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/employee-banks',
+    readOnly: true,
+    description: 'Employees’ bank details, masked, and whether each is verified — finance and payroll only',
+    handler: (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      const names = new Map(platform.users(company.tenantId).map((user) => [user.id, user.name]));
+      return { banks: finExpenses.bankDetailsList(company).map((bank) => ({ ...bank, name: names.get(bank.userId) ?? bank.userId })), methods: finExpenses.VERIFICATION_METHODS };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/employee-banks/:userId/verify',
+    description: 'Verify an employee’s bank details through a channel they did not supply — never your own',
+    schema: { type: 'object', required: ['method', 'note', 'detailsHash'], properties: { method: { type: 'string', enum: [...finExpenses.VERIFICATION_METHODS] }, note: { type: 'string', minLength: 10, maxLength: 500 }, detailsHash: { type: 'string', minLength: 10, maxLength: 200 } }, additionalProperties: false },
+    handler: (platform, ctx) => finExpenses.verifyBank(tenantContext(platform, ctx), ctx.params.userId as string, body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/advances',
+    readOnly: true,
+    description: 'Employee advances and what is outstanding on each',
+    handler: (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      finCommon.guardRead(company);
+      finCommon.requireFunction(company, ['CONTROLLER', 'TREASURY', 'ACCOUNTANT', 'AUDITOR'], 'Employee advances');
+      const names = new Map(platform.users(company.tenantId).map((user) => [user.id, user.name]));
+      return { advances: finExpenses.advances(company).map((advance) => ({ ...advance, name: names.get(advance.employeeId) ?? advance.employeeId })) };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/advances',
+    description: 'Propose an advance to an employee with verified bank details',
+    schema: { type: 'object', required: ['employeeId', 'amountMinor', 'purpose', 'repayBy'], properties: { employeeId: { type: 'string', minLength: 1, maxLength: 100 }, amountMinor: { type: 'integer', minimum: 1 }, purpose: { type: 'string', minLength: 5, maxLength: 500 }, repayBy: { type: 'string', maxLength: 10 } }, additionalProperties: false },
+    handler: (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      return finExpenses.proposeAdvance(company, body(ctx), platform.users(company.tenantId).filter((user) => user.status === 'ACTIVE'));
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/advances/:advanceId/authorise',
+    description: 'Treasury authorises an advance — not the proposer, not the employee',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => finExpenses.authoriseAdvance(tenantContext(platform, ctx), ctx.params.advanceId as string),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/advances/:advanceId/issue',
+    description: 'Record the advance paid: Dr employee advances, Cr bank',
+    schema: { type: 'object', required: ['issuedOn', 'bankReference'], properties: { issuedOn: { type: 'string', maxLength: 10 }, bankReference: { type: 'string', minLength: 3, maxLength: 120 } }, additionalProperties: false },
+    handler: (platform, ctx) => finExpenses.issueAdvance(tenantContext(platform, ctx), ctx.params.advanceId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/advances/:advanceId/repay',
+    description: 'Record unused advance repaid',
+    schema: { type: 'object', required: ['amountMinor', 'receivedOn', 'bankReference'], properties: { amountMinor: { type: 'integer', minimum: 1 }, receivedOn: { type: 'string', maxLength: 10 }, bankReference: { type: 'string', minLength: 3, maxLength: 120 } }, additionalProperties: false },
+    handler: (platform, ctx) => finExpenses.repayAdvance(tenantContext(platform, ctx), ctx.params.advanceId as string, body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/card-settlements',
+    readOnly: true,
+    description: 'Company card statements settled',
+    handler: (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      finCommon.guardRead(company);
+      return { settlements: finExpenses.cardSettlements(company) };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/card-settlements',
+    description: 'Settle a card statement: clears the card liability for the claims and fuel-card entries it covers, once per statement',
+    schema: {
+      type: 'object',
+      required: ['reference', 'settledOn', 'items'],
+      properties: {
+        reference: { type: 'string', minLength: 3, maxLength: 120 },
+        settledOn: { type: 'string', maxLength: 10 },
+        items: { type: 'array', minItems: 1, maxItems: 500, items: { type: 'object', required: ['type', 'id'], properties: { type: { type: 'string', enum: ['CLAIM', 'VEHICLE_COST'] }, id: { type: 'string', minLength: 1, maxLength: 40 } }, additionalProperties: false } },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => finExpenses.settleCard(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/payroll-export',
+    readOnly: true,
+    description: 'The tax year’s expense export for payroll: own-car mileage against the approved amount, and lines that may be benefits (?taxYear=)',
+    handler: (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      const taxYear = Number(ctx.query.get('taxYear') ?? finCalc.ukTaxYear(new Date().toISOString().slice(0, 10)));
+      const names = new Map(platform.users(company.tenantId).map((user) => [user.id, user.name]));
+      const out = finExpenses.payrollExport(company, taxYear);
+      return { ...out, mileage: out.mileage.map((row) => ({ ...row, name: names.get(row.userId) ?? row.userId })), benefitLines: out.benefitLines.map((row) => ({ ...row, name: names.get(row.userId) ?? row.userId })) };
+    },
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/advisory-rates',
+    readOnly: true,
+    description: 'Company-car advisory fuel and electricity rates entered from HMRC’s table, and the own-car rates the platform carries',
+    handler: (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      finCommon.guardExpenses(company, 'R');
+      return { rates: finMileage.advisoryRates(company), fuels: finMileage.FUELS, ownCar: finMileage.ownRateOn(new Date().toISOString().slice(0, 10)) ?? null };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/advisory-rates',
+    description: 'Enter one row of HMRC’s advisory fuel table, with its source',
+    schema: { type: 'object', required: ['validFrom', 'fuel', 'pencePerMile', 'source'], properties: { validFrom: { type: 'string', maxLength: 10 }, validTo: { type: ['string', 'null'], maxLength: 10 }, fuel: { type: 'string', enum: [...finMileage.FUELS] }, engineCcFrom: { type: 'integer', minimum: 0 }, engineCcTo: { type: ['integer', 'null'], minimum: 0 }, pencePerMile: { type: 'number', exclusiveMinimum: 0, maximum: 200 }, source: { type: 'string', minLength: 5, maxLength: 300 } }, additionalProperties: false },
+    handler: (platform, ctx) => finMileage.recordAdvisoryRate(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/advisory-rates/:rateId/end',
+    description: 'End an advisory rate on a date, so the revised one can follow',
+    schema: { type: 'object', required: ['validTo'], properties: { validTo: { type: 'string', maxLength: 10 } }, additionalProperties: false },
+    handler: (platform, ctx) => finMileage.endAdvisoryRate(tenantContext(platform, ctx), ctx.params.rateId as string, body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/fleet',
+    readOnly: true,
+    description: 'The fleet register: vehicles, assignments, costs, journeys, plant hours and due dates — fleet, finance and payroll only',
+    handler: (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      const names = new Map(platform.users(company.tenantId).map((user) => [user.id, user.name]));
+      const register = finFleet.fleetRegister(company);
+      return { ...register, assignments: register.assignments.map((assignment) => ({ ...assignment, driverName: assignment.userId ? (names.get(assignment.userId) ?? assignment.userId) : null })), leasedVehicles: finAssets.leases(company).filter((lease) => lease.vehicleId).map((lease) => lease.vehicleId) };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/vehicles',
+    description: 'Register a vehicle or item of plant: identity, acquisition, fuel, CO2 with its source, list price and due dates',
+    schema: FIN_VEHICLE_SCHEMA,
+    handler: (platform, ctx) => finFleet.registerVehicle(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/vehicles/:vehicleId/update',
+    description: 'Update a vehicle’s due dates, odometer, fuel funding, CO2 or list price',
+    schema: { type: 'object', properties: { motDue: { type: ['string', 'null'], maxLength: 10 }, insuranceDue: { type: ['string', 'null'], maxLength: 10 }, serviceDue: { type: ['string', 'null'], maxLength: 10 }, fuelFunding: { type: 'string', enum: [...finFleet.FUEL_FUNDING] }, odometerMiles: { type: ['integer', 'null'], minimum: 0 }, co2GPerKm: { type: ['integer', 'null'], minimum: 0 }, co2Source: { type: 'string', maxLength: 200 }, listPriceMinor: { type: 'integer', minimum: 0 }, optionsMinor: { type: 'integer', minimum: 0 } }, additionalProperties: false },
+    handler: (platform, ctx) => finFleet.updateVehicle(tenantContext(platform, ctx), ctx.params.vehicleId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/vehicles/:vehicleId/exemption',
+    description: 'Claim a pool-car or restricted-van exemption, with the evidence; it counts once payroll reviews it',
+    schema: { type: 'object', required: ['kind', 'evidence'], properties: { kind: { type: 'string', enum: [...finFleet.EXEMPTIONS] }, evidence: { type: 'string', minLength: 20, maxLength: 2000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finFleet.claimExemption(tenantContext(platform, ctx), ctx.params.vehicleId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/vehicles/:vehicleId/exemption-review',
+    description: 'Payroll or the accountant accepts or refuses a claimed exemption — never whoever claimed it',
+    schema: { type: 'object', required: ['accept', 'note'], properties: { accept: { type: 'boolean' }, note: { type: 'string', minLength: 10, maxLength: 2000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finFleet.reviewExemption(tenantContext(platform, ctx), ctx.params.vehicleId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/vehicles/:vehicleId/assignments',
+    description: 'Assign a vehicle to a driver and/or a project, with private use, fuel and contributions',
+    schema: { type: 'object', required: ['from', 'reason'], properties: { userId: { type: 'string', maxLength: 100 }, projectId: { type: 'string', maxLength: 120 }, from: { type: 'string', maxLength: 10 }, to: { type: ['string', 'null'], maxLength: 10 }, privateUse: { type: 'boolean' }, employerPaysPrivateFuel: { type: 'boolean' }, employeeContributionMinorPerYear: { type: 'integer', minimum: 0 }, capitalContributionMinor: { type: 'integer', minimum: 0 }, handoverOdometer: { type: 'integer', minimum: 0 }, reason: { type: 'string', minLength: 5, maxLength: 500 } }, additionalProperties: false },
+    handler: (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      return finFleet.assign(company, ctx.params.vehicleId as string, body(ctx), platform.users(company.tenantId).filter((user) => user.status === 'ACTIVE'));
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/assignments/:assignmentId/end',
+    description: 'End an assignment on a date, with the handover odometer',
+    schema: { type: 'object', required: ['to', 'reason'], properties: { to: { type: 'string', maxLength: 10 }, reason: { type: 'string', minLength: 5, maxLength: 500 }, handoverOdometer: { type: 'integer', minimum: 0 } }, additionalProperties: false },
+    handler: (platform, ctx) => finFleet.endAssignment(tenantContext(platform, ctx), ctx.params.assignmentId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/vehicles/:vehicleId/costs',
+    description: 'Record a vehicle cost: fuel, charging, insurance, service, lease rental — and how it was paid',
+    schema: {
+      type: 'object',
+      required: ['date', 'type', 'funding', 'supplier', 'grossMinor'],
+      properties: {
+        date: { type: 'string', maxLength: 10 },
+        type: { type: 'string', enum: [...finFleet.COST_TYPES] },
+        funding: { type: 'string', enum: [...finFleet.COST_FUNDING] },
+        supplier: { type: 'string', minLength: 2, maxLength: 200 },
+        grossMinor: { type: 'integer', minimum: 1 },
+        netMinor: { type: 'integer', minimum: 0 },
+        taxMinor: { type: 'integer', minimum: 0 },
+        litres: { type: 'number', minimum: 0 },
+        kwh: { type: 'number', minimum: 0 },
+        chargingSource: { type: 'string', enum: [...finFleet.CHARGING_SOURCES] },
+        chargeSessionRef: { type: 'string', maxLength: 120 },
+        odometerMiles: { type: 'integer', minimum: 0 },
+        receiptHash: { type: 'string', maxLength: 80 },
+        projectId: { type: 'string', maxLength: 120 },
+        linkedType: { type: 'string', maxLength: 60 },
+        linkedId: { type: 'string', maxLength: 160 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => finFleet.recordVehicleCost(tenantContext(platform, ctx), ctx.params.vehicleId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/vehicle-costs/:costId/post',
+    description: 'Finance posts a card, bank or cash vehicle cost with its VAT decision; a balance-sheet lease’s rental is refused',
+    schema: { type: 'object', required: ['taxCode'], properties: { taxCode: { type: 'string', enum: ['STANDARD', 'REDUCED', 'ZERO', 'EXEMPT', 'OUTSIDE_SCOPE', 'NON_RECOVERABLE'] }, validVatInvoice: { type: 'boolean' }, accountingDate: { type: 'string', maxLength: 10 } }, additionalProperties: false },
+    handler: (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      return finFleet.postVehicleCost(company, ctx.params.costId as string, body(ctx), (vehicleId) => finAssets.leaseOnBalanceSheet(company, vehicleId));
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/vehicle-costs/:costId/match',
+    description: 'Resolve a fuel-card entry matched to an employee’s receipt: a duplicate, or a separate payment',
+    schema: { type: 'object', required: ['claimId', 'lineId', 'resolution', 'note'], properties: { claimId: { type: 'string', maxLength: 40 }, lineId: { type: 'string', maxLength: 20 }, resolution: { type: 'string', enum: ['DUPLICATE', 'SEPARATE_PAYMENT'] }, note: { type: 'string', minLength: 10, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finFleet.resolveConflict(tenantContext(platform, ctx), ctx.params.costId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/vehicles/:vehicleId/journeys',
+    description: 'Log a journey: business (to a project or unallocated), private or commuting. No route is kept',
+    schema: { type: 'object', required: ['date', 'miles', 'classification'], properties: { date: { type: 'string', maxLength: 10 }, miles: { type: 'number', exclusiveMinimum: 0, maximum: 2000 }, classification: { type: 'string', enum: [...finFleet.JOURNEY_CLASSES] }, projectId: { type: 'string', maxLength: 120 }, purpose: { type: 'string', maxLength: 300 }, driverId: { type: 'string', maxLength: 100 } }, additionalProperties: false },
+    handler: (platform, ctx) => finFleet.logJourney(tenantContext(platform, ctx), ctx.params.vehicleId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/vehicles/:vehicleId/plant-hours',
+    description: 'Record plant meter hours against a project',
+    schema: { type: 'object', required: ['date', 'hours'], properties: { date: { type: 'string', maxLength: 10 }, hours: { type: 'number', exclusiveMinimum: 0, maximum: 24 }, projectId: { type: 'string', maxLength: 120 }, meterReading: { type: 'number', minimum: 0 } }, additionalProperties: false },
+    handler: (platform, ctx) => finFleet.recordPlantHours(tenantContext(platform, ctx), ctx.params.vehicleId as string, body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/vehicles/:vehicleId/month',
+    readOnly: true,
+    description: 'One vehicle’s cost for a month and its allocation across projects by miles or hours — reporting only (?month=YYYY-MM)',
+    handler: (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      return finFleet.vehicleMonth(company, ctx.params.vehicleId as string, ctx.query.get('month') ?? new Date().toISOString().slice(0, 7), finExpenses.claimTrips(company));
+    },
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/benefits',
+    readOnly: true,
+    description: 'The draft benefit-in-kind workpaper for a tax year — payroll, the accountant and the auditor only (?taxYear=)',
+    handler: (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      const taxYear = Number(ctx.query.get('taxYear') ?? finCalc.ukTaxYear(new Date().toISOString().slice(0, 10)));
+      const names = new Map(platform.users(company.tenantId).map((user) => [user.id, user.name]));
+      const workpaper = finFleet.benefitWorkpaper(company, taxYear);
+      return { ...workpaper, rows: workpaper.rows.map((row) => ({ ...row, name: names.get(row.userId) ?? row.userId })), rules: finFleet.benefitRules(company).filter((rule) => rule.taxYear === taxYear) };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/benefit-rules',
+    description: 'Payroll enters a benefit rule for a tax year from HMRC’s published tables, with its source',
+    schema: { type: 'object', required: ['taxYear', 'kind', 'source'], properties: { taxYear: { type: 'integer', minimum: 2000, maximum: 2100 }, kind: { type: 'string', enum: [...finFleet.BENEFIT_KINDS] }, co2From: { type: 'integer', minimum: 0 }, co2To: { type: ['integer', 'null'], minimum: 0 }, appropriatePercentBp: { type: 'integer', minimum: 0, maximum: 10000 }, amountMinor: { type: 'integer', minimum: 1 }, capitalContributionCapMinor: { type: 'integer', minimum: 0 }, source: { type: 'string', minLength: 5, maxLength: 300 } }, additionalProperties: false },
+    handler: (platform, ctx) => finFleet.recordBenefitRule(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/benefits/export',
+    description: 'Freeze the benefit workpaper as sent to payroll; a later change makes a new export, never an edit',
+    schema: { type: 'object', required: ['taxYear', 'note'], properties: { taxYear: { type: 'integer', minimum: 2000, maximum: 2100 }, note: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => {
+      const input = body<{ taxYear: number; note: string }>(ctx);
+      return finFleet.exportBenefits(tenantContext(platform, ctx), input.taxYear, { note: input.note });
+    },
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/assets',
+    readOnly: true,
+    description: 'The fixed-asset register with net book values, and the leases with their liability and right-of-use balances',
+    handler: (platform, ctx) => finAssets.assetRegister(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/assets',
+    description: 'Capitalise a purchased asset; a car’s blocked VAT is part of its cost unless a review says it qualifies',
+    schema: {
+      type: 'object',
+      required: ['description', 'category', 'netMinor', 'inServiceDate', 'lifeMonths', 'supplierReference'],
+      properties: {
+        description: { type: 'string', minLength: 3, maxLength: 200 },
+        category: { type: 'string', enum: Object.keys(finAssets.ASSET_CATEGORIES) },
+        vehicleId: { type: 'string', maxLength: 40 },
+        netMinor: { type: 'integer', minimum: 1 },
+        vatMinor: { type: 'integer', minimum: 0 },
+        vatRecoverable: { type: 'boolean' },
+        vatReviewNote: { type: 'string', maxLength: 1000 },
+        inServiceDate: { type: 'string', maxLength: 10 },
+        lifeMonths: { type: 'integer', minimum: 1, maximum: 600 },
+        residualMinor: { type: 'integer', minimum: 0 },
+        projectId: { type: 'string', maxLength: 120 },
+        funding: { type: 'string', enum: ['BANK', 'SUPPLIER_INVOICE'] },
+        supplierReference: { type: 'string', minLength: 2, maxLength: 120 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => finAssets.capitalise(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/assets/depreciate',
+    description: 'Post a month’s straight-line depreciation for every active asset, once',
+    schema: { type: 'object', required: ['month'], properties: { month: { type: 'string', pattern: '^\\d{4}-\\d{2}$' } }, additionalProperties: false },
+    handler: (platform, ctx) => ({ posted: finAssets.depreciateMonth(tenantContext(platform, ctx), body(ctx)) }),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/assets/:assetId/dispose',
+    description: 'Dispose of an asset: cost and depreciation off, proceeds in, gain or loss recognised; the tax side goes to the workpaper',
+    schema: { type: 'object', required: ['disposalDate', 'proceedsNetMinor', 'reference'], properties: { disposalDate: { type: 'string', maxLength: 10 }, proceedsNetMinor: { type: 'integer', minimum: 0 }, outputVatMinor: { type: 'integer', minimum: 0 }, reference: { type: 'string', minLength: 3, maxLength: 120 } }, additionalProperties: false },
+    handler: (platform, ctx) => finAssets.dispose(tenantContext(platform, ctx), ctx.params.assetId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/leases',
+    description: 'Bring a lease onto the balance sheet at the present value of its payments, at a stated discount rate',
+    schema: {
+      type: 'object',
+      required: ['description', 'lessor', 'startDate', 'termMonths', 'monthlyPaymentMinor', 'annualRateBp', 'rateSource'],
+      properties: {
+        description: { type: 'string', minLength: 3, maxLength: 200 },
+        lessor: { type: 'string', minLength: 2, maxLength: 200 },
+        vehicleId: { type: 'string', maxLength: 40 },
+        startDate: { type: 'string', maxLength: 10 },
+        termMonths: { type: 'integer', minimum: 1, maximum: 600 },
+        monthlyPaymentMinor: { type: 'integer', minimum: 1 },
+        annualRateBp: { type: 'integer', minimum: 0, maximum: 5000 },
+        rateSource: { type: 'string', minLength: 5, maxLength: 300 },
+        paymentInAdvance: { type: 'boolean' },
+        projectId: { type: 'string', maxLength: 120 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => finAssets.recogniseLease(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/leases/:leaseId/post-month',
+    description: 'Post the next month of a lease: interest, principal and right-of-use depreciation; never a rental cost',
+    schema: { type: 'object', required: ['paidOn', 'bankReference'], properties: { paidOn: { type: 'string', maxLength: 10 }, bankReference: { type: 'string', minLength: 3, maxLength: 120 } }, additionalProperties: false },
+    handler: (platform, ctx) => finAssets.postLeaseMonth(tenantContext(platform, ctx), ctx.params.leaseId as string, body(ctx)),
+  },
   // ------------------------------------------------ commercial risk and financial control
   //
   // Every write that can move a forecast loss or the funding position is
@@ -18268,11 +18957,13 @@ export const ROUTES: Route[] = [
       // Evidence of an agreement — the executed contract, the signing record —
       // is listed only to somebody who may read awards, as its download is.
       const restrictedHidden = refType === 'EvidenceItem' && !mayReadRestrictedEvidence(platform, ctx);
+      const evidenceReader = refType === 'EvidenceItem' ? platform.context(actor, projectId, engineOptions(ctx)) : undefined;
       return {
         entities: projectLedger(platform, ctx)
           .list(projectId, refType)
           .filter((r) => r.tenantId === actor.tenantId)
           .filter((r) => !restrictedHidden || !evidence.isRestrictedEvidence(r))
+          .filter((r) => !evidenceReader || mayReadPersonalEvidence(evidenceReader, r))
           .map((r) => ({ refId: r.refId, version: r.version, stateHash: r.stateHash, state: r.state })),
       };
     },
@@ -34045,7 +34736,9 @@ export const ROUTES: Route[] = [
       );
       // Agreements are listed only to somebody who may read awards (see RESTRICTED_EVIDENCE_TYPES).
       const mayReadAgreements = !subShared.isSupplierCaller(engineCtx) && subShared.may(engineCtx, 'PROCUREMENT_AWARD', 'R');
-      const entries = mayReadAgreements ? register : register.filter((entry) => !evidence.RESTRICTED_EVIDENCE_TYPES.has(entry.type));
+      const entries = (mayReadAgreements ? register : register.filter((entry) => !evidence.RESTRICTED_EVIDENCE_TYPES.has(entry.type))).filter(
+        (entry) => !evidence.PERSONAL_EVIDENCE_TYPES.has(entry.type) || mayReadPersonalEvidence(engineCtx, { state: { type: entry.type, capturedBy: entry.capturedBy } }),
+      );
       return {
         // Said out loud rather than inferred from an empty register: with no
         // store configured every entry is unheld, and a screen showing that
@@ -37968,8 +38661,27 @@ function mayReadRestrictedEvidence(platform: Platform, ctx: RequestContext): boo
   }
 }
 
+/**
+ * A receipt is its claimant's: their reviewer and finance see it, colleagues do
+ * not (Commercial & Finance §6, "no peers' data").
+ */
+function mayReadPersonalEvidence(engineCtx: EngineContext, record: { state: Record<string, unknown> }): boolean {
+  if (!evidence.PERSONAL_EVIDENCE_TYPES.has(String(record.state.type ?? ''))) return true;
+  if (record.state.capturedBy === engineCtx.auth.actorId) return true;
+  for (const area of ['FINANCE_EXPENSES', 'FINANCE'] as const) {
+    try {
+      authorise(engineCtx, area, 'A');
+      return true;
+    } catch {
+      // not this one
+    }
+  }
+  return false;
+}
+
 function mayReadEvidenceFile(engineCtx: EngineContext, record: NonNullable<ReturnType<typeof evidence.findByHash>>): void {
   authorise(engineCtx, 'EVIDENCE_AUDIT', 'R');
+  if (!mayReadPersonalEvidence(engineCtx, record)) throw new NotFoundError('No evidence record in this tenancy references that hash');
   if (evidence.isRestrictedEvidence(record)) {
     if (subShared.isSupplierCaller(engineCtx)) throw new NotFoundError('No evidence record in this tenancy references that hash');
     authorise(engineCtx, 'PROCUREMENT_AWARD', 'R', { dataSensitivity: 'COMMERCIAL_L3' });

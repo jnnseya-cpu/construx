@@ -92,6 +92,7 @@ export const FINANCE_FUNCTIONS = {
   TREASURY: 'Treasury — authorises payments and the cash forecast',
   PAYROLL: 'Payroll — imports payroll journals and benefit workpapers; the only function that sees individual pay',
   FLEET_MANAGER: 'Fleet — registers vehicles, assignments and vehicle costs',
+  EXPENSE_APPROVER: 'Expense approver — approves colleagues’ claims above the project-manager band, up to the limit of the grant',
   TAX: 'Tax — prepares VAT, CIS and corporation tax workpapers',
   DIRECTOR: 'Director — approves statutory packs, close and critical spend',
   ACCOUNTANT: 'Independent accountant — reviews, proposes adjustments and reviews accounts and tax packs',

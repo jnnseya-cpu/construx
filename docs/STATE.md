@@ -42307,3 +42307,104 @@ their own.
 - Tests: `financecalc.test.ts` (the specification's golden calculations) and
   `financeledger.test.ts` (LED-01, 03, 04, 06, 07, 08, the manual road,
   reports, retained earnings across the year boundary, the chain, FIN-029).
+
+### Expenses, mileage, the fleet, fixed assets and leases (specification §6, §7, §10.2; EXP-01–05, FLEET-01–10)
+
+- **Claims** (`expenses.ts`): an employee's, director's or operative's own —
+  paid personally, on the company card, from petty cash or against an advance.
+  Receipts and trips are split across projects (by pounds, or by miles for a
+  trip), and the claimant signs a declaration that freezes a **revision**.
+  The **manager stage** is someone other than the claimant, in a band set by
+  the policy: project manager, then the `EXPENSE_APPROVER` function, then a
+  director, counted on the claim's whole gross so a claim cannot be split
+  under a band. The **finance stage** (controller or accountant) decides the
+  tax code and account line by line; a held line (FIN-022 and the rest of the
+  rule findings) needs a written review note. Approving at finance **posts
+  once** to cost, recoverable VAT and whoever funded it (LED-01/02). Every
+  decision names the revision and its content hash; a decision on an old
+  revision is refused (LED-05).
+- **A receipt is reimbursed once**: its SHA-256 holds it — on another live
+  claim it is refused (EXP-02), on a company-card statement it is never paid
+  to the employee (EXP-03); a look-alike is flagged, not accused (FIN-003). No
+  receipt is an exception with a declaration, and VAT is recovered only on a
+  valid VAT invoice (EXP-04). Receipts are personal evidence: read by the
+  claimant, the reviewers of that claim and finance only.
+- **Reimbursement**: the employee records their bank details (sealed, shown
+  masked); payroll or the controller verifies them through a channel the
+  employee did not supply, never their own. The controller proposes the
+  payment to the verified account, treasury (a different person) authorises
+  it and records it sent with the bank reference, and the controller confirms
+  the settlement against that same reference — a different reference is
+  refused (`FIN_STALE_PAYMENT`). A card claim ends when the card statement is
+  settled. A posted claim is reversed exactly; if it was already paid, the
+  employee owes it back and the controller's **recoveries** queue lists it
+  until the recovery is recorded. **Advances**: proposed by the controller,
+  authorised by treasury, issued, spent against by claims, repaid.
+- **Policy and rates**: the expense policy (category caps, bands, own-car
+  pence-per-mile) is proposed by the controller and approved by a director,
+  effective-dated. Advisory fuel and electricity rates are entered from HMRC's
+  published table with their source, dated and never overlapping.
+- **Mileage** (`mileage.ts`): own-car miles are counted **per person per tax
+  year**, 10,000 at the higher rate then the lower, and **reserved when a
+  claim is submitted**, so two claims in flight cannot both spend the higher
+  bracket (EXP-05). A company-car trip is priced only at the advisory rate for
+  its date, fuel and engine band (home or public charging for an electric
+  car); with no rate entered it is refused. Somebody holding a company car who
+  claims own-car mileage is held for review (FIN-022).
+- **The fleet** (`fleet.ts`): the register (VIN sealed and masked, CO2 and
+  list price with their source), exemption claims reviewed by payroll,
+  assignments with private use, costs (fuel card, repair, insurance…) posted by
+  finance with the VAT checked, a vehicle's month shared across projects **by
+  miles, or by hours for plant** (FLEET-07/09), journeys logged by the driver,
+  MOT, insurance and service due warnings. The register, costs and benefit workpaper are
+  read by the fleet, finance and payroll functions only (FLEET-08).
+- **Benefits**: payroll enters the benefit rules from HMRC's tables; the
+  workpaper draws each benefit from the assignments, a row missing its
+  evidence says what is missing and carries no figure, and an export is
+  **frozen as a revision** — a later change shows as changed since, never
+  rewriting what was sent (FLEET-06). The payroll mileage export gives each
+  person's approved amount, what was paid, taxable excess and relief
+  claimable. CONSTRUX files nothing with HMRC.
+- **Fixed assets and leases** (`assets.ts`): capitalised at cost,
+  depreciated straight line monthly from the month in service, each month
+  posted once; a disposal removes cost and depreciation, books proceeds and
+  the gain or loss and flags the tax side for the tax workpaper (FLEET-10).
+  A lease on the balance sheet is a right-of-use asset and a liability with
+  monthly interest, principal and depreciation, so the rental is never also a
+  rental cost (FLEET-04/05).
+- **Watches** (`agents/finance.ts`): `AGT-FINANCE-EXPENSES` (claims waiting
+  past the policy's decision times, claims held on FIN-022/023, possible
+  duplicates FIN-003, reimbursements frozen by changed bank details FIN-004,
+  failed payments, overdue advances, unsettled card spend, unresolved
+  fuel-card matches) and `AGT-FINANCE-FLEET` (MOT, insurance and service due
+  FIN-024, assignments and leases ending, cost per mile or hour out of line or
+  cost with no trips FIN-025, private-use vehicles missing benefit evidence
+  FIN-026) observe only and name the record, never the person.
+- **Money on one's own claims.** A site or design role has amounts withheld
+  everywhere (`identity/money.ts`); a person's **own** claims and advances are
+  the exception — `/v1/finance/expenses/mine`, and a claim read by its own
+  claimant, publish the amounts to that person. Anybody else's claim is still
+  withheld from them (tested).
+- **Screens**: *Expenses & mileage* (`frontend/pages/expenses.js`,
+  `FINANCE_EXPENSES`, every seat) — my claims with the open claim's lines,
+  splits, receipt, history and journals; my bank details; waiting for me
+  (manager, finance, payments, card settlements, recoveries — each button
+  offered only to the function the API requires); my vehicles and journeys.
+  *Commercial & Finance* gains Fleet, Assets and leases, Advances and bank
+  details, Expense policy and rates, and Benefits and payroll tabs
+  (`frontend/pages/financeops.js`).
+- Tests: `financeexpenses.test.ts` (42, including the HTTP layer: If-Match
+  spent on the claim and not on the mileage counter the decision also writes,
+  and own-claim amounts). `tools/financewalk.mjs` (CI, `browser`): a split
+  claim from capture to paid through four people's hands, the van, an asset,
+  a lease, an advance, a policy, the payroll workpaper, and a site role
+  refused the books.
+
+**Partial here, by design or not yet:** no bank or payment provider — every
+payment is recorded by a person from the bank, and PAID → RECONCILED waits for
+bank reconciliation (next slice). Miles released from the counter (a claim
+withdrawn or rejected) do not re-price claims already priced; the tax-year
+statement settles the difference as HMRC does. The manager queue is
+company-wide for the project-manager band rather than filtered to projects the
+manager runs. No receipt OCR. No filing with HMRC (P11D, PAYE) — payroll
+receives a workpaper and an export.

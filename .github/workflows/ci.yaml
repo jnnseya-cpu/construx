@@ -269,4 +269,9 @@ jobs:
       # override, and the executive dashboard.
       - name: Commercial risk in the browser
         run: node tools/commercialriskwalk.mjs
+      # Commercial & Finance: an employee's split claim to paid through four
+      # people's hands, a van, an asset, a lease, an advance, a policy, the
+      # payroll workpaper, and a site role refused the books.
+      - name: Expenses, fleet and assets in the browser
+        run: node tools/financewalk.mjs
 

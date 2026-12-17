@@ -1,0 +1,400 @@
+/**
+ * Expenses, mileage, the fleet and fixed assets, walked in a browser.
+ *
+ * Its own seeded server with the Commercial & Finance add-on and books set up.
+ * A site supervisor records their bank details and a claim — a hotel receipt
+ * split across two projects with its file attached, and an own-car trip —
+ * opens the receipt and submits. The project manager approves it from the
+ * queue, the controller decides the VAT and posts it, payroll verifies the
+ * bank details, the controller proposes the reimbursement and treasury
+ * authorises, sends and settles it — every step through the screen's own
+ * forms, by the person whose job it is. Then the finance screen's tabs: a
+ * vehicle registered, assigned and costed, the cost posted and its month
+ * allocated; an asset capitalised and depreciated, a lease recognised and a
+ * month posted; an advance proposed, authorised and paid; a policy revision
+ * proposed by one person and approved by another; an advisory rate and a
+ * benefit rule entered, and the payroll views read.
+ *
+ *   npm install --no-save playwright-core
+ *   node tools/financewalk.mjs
+ */
+let chromium;
+try {
+  ({ chromium } = await import('playwright-core'));
+} catch {
+  process.stderr.write('This tool needs a browser driver, which is not a project dependency.\n  npm install --no-save playwright-core\n');
+  process.exit(1);
+}
+process.env.LOG_LEVEL ??= 'error';
+const { existsSync, mkdtempSync } = await import('node:fs');
+const { tmpdir } = await import('node:os');
+const { join } = await import('node:path');
+// Somewhere for the receipt the claimant attaches.
+process.env.EVIDENCE_STORE_PATH ??= mkdtempSync(join(tmpdir(), 'financewalk-evidence-'));
+const { createGateway } = await import('../backend/src/api/gateway.ts');
+const { financeAddMonths } = await import('../backend/src/domain/finance/calc.ts');
+const common = await import('../backend/src/domain/finance/common.ts');
+const setup = await import('../backend/src/domain/finance/setup.ts');
+const { issueTokens } = await import('../backend/src/identity/auth.ts');
+const { Platform } = await import('../backend/src/platform.ts');
+const { authOf, seedDemoProject } = await import('../backend/src/seed.ts');
+
+const platform = new Platform();
+const seed = await seedDemoProject(platform);
+const operator = platform.createOperator({ name: 'Ops', email: 'ops-financewalk@construx.example' });
+platform.setModuleGrant({ moduleId: 'FINANCE', tenantId: seed.tenantId, status: 'ACTIVE', reason: 'Finance walk', decidedBy: operator.id });
+const find = (id) => platform.users(seed.tenantId).find((user) => user.id === id);
+const make = (name, email, roles) => platform.createUser({ tenantId: seed.tenantId, name, email, roles });
+const owner = find(seed.users.owner.id);
+const pm = find(seed.users.pm.id);
+const director = make('Finance Director', 'fd@financewalk.example', ['OWNER']);
+const controller = make('Financial Controller', 'fc@financewalk.example', ['COMMERCIAL_MANAGER']);
+const treasurer = make('Treasurer', 'treasury@financewalk.example', ['COMMERCIAL_MANAGER']);
+const payroll = make('Payroll Officer', 'payroll@financewalk.example', ['COMMERCIAL_MANAGER']);
+const fleetManager = make('Fleet Manager', 'fleet@financewalk.example', ['COMMERCIAL_MANAGER']);
+const driver = make('Site Agent Driver', 'driver@financewalk.example', ['SUPERVISOR']);
+const P1 = seed.projectId;
+const P2 = seed.workingProjects[0].projectId;
+const company = (user) => platform.context(authOf(platform, user.id), `${seed.tenantId}-governance`, { source: 'WEB' });
+const people = () => platform.users(seed.tenantId).map((user) => ({ id: user.id, name: user.name, roles: user.roles, status: user.status }));
+const grant = (user, fn, reason, limitMinor) => common.grantFunction(company(owner), { userId: user.id, function: fn, reason, ...(limitMinor === undefined ? {} : { limitMinor }) }, people());
+grant(controller, 'CONTROLLER', 'Keeps the ledger', 5_000_000);
+grant(director, 'DIRECTOR', 'Signs the accounts', 10_000_000);
+grant(treasurer, 'TREASURY', 'Authorises payments', 1_000_000);
+grant(payroll, 'PAYROLL', 'Runs payroll and benefits');
+grant(fleetManager, 'FLEET_MANAGER', 'Runs the fleet');
+const today = new Date().toISOString().slice(0, 10);
+setup.setUp(company(controller), { legalName: 'Meridian Infrastructure Group Ltd', companyNumber: '01234567', firstYearStart: financeAddMonths(`${today.slice(0, 7)}-01`, -6) });
+setup.activate(company(director), { note: 'New books for the finance walk', newCompanyNoOpeningBalances: true }, false);
+
+const server = createGateway(platform);
+await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+const base = `http://127.0.0.1:${server.address().port}`;
+const browser = await chromium.launch({ ...(existsSync(process.env.CHROMIUM_PATH ?? '/opt/pw-browsers/chromium') ? { executablePath: process.env.CHROMIUM_PATH ?? '/opt/pw-browsers/chromium' } : {}), args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'] });
+let failures = 0;
+const ok = (label) => process.stdout.write(`ok      ${label}\n`);
+const fail = (label, detail) => {
+  failures += 1;
+  process.stdout.write(`FAILED  ${label}${detail ? ` — ${detail}` : ''}\n`);
+};
+// A one-pixel PNG: a receipt the browser can hash and upload.
+const RECEIPT = { name: 'premier-inn.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64') };
+
+async function as(person, screen, ready = '#view h1') {
+  const auth = authOf(platform, person.id);
+  const tokens = issueTokens({ actorId: auth.actorId, tenantId: auth.tenantId, roles: auth.roles, mfaSatisfied: true });
+  const context = await browser.newContext({ viewport: { width: 1360, height: 900 } });
+  const session = JSON.stringify({ accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, user: { id: person.id, name: person.name, email: person.email, roles: person.roles, tenantId: person.tenantId }, projectId: P1, projectClosed: false });
+  await context.addInitScript(([s]) => {
+    try {
+      localStorage.setItem('construx.session', s);
+    } catch {}
+  }, [session]);
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto(`${base}/app/${screen}`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector(ready, { timeout: 20_000 });
+  return { page, errors, close: () => context.close() };
+}
+
+/** Open a command by its button, fill its form, submit; returns the refusal text, or throws if it neither closes nor says why. */
+async function act(page, selector, values = {}, { expectRefusal = false } = {}) {
+  const button = page.locator(selector).first();
+  await button.waitFor({ timeout: 15_000 });
+  await button.click();
+  await page.waitForSelector('form.modal', { timeout: 10_000 });
+  for (const [name, value] of Object.entries(values)) {
+    const field = page.locator(`form.modal [name="${name}"]`).first();
+    const tag = await field.evaluate((el) => `${el.tagName}:${el.getAttribute('type') ?? ''}`);
+    if (tag.startsWith('SELECT')) await field.selectOption(String(value));
+    else if (tag.endsWith(':checkbox')) await (value ? field.check() : field.uncheck());
+    else if (tag.endsWith(':file')) await field.setInputFiles(value);
+    else await field.fill(String(value));
+  }
+  await page.locator('form.modal [data-submit]').first().click();
+  const outcome = await Promise.race([
+    page.waitForSelector('form.modal', { state: 'detached', timeout: 20_000 }).then(() => null),
+    page
+      .waitForFunction(
+        () => {
+          const visible = (box) => box && !box.hasAttribute('hidden') && box.textContent.trim().length > 0;
+          return visible(document.querySelector('form.modal .cmd-error')) || [...document.querySelectorAll('form.modal .field-error')].some(visible);
+        },
+        null,
+        { timeout: 20_000 },
+      )
+      .then(() => page.evaluate(() => [...document.querySelectorAll('form.modal .cmd-error, form.modal .field-error')].map((box) => box.textContent.trim()).filter(Boolean).join('; '))),
+  ]);
+  if (outcome !== null) {
+    await page.locator('form.modal [data-close]').first().click().catch(() => {});
+    if (expectRefusal) return outcome;
+    throw new Error(`${selector}: ${outcome}`);
+  }
+  if (expectRefusal) throw new Error(`${selector} was accepted where a refusal was expected`);
+  await page.waitForTimeout(900);
+  return null;
+}
+const view = (page) => page.locator('#view').innerText();
+const waitFor = (page, pattern) => page.waitForFunction((source) => new RegExp(source).test(document.querySelector('#view')?.textContent ?? ''), pattern.source, { timeout: 15_000 });
+const tab = async (page, attribute, id) => {
+  await page.click(`[${attribute}="${id}"]`);
+  await page.waitForFunction(([a, i]) => document.querySelector(`[${a}="${i}"]`)?.getAttribute('aria-selected') === 'true', [attribute, id], { timeout: 15_000 });
+  await page.waitForTimeout(600);
+};
+const step = async (label, run) => {
+  try {
+    await run();
+    ok(label);
+  } catch (error) {
+    fail(label, error instanceof Error ? error.message.split('\n')[0] : String(error));
+  }
+};
+
+try {
+  // --- the claimant
+  const claimant = await as(driver, 'expenses');
+  await step('a supervisor reaches their own expenses, with nothing in progress', async () => {
+    const text = await view(claimant.page);
+    if (!/My claims/.test(text) || !/Nothing in progress/.test(text)) throw new Error(text.slice(0, 200));
+  });
+  await step('they record their bank details, shown masked and unverified', async () => {
+    await act(claimant.page, '[data-exp="bank"]', { accountName: 'S A Driver', sortCode: '20-00-00', accountNumber: '55779911' });
+    await waitFor(claimant.page, /unverified/);
+    if (/55779911/.test(await view(claimant.page))) throw new Error('the full account number is on the screen');
+  });
+  await step('they start a claim they paid personally', async () => {
+    await act(claimant.page, '[data-exp="new"]', { title: 'Leeds site visit', paymentSource: 'EMPLOYEE_PERSONAL' });
+    await waitFor(claimant.page, /Leeds site visit/);
+  });
+  await step('a hotel bill of £120 is split £72/£48 across two projects, its receipt attached', async () => {
+    await act(claimant.page, '[data-exp="add-receipt"]', {
+      category: 'HOTEL',
+      expenseDate: today,
+      merchant: 'Premier Inn Leeds City',
+      purpose: 'Overnight for the two site meetings',
+      gross: '120',
+      vat: '20',
+      vatEvidence: 'VALID_VAT_INVOICE',
+      receiptHash: RECEIPT,
+      charge: P1,
+      splits: `${P1} | 72.00\n${P2} | 48.00`,
+    });
+    await waitFor(claimant.page, /1 line\(s\)/);
+  });
+  await step('an own-car trip of 42 miles is added and priced at the approved rate', async () => {
+    await act(claimant.page, '[data-exp="add-trip"]', { category: 'OWN_CAR_MILEAGE', tripDate: today, miles: '42', from: 'Leeds depot', to: 'Wakefield site', purpose: 'Visit to the Wakefield site', charge: P1 });
+    await waitFor(claimant.page, /2 line\(s\)/);
+  });
+  await step('the claim opens with both lines, the split and the receipt', async () => {
+    await claimant.page.click('[data-exp-open]');
+    await claimant.page.waitForSelector('[data-exp-detail] h2', { timeout: 10_000 });
+    const detail = await claimant.page.locator('[data-exp-detail]').innerText();
+
+    if (!/£72\.00/.test(detail) || !/£48\.00/.test(detail) || !/42 mi/.test(detail) || !/premier-inn\.png/.test(detail)) throw new Error(detail.replace(/\s+/g, ' ').slice(0, 900));
+  });
+  await step('the attached receipt opens from the claim', async () => {
+    const [popup] = await Promise.all([claimant.page.waitForEvent('popup', { timeout: 10_000 }), claimant.page.click('[data-exp-receipt]')]);
+    await popup.close();
+  });
+  await step('they sign the declaration and submit it to their manager', async () => {
+    await act(claimant.page, '[data-exp="submit"]');
+    await waitFor(claimant.page, /manager review/);
+  });
+  if (claimant.errors.length) fail('no script errors for the claimant', claimant.errors.join('; '));
+  await claimant.close();
+
+  // --- the manager
+  const manager = await as(pm, 'expenses');
+  await step('the project manager approves every line from their queue', async () => {
+    await tab(manager.page, 'data-exp-tab', 'approvals');
+    await waitFor(manager.page, /Leeds site visit/);
+    await act(manager.page, '[data-exp="manager"]');
+    await waitFor(manager.page, /Nothing waiting for a manager/);
+  });
+  if (manager.errors.length) fail('no script errors for the manager', manager.errors.join('; '));
+  await manager.close();
+
+  // --- finance
+  const finance = await as(controller, 'expenses');
+  await step('the controller decides the VAT and posts the claim', async () => {
+    await tab(finance.page, 'data-exp-tab', 'approvals');
+    await waitFor(finance.page, /Leeds site visit/);
+    await finance.page.click('[data-exp="finance"]');
+    await finance.page.waitForSelector('form.modal', { timeout: 10_000 });
+    for (const select of await finance.page.locator('form.modal select[name^="taxCode_"]').all()) {
+      if (!(await select.inputValue())) await select.selectOption('STANDARD');
+    }
+    await finance.page.locator('form.modal [name="exceptionsReviewed"]').check();
+    await finance.page.locator('form.modal [data-submit]').click();
+    await finance.page.waitForSelector('form.modal', { state: 'detached', timeout: 15_000 }).catch(async () => {
+      throw new Error(await finance.page.evaluate(() => [...document.querySelectorAll('form.modal .cmd-error, form.modal .field-error')].map((box) => box.textContent.trim()).filter(Boolean).join('; ') || 'the form stayed open'));
+    });
+    await waitFor(finance.page, /Propose payment/);
+  });
+  await finance.close();
+
+  const verifier = await as(payroll, 'finance');
+  await step('payroll verifies the employee’s bank details from the finance screen', async () => {
+    await tab(verifier.page, 'data-fin-tab', 'people');
+    await waitFor(verifier.page, /S A Driver/);
+    await act(verifier.page, '[data-fin="bank-verify"]', { method: 'CALLBACK_KNOWN_NUMBER', note: 'Called the number on the HR file; the employee read back the account.' });
+    await waitFor(verifier.page, /verified/);
+  });
+  if (verifier.errors.length) fail('no script errors for payroll', verifier.errors.join('; '));
+  await verifier.close();
+
+  const proposer = await as(controller, 'expenses');
+  await step('the controller proposes the reimbursement to the verified account', async () => {
+    await tab(proposer.page, 'data-exp-tab', 'approvals');
+    await act(proposer.page, '[data-exp="propose-payment"]', { dueDate: today });
+    await waitFor(proposer.page, /payment proposed/);
+    if ((await proposer.page.locator('[data-exp="authorise-payment"]').count()) !== 0) throw new Error('the proposer is offered the authorisation');
+  });
+  await proposer.close();
+
+  const treasury = await as(treasurer, 'expenses');
+  await step('treasury authorises the payment and records it sent; it may not confirm the settlement', async () => {
+    await tab(treasury.page, 'data-exp-tab', 'approvals');
+    await act(treasury.page, '[data-exp="authorise-payment"]');
+    await waitFor(treasury.page, /payment authorised/);
+    await act(treasury.page, '[data-exp="payment-sent"]', { bankReference: 'FPS-0001' });
+    await waitFor(treasury.page, /executing/);
+    if ((await treasury.page.locator('[data-exp="payment-settled"]').count()) !== 0) throw new Error('treasury is offered the settlement it may not confirm');
+  });
+  if (treasury.errors.length) fail('no script errors for treasury', treasury.errors.join('; '));
+  await treasury.close();
+
+  const confirmer = await as(controller, 'expenses');
+  await step('the controller confirms the settlement from the bank statement', async () => {
+    await tab(confirmer.page, 'data-exp-tab', 'approvals');
+    await act(confirmer.page, '[data-exp="payment-settled"]', { settledOn: today, bankReference: 'FPS-0001' });
+    await waitFor(confirmer.page, /\bpaid\b/);
+  });
+  await confirmer.close();
+
+  const paid = await as(driver, 'expenses');
+  await step('the claimant sees the claim paid, with its journals', async () => {
+    await waitFor(paid.page, /Decided and paid/);
+    await paid.page.click('[data-exp-open]');
+    await paid.page.waitForSelector('[data-exp-detail] h2', { timeout: 10_000 });
+    const detail = await paid.page.locator('[data-exp-detail]').innerText();
+    if (!/Journals/i.test(detail) || !/FPS-0001/.test(detail)) throw new Error(detail.replace(/\s+/g, ' ').slice(0, 900));
+  });
+  await paid.close();
+
+  // --- the fleet
+  const fleet = await as(fleetManager, 'finance');
+  await step('the fleet manager registers a van and assigns it to the supervisor', async () => {
+    await tab(fleet.page, 'data-fin-tab', 'fleet');
+    await act(fleet.page, '[data-fin="vehicle"]', { registration: 'WK24 VAN', category: 'VAN', makeModel: 'Ford Transit Custom', acquisition: 'PURCHASE', fuel: 'DIESEL', engineCc: '1995', fuelFunding: 'FUEL_CARD', deliveredOn: today, motDue: today });
+    await waitFor(fleet.page, /WK24 VAN/);
+    if (!/MOT/.test(await view(fleet.page))) throw new Error('no due date warning');
+    await act(fleet.page, '[data-fin="assign"]', { userId: driver.id, projectId: P1, from: today, privateUse: false, reason: 'Site van for the Leeds works' });
+    await waitFor(fleet.page, /Site Agent Driver/);
+  });
+  await step('a fuel-card cost is recorded against it', async () => {
+    await act(fleet.page, '[data-fin="vehicle-cost"]', { date: today, type: 'FUEL', funding: 'FUEL_CARD', supplier: 'Shell Leeds', gross: '90', vat: '15', litres: '60' });
+    await waitFor(fleet.page, /Shell Leeds/);
+  });
+  await step('the supervisor’s journey is logged in the van', async () => {
+    await act(fleet.page, '[data-fin="fleet-journey"]', { driverId: driver.id, date: today, miles: '35', classification: 'BUSINESS', projectId: P1, purpose: 'Materials run to the Leeds site' });
+    await waitFor(fleet.page, /35 mi/);
+  });
+  if (fleet.errors.length) fail('no script errors for the fleet manager', fleet.errors.join('; '));
+  await fleet.close();
+
+  const poster = await as(controller, 'finance');
+  await step('the controller posts the fuel cost and reads the van’s month', async () => {
+    await tab(poster.page, 'data-fin-tab', 'fleet');
+    await act(poster.page, '[data-fin="vehicle-cost-post"]', { taxCode: 'STANDARD', validVatInvoice: true });
+    await waitFor(poster.page, /posted/);
+    await poster.page.click('[data-fin-month]');
+    await poster.page.waitForFunction(() => /Cost per business mile/.test(document.querySelector('[data-fin-month-out]')?.textContent ?? ''), null, { timeout: 10_000 });
+    const month = await poster.page.locator('[data-fin-month-out]').innerText();
+    if (!/£75\.00/.test(month)) throw new Error(month.slice(0, 300));
+  });
+  await step('an asset is capitalised and a month’s depreciation posted once', async () => {
+    await tab(poster.page, 'data-fin-tab', 'assets');
+    await act(poster.page, '[data-fin="capitalise"]', { description: 'Site cabin and welfare unit', category: 'EQUIPMENT', net: '12000', vat: '2400', vatRecoverable: true, inServiceDate: today, lifeMonths: '60', funding: 'BANK', supplierReference: 'INV-CABIN-1' });
+    await waitFor(poster.page, /Site cabin and welfare unit/);
+    await act(poster.page, '[data-fin="depreciate"]', { month: today.slice(0, 7) });
+    await waitFor(poster.page, /1 month\(s\)/);
+  });
+  await step('a lease is recognised and its first month posted', async () => {
+    await act(poster.page, '[data-fin="lease"]', { description: 'Telehandler on a three-year lease', lessor: 'Plant Finance Ltd', startDate: today, termMonths: '36', monthly: '1500', rate: '6', rateSource: 'Rate implicit in the lease, schedule 2', paymentInAdvance: true });
+    await waitFor(poster.page, /Telehandler/);
+    await act(poster.page, '[data-fin="lease-month"]', { paidOn: today, bankReference: 'DD-LEASE-1' });
+    await waitFor(poster.page, /1 of 36/);
+  });
+  await step('an advance is proposed to the supervisor', async () => {
+    await tab(poster.page, 'data-fin-tab', 'people');
+    await act(poster.page, '[data-fin="advance"]', { employeeId: driver.id, amount: '200', purpose: 'Float for the Leeds site week', repayBy: financeAddMonths(today, 1) });
+    await waitFor(poster.page, /Float for the Leeds site week/);
+  });
+  await step('the controller proposes an expense policy revision', async () => {
+    await tab(poster.page, 'data-fin-tab', 'policy');
+    await act(poster.page, '[data-fin="policy"]', { effectiveFrom: today, submissionDays: '45', exceptionAbove: '300', pmUpTo: '300', commercialUpTo: '3000', caps: 'HOTEL | 150', relatedSpendDays: '7', note: 'Longer submission window and a hotel cap' });
+    await waitFor(poster.page, /POL-001/);
+  });
+  if (poster.errors.length) fail('no script errors for the controller', poster.errors.join('; '));
+  await poster.close();
+
+  const signer = await as(director, 'finance');
+  await step('a director approves the policy; it is in force today', async () => {
+    await tab(signer.page, 'data-fin-tab', 'policy');
+    await act(signer.page, '[data-fin="policy-approve"]');
+    await waitFor(signer.page, /In force today:.*POL-001/);
+  });
+  await signer.close();
+
+  const payer = await as(treasurer, 'finance');
+  await step('treasury authorises the advance', async () => {
+    await tab(payer.page, 'data-fin-tab', 'people');
+    await act(payer.page, '[data-fin="advance-authorise"]');
+    await waitFor(payer.page, /authorised/);
+  });
+  await payer.close();
+
+  const issuer = await as(controller, 'finance');
+  await step('the controller records the advance paid', async () => {
+    await tab(issuer.page, 'data-fin-tab', 'people');
+    await act(issuer.page, '[data-fin="advance-issue"]', { issuedOn: today, bankReference: 'FPS-ADV-1' });
+    await waitFor(issuer.page, /issued/);
+  });
+  await issuer.close();
+
+  const rates = await as(fleetManager, 'finance');
+  await step('an advisory fuel rate is entered with its source', async () => {
+    await tab(rates.page, 'data-fin-tab', 'policy');
+    await act(rates.page, '[data-fin="rate"]', { fuel: 'DIESEL', engineCcFrom: '1601', engineCcTo: '2000', pencePerMile: '14', validFrom: financeAddMonths(today, -1), source: 'HMRC advisory fuel rates, current quarter' });
+    await waitFor(rates.page, /14p/);
+  });
+  await rates.close();
+
+  const benefits = await as(payroll, 'finance');
+  await step('payroll enters a van benefit rule and reads the workpaper and the mileage export', async () => {
+    await tab(benefits.page, 'data-fin-tab', 'payroll');
+    await act(benefits.page, '[data-fin="benefit-rule"]', { kind: 'VAN', amount: '4000', source: 'HMRC van benefit charge for the year' });
+    await waitFor(benefits.page, /BR-0001/);
+    const text = await view(benefits.page);
+    if (!/Expenses for payroll/i.test(text) || !/Site Agent Driver/.test(text)) throw new Error(text.replace(/\s+/g, ' ').slice(-1500));
+  });
+  if (benefits.errors.length) fail('no script errors for payroll', benefits.errors.join('; '));
+  await benefits.close();
+
+  const refused = await as(driver, 'finance', '#view');
+  await step('the supervisor does not reach the company’s books, and is told so', async () => {
+    await refused.page.waitForTimeout(800);
+    const text = await view(refused.page);
+    if (!/not|refused|role/i.test(text) || /Journals/i.test(text)) throw new Error(text.slice(0, 200));
+  });
+  await refused.close();
+} catch (error) {
+  fail('the walk ran to the end', error instanceof Error ? error.message : String(error));
+} finally {
+  await browser.close();
+  server.close();
+}
+process.stdout.write(failures === 0 ? 'WALK PASSED\n' : `WALK FAILED (${failures})\n`);
+process.exit(failures === 0 ? 0 : 1);
