@@ -86,11 +86,18 @@ export type CorporationTaxYear = RuleVersion & {
 
 const CT_SOURCE = 'https://www.gov.uk/guidance/corporation-tax-marginal-relief';
 
-export const CORPORATION_TAX_YEARS: readonly CorporationTaxYear[] = [2023, 2024, 2025, 2026].map((year) => ({
+/**
+ * A year is listed only once Parliament has charged it: FY2027 by Finance Act
+ * 2026 (c. 11) ss. 11–12. FY2028 is announced, not enacted, so a period running
+ * past 31 March 2028 is refused until it is.
+ */
+const CT_CHARGED: Record<number, string> = { 2027: 'https://www.legislation.gov.uk/ukpga/2026/11/section/11' };
+
+export const CORPORATION_TAX_YEARS: readonly CorporationTaxYear[] = [2023, 2024, 2025, 2026, 2027].map((year) => ({
   version: `CT-FY${year}`,
   validFrom: `${year}-04-01`,
   validTo: `${year + 1}-03-31`,
-  source: CT_SOURCE,
+  source: CT_CHARGED[year] ?? CT_SOURCE,
   financialYear: year,
   smallProfitsRatePercent: 19,
   mainRatePercent: 25,
@@ -98,6 +105,17 @@ export const CORPORATION_TAX_YEARS: readonly CorporationTaxYear[] = [2023, 2024,
   upperLimitMinor: 25_000_000,
   marginalReliefFraction: [3, 200],
 }));
+
+/**
+ * The Annual Investment Allowance: 100% relief on plant and machinery bought
+ * in the period, up to the limit for a twelve-month period (pro-rated for a
+ * short one, and shared by a group or related companies). Cars never qualify.
+ * Used only to suggest a capital allowance adjustment; the figure the tax
+ * computation carries is entered and approved by a person.
+ */
+export const ANNUAL_INVESTMENT_ALLOWANCE: readonly (RuleVersion & { limitMinor: number })[] = [
+  { version: 'AIA-2023', validFrom: '2023-04-01', validTo: null, source: 'https://www.gov.uk/capital-allowances/annual-investment-allowance', limitMinor: 1_000_000_00 },
+];
 
 // ------------------------------------------------------------------------- VAT
 

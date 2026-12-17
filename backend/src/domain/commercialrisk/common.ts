@@ -24,7 +24,7 @@ export function personOnly(ctx: EngineContext, what: string): void {
   if (ctx.auth.apiKey) throw new ForbiddenError(`${what} is recorded by a person signed in, never an API key`, 'API_KEY_NOT_ALLOWED');
 }
 
-function invalid(field: string, message: string): never {
+export function invalid(field: string, message: string): never {
   throw new DomainError('FIELD_INVALID', `${field}: ${message}`, 422, [{ field, message }]);
 }
 

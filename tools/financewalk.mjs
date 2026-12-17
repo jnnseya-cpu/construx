@@ -25,6 +25,16 @@
  * project's CVR forecast and the accountant freezes its baseline; and the
  * 13-week cash forecast is read under a scenario.
  *
+ * Then the close tabs. The controller imports a bank statement carrying the
+ * customer's payment, matches it automatically and is not offered the
+ * sign-off, which the accountant gives; adds a stock item; prepares the
+ * corporation tax computation from the year's workpaper, which the accountant
+ * approves. Payroll imports a pay run with the hours behind each project and is
+ * not offered its decision; the controller approves it and records the
+ * month's management review on the figures shown, with the obligations
+ * calendar and the statutory pack's filing label on the same tab; treasury
+ * pays the net pay; and a company outside any group is told so.
+ *
  *   npm install --no-save playwright-core
  *   node tools/financewalk.mjs
  */
@@ -561,6 +571,97 @@ try {
     await waitFor(freezer.page, /baseline \d/);
   });
   await freezer.close();
+
+  // --- the close tabs
+  const firstYearStart = setup.settingsOf(company(controller)).firstYearStart;
+  const closeBanker = await as(controller, 'finance');
+  await step('the controller imports a statement carrying the customer’s £100,000 and matches it automatically', async () => {
+    await tab(closeBanker.page, 'data-fin-tab', 'bank');
+    await waitFor(closeBanker.page, /Bank accounts/);
+    await act(closeBanker.page, '[data-fin="bank-import"]', { account: '1000', fromDate: firstYearStart, statementDate: today, opening: '0', closing: '100000', lines: `${today} | Midlands Transport Authority | 100000.00 | BACS-MTA-1` });
+    await waitFor(closeBanker.page, new RegExp(`Reconcile to ${today}`));
+    await closeBanker.page.click(`[data-fin-close-statement]`);
+    await waitFor(closeBanker.page, /Reconciliation of 1000/);
+    await act(closeBanker.page, '[data-fin="bank-auto"]');
+    await waitFor(closeBanker.page, /reconciled/);
+    if (await closeBanker.page.locator('[data-fin="bank-signoff"]').count()) throw new Error('the importer is offered the sign-off');
+  });
+  await step('the controller adds a stock item', async () => {
+    await tab(closeBanker.page, 'data-fin-tab', 'payruns');
+    await act(closeBanker.page, '[data-fin="stock-create"]', { code: 'SUB-T1', description: 'Type 1 sub-base', unit: 'tonne', receivingLocation: 'Main yard', locations: 'Depot yard' });
+    await waitFor(closeBanker.page, /SUB-T1 Type 1 sub-base/);
+  });
+  await step('the controller prepares the corporation tax computation from the year’s workpaper', async () => {
+    await tab(closeBanker.page, 'data-fin-tab', 'tax');
+    await waitFor(closeBanker.page, /No verified VAT registration/);
+    await closeBanker.page.click('[data-fin-close-ct]');
+    await waitFor(closeBanker.page, /Computation workpaper/);
+    await act(closeBanker.page, '[data-fin="ct-prepare"]', { note: 'First draft for the accountant' });
+    await waitFor(closeBanker.page, /revision 1/);
+  });
+  if (closeBanker.errors.length) fail('no script errors for the controller on the close tabs', closeBanker.errors.join('; '));
+  await closeBanker.close();
+
+  const closeSigner = await as(accountant, 'finance');
+  await step('the accountant signs off the reconciliation the controller imported', async () => {
+    await tab(closeSigner.page, 'data-fin-tab', 'bank');
+    await closeSigner.page.click(`[data-fin-close-statement]`);
+    await waitFor(closeSigner.page, /Reconciliation of 1000/);
+    await act(closeSigner.page, '[data-fin="bank-signoff"]', { note: 'Statement agreed to the bank’s PDF' });
+    await waitFor(closeSigner.page, /Signed off by you/);
+  });
+  await step('the accountant approves the computation the controller prepared', async () => {
+    await tab(closeSigner.page, 'data-fin-tab', 'tax');
+    await act(closeSigner.page, '[data-fin="ct-approve"]', { note: 'Adjustments agreed to the fixed asset register' });
+    await waitFor(closeSigner.page, /approved/);
+  });
+  if (closeSigner.errors.length) fail('no script errors for the accountant on the close tabs', closeSigner.errors.join('; '));
+  await closeSigner.close();
+
+  const closePayer = await as(payroll, 'finance');
+  await step('payroll imports the provider’s pay run with the hours behind each project', async () => {
+    await tab(closePayer.page, 'data-fin-tab', 'payruns');
+    await act(closePayer.page, '[data-fin="payrun-import"]', {
+      provider: 'Moorepay', providerReference: 'RUN-2026-12', reportReference: 'Payroll summary December', periodStart: `${today.slice(0, 8)}01`, periodEnd: today, payDate: today,
+      gross: '10000', employerNic: '1200', employerPension: '300', employeeTaxNic: '2000', employeePension: '500', otherDeductions: '0', netPay: '7500', headcount: '4',
+      allocations: `${yard} | 120\noffice | 40`, allocationBasis: 'Approved site timesheets for the month',
+    });
+    await waitFor(closePayer.page, /RUN-2026-12/);
+    if (await closePayer.page.locator('[data-fin="payrun-decide"]').count()) throw new Error('the importer is offered the decision');
+  });
+  await closePayer.close();
+
+  const closeDecider = await as(controller, 'finance');
+  await step('the controller approves the pay run; net pay, HMRC and the pension are owed', async () => {
+    await tab(closeDecider.page, 'data-fin-tab', 'payruns');
+    await act(closeDecider.page, '[data-fin="payrun-decide"]', { decision: 'APPROVE', note: 'Agreed to the provider’s summary' });
+    await waitFor(closeDecider.page, /Net £7,500\.00/);
+  });
+  await step('the controller records the month’s management review on the figures shown', async () => {
+    await tab(closeDecider.page, 'data-fin-tab', 'yearend');
+    await closeDecider.page.click('[data-fin-close-review]');
+    await waitFor(closeDecider.page, /The year to date/);
+    await act(closeDecider.page, '[data-fin="review-management"]', { performance: 'Yard works on programme; revenue as surveyed', cashAndGoingConcern: 'Customer paid; cash covers the next quarter', adjustments: 'None needed this month' });
+    await waitFor(closeDecider.page, /Management review \(C10\): current/);
+    const text = await view(closeDecider.page);
+    if (!/Obligations calendar/i.test(text)) throw new Error('the obligations calendar is missing');
+    if (!/Corporation tax, year to/.test(text)) throw new Error(`no corporation tax obligation: ${text.replace(/\s+/g, ' ').slice(text.search(/obligations calendar/i), text.search(/obligations calendar/i) + 900)}`);
+    if (!/not recognised by HMRC or Companies House/.test(text)) throw new Error('the pack’s filing label is missing');
+  });
+  await step('the group tab says this company is in no group', async () => {
+    await tab(closeDecider.page, 'data-fin-tab', 'group');
+    await waitFor(closeDecider.page, /not in a group/);
+  });
+  if (closeDecider.errors.length) fail('no script errors for the controller on review and filing', closeDecider.errors.join('; '));
+  await closeDecider.close();
+
+  const closePaying = await as(treasurer, 'finance');
+  await step('treasury pays the net pay against the run', async () => {
+    await tab(closePaying.page, 'data-fin-tab', 'payruns');
+    await act(closePaying.page, '[data-fin="payrun-payment"]', { kind: 'NET', bankReference: 'BACS-PAY-12', amount: '7500' });
+    await closePaying.page.waitForFunction(() => !/Net £7,500\.00/.test(document.querySelector('#view')?.textContent ?? ''), null, { timeout: 15_000 });
+  });
+  await closePaying.close();
 
   const refused = await as(driver, 'finance', '#view');
   await step('the supervisor does not reach the company’s books, and is told so', async () => {

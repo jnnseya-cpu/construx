@@ -45,6 +45,13 @@ export function guardExpenses(ctx: EngineContext, code: PermissionCode): void {
 }
 
 function onCompanyRecord(ctx: EngineContext): void {
+  // Somebody invited in from another organisation holds the roles of the
+  // project they were invited to, and a commercial role reaches FINANCE — but
+  // the books are this company's own, never a guest's to read. On a platform
+  // where a main contractor's subcontractors are also its competitors, that is
+  // not a permission question. `acu` is present on an external member's
+  // context and nobody else's.
+  if (ctx.acu) throw new ForbiddenError('The company’s books are for its own people, not for somebody invited onto one of its projects.', 'FINANCE_EXTERNAL_IDENTITY');
   if (ctx.projectId !== governanceProject(ctx)) {
     throw new DomainError('FINANCE_COMPANY_RECORD', 'The books are kept on the company’s record, not on a project.', 409);
   }
@@ -66,6 +73,9 @@ export const stateOf = <T>(ctx: EngineContext, type: string, id: string): (T & {
 };
 
 export const hashOf = (value: unknown): string => hashState(value);
+
+/** Pence as a person reads sterling in a sentence: £1,234.56, −£40.00. The books are GBP only. */
+export const gbp = (minor: number): string => `${minor < 0 ? '−' : ''}£${(Math.abs(minor) / 100).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 export function nowIso(): string {
   return new Date().toISOString();

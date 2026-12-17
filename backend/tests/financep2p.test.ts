@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { before, describe, it } from 'node:test';
 import * as cis from '../src/domain/cis.ts';
+import * as cisreturns from '../src/domain/finance/cisreturns.ts';
 import * as cash from '../src/domain/finance/cashforecast.ts';
 import { financeAddDays, financeAddMonths } from '../src/domain/finance/calc.ts';
 import * as common from '../src/domain/finance/common.ts';
@@ -296,6 +297,54 @@ describe('CIS-01 — £10k net, £2k VAT, £2k materials, 20%: £1,600 withheld 
     assert.equal(sub(p2p.AP_SUB, payableId, '2010'), 0);
     const month = p2p.purchaseLedger(books(controller)).cis.find((row) => row.owedMinor === 1_600_00)!;
     assert.equal(month.taxMonthEndsOn, cis.taxMonthOf(today).endsOn);
+  });
+});
+
+describe('the CIS return, reconciled to the books', () => {
+  const month = () => cis.taxMonthOf(today);
+  const previous = () => cis.taxMonthOf(financeAddDays(cis.taxMonthOf(today).startsOn, -1));
+  const declared = { submittedOn: today, channel: 'ACCOUNTANT', employmentStatusDeclared: true, verificationDeclared: true };
+  it('needs a verified contractor registration before a return is recorded', () => {
+    const paper = cisreturns.cisWorkpaper(books(controller), previous().endsOn);
+    throwsCode(() => cisreturns.recordCisSubmission(books(controller), previous().endsOn, { ...declared, contentHash: paper.contentHash, receiptReference: 'CIS-NIL-1' }), 'FINANCE_CIS_NOT_REGISTERED');
+    const registration = setup.recordRegistration(books(controller), { scheme: 'CIS_CONTRACTOR', reference: '123/AB45678', effectiveFrom: yearStart, evidenceNote: 'HMRC contractor registration letter' });
+    setup.verifyRegistration(books(director), registration.id, { evidenceNote: 'Checked against the HMRC online account' });
+  });
+  it('agrees the month’s deductions, subcontractor by subcontractor, with what the books withheld', () => {
+    const paper = cisreturns.cisWorkpaper(books(controller), month().endsOn);
+    assert.equal(paper.nil, false);
+    assert.deepEqual(paper.lines.map((line) => [line.supplierName, line.deductionMinor]), [['Calder Construction Ltd', 1_600_00]]);
+    assert.equal(paper.books.withheldMinor, 1_600_00);
+    assert.equal(paper.books.differenceMinor, 0);
+    assert.equal(paper.paymentDueBy, `${month().endsOn.slice(0, 8)}22`);
+    throwsCode(() => cisreturns.recordCisSubmission(books(controller), month().endsOn, { ...declared, contentHash: paper.contentHash, receiptReference: 'CIS-1' }), 'FIELD_INVALID');
+  });
+  it('a month with no payments is a nil return, recorded once with both declarations', () => {
+    const paper = cisreturns.cisWorkpaper(books(controller), previous().endsOn);
+    assert.equal(paper.nil, true);
+    throwsCode(() => cisreturns.recordCisSubmission(books(controller), previous().endsOn, { ...declared, verificationDeclared: false, contentHash: paper.contentHash, receiptReference: 'CIS-NIL-1' }), 'FIELD_INVALID');
+    throwsCode(() => cisreturns.recordCisSubmission(books(apClerk), previous().endsOn, { ...declared, contentHash: paper.contentHash, receiptReference: 'CIS-NIL-1' }), 'FINANCE_FUNCTION_REQUIRED');
+    const filed = cisreturns.recordCisSubmission(books(controller), previous().endsOn, { ...declared, contentHash: paper.contentHash, receiptReference: 'CIS-NIL-1' });
+    assert.equal(filed.nil, true);
+    assert.equal(cisreturns.recordCisSubmission(books(controller), previous().endsOn, { ...declared, contentHash: paper.contentHash, receiptReference: 'CIS-NIL-1' }).filings.length, 1);
+    assert.equal(cisreturns.cisMonths(books(controller)).find((row) => row.taxMonthEndsOn === previous().endsOn)!.status, 'SUBMITTED');
+  });
+  it('a deduction recorded outside the purchase ledger makes the month disagree: an amendment is needed and is refused until the books carry it', () => {
+    cis.recordPayment(as('qs'), { supplierId: 'SUP-OUTSIDE', supplierName: 'Outside Groundworks Ltd', grossMinor: 1_000_00, paidOn: previous().startsOn });
+    const paper = cisreturns.cisWorkpaper(books(controller), previous().endsOn);
+    assert.equal(paper.books.differenceMinor, 300_00);
+    assert.equal(paper.outsideBooks.length, 1);
+    assert.deepEqual(paper.exceptions.map((entry) => entry.code).sort(), ['FINANCE_CIS_MISMATCH', 'FINANCE_CIS_UNVERIFIED']);
+    assert.equal(cisreturns.cisMonths(books(controller)).find((row) => row.taxMonthEndsOn === previous().endsOn)!.status, 'AMENDMENT_NEEDED');
+    throwsCode(() => cisreturns.recordCisSubmission(books(controller), previous().endsOn, { ...declared, contentHash: paper.contentHash, receiptReference: 'CIS-AMEND-1', amendmentReason: 'Late deduction' }), 'FINANCE_CIS_MISMATCH');
+  });
+  it('HMRC is paid what the month owes, once, and never more', () => {
+    throwsCode(() => cisreturns.recordCisPayment(books(controller), month().endsOn, { paidOn: today, bankReference: 'HMRC-CIS-1', amountMinor: 1_600_01 }), 'FINANCE_OVERPAYMENT');
+    const paid = cisreturns.recordCisPayment(books(controller), month().endsOn, { paidOn: today, bankReference: 'HMRC-CIS-1', amountMinor: 1_600_00 });
+    assert.deepEqual(linesOf(paid.journal.id), [['2220', 1_600_00], ['1000', -1_600_00]]);
+    assert.equal(cisreturns.recordCisPayment(books(controller), month().endsOn, { paidOn: today, bankReference: 'HMRC-CIS-1', amountMinor: 1_600_00 }).journal.id, paid.journal.id);
+    const paper = cisreturns.cisWorkpaper(books(controller), month().endsOn);
+    assert.deepEqual([paper.books.withheldMinor, paper.books.paidMinor, paper.books.owedMinor], [1_600_00, 1_600_00, 0]);
   });
 });
 

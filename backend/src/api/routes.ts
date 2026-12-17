@@ -396,6 +396,17 @@ import * as riskChanges from '../domain/commercialrisk/changes.ts';
 import * as riskCostToComplete from '../domain/commercialrisk/costtocomplete.ts';
 import * as riskLiquidity from '../domain/commercialrisk/liquidity.ts';
 import * as finAssets from '../domain/finance/assets.ts';
+import * as finBank from '../domain/finance/bank.ts';
+import * as finCis from '../domain/finance/cisreturns.ts';
+import * as finCloseReview from '../domain/finance/closereview.ts';
+import * as finConsolidation from '../domain/finance/consolidation.ts';
+import * as finCt from '../domain/finance/corptax.ts';
+import * as finIc from '../domain/finance/intercompany.ts';
+import * as finObligations from '../domain/finance/obligations.ts';
+import * as finPack from '../domain/finance/pack.ts';
+import * as finPayroll from '../domain/finance/payroll.ts';
+import * as finStock from '../domain/finance/inventory.ts';
+import * as finVat from '../domain/finance/vat.ts';
 import * as finCalc from '../domain/finance/calc.ts';
 import * as finClose from '../domain/finance/close.ts';
 import * as finCommon from '../domain/finance/common.ts';
@@ -989,6 +1000,22 @@ async function escalateCommercialRisk(platform: Platform, tenantId: string, proj
   } catch (error) {
     process.stderr.write(`[commercial-risk] escalation after write failed: ${error instanceof Error ? error.message : String(error)}\n`);
   }
+}
+
+/** The caller's company's group, as the intercompany and release commands need it; none when the company is not in one. */
+function financeGroupScope(platform: Platform, tenantId: string): finIc.GroupScope | undefined {
+  const group = groupOfTenant(platform, tenantId);
+  if (!group) return undefined;
+  return { groupId: group.id, groupName: group.displayName, companies: group.costCentres.map((centre) => ({ tenantId: centre.tenantId, name: platform.tenant(centre.tenantId).legalName })) };
+}
+
+/** A group's companies for consolidation, once the caller holds one of the group roles. */
+function consolidationScope(platform: Platform, ctx: RequestContext, roles: readonly GroupRoleName[]) {
+  const actor = auth(ctx);
+  const groupId = ctx.params.groupId as string;
+  requireGroupRole(platform, actor, groupId, roles);
+  const group = groupOf(platform, groupId);
+  return { actor, groupId, scope: { groupId, groupName: group.displayName, companies: group.costCentres.map((centre) => ({ tenantId: centre.tenantId, name: platform.tenant(centre.tenantId).legalName })) } };
 }
 
 function tenantContext(platform: Platform, ctx: RequestContext) {
@@ -13460,6 +13487,7 @@ export const ROUTES: Route[] = [
       properties: {
         id: { type: 'string', minLength: 1, maxLength: 120 },
         account: { type: 'string', minLength: 4, maxLength: 8 },
+        stockItemId: { type: 'string', maxLength: 40 },
         vatTreatment: { type: 'string', enum: [...finP2p.NIL_VAT_TREATMENTS] },
         drcEvidence: { type: 'string', maxLength: 2000 },
         note: { type: 'string', minLength: 5, maxLength: 1000 },
@@ -13693,7 +13721,7 @@ export const ROUTES: Route[] = [
     pattern: '/v1/finance/cvr/:projectId',
     readOnly: true,
     description: 'A project’s CVR as at a date (?asOf=): ledger actuals with accruals included once, commitments matched to their cost, the forecast owner’s remaining and risk, revenue, margin, scenario and warnings',
-    handler: (platform, ctx) => finCvr.projectCvr(tenantContext(platform, ctx), ctx.params.projectId as string, ctx.query.get('asOf') ?? undefined),
+    handler: (platform, ctx) => (projectContext(platform, ctx), finCvr.projectCvr(tenantContext(platform, ctx), ctx.params.projectId as string, ctx.query.get('asOf') ?? undefined)),
   },
   {
     method: 'POST',
@@ -13735,14 +13763,14 @@ export const ROUTES: Route[] = [
       },
       additionalProperties: false,
     },
-    handler: (platform, ctx) => finCvr.reviseForecast(tenantContext(platform, ctx), { projectId: ctx.params.projectId as string, ...body<Record<string, unknown>>(ctx) } as Parameters<typeof finCvr.reviseForecast>[1]),
+    handler: (platform, ctx) => (projectContext(platform, ctx), finCvr.reviseForecast(tenantContext(platform, ctx), { projectId: ctx.params.projectId as string, ...body<Record<string, unknown>>(ctx) } as Parameters<typeof finCvr.reviseForecast>[1])),
   },
   {
     method: 'POST',
     pattern: '/v1/finance/cvr/:projectId/baseline',
     description: 'Freeze the month’s CVR baseline, naming the CVR read (its hash) — a controller or accountant who did not write the forecast',
     schema: { type: 'object', required: ['asOf', 'hash', 'note'], properties: { asOf: { type: 'string', maxLength: 10 }, hash: { type: 'string', minLength: 10, maxLength: 200 }, note: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
-    handler: (platform, ctx) => finCvr.freezeBaseline(tenantContext(platform, ctx), { projectId: ctx.params.projectId as string, ...body<{ asOf: string; hash: string; note: string }>(ctx) }),
+    handler: (platform, ctx) => (projectContext(platform, ctx), finCvr.freezeBaseline(tenantContext(platform, ctx), { projectId: ctx.params.projectId as string, ...body<{ asOf: string; hash: string; note: string }>(ctx) })),
   },
   {
     method: 'GET',
@@ -13750,6 +13778,446 @@ export const ROUTES: Route[] = [
     readOnly: true,
     description: 'The 13-week daily cash forecast from the ledger, the sales and purchase ledgers and the dated cash events, against the approved reserve, under each defined scenario (?scenario=)',
     handler: (platform, ctx) => finCash.cashForecast(tenantContext(platform, ctx), { ...(ctx.query.get('scenario') ? { scenario: ctx.query.get('scenario')! } : {}) }),
+  },
+  // ------------------------------------------------ Commercial & Finance: VAT, bank, payroll, stock, CIS, corporation tax, close, filing, group
+  //
+  // Each command names the finance function it needs in the domain; a group
+  // consolidation needs a group role as well. Submissions to HMRC and Companies
+  // House are recorded as made outside CONSTRUX: nothing here files.
+  {
+    method: 'GET',
+    pattern: '/v1/finance/vat',
+    readOnly: true,
+    description: 'Each VAT period of the verified registration with its return, status and what is owed',
+    handler: (platform, ctx) => finVat.vatOverview(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/vat/workpaper',
+    readOnly: true,
+    description: 'The VAT return for a period as the ledger stands (?periodEnd=), each box drilling to its journals',
+    handler: (platform, ctx) => finVat.vatWorkpaper(tenantContext(platform, ctx), ctx.query.get('periodEnd') ?? ''),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/vat/returns',
+    description: 'Prepare the VAT return from the workpaper read, by its hash',
+    schema: { type: 'object', required: ['periodEnd', 'hash'], properties: { periodEnd: { type: 'string', maxLength: 10 }, hash: { type: 'string', minLength: 10, maxLength: 200 } }, additionalProperties: false },
+    handler: (platform, ctx) => finVat.prepareReturn(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/vat/returns/:returnId/approve',
+    description: 'Approve a prepared VAT return; never its preparer. Moves output and input VAT to the return liability',
+    schema: { type: 'object', required: ['contentHash', 'note'], properties: { contentHash: { type: 'string', minLength: 10, maxLength: 200 }, note: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finVat.approveReturn(tenantContext(platform, ctx), ctx.params.returnId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/vat/returns/:returnId/submission',
+    description: 'Record that the approved return was submitted outside CONSTRUX, with the receipt',
+    schema: { type: 'object', required: ['submittedOn', 'receiptReference', 'channel'], properties: { submittedOn: { type: 'string', maxLength: 10 }, receiptReference: { type: 'string', minLength: 4, maxLength: 120 }, channel: { type: 'string', enum: ['ACCOUNTANT', 'MTD_SOFTWARE'] } }, additionalProperties: false },
+    handler: (platform, ctx) => finVat.recordSubmission(tenantContext(platform, ctx), ctx.params.returnId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/vat/returns/:returnId/payments',
+    description: 'Record the VAT paid to HMRC or the repayment received, once per bank reference',
+    schema: { type: 'object', required: ['paidOn', 'bankReference', 'amountMinor'], properties: { paidOn: { type: 'string', maxLength: 10 }, bankReference: { type: 'string', minLength: 3, maxLength: 120 }, amountMinor: { type: 'integer', minimum: 1 } }, additionalProperties: false },
+    handler: (platform, ctx) => finVat.recordVatPayment(tenantContext(platform, ctx), ctx.params.returnId as string, body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/bank',
+    readOnly: true,
+    description: 'Each cash account: its statements, the latest reconciliation and what is in suspense',
+    handler: (platform, ctx) => finBank.bankOverview(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/bank/statements',
+    description: 'Import a bank statement exactly as the bank issued it; its lines must come to its closing balance',
+    schema: { type: 'object', required: ['account', 'fromDate', 'statementDate', 'openingBalanceMinor', 'closingBalanceMinor', 'lines'], properties: { account: { type: 'string', minLength: 4, maxLength: 8 }, fromDate: { type: 'string', maxLength: 10 }, statementDate: { type: 'string', maxLength: 10 }, openingBalanceMinor: { type: 'integer' }, closingBalanceMinor: { type: 'integer' }, lines: { type: 'array', maxItems: 5000, items: { type: 'object', required: ['date', 'description', 'amountMinor'], properties: { date: { type: 'string', maxLength: 10 }, description: { type: 'string', minLength: 1, maxLength: 300 }, reference: { type: 'string', maxLength: 120 }, amountMinor: { type: 'integer' } }, additionalProperties: false } }, fileHash: { type: 'string', minLength: 8, maxLength: 128 } }, additionalProperties: false },
+    handler: (platform, ctx) => finBank.importStatement(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/bank/statements/:statementId/auto-match',
+    description: 'Match each statement line to the one ledger line of the same amount near its date',
+    schema: { type: 'object', required: [], properties: {  }, additionalProperties: false },
+    handler: (platform, ctx) => finBank.autoMatch(tenantContext(platform, ctx), ctx.params.statementId as string),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/bank/statements/:statementId/match',
+    description: 'Match one statement line by hand to the ledger lines it is',
+    schema: { type: 'object', required: ['lineId', 'entries', 'note'], properties: { lineId: { type: 'string', minLength: 2, maxLength: 20 }, entries: { type: 'array', minItems: 1, maxItems: 50, items: { type: 'object', required: ['journalId', 'lineNo'], properties: { journalId: { type: 'string', minLength: 3, maxLength: 80 }, lineNo: { type: 'integer', minimum: 1 } }, additionalProperties: false } }, note: { type: 'string', minLength: 3, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finBank.matchLine(tenantContext(platform, ctx), ctx.params.statementId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/bank/statements/:statementId/unmatch',
+    description: 'Undo a match, with the reason',
+    schema: { type: 'object', required: ['lineId', 'reason'], properties: { lineId: { type: 'string', minLength: 2, maxLength: 20 }, reason: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finBank.unmatchLine(tenantContext(platform, ctx), ctx.params.statementId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/bank/statements/:statementId/suspense',
+    description: 'Post a statement line nobody can yet explain to suspense, which blocks the close until cleared',
+    schema: { type: 'object', required: ['lineId', 'note'], properties: { lineId: { type: 'string', minLength: 2, maxLength: 20 }, note: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finBank.toSuspense(tenantContext(platform, ctx), ctx.params.statementId as string, body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/bank/statements/:statementId/reconciliation',
+    readOnly: true,
+    description: 'The reconciliation to the statement date: book, bank, timing items, unmatched lines, the difference',
+    handler: (platform, ctx) => finBank.reconciliationWorkpaper(tenantContext(platform, ctx), ctx.params.statementId as string),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/bank/statements/:statementId/sign-off',
+    description: 'Sign off the reconciliation read, by its hash; never the importer',
+    schema: { type: 'object', required: ['hash', 'note'], properties: { hash: { type: 'string', minLength: 10, maxLength: 200 }, note: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finBank.signOff(tenantContext(platform, ctx), ctx.params.statementId as string, body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/payroll',
+    readOnly: true,
+    description: 'Each pay run imported from the payroll provider, with what is still owed and when (payroll, controller, director)',
+    handler: (platform, ctx) => finPayroll.payrollOverview(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/pay-runs',
+    description: 'Import a pay run from the payroll provider’s report: totals and the hours behind each project’s cost',
+    schema: { type: 'object', required: ['provider', 'providerReference', 'reportReference', 'periodStart', 'periodEnd', 'payDate', 'totals', 'allocations', 'allocationBasis'], properties: { provider: { type: 'string', minLength: 2, maxLength: 120 }, providerReference: { type: 'string', minLength: 2, maxLength: 120 }, reportReference: { type: 'string', minLength: 2, maxLength: 200 }, periodStart: { type: 'string', maxLength: 10 }, periodEnd: { type: 'string', maxLength: 10 }, payDate: { type: 'string', maxLength: 10 }, totals: { type: 'object', required: ['grossMinor', 'employerNicMinor', 'employerPensionMinor', 'employeeTaxNicMinor', 'employeePensionMinor', 'otherDeductionsMinor', 'netPayMinor', 'headcount'], properties: { grossMinor: { type: 'integer', minimum: 0 }, employerNicMinor: { type: 'integer', minimum: 0 }, employerPensionMinor: { type: 'integer', minimum: 0 }, employeeTaxNicMinor: { type: 'integer', minimum: 0 }, employeePensionMinor: { type: 'integer', minimum: 0 }, otherDeductionsMinor: { type: 'integer', minimum: 0 }, netPayMinor: { type: 'integer', minimum: 0 }, headcount: { type: 'integer', minimum: 0 } }, additionalProperties: false }, allocations: { type: 'array', minItems: 1, maxItems: 500, items: { type: 'object', required: ['hours'], properties: { projectId: { type: ['string', 'null'], maxLength: 80 }, hours: { type: 'number', minimum: 0 } }, additionalProperties: false } }, allocationBasis: { type: 'string', minLength: 5, maxLength: 500 }, fileHash: { type: 'string', minLength: 8, maxLength: 128 } }, additionalProperties: false },
+    handler: (platform, ctx) => finPayroll.importPayRun(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/pay-runs/:payRunId/decision',
+    description: 'Approve (posting it) or reject an imported pay run; never its importer',
+    schema: { type: 'object', required: ['decision', 'contentHash', 'note'], properties: { decision: { type: 'string', enum: ['APPROVE', 'REJECT'] }, contentHash: { type: 'string', minLength: 10, maxLength: 200 }, note: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finPayroll.decidePayRun(tenantContext(platform, ctx), ctx.params.payRunId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/pay-runs/:payRunId/payments',
+    description: 'Record a payment of a pay run’s net pay, PAYE and NIC, pension or other deductions',
+    schema: { type: 'object', required: ['kind', 'paidOn', 'bankReference', 'amountMinor'], properties: { kind: { type: 'string', enum: ['NET', 'HMRC', 'PENSION', 'OTHER'] }, paidOn: { type: 'string', maxLength: 10 }, bankReference: { type: 'string', minLength: 3, maxLength: 120 }, amountMinor: { type: 'integer', minimum: 1 } }, additionalProperties: false },
+    handler: (platform, ctx) => finPayroll.recordPayRunPayment(tenantContext(platform, ctx), ctx.params.payRunId as string, body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/stock',
+    readOnly: true,
+    description: 'Each stock item: quantity and value by location at weighted average cost, and adjustments waiting',
+    handler: (platform, ctx) => finStock.stockOverview(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/stock/items',
+    description: 'Create a stock item, with where it is received and kept',
+    schema: { type: 'object', required: ['code', 'description', 'unit', 'receivingLocation'], properties: { code: { type: 'string', minLength: 2, maxLength: 40 }, description: { type: 'string', minLength: 2, maxLength: 200 }, unit: { type: 'string', minLength: 1, maxLength: 20 }, receivingLocation: { type: 'string', minLength: 2, maxLength: 80 }, locations: { type: 'array', maxItems: 50, items: { type: 'string', minLength: 2, maxLength: 80 } } }, additionalProperties: false },
+    handler: (platform, ctx) => finStock.createItem(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/stock/items/:itemId/issue',
+    description: 'Issue stock to a project at the current average cost',
+    schema: { type: 'object', required: ['date', 'quantity', 'note', 'location', 'projectId'], properties: { date: { type: 'string', maxLength: 10 }, quantity: { type: ['number', 'string'] }, note: { type: 'string', minLength: 3, maxLength: 500 }, location: { type: 'string', minLength: 2, maxLength: 80 }, projectId: { type: 'string', minLength: 1, maxLength: 80 }, costCode: { type: 'string', minLength: 1, maxLength: 40 } }, additionalProperties: false },
+    handler: (platform, ctx) => finStock.issueStock(tenantContext(platform, ctx), ctx.params.itemId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/stock/items/:itemId/return',
+    description: 'Return unused stock from a project',
+    schema: { type: 'object', required: ['date', 'quantity', 'note', 'location', 'projectId'], properties: { date: { type: 'string', maxLength: 10 }, quantity: { type: ['number', 'string'] }, note: { type: 'string', minLength: 3, maxLength: 500 }, location: { type: 'string', minLength: 2, maxLength: 80 }, projectId: { type: 'string', minLength: 1, maxLength: 80 } }, additionalProperties: false },
+    handler: (platform, ctx) => finStock.returnStock(tenantContext(platform, ctx), ctx.params.itemId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/stock/items/:itemId/transfer',
+    description: 'Move stock between locations; value unchanged',
+    schema: { type: 'object', required: ['date', 'quantity', 'from', 'to', 'note'], properties: { date: { type: 'string', maxLength: 10 }, quantity: { type: ['number', 'string'] }, from: { type: 'string', minLength: 2, maxLength: 80 }, to: { type: 'string', minLength: 2, maxLength: 80 }, note: { type: 'string', minLength: 3, maxLength: 500 } }, additionalProperties: false },
+    handler: (platform, ctx) => finStock.transferStock(tenantContext(platform, ctx), ctx.params.itemId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/stock/items/:itemId/count',
+    description: 'Record a count; a difference is proposed as an adjustment for somebody else to decide',
+    schema: { type: 'object', required: ['date', 'location', 'countedQuantity', 'note'], properties: { date: { type: 'string', maxLength: 10 }, location: { type: 'string', minLength: 2, maxLength: 80 }, countedQuantity: { type: ['number', 'string'] }, note: { type: 'string', minLength: 3, maxLength: 500 } }, additionalProperties: false },
+    handler: (platform, ctx) => finStock.countStock(tenantContext(platform, ctx), ctx.params.itemId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/stock/items/:itemId/write-down',
+    description: 'Propose writing stock down to what it will realise',
+    schema: { type: 'object', required: ['date', 'amountMinor', 'reason'], properties: { date: { type: 'string', maxLength: 10 }, amountMinor: { type: 'integer', minimum: 1 }, reason: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finStock.proposeWriteDown(tenantContext(platform, ctx), ctx.params.itemId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/stock/items/:itemId/adjustments/decision',
+    description: 'Approve (posting it) or decline a proposed count difference or write-down; never its proposer',
+    schema: { type: 'object', required: ['movementId', 'decision', 'note'], properties: { movementId: { type: 'string', minLength: 2, maxLength: 80 }, decision: { type: 'string', enum: ['APPROVE', 'DECLINE'] }, note: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finStock.decideAdjustment(tenantContext(platform, ctx), ctx.params.itemId as string, body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/cis',
+    readOnly: true,
+    description: 'Each CIS tax month: the return, what the books hold against what was recorded, and CIS suffered',
+    handler: (platform, ctx) => finCis.cisOverview(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/cis/:endsOn',
+    readOnly: true,
+    description: 'The monthly CIS return for a tax month (ending the 5th), reconciled to the books',
+    handler: (platform, ctx) => finCis.cisWorkpaper(tenantContext(platform, ctx), ctx.params.endsOn as string),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/cis/:endsOn/submission',
+    description: 'Record the monthly return as submitted outside CONSTRUX, with both declarations; a changed month is an amendment',
+    schema: { type: 'object', required: ['contentHash', 'submittedOn', 'receiptReference', 'channel', 'employmentStatusDeclared', 'verificationDeclared'], properties: { contentHash: { type: 'string', minLength: 10, maxLength: 200 }, submittedOn: { type: 'string', maxLength: 10 }, receiptReference: { type: 'string', minLength: 3, maxLength: 120 }, channel: { type: 'string', enum: ['ACCOUNTANT', 'COMMERCIAL_SOFTWARE'] }, employmentStatusDeclared: { type: 'boolean' }, verificationDeclared: { type: 'boolean' }, amendmentReason: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finCis.recordCisSubmission(tenantContext(platform, ctx), ctx.params.endsOn as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/cis/:endsOn/payments',
+    description: 'Record the CIS deductions paid to HMRC for the month',
+    schema: { type: 'object', required: ['paidOn', 'bankReference', 'amountMinor'], properties: { paidOn: { type: 'string', maxLength: 10 }, bankReference: { type: 'string', minLength: 3, maxLength: 120 }, amountMinor: { type: 'integer', minimum: 1 } }, additionalProperties: false },
+    handler: (platform, ctx) => finCis.recordCisPayment(tenantContext(platform, ctx), ctx.params.endsOn as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/cis-suffered/claims',
+    description: 'Set CIS suffered against a pay run’s PAYE, as claimed on the employer payment summary',
+    schema: { type: 'object', required: ['payRunId', 'epsReference', 'claimedOn', 'amountMinor'], properties: { payRunId: { type: 'string', minLength: 2, maxLength: 80 }, epsReference: { type: 'string', minLength: 2, maxLength: 80 }, claimedOn: { type: 'string', maxLength: 10 }, amountMinor: { type: 'integer', minimum: 1 } }, additionalProperties: false },
+    handler: (platform, ctx) => finCis.claimCisSuffered(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/corporation-tax',
+    readOnly: true,
+    description: 'Each computation with what is provided, paid and outstanding, and each year’s estimate where none is prepared',
+    handler: (platform, ctx) => finCt.ctOverview(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/corporation-tax/workpaper',
+    readOnly: true,
+    description: 'The computation workpaper for an accounting period (?periodStart=&periodEnd=): profit before tax and the suggested adjustments',
+    handler: (platform, ctx) => finCt.ctWorkpaper(tenantContext(platform, ctx), { periodStart: ctx.query.get('periodStart') ?? '', periodEnd: ctx.query.get('periodEnd') ?? '' }),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/corporation-tax/computations',
+    description: 'Prepare (or revise) the computation from the workpaper read, with each adjustment and its reference',
+    schema: { type: 'object', required: ['periodStart', 'periodEnd', 'basisHash', 'adjustments'], properties: { periodStart: { type: 'string', maxLength: 10 }, periodEnd: { type: 'string', maxLength: 10 }, basisHash: { type: 'string', minLength: 10, maxLength: 200 }, adjustments: { type: 'array', maxItems: 100, items: { type: 'object', required: ['category', 'direction', 'amountMinor', 'reference', 'workpaper'], properties: { category: { type: 'string', maxLength: 40 }, direction: { type: 'string', enum: ['ADD', 'DEDUCT'] }, amountMinor: { type: 'integer', minimum: 1 }, reference: { type: 'string', minLength: 2, maxLength: 200 }, workpaper: { type: 'string', minLength: 2, maxLength: 500 } }, additionalProperties: false } }, associates: { type: 'array', maxItems: 100, items: { type: 'object', required: ['name', 'from'], properties: { name: { type: 'string', minLength: 2, maxLength: 160 }, companyNumber: { type: ['string', 'null'], maxLength: 20 }, from: { type: 'string', maxLength: 10 }, to: { type: ['string', 'null'], maxLength: 10 } }, additionalProperties: false } }, note: { type: 'string', minLength: 3, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finCt.prepareCt(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/corporation-tax/computations/:computationId/approve',
+    description: 'Approve the computation (accountant or director, not its preparer); posts the provision or its change',
+    schema: { type: 'object', required: ['contentHash', 'note'], properties: { contentHash: { type: 'string', minLength: 10, maxLength: 200 }, note: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finCt.approveCt(tenantContext(platform, ctx), ctx.params.computationId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/corporation-tax/computations/:computationId/submission',
+    description: 'Record the CT600 as submitted outside CONSTRUX, with the receipt',
+    schema: { type: 'object', required: ['submittedOn', 'receiptReference', 'channel'], properties: { submittedOn: { type: 'string', maxLength: 10 }, receiptReference: { type: 'string', minLength: 3, maxLength: 80 }, channel: { type: 'string', enum: ['ACCOUNTANT', 'COMMERCIAL_SOFTWARE'] } }, additionalProperties: false },
+    handler: (platform, ctx) => finCt.recordCtSubmission(tenantContext(platform, ctx), ctx.params.computationId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/corporation-tax/computations/:computationId/payments',
+    description: 'Record corporation tax paid, never more than provided',
+    schema: { type: 'object', required: ['paidOn', 'bankReference', 'amountMinor'], properties: { paidOn: { type: 'string', maxLength: 10 }, bankReference: { type: 'string', minLength: 3, maxLength: 120 }, amountMinor: { type: 'integer', minimum: 1 } }, additionalProperties: false },
+    handler: (platform, ctx) => finCt.recordCtPayment(tenantContext(platform, ctx), ctx.params.computationId as string, body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/obligations',
+    readOnly: true,
+    description: 'Every statutory date the records give (?asOf=): VAT, CIS, PAYE, pension, corporation tax and the accounts, each with its basis',
+    handler: (platform, ctx) => finObligations.obligations(tenantContext(platform, ctx), ctx.query.get('asOf') ?? new Date().toISOString().slice(0, 10)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/obligations/confirm',
+    description: 'Record the authority’s own date for an obligation, with where it came from; it replaces the calculation',
+    schema: { type: 'object', required: ['key', 'dueDate', 'source'], properties: { key: { type: 'string', minLength: 5, maxLength: 80 }, dueDate: { type: 'string', maxLength: 10 }, source: { type: 'string', minLength: 5, maxLength: 300 } }, additionalProperties: false },
+    handler: (platform, ctx) => finObligations.confirmObligationDate(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/periods/:periodId/review',
+    readOnly: true,
+    description: 'The figures a close review is taken on, and the management and year-end reviews on file',
+    handler: (platform, ctx) => finCloseReview.reviewFigures(tenantContext(platform, ctx), ctx.params.periodId as string),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/periods/:periodId/review',
+    description: 'Record the management review (C10) or the year-end technical review (C11) against the trial balance read',
+    schema: { type: 'object', required: ['kind', 'trialBalanceHash', 'notes'], properties: { kind: { type: 'string', enum: ['MANAGEMENT', 'YEAR_END'] }, trialBalanceHash: { type: 'string', minLength: 10, maxLength: 200 }, notes: { type: 'object', properties: { performance: { type: 'string', minLength: 5, maxLength: 2000 }, cashAndGoingConcern: { type: 'string', minLength: 5, maxLength: 2000 }, adjustments: { type: 'string', minLength: 5, maxLength: 2000 }, subsequentEvents: { type: 'string', minLength: 5, maxLength: 2000 }, contingencies: { type: 'string', minLength: 5, maxLength: 2000 }, relatedParties: { type: 'string', minLength: 5, maxLength: 2000 }, goingConcern: { type: 'string', minLength: 5, maxLength: 2000 } }, additionalProperties: false }, auditStatus: { type: 'string', enum: ['AUDIT_REQUIRED', 'EXEMPTION_REVIEWED'] }, auditBasis: { type: 'string', minLength: 20, maxLength: 2000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finCloseReview.recordCloseReview(tenantContext(platform, ctx), ctx.params.periodId as string, body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/statutory-packs',
+    readOnly: true,
+    description: 'Each financial year: closed or not, its statutory pack, the Companies House filing and the CT600',
+    handler: (platform, ctx) => finPack.packOverview(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/statutory-packs',
+    description: 'Generate the statutory pack for a year whose every period is hard-closed',
+    schema: { type: 'object', required: ['yearEnd'], properties: { yearEnd: { type: 'string', maxLength: 10 }, averageEmployees: { type: 'integer', minimum: 0, maximum: 1000000 }, employeesBasis: { type: 'string', minLength: 10, maxLength: 500 } }, additionalProperties: false },
+    handler: (platform, ctx) => finPack.generatePack(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/statutory-packs/:packId/gates',
+    readOnly: true,
+    description: 'C12: documents attached, the accountant’s review and a director’s approval of this exact pack, books unchanged',
+    handler: (platform, ctx) => finPack.packGates(tenantContext(platform, ctx), ctx.params.packId as string),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/statutory-packs/:packId/artifacts',
+    description: 'Attach a document produced in recognised software, by its SHA-256; any approval is withdrawn',
+    schema: { type: 'object', required: ['kind', 'sha256', 'reference'], properties: { kind: { type: 'string', enum: ['FULL_ACCOUNTS', 'IXBRL_ACCOUNTS', 'IXBRL_COMPUTATION', 'CT600', 'AUDIT_REPORT', 'PUBLIC_FILING_EXTRACT'] }, sha256: { type: 'string', minLength: 64, maxLength: 64 }, reference: { type: 'string', minLength: 3, maxLength: 200 } }, additionalProperties: false },
+    handler: (platform, ctx) => finPack.attachArtifact(tenantContext(platform, ctx), ctx.params.packId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/statutory-packs/:packId/review',
+    description: 'The accountant’s review of the pack, by its hash',
+    schema: { type: 'object', required: ['hash', 'note'], properties: { hash: { type: 'string', minLength: 10, maxLength: 200 }, note: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finPack.reviewPack(tenantContext(platform, ctx), ctx.params.packId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/statutory-packs/:packId/approve',
+    description: 'A director’s approval of the reviewed pack, by its hash; never the reviewer',
+    schema: { type: 'object', required: ['hash', 'note'], properties: { hash: { type: 'string', minLength: 10, maxLength: 200 }, note: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finPack.approvePack(tenantContext(platform, ctx), ctx.params.packId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/statutory-packs/:packId/filing-ready',
+    description: 'Mark the approved pack ready to file once C12 passes',
+    schema: { type: 'object', required: [], properties: {  }, additionalProperties: false },
+    handler: (platform, ctx) => finPack.markFilingReady(tenantContext(platform, ctx), ctx.params.packId as string),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/statutory-packs/:packId/submissions',
+    description: 'Record that the accounts were filed at Companies House outside CONSTRUX',
+    schema: { type: 'object', required: ['authority', 'channel', 'submittedOn', 'reference'], properties: { authority: { type: 'string', enum: ['COMPANIES_HOUSE'] }, channel: { type: 'string', enum: ['ACCOUNTANT_EXPORT', 'COMMERCIAL_SOFTWARE'] }, submittedOn: { type: 'string', maxLength: 10 }, reference: { type: 'string', minLength: 3, maxLength: 120 } }, additionalProperties: false },
+    handler: (platform, ctx) => finPack.recordPackSubmission(tenantContext(platform, ctx), ctx.params.packId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/statutory-packs/:packId/outcome',
+    description: 'Record the authority’s answer from its receipt; a rejection gives its reason and is corrected in a new edition',
+    schema: { type: 'object', required: ['authority', 'outcome', 'on', 'receiptReference'], properties: { authority: { type: 'string', enum: ['COMPANIES_HOUSE'] }, outcome: { type: 'string', enum: ['ACCEPTED', 'REJECTED'] }, on: { type: 'string', maxLength: 10 }, receiptReference: { type: 'string', minLength: 3, maxLength: 120 }, reason: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finPack.recordPackOutcome(tenantContext(platform, ctx), ctx.params.packId as string, body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/intercompany',
+    readOnly: true,
+    description: 'This company’s intercompany pairs agreed against the other company’s books, what other companies have raised to it, and its releases to the group',
+    handler: (platform, ctx) => (() => { const books = tenantContext(platform, ctx); const group = financeGroupScope(platform, auth(ctx).tenantId); return { group: group ? { groupId: group.groupId, groupName: group.groupName, companies: group.companies } : null, inbox: finIc.intercompanyInbox(books, group), reconciliation: finIc.intercompanyReconciliation(books, ctx.query.get('asOf') ?? new Date().toISOString().slice(0, 10)), releases: finIc.releases(books) }; })(),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/intercompany',
+    description: 'Raise a recharge or loan to another company of the group; this company posts its side',
+    schema: { type: 'object', required: ['counterpartyTenantId', 'kind', 'purpose', 'accountingDate', 'netMinor', 'account'], properties: { counterpartyTenantId: { type: 'string', minLength: 2, maxLength: 80 }, kind: { type: 'string', enum: ['RECHARGE', 'LOAN'] }, purpose: { type: 'string', minLength: 5, maxLength: 300 }, reference: { type: 'string', minLength: 2, maxLength: 80 }, accountingDate: { type: 'string', maxLength: 10 }, netMinor: { type: 'integer', minimum: 1 }, taxTreatment: { type: 'string', enum: ['STANDARD', 'VAT_GROUP', 'OUTSIDE_SCOPE'] }, taxNote: { type: 'string', minLength: 5, maxLength: 500 }, account: { type: 'string', minLength: 4, maxLength: 8 }, projectId: { type: 'string', minLength: 1, maxLength: 80 } }, additionalProperties: false },
+    handler: (platform, ctx) => finIc.proposeIntercompany(tenantContext(platform, ctx), financeGroupScope(platform, auth(ctx).tenantId), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/intercompany/:pairId/accept',
+    description: 'Take another company’s recharge or loan into these books as the cost, asset or cash it is',
+    schema: { type: 'object', required: ['account'], properties: { account: { type: 'string', minLength: 4, maxLength: 8 }, projectId: { type: 'string', minLength: 1, maxLength: 80 }, costCode: { type: 'string', minLength: 1, maxLength: 40 }, accountingDate: { type: 'string', maxLength: 10 } }, additionalProperties: false },
+    handler: (platform, ctx) => finIc.acceptIntercompany(tenantContext(platform, ctx), financeGroupScope(platform, auth(ctx).tenantId), ctx.params.pairId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/intercompany/:pairId/dispute',
+    description: 'Dispute another company’s recharge, with the reason; nothing posts here',
+    schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finIc.disputeIntercompany(tenantContext(platform, ctx), financeGroupScope(platform, auth(ctx).tenantId), ctx.params.pairId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/intercompany/:pairId/withdraw',
+    description: 'Withdraw a recharge or loan this company raised; its journal is reversed',
+    schema: { type: 'object', required: ['reason', 'accountingDate'], properties: { reason: { type: 'string', minLength: 5, maxLength: 1000 }, accountingDate: { type: 'string', maxLength: 10 } }, additionalProperties: false },
+    handler: (platform, ctx) => finIc.withdrawIntercompany(tenantContext(platform, ctx), ctx.params.pairId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/intercompany/:pairId/settle',
+    description: 'Record cash paid or received against an intercompany balance',
+    schema: { type: 'object', required: ['date', 'bankAccount', 'bankReference', 'amountMinor'], properties: { date: { type: 'string', maxLength: 10 }, bankAccount: { type: 'string', minLength: 4, maxLength: 8 }, bankReference: { type: 'string', minLength: 3, maxLength: 120 }, amountMinor: { type: 'integer', minimum: 1 } }, additionalProperties: false },
+    handler: (platform, ctx) => finIc.settleIntercompany(tenantContext(platform, ctx), ctx.params.pairId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/group-releases',
+    description: 'Release this company’s trial balance at a period end to its group, for consolidation',
+    schema: { type: 'object', required: ['periodEnd', 'note'], properties: { periodEnd: { type: 'string', maxLength: 10 }, note: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finIc.releaseToGroup(tenantContext(platform, ctx), financeGroupScope(platform, auth(ctx).tenantId), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/groups/:groupId/finance/consolidations',
+    readOnly: true,
+    description: 'The group’s consolidations and its companies (group admin or finance)',
+    handler: (platform, ctx) => (() => { const { groupId, scope } = consolidationScope(platform, ctx, ['GROUP_ADMIN', 'GROUP_FINANCE']); return { companies: scope.companies, consolidations: finConsolidation.consolidations(platform, groupId) }; })(),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/groups/:groupId/finance/consolidations/workpaper',
+    readOnly: true,
+    description: 'The consolidation workpaper at a period end: releases, intercompany eliminations, the bridge and its basis (group admin or finance)',
+    schema: { type: 'object', required: ['periodEnd', 'members'], properties: { periodEnd: { type: 'string', maxLength: 10 }, members: { type: 'array', minItems: 1, maxItems: 200, items: { type: 'object', required: ['tenantId', 'ownershipPercent', 'controlBasis'], properties: { tenantId: { type: 'string', minLength: 2, maxLength: 80 }, ownershipPercent: { type: 'number', minimum: 0, maximum: 100 }, controlBasis: { type: 'string', minLength: 5, maxLength: 500 } }, additionalProperties: false } } }, additionalProperties: false },
+    handler: (platform, ctx) => finConsolidation.consolidationWorkpaper(platform, consolidationScope(platform, ctx, ['GROUP_ADMIN', 'GROUP_FINANCE']).scope, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/groups/:groupId/finance/consolidations',
+    description: 'Prepare the consolidation from the workpaper read, by its hash (group finance)',
+    schema: { type: 'object', required: ['periodEnd', 'members', 'hash'], properties: { periodEnd: { type: 'string', maxLength: 10 }, members: { type: 'array', minItems: 1, maxItems: 200, items: { type: 'object', required: ['tenantId', 'ownershipPercent', 'controlBasis'], properties: { tenantId: { type: 'string', minLength: 2, maxLength: 80 }, ownershipPercent: { type: 'number', minimum: 0, maximum: 100 }, controlBasis: { type: 'string', minLength: 5, maxLength: 500 } }, additionalProperties: false } }, hash: { type: 'string', minLength: 10, maxLength: 200 } }, additionalProperties: false },
+    handler: (platform, ctx) => (() => { const { actor, scope } = consolidationScope(platform, ctx, ['GROUP_FINANCE']); return finConsolidation.prepareConsolidation(platform, actor, scope, body(ctx)); })(),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/groups/:groupId/finance/consolidations/:periodEnd',
+    readOnly: true,
+    description: 'One consolidation, and whether every member’s release is still current (group admin or finance)',
+    handler: (platform, ctx) => (() => { const { groupId } = consolidationScope(platform, ctx, ['GROUP_ADMIN', 'GROUP_FINANCE']); return finConsolidation.consolidationOf(platform, groupId, ctx.params.periodEnd as string) ?? (() => { throw new NotFoundError('No consolidation of this group for that period end.'); })(); })(),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/groups/:groupId/finance/consolidations/:periodEnd/approve',
+    description: 'Approve the prepared consolidation, by its hash; never its preparer (group finance)',
+    schema: { type: 'object', required: ['hash', 'note'], properties: { hash: { type: 'string', minLength: 10, maxLength: 200 }, note: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => (() => { const { actor, groupId } = consolidationScope(platform, ctx, ['GROUP_FINANCE']); return finConsolidation.approveConsolidation(platform, actor, groupId, ctx.params.periodEnd as string, body(ctx)); })(),
   },
   // ------------------------------------------------ commercial risk and financial control
   //

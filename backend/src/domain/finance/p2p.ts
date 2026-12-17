@@ -81,6 +81,8 @@ export type PurchaseCoding = {
   projectId: string;
   reference: string;
   account: string;
+  /** Coded to stock (1200): the stock item its deliveries are received into, instead of project cost. */
+  stockItemId?: string;
   vatTreatment?: NilVatTreatment;
   /** The customer's end-user or intermediary notice a reverse charge rests on (VAT-03). */
   drcEvidence?: string;
@@ -136,6 +138,15 @@ export function codings(ctx: EngineContext): Array<PurchaseCoding & { version: n
   return states<PurchaseCoding>(ctx, CODING);
 }
 const codingOf = (ctx: EngineContext, id: string) => stateOf<PurchaseCoding>(ctx, CODING, id);
+/** The inventory account; an order coded to it names the stock item its deliveries are received into. */
+const INVENTORY = '1200';
+const STOCK_ITEM = 'FinanceStockItem';
+/** Where an order's cost lands: its project's cost, or — coded to stock — the item it is received into. */
+function costTarget(ctx: EngineContext, order: PurchaseOrder, costCode: string | undefined): Omit<LineInput, 'account' | 'debitMinor' | 'creditMinor' | 'description'> {
+  const coding = codingOf(ctx, order.id);
+  if (coding?.account === INVENTORY && coding.stockItemId) return { subledger: { type: STOCK_ITEM, id: coding.stockItemId } };
+  return { projectId: order.projectId, ...(costCode ? { costCode } : {}) };
+}
 
 /** The account an order's cost goes to when finance has not coded it: only where the kind of purchase says so. */
 function defaultAccount(order: PurchaseOrder | undefined, basis: 'ORDER' | 'CONTRACT'): string | null {
@@ -151,7 +162,7 @@ function defaultAccount(order: PurchaseOrder | undefined, basis: 'ORDER' | 'CONT
 
 export function setCoding(
   ctx: EngineContext,
-  input: { id: string; account: string; vatTreatment?: string; drcEvidence?: string; note: string },
+  input: { id: string; account: string; stockItemId?: string; vatTreatment?: string; drcEvidence?: string; note: string },
 ): PurchaseCoding {
   guard(ctx, 'U');
   personOnly(ctx, 'Coding a purchase');
@@ -162,8 +173,17 @@ export function setCoding(
   if (!order && !subcontractRecord) throw new NotFoundError('No purchase order or subcontract of this company has that id.');
   const account = accountOf(ctx, text(input.account, 'account', 4, 8));
   if (!account || !account.active) throw new DomainError('FINANCE_ACCOUNT', 'Code it to an active account of this chart.', 422, [{ field: 'account', message: 'not in the chart' }]);
-  if (account.type !== 'EXPENSE') {
-    throw new DomainError('FINANCE_ACCOUNT', `${account.code} ${account.name} is not a cost account. A purchase is coded to a cost; an asset is capitalised through the asset register.`, 422, [{ field: 'account', message: 'a cost account' }]);
+  let stockItemId: string | undefined;
+  if (account.code === INVENTORY) {
+    // Materials bought for stock: received into the item, issued to projects later.
+    if (!order) throw new DomainError('FINANCE_ACCOUNT', 'Only a purchase order is received into stock; a subcontract is project cost.', 422, [{ field: 'account', message: 'a cost account' }]);
+    stockItemId = text(input.stockItemId, 'stockItemId', 3, 40);
+    if (!stateOf(ctx, STOCK_ITEM, stockItemId)) throw new DomainError('FIELD_INVALID', 'Not a stock item of this company.', 422, [{ field: 'stockItemId', message: 'a stock item' }]);
+    if (tenantList<Receipt>(ctx, 'Receipt').some((receipt) => receipt.orderId === id && sourceJournal(ctx, { type: 'Receipt', id: receipt.id, revision: 1, eventKind: 'RECEIVED' }))) {
+      throw new DomainError('FINANCE_ACCOUNT', `Deliveries on ${order.number ?? id} have already posted to project cost. Stock coding applies to an order before it is received.`, 409);
+    }
+  } else if (account.type !== 'EXPENSE') {
+    throw new DomainError('FINANCE_ACCOUNT', `${account.code} ${account.name} is not a cost account. A purchase is coded to a cost, or materials to stock (1200); an asset is capitalised through the asset register.`, 422, [{ field: 'account', message: 'a cost account' }]);
   }
   const vatTreatment = input.vatTreatment ? oneOf(input.vatTreatment, 'vatTreatment', NIL_VAT_TREATMENTS) : undefined;
   const drcEvidence = vatTreatment === 'DRC' ? text(input.drcEvidence, 'drcEvidence', 15, 1000) : undefined;
@@ -176,6 +196,7 @@ export function setCoding(
     projectId: order?.projectId ?? subcontractRecord!.projectId,
     reference: order ? String(order.number ?? order.draftReference ?? id) : String(subcontractRecord!.state.reference ?? id),
     account: account.code,
+    ...(stockItemId ? { stockItemId } : {}),
     ...(vatTreatment ? { vatTreatment } : {}),
     ...(drcEvidence ? { drcEvidence } : {}),
     note,
@@ -194,7 +215,7 @@ export function setCoding(
  * the first open month after it, the narrative saying so. An event before
  * these books began belongs in the opening balances and is not posted again.
  */
-function postingDate(ctx: EngineContext, date: string): { date: string; late?: string } | { skip: 'BEFORE_BOOKS' } | { hold: string } {
+export function postingDate(ctx: EngineContext, date: string): { date: string; late?: string } | { skip: 'BEFORE_BOOKS' } | { hold: string } {
   const all = periods(ctx).sort((a, b) => a.start.localeCompare(b.start));
   if (all.length === 0) return { hold: 'These books have no periods yet.' };
   if (date < all[0]!.start) return { skip: 'BEFORE_BOOKS' };
@@ -256,7 +277,7 @@ function receiptCandidates(ctx: EngineContext, orders: Map<string, Rec<PurchaseO
           const value = amountMinor(entry.quantity, orderLine.rate, minorPerMajor(order.currency));
           if (value === 0) continue;
           for (const part of allocateByCode(value, orderLine.allocations).parts) {
-            lines.push(...signed(account, sign * part.amountMinor, { projectId: order.projectId, costCode: part.costCode, description: `${orderLine.lineId} ${orderLine.description}`.slice(0, 200) }));
+            lines.push(...signed(account, sign * part.amountMinor, { ...costTarget(ctx, order, part.costCode), description: `${orderLine.lineId} ${orderLine.description}`.slice(0, 200) }));
           }
           total += value;
         }
@@ -331,7 +352,7 @@ function orderPayableLines(ctx: EngineContext, review: PayableReview, request: P
   }
   if (remaining > 0) {
     const costCode = first.revisions.filter((entry) => entry.status === 'ISSUED').at(-1)?.lines[0]?.allocations[0]?.costCode;
-    lines.push(...signed(account, credit ? -remaining : remaining, { projectId: first.projectId, ...(costCode ? { costCode } : {}), description: credit ? 'Credited beyond goods returned' : 'Invoiced beyond goods received at the order rate (price variance)' }));
+    lines.push(...signed(account, credit ? -remaining : remaining, { ...costTarget(ctx, first, costCode), description: credit ? 'Credited beyond goods returned' : 'Invoiced beyond goods received at the order rate (price variance)' }));
   }
   lines.push(...vat.lines);
   // Owed to the supplier: the net and the VAT they charged; a credit note the other way.

@@ -23,7 +23,7 @@ import { assertAggregateVersion, write, type EngineContext } from '../../engines
 import { certificateDirections } from '../../engines/cost.ts';
 import { isoDate, minor, oneOf, optionalText, tenantProject, text } from '../commercialrisk/common.ts';
 import { financeAddDays, vatOnNet } from './calc.ts';
-import { entityOf, guard, guardRead, hashOf, independent, nowIso, personOnly, requireFunction, stateOf, states } from './common.ts';
+import { entityOf, guard, guardRead, hashOf, independent, nowIso, personOnly, requireFunction, stateOf, states, gbp } from './common.ts';
 import { postSource, subledgerBalance, type LineInput } from './ledger.ts';
 import { VAT_RATE_BP } from './rules.ts';
 import { accountOf } from './setup.ts';
@@ -200,7 +200,7 @@ export function draftInvoice(
   if (certificateId) {
     const certificate = certificateFor(ctx, projectId, certificateId);
     const net = totals(lines).netMinor;
-    if (net !== certificate.certifiedMinor) throw new DomainError('FINANCE_CERTIFICATE_AMOUNT', `The certificate is for ${certificate.certifiedMinor}; the invoice nets ${net}. An invoice on a certificate bills exactly what was certified.`, 422, [{ field: 'lines', message: `net ${certificate.certifiedMinor}` }]);
+    if (net !== certificate.certifiedMinor) throw new DomainError('FINANCE_CERTIFICATE_AMOUNT', `The certificate is for ${gbp(certificate.certifiedMinor)}; the invoice nets ${gbp(net)}. An invoice on a certificate bills exactly what was certified.`, 422, [{ field: 'lines', message: `net ${gbp(certificate.certifiedMinor)}` }]);
   }
   const reverseCharge = lines.some((line) => line.taxCode === 'DRC_SALE');
   const drcConfirmation = reverseCharge ? text(input.drcConfirmation, 'drcConfirmation', 15, 1000) : undefined;
@@ -242,7 +242,7 @@ export function draftCreditNote(ctx: EngineContext, invoiceId: string, input: { 
   }
   const credited = invoices(ctx).filter((entry) => entry.creditOf === original.id && entry.status !== 'CANCELLED').reduce((sum, entry) => sum + entry.grossMinor, 0);
   const sums = totals(lines);
-  if (credited + sums.grossMinor > original.grossMinor) throw new DomainError('FINANCE_OVER_CREDIT', `${original.number} is for ${original.grossMinor}; ${credited} is credited already. A credit note never exceeds what was invoiced.`, 422, [{ field: 'lines', message: 'more than the invoice' }]);
+  if (credited + sums.grossMinor > original.grossMinor) throw new DomainError('FINANCE_OVER_CREDIT', `${original.number} is for ${gbp(original.grossMinor)}; ${gbp(credited)} is credited already. A credit note never exceeds what was invoiced.`, 422, [{ field: 'lines', message: 'more than the invoice' }]);
   const at = nowIso();
   const note: SalesInvoice = {
     id: `SID-${String(invoices(ctx).length + 1).padStart(6, '0')}`,
@@ -381,7 +381,7 @@ export function recordReceipt(ctx: EngineContext, id: string, input: { amountMin
   const cisSufferedMinor = minor(input.cisSufferedMinor ?? 0, 'cisSufferedMinor');
   if (amountMinor + cisSufferedMinor === 0) throw new DomainError('FIELD_INVALID', 'A receipt settles something.', 422, [{ field: 'amountMinor', message: 'more than nothing' }]);
   const owed = outstanding(ctx, id);
-  if (amountMinor + cisSufferedMinor > owed) throw new DomainError('FINANCE_OVERPAYMENT', `${current.number} has ${owed} owed on it; ${amountMinor + cisSufferedMinor} would settle more than that. Record the excess as unallocated cash in the bank reconciliation instead.`, 422, [{ field: 'amountMinor', message: `at most ${owed}` }]);
+  if (amountMinor + cisSufferedMinor > owed) throw new DomainError('FINANCE_OVERPAYMENT', `${current.number} has ${gbp(owed)} owed on it; ${gbp(amountMinor + cisSufferedMinor)} would settle more than that. Record the excess as unallocated cash in the bank reconciliation instead.`, 422, [{ field: 'amountMinor', message: `at most ${gbp(owed)}` }]);
   const receivedOn = isoDate(input.receivedOn, 'receivedOn');
   const sub = { type: INVOICE, id };
   const lines: LineInput[] = [{ account: BANK, debitMinor: amountMinor, description: bankReference }];
@@ -425,7 +425,7 @@ export function proposeWriteOff(ctx: EngineContext, id: string, input: { amountM
   if (current.writeOff && !current.writeOff.approvedBy && !current.writeOff.declinedBy) throw new DomainError('FINANCE_WRITE_OFF_PENDING', 'A write-off is already waiting for a director.', 409);
   const amountMinor = minor(input.amountMinor, 'amountMinor', { positive: true });
   const owed = outstanding(ctx, id);
-  if (amountMinor > owed) throw new DomainError('FIELD_INVALID', `At most the ${owed} still owed.`, 422, [{ field: 'amountMinor', message: `at most ${owed}` }]);
+  if (amountMinor > owed) throw new DomainError('FIELD_INVALID', `At most the ${gbp(owed)} still owed.`, 422, [{ field: 'amountMinor', message: `at most ${gbp(owed)}` }]);
   const { version: _version, ...rest } = current;
   const next: SalesInvoice = { ...rest, writeOff: { amountMinor, reason: text(input.reason, 'reason', 20, 2000), proposedBy: ctx.auth.actorId, proposedAt: nowIso() } };
   write(ctx, { eventType: 'FINANCE_WRITE_OFF_PROPOSED', entity: entityOf(ctx, INVOICE, id), nextState: next, reason: next.writeOff!.reason });
@@ -450,7 +450,7 @@ export function decideWriteOff(ctx: EngineContext, id: string, input: { decision
     return next;
   }
   const owed = outstanding(ctx, id);
-  if (proposal.amountMinor > owed) throw new DomainError('FINANCE_STALE_WRITE_OFF', `Only ${owed} is owed now; the proposal was for ${proposal.amountMinor}. Propose it again.`, 409);
+  if (proposal.amountMinor > owed) throw new DomainError('FINANCE_STALE_WRITE_OFF', `Only ${gbp(owed)} is owed now; the proposal was for ${gbp(proposal.amountMinor)}. Propose it again.`, 409);
   const journal = postSource(ctx, {
     source: { type: INVOICE, id, revision: 1, eventKind: 'WRITTEN_OFF', profile: 'bad-debt-v1' },
     accountingDate: isoDate(input.accountingDate, 'accountingDate'),

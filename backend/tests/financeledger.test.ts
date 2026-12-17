@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import type { Server } from 'node:http';
 import { after, before, describe, it } from 'node:test';
 import { createGateway } from '../src/api/gateway.ts';
+import * as bank from '../src/domain/finance/bank.ts';
 import * as close from '../src/domain/finance/close.ts';
+import * as closeReview from '../src/domain/finance/closereview.ts';
 import * as common from '../src/domain/finance/common.ts';
 import * as ledger from '../src/domain/finance/ledger.ts';
 import * as reports from '../src/domain/finance/reports.ts';
@@ -44,6 +46,23 @@ function postManual(input: ledger.ProposeInput): ledger.FinanceJournal {
   const approved = ledger.approve(books(accountant, current.version), proposed.id, { contentHash: proposed.contentHash });
   const again = ledger.journalOf(books(controller), approved.id)!;
   return ledger.post(books(controller, again.version), proposed.id, { contentHash: proposed.contentHash });
+}
+
+/**
+ * What a month needs before it hard-closes (C01, C02, C10): a statement for
+ * the bank account to the month end, the reconciliation signed off by
+ * somebody other than the importer, and the management review of the
+ * figures. The bank shows no movement here, so everything the books moved
+ * since the books began is a timing item.
+ */
+function readyToClose(periodId: string, from: string, to: string): void {
+  const existing = bank.statements(books(controller), '1000');
+  const balance = existing[0]?.openingBalanceMinor ?? ledger.accountBalance(books(controller), '1000', '2026-04-01');
+  const statementId = existing.find((entry) => entry.statementDate >= to)?.id ?? bank.importStatement(books(controller), { account: '1000', fromDate: from, statementDate: to, openingBalanceMinor: balance, closingBalanceMinor: balance, lines: [] }).id;
+  const paper = bank.reconciliationWorkpaper(books(accountant), statementId);
+  if (!paper.signedOff?.current) bank.signOff(books(accountant), statementId, { hash: paper.hash, note: 'Agreed to the bank; timing items listed' });
+  const figures = closeReview.reviewFigures(books(director), periodId);
+  closeReview.recordCloseReview(books(director), periodId, { kind: 'MANAGEMENT', trialBalanceHash: figures.trialBalanceHash, notes: { performance: 'Overheads only this month', cashAndGoingConcern: 'Cash covers twelve months of overheads', adjustments: 'Bank charges adjusted after review' } });
 }
 
 before(async () => {
@@ -227,7 +246,12 @@ describe('LED-07 · closed periods take nothing', () => {
     const pending = ledger.propose(books(controller), { kind: 'ADJUSTMENT', accountingDate: '2026-04-30', narrative: 'Pending review', evidenceNote: 'Draft', lines: [line('6090', 50, 0), line('1000', 0, 50)] }, key());
     const version = () => setup.periods(books(controller))[0]!.version;
     throwsCode(() => close.hardClose(books(controller, version()), 'FY202604-P01', { note: 'April reviewed' }), 'SEGREGATION_OF_DUTIES');
-    throwsCode(() => close.hardClose(books(director, version()), 'FY202604-P01', { note: 'April reviewed' }), 'FINANCE_CLOSE_BLOCKED');
+    const unready = throwsCode(() => close.hardClose(books(director, version()), 'FY202604-P01', { note: 'April reviewed' }), 'FINANCE_CLOSE_BLOCKED') as Error;
+    assert.match(unready.message, /C01 .*C02 Bank reconciled.*C08 Journals.*C10 Management review/);
+    readyToClose('FY202604-P01', '2026-04-02', '2026-04-30');
+    const gates = close.periodGates(books(director), 'FY202604-P01').gates;
+    assert.deepEqual(gates.filter((gate) => gate.status === 'BLOCKED').map((gate) => gate.id), ['C08'], 'only the unposted journal still stands in the way');
+    assert.deepEqual(gates.map((gate) => gate.id), ['C01', 'C02', 'C03', 'C04', 'C05', 'C06', 'C07', 'C08', 'C08-S', 'C09', 'C10', 'C11']);
     ledger.returnJournal(books(accountant, ledger.journalOf(books(controller), pending.id)!.version), pending.id, { contentHash: pending.contentHash, reason: 'Not needed after all' });
     const closed = close.hardClose(books(director, version()), 'FY202604-P01', { note: 'April reviewed and reconciled' });
     assert.equal(closed.status, 'HARD_CLOSED');
@@ -335,9 +359,13 @@ describe('LED-08 · one company never reaches another’s books', () => {
   it('returns 423 for a post into a hard-closed period over the API', async () => {
     const period = (index: number) => setup.periods(books(controller))[index]!.version;
     close.softClose(books(controller, period(0)), 'FY202604-P01', {});
+    const stale = close.periodGates(books(director), 'FY202604-P01').gates.filter((gate) => gate.status === 'BLOCKED').map((gate) => gate.id);
+    assert.deepEqual(stale, ['C02', 'C10'], 'the correction moved the books under the reconciliation and the review');
+    readyToClose('FY202604-P01', '2026-04-02', '2026-04-30');
     close.hardClose(books(director, period(0)), 'FY202604-P01', { note: 'April re-closed after the correction' });
     const version = period(1);
     close.softClose(books(controller, version), 'FY202604-P02', {});
+    readyToClose('FY202604-P02', '2026-05-01', '2026-05-31');
     close.hardClose(books(director, setup.periods(books(controller))[1]!.version), 'FY202604-P02', { note: 'May reviewed' });
     const refused = await call(ourController, 'POST', '/v1/finance/journals', { kind: 'ADJUSTMENT', accountingDate: '2026-05-15', narrative: 'Into a closed month', evidenceNote: 'Test evidence', lines: [line('6090', 100, 0), line('1000', 0, 100)] }, { 'Idempotency-Key': 'closed-period-post-1' });
     assert.equal(refused.status, 423);

@@ -2,6 +2,7 @@ import { api } from '../lib/api.js';
 import { command } from '../lib/command.js';
 import { badge, date, exact, html, humanise, notice, raw, render, table, toast, toMinor } from '../lib/ui.js';
 import { can, draw, state } from '../app.js';
+import { CLOSE_TABS, closeChange, closeClick, closeCommands, closeView, loadClose } from './financeclose.js';
 import { COMMERCIAL_TABS, commercialClick, commercialCommands, commercialView, loadCommercial } from './financecommercial.js';
 import { OPS_TABS, loadOps, opsClick, opsCommands, opsView } from './financeops.js';
 
@@ -23,6 +24,7 @@ const TABS = [
   ['periods', 'Periods and close'],
   ['chart', 'Chart of accounts'],
   ...COMMERCIAL_TABS,
+  ...CLOSE_TABS,
   ...OPS_TABS,
 ];
 let tab = 'books';
@@ -317,6 +319,7 @@ export async function finance(root) {
     : [{ journals: [] }, { accounts: [] }];
   const ops = OPS_TABS.some(([id]) => id === tab) ? await loadOps(tab) : null;
   const commercial = COMMERCIAL_TABS.some(([id]) => id === tab) ? await loadCommercial(tab) : null;
+  const close = CLOSE_TABS.some(([id]) => id === tab) ? await loadClose(tab) : null;
 
   render(
     root,
@@ -331,6 +334,7 @@ export async function finance(root) {
       ${tab === 'periods' ? periodsCard(view, may) : ''}
       ${tab === 'chart' ? chartCard(chart.accounts, may, view.settings) : ''}
       ${commercial ? commercialView(tab, commercial, may, view) : ''}
+      ${close ? closeView(tab, close, may, view) : ''}
       ${ops ? opsView(tab, ops, may, view) : ''}`,
   );
 
@@ -340,6 +344,7 @@ export async function finance(root) {
   const COMMANDS = {
     ...(ops ? opsCommands(ops, view) : {}),
     ...(commercial ? commercialCommands(commercial, view) : {}),
+    ...(close ? closeCommands(close, view) : {}),
     setup: () => ({
       title: 'Set up the books',
       intent: 'The legal entity is this company. The starter chart and the first year’s twelve periods come with the set-up; a director other than you activates the books once the opening balances are posted.',
@@ -586,6 +591,9 @@ export async function finance(root) {
     return reportRange;
   };
 
+  root.addEventListener('change', (event) => {
+    closeChange(event, draw).catch((error) => toast('Not read', error.message ?? String(error), 'err'));
+  });
   root.addEventListener('click', async (event) => {
     const tabButton = event.target.closest('[data-fin-tab]');
     if (tabButton) {
@@ -618,6 +626,7 @@ export async function finance(root) {
     }
     if (await opsClick(event, root, draw)) return;
     if (await commercialClick(event, root, draw)) return;
+    if (await closeClick(event, root, draw)) return;
     const finButton = event.target.closest('[data-fin]');
     if (!finButton) return;
     if (finButton.dataset.fin === 'verify-chain') {

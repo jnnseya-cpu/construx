@@ -2,10 +2,24 @@ import { DomainError } from '../../core/errors.ts';
 import { write, type EngineContext } from '../../engines/context.ts';
 import { text } from '../commercialrisk/common.ts';
 import { requireVersion } from '../purchasing/commands.ts';
-import { guard, guardRead, hashOf, independent, nowIso, personOnly, requireFunction, stateOf, entityOf } from './common.ts';
-import { accountBalance, journals, verifyChain, watermark } from './ledger.ts';
+import { leases, fixedAssets } from './assets.ts';
+import { reconciledThrough, statements } from './bank.ts';
+import { financeAddDays, financeAddMonths, straightLineSchedule } from './calc.ts';
+import { cisMonths } from './cisreturns.ts';
+import { reviewOf } from './closereview.ts';
+import { guard, guardRead, hashOf, independent, nowIso, personOnly, requireFunction, stateOf, entityOf, gbp } from './common.ts';
+import { ctComputations } from './corptax.ts';
+import { vehicleCosts } from './fleet.ts';
+import { intercompanyReconciliation } from './intercompany.ts';
+import { stockItems } from './inventory.ts';
+import { accountBalance, journals, postedLines, verifyChain, watermark } from './ledger.ts';
+import { obligations } from './obligations.ts';
+import { purchaseLedger } from './p2p.ts';
+import { payRuns, owedOn } from './payroll.ts';
 import { trialBalance } from './reports.ts';
-import { PERIOD, periods, type FinancePeriod } from './setup.ts';
+import { eligibleIncurred, recognitions, revenueContracts } from './revenue.ts';
+import { chart, PERIOD, periods, registrations, requireSettings, type FinancePeriod } from './setup.ts';
+import { vatPeriods, vatWorkpaper } from './vat.ts';
 
 /**
  * Closing a month (specification §13.1–13.2).
@@ -20,9 +34,9 @@ import { PERIOD, periods, type FinancePeriod } from './setup.ts';
  * hard-closed period, so a later close is never left resting on figures that
  * have moved under it.
  *
- * The close checks are the gates. Each is a fact computed from the books, a
- * blocker cannot be waived, and the screen shows the same list the command
- * enforces.
+ * The close checks are the gates C01–C11 (C12 is the statutory pack's own).
+ * Each is a fact computed from the books, a blocker cannot be waived, and the
+ * screen shows the same list the command enforces.
  */
 
 export type GateStatus = 'PASS' | 'BLOCKED';
@@ -53,10 +67,155 @@ function journalGates(ctx: EngineContext, period: FinancePeriod): Gate[] {
   ];
 }
 
+const gate = (id: string, title: string, problems: string[], clean: string): Gate => ({ id, title, status: problems.length ? 'BLOCKED' : 'PASS', detail: problems.length ? problems.join('; ') : clean });
+const list = (items: string[], limit = 5) => (items.length > limit ? `${items.slice(0, limit).join(', ')} and ${items.length - limit} more` : items.join(', '));
+
+/** The cash accounts that carry anything to the period end. */
+function activeCash(ctx: EngineContext, period: FinancePeriod) {
+  return chart(ctx).filter((account) => account.cash && postedLines(ctx, { account: account.code, to: period.end }).length > 0);
+}
+
+/** C01: everything that should be in the books to the period end has been brought in. */
+function completenessGate(ctx: EngineContext, period: FinancePeriod): Gate {
+  const problems: string[] = [];
+  const unimported = activeCash(ctx, period).filter((account) => !statements(ctx, account.code).some((statement) => statement.statementDate >= period.end));
+  if (unimported.length) problems.push(`No statement imported to ${period.end} for ${list(unimported.map((account) => `${account.code} ${account.name}`))}`);
+  const waiting = purchaseLedger(ctx).waiting.filter((item) => item.date <= period.end);
+  if (waiting.length) problems.push(`${waiting.length} supplier or subcontract document(s) dated in the period not yet posted: ${list(waiting.map((item) => `${item.reference}${'reason' in item && item.reason ? ` (${item.reason})` : ''}`))}`);
+  const undecided = payRuns(ctx).filter((run) => run.status === 'IMPORTED' && run.payDate <= period.end);
+  if (undecided.length) problems.push(`${undecided.length} pay run(s) imported but not decided: ${list(undecided.map((run) => run.providerReference))}`);
+  return gate('C01', 'Transactions complete to the cut-off', problems, 'Statements imported to the period end, supplier documents and pay runs brought in');
+}
+
+/** C02: every cash account with activity reconciled to a statement covering the period end, and still reconciled. */
+function bankGate(ctx: EngineContext, period: FinancePeriod): Gate {
+  const accounts = activeCash(ctx, period);
+  const problems = accounts.map((account) => ({ account, result: reconciledThrough(ctx, account.code, period.end) })).filter((entry) => !entry.result.ok).map((entry) => entry.result.detail);
+  return gate('C02', 'Bank reconciled', problems, accounts.length ? `${accounts.length} account(s) reconciled and signed off to ${period.end}` : 'No cash account carries anything to the period end');
+}
+
+/** C03: each control account is the sum of its open items. */
+function controlGate(ctx: EngineContext, period: FinancePeriod): Gate {
+  const controls = chart(ctx).filter((account) => account.control);
+  const problems: string[] = [];
+  const totals: string[] = [];
+  for (const account of controls) {
+    const lines = postedLines(ctx, { account: account.code, to: period.end });
+    const loose = lines.filter((line) => !line.subledger);
+    if (loose.length) problems.push(`${account.code} carries ${loose.length} line(s) with no open item behind them`);
+    const balance = lines.reduce((sum, line) => sum + line.debitMinor - line.creditMinor, 0);
+    if (balance !== 0) totals.push(`${account.code} ${balance}`);
+  }
+  return gate('C03', 'Control accounts agree to their ledgers', problems, totals.length ? `Every control line names its open item (${list(totals, 8)})` : 'No control account carries a balance');
+}
+
+/** C04: revenue judgements made to the period end and nothing waiting on a decision. */
+function contractsGate(ctx: EngineContext, period: FinancePeriod): Gate {
+  const problems: string[] = [];
+  const contracts = revenueContracts(ctx);
+  const proposed = contracts.filter((contract) => contract.status === 'PROPOSED');
+  if (proposed.length) problems.push(`${proposed.length} contract revision(s) waiting on approval: ${list(proposed.map((contract) => contract.id))}`);
+  const waiting = recognitions(ctx).filter((entry) => entry.status === 'PROPOSED' && entry.periodEnd <= period.end);
+  if (waiting.length) problems.push(`${waiting.length} recognition(s) waiting on a decision: ${list(waiting.map((entry) => entry.id))}`);
+  const all = recognitions(ctx);
+  for (const contract of contracts.filter((entry) => entry.status === 'APPROVED' && entry.method === 'OVER_TIME_COST')) {
+    const incurred = eligibleIncurred(ctx, contract, period.end);
+    const last = all.filter((entry) => entry.contractId === contract.id && entry.status === 'APPROVED' && entry.periodEnd <= period.end).at(-1);
+    const judged = last?.inputs.eligibleIncurredMinor ?? 0;
+    if (incurred !== judged) problems.push(`${contract.id}: cost incurred to ${period.end} is ${incurred}, the last recognition was worked on ${judged} — recognise revenue at the period end`);
+  }
+  return gate('C04', 'Contracts and revenue judged', problems, contracts.length ? `${contracts.length} contract(s); every recognition decided and current to the cost incurred` : 'No revenue contracts in these books');
+}
+
+/** C05: payroll posted and paid as it fell due; fleet costs not double-counted with claims. */
+function payrollGate(ctx: EngineContext, period: FinancePeriod): Gate {
+  const problems: string[] = [];
+  const unpaid = payRuns(ctx).filter((run) => run.status === 'POSTED' && run.payDate <= period.end && owedOn(ctx, run.id).NET !== 0);
+  if (unpaid.length) problems.push(`Net pay still owed after the pay date: ${list(unpaid.map((run) => `${run.providerReference} (${gbp(owedOn(ctx, run.id).NET)})`))}`);
+  const conflicts = vehicleCosts(ctx).filter((cost) => cost.conflicts.some((conflict) => conflict.resolution === null));
+  if (conflicts.length) problems.push(`${conflicts.length} vehicle cost(s) match an expense claim and are not resolved: ${list(conflicts.map((cost) => cost.id))}`);
+  return gate('C05', 'Payroll and fleet controlled', problems, 'Net pay settled to the pay date; no vehicle cost unresolved against a claim');
+}
+
+/** C06: stock adjustments decided, depreciation and lease months posted to the period end. */
+function assetsGate(ctx: EngineContext, period: FinancePeriod): Gate {
+  const problems: string[] = [];
+  const month = period.end.slice(0, 7);
+  const pendingStock = stockItems(ctx).flatMap((item) => item.movements.filter((movement) => movement.status === 'PROPOSED' && movement.date <= period.end).map((movement) => `${item.code} ${movement.kind.toLowerCase().replace('_', ' ')}`));
+  if (pendingStock.length) problems.push(`Stock adjustment(s) waiting on a decision: ${list(pendingStock)}`);
+  const behind = fixedAssets(ctx)
+    .filter((asset) => asset.status === 'ACTIVE' && asset.inServiceDate <= period.end)
+    .flatMap((asset) => {
+      const due = straightLineSchedule({ costMinor: asset.costMinor, residualMinor: asset.residualMinor, lifeMonths: asset.lifeMonths, inServiceDate: asset.inServiceDate }).filter((row) => row.period <= month && row.chargeMinor > 0 && !asset.depreciated.some((done) => done.period === row.period));
+      return due.length ? [`${asset.id} (${list(due.map((row) => row.period), 3)})`] : [];
+    });
+  if (behind.length) problems.push(`Depreciation not posted: ${list(behind)}`);
+  const leaseBehind = leases(ctx)
+    .filter((lease) => lease.status === 'ACTIVE')
+    .flatMap((lease) => {
+      const dueMonths = lease.schedule.filter((row) => financeAddDays(financeAddMonths(lease.startDate, lease.paymentInAdvance ? row.month - 1 : row.month), lease.paymentInAdvance ? 0 : -1) <= period.end).length;
+      return dueMonths > lease.posted.length ? [`${lease.id} (${dueMonths - lease.posted.length} month(s))`] : [];
+    });
+  if (leaseBehind.length) problems.push(`Lease months due and not posted: ${list(leaseBehind)}`);
+  return gate('C06', 'Stock, assets and leases rolled forward', problems, 'Stock adjustments decided; depreciation and lease months posted to the period end');
+}
+
+/** C07: registrations verified, VAT classified, CIS agreed to the books, nothing overdue to an authority at the period end. */
+function taxGate(ctx: EngineContext, period: FinancePeriod): Gate {
+  const problems: string[] = [];
+  const settings = requireSettings(ctx);
+  const unverified = registrations(ctx).filter((entry) => entry.status === 'RECORDED' && entry.effectiveFrom <= period.end);
+  if (unverified.length) problems.push(`Tax registration(s) recorded but not verified: ${list(unverified.map((entry) => entry.scheme))}`);
+  const vatPeriod = vatPeriods(ctx, period.end).find((entry) => entry.end >= period.end && entry.start <= period.end);
+  if (vatPeriod) {
+    const unclassified = vatWorkpaper(ctx, vatPeriod.end).exceptions.filter((entry) => entry.code === 'UNCLASSIFIED_VAT' && entry.date !== undefined && entry.date <= period.end);
+    if (unclassified.length) problems.push(`${unclassified.length} journal(s) moved VAT outside a sales or purchase document: ${list(unclassified.map((entry) => entry.detail.split(' ')[0] ?? ''))}`);
+  }
+  const cis = cisMonths(ctx).filter((month) => month.taxMonthEndsOn <= period.end && month.taxMonthEndsOn >= settings.firstYearStart && (month.differenceMinor !== 0 || month.status === 'AMENDMENT_NEEDED'));
+  if (cis.length) problems.push(`CIS deductions recorded do not agree to the books, or need an amended return: ${list(cis.map((month) => month.label))}`);
+  const overdue = obligations(ctx, period.end).filter((entry) => entry.status === 'OVERDUE');
+  if (overdue.length) problems.push(`Overdue at the period end: ${list(overdue.map((entry) => entry.label))}`);
+  return gate('C07', 'Tax controls', problems, 'Registrations verified, VAT classified, CIS agreed, no obligation overdue at the period end');
+}
+
+/** C09: every intercompany pair agrees with the other company's books. Foreign currency is not handled in these books. */
+function intercompanyGate(ctx: EngineContext, period: FinancePeriod): Gate {
+  const recon = intercompanyReconciliation(ctx, period.end);
+  const open = recon.pairs.filter((pair) => pair.accountingDate <= period.end && pair.status !== 'MATCHED' && pair.status !== 'WITHDRAWN');
+  return gate('C09', 'Intercompany agreed', open.map((pair) => `${pair.id} with ${pair.counterpartyName}: ${pair.status.toLowerCase().replace('_', ' ')}${pair.differenceMinor ? ` (${gbp(pair.differenceMinor)})` : ''}`), recon.pairs.length ? `${recon.pairs.length} pair(s) agreed or withdrawn; sterling only — no foreign currency in these books` : 'No intercompany pairs; sterling only');
+}
+
+/** C10: a director or finance review of these exact figures. */
+function managementGate(ctx: EngineContext, period: FinancePeriod): Gate {
+  const review = reviewOf(ctx, period.id, 'MANAGEMENT');
+  const problems = !review ? ['No management review of the period recorded'] : !review.current ? ['The management review was taken on figures that have since moved; review again'] : [];
+  return gate('C10', 'Management review', problems, review ? `Reviewed ${review.review.reviewedAt.slice(0, 10)} on the current figures` : '');
+}
+
+/** C11: at the year end — a supported framework, the tax computation approved, the technical review on the current figures. */
+function yearEndGate(ctx: EngineContext, period: FinancePeriod): Gate {
+  if (period.number !== 12) return gate('C11', 'Year-end technical review', [], 'Not the last period of the year');
+  const settings = requireSettings(ctx);
+  const problems: string[] = [];
+  if (settings.framework === 'IFRS') problems.push('IFRS is recorded but not supported for the year end in these books');
+  const yearStart = periods(ctx).find((entry) => entry.fiscalYear === period.fiscalYear && entry.number === 1)?.start ?? period.start;
+  if (settings.registrationType !== 'SOLE_TRADER' && settings.registrationType !== 'PARTNERSHIP') {
+    const ct = ctComputations(ctx).filter((entry) => entry.periodStart >= yearStart && entry.periodEnd <= period.end);
+    if (!ct.length) problems.push('No corporation tax computation for the year');
+    else if (ct.some((entry) => entry.status === 'DRAFT')) problems.push(`Corporation tax computation not approved: ${list(ct.filter((entry) => entry.status === 'DRAFT').map((entry) => entry.id))}`);
+  }
+  const review = reviewOf(ctx, period.id, 'YEAR_END');
+  if (!review) problems.push('No year-end technical review (subsequent events, contingencies, related parties, going concern, audit status)');
+  else if (!review.current) problems.push('The year-end review was taken on figures that have since moved; review again');
+  const company = settings.registrationType !== 'SOLE_TRADER' && settings.registrationType !== 'PARTNERSHIP';
+  return gate('C11', 'Year-end technical review', problems, review ? `Audit status ${review.review.auditStatus?.toLowerCase().replace('_', ' ')}${company ? '; corporation tax computation approved' : ''}; review current` : '');
+}
+
 export function periodGates(ctx: EngineContext, periodId: string): { period: FinancePeriod; gates: Gate[]; blocked: boolean } {
   guardRead(ctx);
   const period = requirePeriod(ctx, periodId);
-  const gates = [...journalGates(ctx, period)];
+  const [c08, c08s] = journalGates(ctx, period);
+  const gates = [completenessGate(ctx, period), bankGate(ctx, period), controlGate(ctx, period), contractsGate(ctx, period), payrollGate(ctx, period), assetsGate(ctx, period), taxGate(ctx, period), c08!, c08s!, intercompanyGate(ctx, period), managementGate(ctx, period), yearEndGate(ctx, period)];
   return { period, gates, blocked: gates.some((gate) => gate.status === 'BLOCKED') };
 }
 

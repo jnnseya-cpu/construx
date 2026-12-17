@@ -42474,7 +42474,147 @@ receives a workpaper and an export.
 `FINANCE` area, like the rest of the books — no per-project finance scoping.
 Probability is handled by named scenarios, not by weighting lines. Unapproved
 changes are out of the base forecast by construction (so that scenario equals
-the base). **Not yet:** VAT return payments are not a cash-forecast line until
-the VAT return workpaper exists (next slice). No FX purchases, no partial
-exemption, no capitalising an asset through purchasing (the asset register
-capitalises).
+the base). **Not yet:** no FX purchases, no partial exemption, no capitalising an asset
+through purchasing (the asset register capitalises). (VAT, PAYE, pension and
+corporation tax became cash-forecast lines with the next slice.)
+
+### Bank, VAT, CIS returns, payroll, stock, corporation tax, the close, the statutory pack and the group (specification §10.2–§13; BANK-01–03, VAT-01–04, CIS-04–06, PAY-01–03, INV-01–03, TAX-01–06, CLOSE C01–C12, IC-01–03, CON-01–02)
+
+- **Bank reconciliation** (`bank.ts`): a statement is imported exactly as the
+  bank issued it (pasted lines or a CSV read on the device; opening plus lines
+  must equal closing, and each statement follows on from the last without a
+  gap). Lines are matched automatically (same amount, one candidate within 7
+  days) or by hand to the ledger lines they are; a match can be undone with a
+  reason; what nobody can explain goes to **suspense** (2390), which holds the
+  close. The workpaper proves book = bank + timing items − lines not yet in
+  the books and flags timing items over 30 days; the **sign-off** is by a
+  controller, accountant or director who did not import the statement,
+  against the hash read, and goes stale if the ledger or statement moves.
+- **VAT** (`vat.ts`): periods from the verified registration's frequency and
+  first period end; the return is drawn from the ledger, each box drilling to
+  its journals, a journal dated earlier but not yet returned falls into the
+  next return, and a VAT movement outside a sales or purchase document is an
+  exception. Tax prepares it from the workpaper hash, a director who did not
+  prepare it approves (output and input move to the return liability; boxes 6
+  to 9 filed in whole pounds), the submission is recorded with HMRC's receipt
+  (MTD software or the accountant), and payment or repayment once per bank
+  reference. Returns are approved in order and never re-prepared once approved.
+- **CIS returns** (`cisreturns.ts`): each tax month to the 5th, from the
+  deduction records the purchase ledger's payments wrote, reconciled to what
+  the books withheld; a mismatch or an unverified subcontractor is an
+  exception. The return is recorded as submitted with both declarations and
+  HMRC's receipt; a month whose deductions change after submission shows
+  **amendment needed**. Payment to HMRC by the 22nd. CIS suffered on sales is
+  recoverable and is set against a pay run's PAYE, as claimed on the EPS.
+- **Payroll** (`payroll.ts`): the provider's pay run is imported — totals,
+  where they came from, and the hours behind each project's share (net must
+  equal gross less deductions) — and **approved by the controller, never the
+  importer**, which posts employer cost to each project by its hours (head
+  office for the rest) and the liabilities to staff, HMRC, the pension scheme
+  and others; each is paid against the run by its due date. Pay runs are read
+  only by payroll, controller, treasury, accountant, director and auditor.
+- **Stock** (`inventory.ts`): items bought into stock through purchasing,
+  held by location at **weighted average cost**; issues to a project at that
+  cost, returns, transfers. A count difference or a write-down is proposed and
+  decided by somebody else before it posts.
+- **Corporation tax** (`corptax.ts`): the workpaper reads profit before tax
+  for the accounting period and suggests depreciation, entertainment, the book
+  disposal result and the Annual Investment Allowance on plant brought into
+  service — nothing applied until a person enters it with its reference.
+  Losses, R&D, group relief, transfer pricing, interest restriction,
+  chargeable gains and cross-border items are recorded but are **specialist**:
+  a computation with any of them is not approved here. Rates by financial year
+  with marginal relief, associated companies and short periods
+  (`rules.ts`, `calc.ts`); **FY2023–FY2027 are configured, FY2027 as charged by
+  Finance Act 2026 c. 11 ss. 11–12**; FY2028 is announced, not enacted, and a
+  period reaching it is refused. Approval (accountant or director, not the
+  preparer) posts the provision or its change; the CT600 is recorded with
+  HMRC's receipt; payment never above the provision. Deadlines keep to month
+  ends (a 30 April year end: accounts 31 January, payment 1 February, return
+  30 April).
+- **Obligations calendar** (`obligations.ts`): every statutory date these
+  records give — VAT returns and payments, CIS returns and payments, PAYE and
+  pension from each pay run, corporation tax payment and return and the
+  accounts for each year begun — with its basis, the amount still to pay as a
+  figure of its own, and status. A date the authority gave replaces the
+  calculation, with where it came from.
+- **The close** (`close.ts`, `closereview.ts`): a hard close is refused until
+  every gate passes — C01 statements, purchase postings and pay runs complete;
+  C02 every active bank account reconciled and signed off to the period end;
+  C03 control accounts carried by their subledgers; C04 revenue recognitions
+  approved and current; C05 net pay and vehicle-cost conflicts settled; C06
+  stock, depreciation and lease months posted; C07 registrations verified, VAT
+  classified, CIS reconciled and submitted, no obligation overdue; C08
+  journals; C09 intercompany agreed; C10 a **management review** of the trial
+  balance read; and in month 12, C11: no IFRS, corporation tax computed and
+  approved, and the **year-end technical review** (subsequent events,
+  contingencies, related parties, going concern, and the audit status the
+  accountant states — CONSTRUX never decides an audit exemption).
+- **Statutory pack** (`pack.ts`): generated only from a year whose every
+  period is hard-closed and which has its year-end review: the manifest
+  carries the entity, size by two of three (from 6 April 2025 thresholds), the
+  audit status, the ledger watermark, the close snapshots, trial balance, P&L,
+  balance sheet, comparatives where these books hold them, tax and register
+  totals. The full accounts, iXBRL, the CT600, any audit report and the public
+  extract are produced in recognised software and **attached by SHA-256**
+  (fingerprinted on the device; the file is not uploaded). The accountant
+  reviews and a director who did not review approves that exact hash; any
+  attachment withdraws both; C12 also checks the books did not move. The
+  Companies House filing is recorded as made outside CONSTRUX with its answer;
+  a rejection is corrected in a new edition. Labelled on screen: *Accountant
+  export, filed outside CONSTRUX. CONSTRUX does not generate iXBRL and is not
+  recognised by HMRC or Companies House for filing.*
+- **Intercompany and consolidation** (`intercompany.ts`, `consolidation.ts`):
+  within a group, a company raises a recharge (with its VAT treatment) or a
+  loan and posts its side; the other company accepts it into its own books or
+  disputes it; each pair is agreed against the other company's books (C09),
+  withdrawn with a reversing journal, or settled. A company releases its trial
+  balance at a period end to the group; group finance works the consolidation
+  from the releases with intercompany eliminated and the bridge from the sum of
+  the companies, prepares it by hash and another member of group finance
+  approves it. Anything short of hard-closed, wholly owned, same year end is a
+  **management aggregation**, not statutory consolidated accounts.
+- **Cash forecast** gains TAX and PAYROLL lines: VAT owed on approved returns
+  and the running box 5 of unapproved periods, payroll liabilities per run,
+  and corporation tax outstanding — each at its obligation date.
+- **The books are never a guest's.** Somebody invited in from another
+  organisation holds the roles of the project they were invited to, and a
+  commercial role reaches `FINANCE` on the matrix — so a subcontractor's QS
+  invited as a commercial manager could read the host's books. Every finance
+  read and write now refuses an external identity (`FINANCE_EXTERNAL_IDENTITY`,
+  tested over the API), and the CVR routes, which name a project in their path,
+  pass the project gate first (`securityaudit.test.ts`).
+- **Money in sentences.** Refusals, findings and gate details across the
+  finance add-on state sterling as £1,234.56 (`gbp` in `finance/common.ts`),
+  never a raw count of pence.
+- **Screens**: *Commercial & Finance* gains Bank; VAT, CIS and corporation
+  tax; Pay runs and stock; Reviews and filing; and Intercompany and group tabs
+  (`frontend/pages/financeclose.js`). Every decision is taken on the workpaper
+  on screen and carries its hash; every command is offered only to the role
+  and finance function the API requires, and a refusal is the platform's own
+  sentence. Every read and write route of the slice has its own door (the
+  doors ratchet falls 292 → 286).
+- Tests: `financebank.test.ts`, `financetax.test.ts`, `financegroup.test.ts`,
+  `financeclose.test.ts` (the gates in order, the year closed, the pack from
+  generation to Companies House, the obligations, the routes and their
+  refusals), `financecalc.test.ts` (FY2027 and month-end deadlines),
+  `financeledger.test.ts` (the hard close against C01–C10).
+  `tools/financewalk.mjs` imports and auto-matches a statement, has it signed
+  off by someone else, prepares and approves a corporation tax computation,
+  imports and approves a pay run and pays it, adds a stock item and records a
+  management review — in the browser, by the person whose job each step is.
+
+**Not built (and not claimed):** filing with HMRC or Companies House of any
+kind — every submission is recorded as made elsewhere with its receipt; iXBRL
+generation or validation; open banking or a bank feed; receipt or statement
+OCR; a payroll provider integration or any payroll calculation (the
+provider's totals are imported); foreign currency; partial VAT exemption;
+non-controlling interests and acquisition accounting; amended accounts
+filings. **Limitations:** project hours on a pay run are entered from the
+timesheets payroll holds, not read from them; stock is weighted average only
+(no FIFO); VAT boxes 2, 8 and 9 are nil (no Northern Ireland goods trade with
+the EU); the only capital allowance suggested is the AIA; corporation tax
+rates stop at FY2027; VAT repayments and large-company corporation tax
+instalments are not forecast; the accounts deadline is the subsequent-accounts
+rule (a first year's 21-month deadline is entered as a confirmed date); the
+obligations calendar lists VAT and CIS periods once they have ended.

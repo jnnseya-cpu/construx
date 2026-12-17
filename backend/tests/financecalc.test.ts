@@ -155,6 +155,15 @@ describe('corporation tax and size', () => {
   it('refuses a period over twelve months and an unconfigured year', () => {
     assert.throws(() => corporationTax({ periodStart: '2025-01-01', periodEnd: '2026-01-31', taxableProfitsMinor: 1, associatedCompanies: 0 }), /twelve months/);
     assert.throws(() => corporationTax({ periodStart: '2021-04-01', periodEnd: '2022-03-31', taxableProfitsMinor: 1, associatedCompanies: 0 }), /No corporation tax rates/);
+    // FY2028 is announced, not charged by any Finance Act yet.
+    assert.throws(() => corporationTax({ periodStart: '2027-06-01', periodEnd: '2028-05-31', taxableProfitsMinor: 1, associatedCompanies: 0 }), /No corporation tax rates/);
+  });
+
+  it('charges FY2027 as Finance Act 2026 does: a year straddling 1 April 2027 is computed', () => {
+    // 1 June 2026 – 31 May 2027: £300,000 is over the upper limit in both financial years, so 25% throughout.
+    const result = corporationTax({ periodStart: '2026-06-01', periodEnd: '2027-05-31', taxableProfitsMinor: 30_000_000, associatedCompanies: 0 });
+    assert.equal(result.taxMinor, 7_500_000);
+    assert.deepEqual(result.slices.map((slice) => slice.financialYear), [2026, 2027]);
   });
 
   it('TAX-06: size by two of three, and never an audit exemption', () => {
@@ -170,6 +179,11 @@ describe('corporation tax and size', () => {
       corporationTaxReturnDue: '2027-03-31',
       basis: privateCompanyDeadlines('2026-03-31').basis,
     });
+    // A month-end year end keeps to month ends: 30 April gives 31 January, not 30 January.
+    assert.deepEqual([privateCompanyDeadlines('2026-04-30').accountsDue, privateCompanyDeadlines('2026-04-30').corporationTaxPaymentDue, privateCompanyDeadlines('2026-04-30').corporationTaxReturnDue], ['2027-01-31', '2027-02-01', '2027-04-30']);
+    assert.deepEqual([privateCompanyDeadlines('2026-02-28').accountsDue, privateCompanyDeadlines('2026-02-28').corporationTaxReturnDue], ['2026-11-30', '2027-02-28']);
+    // A mid-month end keeps the same day.
+    assert.equal(privateCompanyDeadlines('2026-06-15').accountsDue, '2027-03-15');
     assert.equal(vatReturnDue('2026-12-31'), '2027-02-07');
   });
 });

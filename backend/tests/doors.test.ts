@@ -166,7 +166,11 @@ describe('every command has a door', () => {
     // panel offers the register's own trades and the answer comes back off the
     // register. It is the one factor of the ten a bid is scored on that the
     // platform can answer from evidence, and it was unreachable.
-    const CEILING = 292;
+    // 292 → 286. The finance close screens: every write route of the bank
+    // reconciliation, VAT, CIS, corporation tax, pay runs, stock, the statutory
+    // pack, intercompany and consolidation has its own door, and CVR's forecast
+    // and baseline now name their paths so this test can see them.
+    const CEILING = 286;
     assert.ok(
       unreachable.length <= CEILING,
       `${unreachable.length} write routes have no hand-built door, up from ${CEILING}. ` +

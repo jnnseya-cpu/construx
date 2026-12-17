@@ -27,7 +27,7 @@ import { assertAggregateVersion, write, type EngineContext } from '../../engines
 import { isoDate, minor, oneOf, tenantProject, text } from '../commercialrisk/common.ts';
 import { costToCostRecognition } from './calc.ts';
 import { DIRECT_COST_GROUP } from './chart.ts';
-import { entityOf, guard, guardRead, hashOf, holds, independent, nowIso, personOnly, requireFunction, stateOf, states } from './common.ts';
+import { entityOf, guard, guardRead, hashOf, holds, independent, nowIso, personOnly, requireFunction, stateOf, states, gbp } from './common.ts';
 import { journalsForSource, postSource, postedLines, subledgerBalance, type LineInput } from './ledger.ts';
 import { REVENUE_CONTRACT, customerOf, invoices, outstanding } from './receivables.ts';
 import { accountOf, chart } from './setup.ts';
@@ -271,7 +271,7 @@ export function decideRecognition(ctx: EngineContext, id: string, input: { decis
   if (recognisedToDate(ctx, contract.id) !== current.result.priorMinor) throw new DomainError('FINANCE_STALE_DECISION', 'Revenue on this contract moved since this was worked; propose it again.', 409);
   let lossAcknowledgement: string | undefined;
   if (current.result.lossExpected) {
-    if (!holds(ctx, 'ACCOUNTANT')) throw new DomainError('FINANCE_LOSS_REVIEW', `${contract.id} is expected to lose ${current.result.expectedLossMinor}. An accountant reviews the onerous-contract provision before revenue is approved on it.`, 403);
+    if (!holds(ctx, 'ACCOUNTANT')) throw new DomainError('FINANCE_LOSS_REVIEW', `${contract.id} is expected to lose ${gbp(current.result.expectedLossMinor)}. An accountant reviews the onerous-contract provision before revenue is approved on it.`, 403);
     lossAcknowledgement = text(input.lossAcknowledgement, 'lossAcknowledgement', 30, 2000);
   }
   const increment = current.result.incrementMinor;

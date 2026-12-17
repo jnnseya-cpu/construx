@@ -28,9 +28,9 @@ import { minor, oneOf, optionalText, tenantProject, text } from '../commercialri
 import type { PurchaseOrder } from '../purchasing/orders.ts';
 import { cvrForecast } from './calc.ts';
 import { DIRECT_COST_GROUP } from './chart.ts';
-import { entityOf, guard, guardRead, hashOf, independent, nowIso, personOnly, requireFunction, stateOf, states } from './common.ts';
+import { entityOf, guard, guardRead, hashOf, independent, nowIso, personOnly, requireFunction, stateOf, states, gbp } from './common.ts';
 import { postedJournals } from './ledger.ts';
-import { commitmentOfSource } from './p2p.ts';
+import { CODING, commitmentOfSource } from './p2p.ts';
 import { revenueContracts, pendingChanges } from './revenue.ts';
 import { chart, periodOn } from './setup.ts';
 
@@ -116,6 +116,8 @@ function commitments(ctx: EngineContext, projectId: string): Commitment[] {
     if (!['ISSUED', 'ACKNOWLEDGED', 'CLOSED'].includes(order.status)) continue;
     const issued = order.revisions.filter((revision) => revision.status === 'ISSUED').at(-1);
     if (!issued) continue;
+    // Bought for stock: it becomes project cost when issued, not as a commitment of this project.
+    if (stateOf<{ account: string }>(ctx, CODING, order.id)?.account === '1200') continue;
     out.push({ kind: 'ORDER', id: order.id, reference: String(order.number ?? order.id), supplier: order.supplierName, authorisedMinor: issued.totalMinor, closed: order.status === 'CLOSED' });
   }
   const variations = ctx.ledger.list(projectId, 'Variation').map((record) => record.state);
@@ -311,7 +313,7 @@ export function projectCvr(ctx: EngineContext, projectId: string, asOf = nowIso(
     eacMarginBp: worked.eacMarginBp,
   };
   const warnings: Array<{ code: string; severity: 'CRITICAL' | 'AMBER'; message: string }> = [];
-  if (forecastRevenueMinor > 0 && worked.eacGpMinor <= 0) warnings.push({ code: 'FIN-008', severity: 'CRITICAL', message: `Forecast gross profit at completion is ${worked.eacGpMinor}: the project is forecast to make nothing or lose money. The commercial owner reviews it within a day.` });
+  if (forecastRevenueMinor > 0 && worked.eacGpMinor <= 0) warnings.push({ code: 'FIN-008', severity: 'CRITICAL', message: `Forecast gross profit at completion is ${gbp(worked.eacGpMinor)}: the project is forecast to make nothing or lose money. The commercial owner reviews it within a day.` });
   if (baseline && baseline.figures.eacMarginBp !== null && worked.eacMarginBp !== null && baseline.figures.eacMarginBp - worked.eacMarginBp >= MARGIN_FALL_BP) {
     warnings.push({ code: 'FIN-008', severity: 'AMBER', message: `Forecast margin has fallen ${((baseline.figures.eacMarginBp - worked.eacMarginBp) / 100).toFixed(2)} points since the baseline of ${baseline.asOf}.` });
   }

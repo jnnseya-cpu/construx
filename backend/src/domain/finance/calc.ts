@@ -351,10 +351,13 @@ export function privateCompanyDeadlines(periodEnd: string): {
   corporationTaxReturnDue: string;
   basis: string;
 } {
+  // A period ending on the last day of a month runs to the last day of the target month (30 April → 31 January).
+  const monthEnd = addDays(periodEnd, 1).slice(8, 10) === '01';
+  const after = (months: number) => (monthEnd ? addDays(addMonths(`${addMonths(`${periodEnd.slice(0, 7)}-01`, months).slice(0, 7)}-01`, 1), -1) : addMonths(periodEnd, months));
   return {
-    accountsDue: addMonths(periodEnd, 9),
-    corporationTaxPaymentDue: addDays(addMonths(periodEnd, 9), 1),
-    corporationTaxReturnDue: addMonths(periodEnd, 12),
+    accountsDue: after(9),
+    corporationTaxPaymentDue: addDays(after(9), 1),
+    corporationTaxReturnDue: after(12),
     basis: 'Usual private-company dates for a subsequent period (gov.uk/prepare-file-annual-accounts-for-limited-company); first accounts, changed periods and large-company instalments differ',
   };
 }

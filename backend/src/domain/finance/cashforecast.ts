@@ -13,6 +13,13 @@
  *    supplier is paid (CIS withheld is paid to HMRC instead, by the 22nd after
  *    the tax month it was deducted in); CIS already owed by its due date;
  *    employee reimbursements owed; lease payments still to come;
+ *  - **tax and payroll** — VAT owed on an approved return, and the VAT the
+ *    ledger has accrued for a return not yet approved, by the return's due
+ *    date (a repayment is not forecast: HMRC pays it after its own checks);
+ *    net pay, PAYE and NIC, pension and other deductions still owed on each
+ *    posted pay run; corporation tax outstanding on an approved computation.
+ *    Each by the obligation's date, the authority's own date where one was
+ *    confirmed;
  *  - **forecast movements** the business recorded in commercial risk's dated
  *    cash events (the same record the funding gate reads), except any whose
  *    source is a document already above — a receipt is never counted twice.
@@ -29,13 +36,17 @@ import { taxMonthOf } from '../cis.ts';
 import { capacityPositionOf, cashEvents, unsignedProjects } from '../commercialrisk/liquidity.ts';
 import type { PayableReview } from '../purchasing/payables.ts';
 import { dailyCash, financeAddDays, financeAddMonths } from './calc.ts';
-import { guardRead, hashOf, nowIso } from './common.ts';
+import { guardRead, hashOf, nowIso, gbp } from './common.ts';
 import { accountBalance, subledgerBalance } from './ledger.ts';
 import { leases } from './assets.ts';
 import { CLAIM, claims } from './expenses.ts';
 import { purchaseLedger } from './p2p.ts';
 import { customers, invoices, salesLedger } from './receivables.ts';
-import { chart } from './setup.ts';
+import { ctComputations, ctOutstanding } from './corptax.ts';
+import { obligations } from './obligations.ts';
+import { payrollLiabilities, type PayrollPaymentKind } from './payroll.ts';
+import { chart, settingsOf, yearStartOf } from './setup.ts';
+import { vatOwed, vatPeriods, vatReturns, vatWorkpaper } from './vat.ts';
 
 export const HORIZON_DAYS = 91;
 /** When an approved claim is reimbursed: the next weekly reimbursement run. */
@@ -59,7 +70,7 @@ export type CashLine = {
   sourceId: string;
   date: string;
   amountMinor: number;
-  category: 'RECEIPT_INVOICED' | 'RECEIPT_CERTIFIED' | 'RECEIPT_FORECAST' | 'SUPPLIER' | 'CIS' | 'EMPLOYEE' | 'LEASE' | 'FORECAST_OUT';
+  category: 'RECEIPT_INVOICED' | 'RECEIPT_CERTIFIED' | 'RECEIPT_FORECAST' | 'SUPPLIER' | 'CIS' | 'EMPLOYEE' | 'LEASE' | 'TAX' | 'PAYROLL' | 'FORECAST_OUT';
   /** For forecast movements: commercial risk's own category. */
   detail: string;
   projectId: string | null;
@@ -110,7 +121,7 @@ export function cashLines(ctx: EngineContext, from: string): CashLine[] {
     if (!certificate.finalDateForPayment || due <= 0) continue;
     lines.push({
       sourceId: `certificate:${certificate.certificateId}`, ...at(certificate.finalDateForPayment), amountMinor: due, category: 'RECEIPT_CERTIFIED', detail: `Certificate ${certificate.certificateId}, not yet invoiced (net; VAT follows the invoice)`, projectId: certificate.projectId, group: 'Client certificates',
-      evidence: `Final date for payment ${certificate.finalDateForPayment}${certificate.paidMinor > 0 ? `; ${certificate.paidMinor} already paid` : ''}`,
+      evidence: `Final date for payment ${certificate.finalDateForPayment}${certificate.paidMinor > 0 ? `; ${gbp(certificate.paidMinor)} already paid` : ''}`,
     });
     known.add(certificate.certificateId);
   }
@@ -150,6 +161,7 @@ export function cashLines(ctx: EngineContext, from: string): CashLine[] {
       lines.push({ sourceId: `lease:${lease.id}:${row.month}`, ...at(due), amountMinor: -row.paymentMinor, category: 'LEASE', detail: `${lease.description}, ${lease.lessor} — month ${row.month}`, projectId: lease.projectId, evidence: `Lease schedule month ${row.month} of ${lease.termMonths}` });
     }
   }
+  taxAndPayroll(ctx, from, lines, at);
   for (const event of cashEvents(ctx)) {
     if (event.status !== 'EXPECTED' || event.sourceId.startsWith('stress:') || event.category === 'UNAPPROVED_RECOVERY') continue;
     // A forecast whose source is a document the ledger already carries is that document: counted once.
@@ -163,6 +175,45 @@ export function cashLines(ctx: EngineContext, from: string): CashLine[] {
     });
   }
   return lines.sort((a, b) => a.date.localeCompare(b.date) || a.sourceId.localeCompare(b.sourceId));
+}
+
+const PAYROLL_LABEL: Record<PayrollPaymentKind, string> = { NET: 'Net pay', HMRC: 'PAYE and NIC', PENSION: 'Pension contributions', OTHER: 'Other deductions' };
+
+/** VAT, payroll and corporation tax still to pay, each on its obligation's date. */
+function taxAndPayroll(ctx: EngineContext, from: string, lines: CashLine[], at: (date: string) => { date: string; overdue?: boolean }): void {
+  if (!settingsOf(ctx)) return;
+  const dates = new Map(obligations(ctx, from).map((entry) => [entry.key, entry]));
+  const dueOn = (key: string, calculated: string) => dates.get(key)?.dueDate ?? calculated;
+  const returns = new Map(vatReturns(ctx).map((entry) => [entry.periodEnd, entry]));
+  let accrued = 0;
+  for (const period of vatPeriods(ctx, from)) {
+    const filed = returns.get(period.end);
+    if (filed && filed.status !== 'PREPARED') {
+      const owed = vatOwed(ctx, filed.id);
+      if (owed > 0) lines.push({ sourceId: `vat:${filed.id}`, ...at(dueOn(`VAT_PAYMENT:${period.end}`, period.dueDate)), amountMinor: -owed, category: 'TAX', detail: `VAT return to ${period.end}`, projectId: null, evidence: `Approved return; ${owed} owed` });
+      continue;
+    }
+    // Not yet approved: what the ledger has accrued to the period end, less what an earlier unapproved period already carries.
+    const cumulative = vatWorkpaper(ctx, period.end).boxes.box5;
+    const delta = cumulative - accrued;
+    accrued = cumulative;
+    if (delta > 0) lines.push({ sourceId: `vat-accrued:${period.end}`, ...at(dueOn(`VAT_PAYMENT:${period.end}`, period.dueDate)), amountMinor: -delta, category: 'TAX', detail: `VAT for the period to ${period.end}${period.end >= from ? ', so far' : ''}`, projectId: null, evidence: `Accrued in the ledger, return not yet approved${period.end >= from ? '; grows with the rest of the period' : ''}` });
+  }
+  for (const run of payrollLiabilities(ctx)) {
+    for (const kind of Object.keys(PAYROLL_LABEL) as PayrollPaymentKind[]) {
+      const owed = run.owed[kind];
+      if (owed <= 0) continue;
+      const key = kind === 'HMRC' ? `PAYE_PAYMENT:${run.id}` : kind === 'PENSION' ? `PENSION_PAYMENT:${run.id}` : '';
+      lines.push({ sourceId: `payroll:${run.id}:${kind}`, ...at(key ? dueOn(key, run.due[kind]) : run.due[kind]), amountMinor: -owed, category: 'PAYROLL', detail: `${PAYROLL_LABEL[kind]}, ${run.providerReference}`, projectId: null, evidence: `Posted pay run; due ${run.due[kind]}` });
+    }
+  }
+  for (const computation of ctComputations(ctx)) {
+    if (computation.status === 'DRAFT') continue;
+    const owed = ctOutstanding(ctx, computation.id);
+    if (owed <= 0) continue;
+    const yearEnd = [...dates.values()].find((entry) => entry.kind === 'CT_PAYMENT' && yearStartOf(ctx, entry.periodEnd) === yearStartOf(ctx, computation.periodEnd))?.periodEnd;
+    lines.push({ sourceId: `ct:${computation.id}`, ...at(yearEnd ? dueOn(`CT_PAYMENT:${yearEnd}`, computation.deadlines.corporationTaxPaymentDue) : computation.deadlines.corporationTaxPaymentDue), amountMinor: -owed, category: 'TAX', detail: `Corporation tax, period to ${computation.periodEnd}`, projectId: null, evidence: `Approved computation; ${owed} outstanding. Large-company instalments are not forecast.` });
+  }
 }
 
 /** The base lines under a scenario: each defined exactly, so the same record always gives the same answer. */
@@ -231,8 +282,8 @@ export function cashForecast(ctx: EngineContext, input: { from?: string; scenari
   const findings: Array<{ code: string; severity: 'CRITICAL' | 'AMBER'; message: string }> = [];
   const baseRun = scenarios[0]!;
   if (reserveMinor === null) findings.push({ code: 'FIN-014', severity: 'AMBER', message: 'No reserve is approved, so nothing measures whether cash falls too low. Finance approves the funding capacity, with its reserve, in commercial risk.' });
-  else if (baseRun.belowReserveOn) findings.push({ code: 'FIN-014', severity: 'CRITICAL', message: `Unrestricted cash falls below the approved reserve of ${reserveMinor} on ${baseRun.belowReserveOn}, at its lowest ${baseRun.minimumMinor} on ${baseRun.minimumOn}. Discretionary commitments are blocked by the funding gate until it is resolved.` });
-  if (capacity.poolMinor !== null && capacity.poolMinor <= 0) findings.push({ code: 'FIN-014', severity: 'CRITICAL', message: `The funding pool is ${capacity.poolMinor}: nothing is available for new commitments.` });
+  else if (baseRun.belowReserveOn) findings.push({ code: 'FIN-014', severity: 'CRITICAL', message: `Unrestricted cash falls below the approved reserve of ${gbp(reserveMinor)} on ${baseRun.belowReserveOn}, at its lowest ${gbp(baseRun.minimumMinor)} on ${baseRun.minimumOn}. Discretionary commitments are blocked by the funding gate until it is resolved.` });
+  if (capacity.poolMinor !== null && capacity.poolMinor <= 0) findings.push({ code: 'FIN-014', severity: 'CRITICAL', message: `The funding pool is ${gbp(capacity.poolMinor)}: nothing is available for new commitments.` });
   const totalReceipts = base.filter((line) => line.amountMinor > 0).reduce((sum, line) => sum + line.amountMinor, 0);
   const major = majorDebtor(base);
   if (major && totalReceipts > 0 && major.amountMinor * 10_000 > 3_500 * totalReceipts) {

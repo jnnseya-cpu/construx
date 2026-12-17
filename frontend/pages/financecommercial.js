@@ -466,6 +466,7 @@ export function commercialCommands(data, view) {
   const invoiceOf = (button) => [...(ar?.open ?? []), ...(ar?.drafts ?? []), ...(ar?.writeOffs ?? []), ...(ar?.issued ?? [])].find((entry) => entry.id === button.dataset.id);
   const contractOf = (button) => revenue.contracts.find((row) => row.contract.id === button.dataset.id)?.contract;
   const cvr = data.detail && !data.detail.error ? data.detail : null;
+  const cvrProject = encodeURIComponent(cvr?.project.projectId ?? '');
   const contractFields = (contract) => [
     { name: 'projectId', label: 'Project', type: 'select', options: projectOptions(), value: contract?.projectId ?? '' },
     { name: 'customerId', label: 'Customer', type: 'select', options: customers.map((customer) => ({ value: customer.id, label: customer.name })), value: contract?.customerId ?? '' },
@@ -709,7 +710,7 @@ export function commercialCommands(data, view) {
     'cvr-forecast': () => ({
       title: `Revise the forecast for ${cvr?.project.name ?? ''}`,
       intent: 'One item per row: UNCOMMITTED or RISK | description | £ | ORDER:id or CONTRACT:id once ordered | basis | item id. Cancellations: ORDER:id | £ | reason. Revenue above the approved price is a scenario.',
-      path: `/v1/finance/cvr/${encodeURIComponent(cvr?.project.projectId ?? '')}/forecast`,
+      path: `/v1/finance/cvr/${cvrProject}/forecast`,
       submitLabel: 'Save the revision',
       ifMatch: cvr?.forecast?.version,
       fields: [
@@ -731,7 +732,7 @@ export function commercialCommands(data, view) {
     'cvr-baseline': () => ({
       title: `Freeze the baseline for ${cvr?.project.name ?? ''}`,
       intent: `As at ${cvr?.asOf ?? ''}: at completion ${pounds(cvr?.figures.eacMinor)}, profit ${pounds(cvr?.figures.eacGpMinor)}. Margin movement is measured from it.`,
-      path: `/v1/finance/cvr/${encodeURIComponent(cvr?.project.projectId ?? '')}/baseline`,
+      path: `/v1/finance/cvr/${cvrProject}/baseline`,
       submitLabel: 'Freeze',
       fields: [{ name: 'note', label: 'What you reviewed', type: 'text' }],
       transform: (v) => ({ asOf: cvr?.asOf, hash: cvr?.hash, note: v.note }),
