@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { before, describe, it } from 'node:test';
 import { financeAddDays, financeAddMonths } from '../src/domain/finance/calc.ts';
+import * as financeAgents from '../src/agents/finance.ts';
 import * as assets from '../src/domain/finance/assets.ts';
 import * as calc from '../src/domain/finance/calc.ts';
 import * as cashforecast from '../src/domain/finance/cashforecast.ts';
@@ -218,6 +219,25 @@ describe('corporation tax for the short period to the end of quarter two', () =>
     const journal = ledger.journalsForSource(books(controller), corptax.CT_COMPUTATION, id).at(-1)!;
     assert.deepEqual(linesOf(journal.id), [['8000', revised.taxMinor - before.taxMinor], ['2250', before.taxMinor - revised.taxMinor]]);
     assert.equal(balance('2250'), -approved.providedMinor);
+  });
+  it('says when the books move under an approved computation, and nothing is changed for it (FIN-030)', () => {
+    const settings = platform.ledger.list(`${seed.tenantId}-governance`, 'FinanceSettings')[0]!.refId;
+    const watch = () => financeAgents.closeFindings(books(controller), today, settings).filter((finding) => finding.key.startsWith(`finance:ct-stale:${id}:`));
+    assert.deepEqual(watch(), []);
+    const post = (debit: string, credit: string, narrative: string) => {
+      const proposed = ledger.propose(books(controller), { kind: 'MANUAL', accountingDate: q2End, narrative, evidenceNote: 'Supplier invoice on file', lines: [{ account: debit, debitMinor: 100_00 }, { account: credit, creditMinor: 100_00 }] }, `ct-stale-${narrative}`);
+      ledger.approve(books(accountant, versionOf(ledger.JOURNAL, proposed.id)), proposed.id, { contentHash: proposed.contentHash });
+      ledger.post(books(controller, versionOf(ledger.JOURNAL, proposed.id)), proposed.id, { contentHash: proposed.contentHash });
+    };
+    const approvedBefore = corptax.ctComputations(books(taxer)).find((entry) => entry.id === id)!;
+    post('6010', '2040', 'Late accrual found after the computation');
+    const [stale, ...more] = watch();
+    assert.equal(more.length, 0);
+    assert.deepEqual([stale!.severity, stale!.rule!.id, stale!.rule!.ownerRole, stale!.rule!.blocking], ['ATTENTION', 'FIN-030', 'TAX', false]);
+    assert.match(stale!.summary, /was approved on a profit the books no longer show/);
+    assert.equal(corptax.ctComputations(books(taxer)).find((entry) => entry.id === id)!.contentHash, approvedBefore.contentHash, 'the watch changes nothing');
+    post('2040', '6010', 'Accrual withdrawn: the invoice belongs to the next period');
+    assert.deepEqual(watch(), []);
   });
   it('is paid from the bank, never more than provided, and its CT600 receipt recorded', () => {
     const provided = corptax.ctOutstanding(books(controller), id);

@@ -829,6 +829,10 @@ export function pendingProposals(ctx: EngineContext): QueuedProposal[] {
   const order = { URGENT: 0, ATTENTION: 1, INFO: 2 } as const;
   const roles = new Set(ctx.auth.roles);
   const operator = OPERATOR_ONLY_ROLES.some((role) => roles.has(role));
+  // The company's books are read through their own door: somebody who may not
+  // read them — or a guest from another organisation — is not told what they
+  // say by way of a finding on a project's queue.
+  const readsBooks = !ctx.acu && rolesAllow([...roles], 'FINANCE', 'R');
 
   return openProposals(ctx)
     .map((proposal) => {
@@ -868,6 +872,7 @@ export function pendingProposals(ctx: EngineContext): QueuedProposal[] {
      * these findings exist for.
      */
     .filter((proposal) => operator || proposal.approvers.length === 0 || !proposal.approvers.every((role) => (OPERATOR_ONLY_ROLES as string[]).includes(role)))
+    .filter((proposal) => readsBooks || agentByName(proposal.agent)?.module !== 'FINANCE')
     .sort(
       (a, b) =>
         // Mine first, then severity, then oldest. Severity ahead of ownership

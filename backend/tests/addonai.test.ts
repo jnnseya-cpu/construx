@@ -25,6 +25,7 @@ const ADDON_DIRS: Record<string, string> = {
   [join('domain', 'subcoord')]: 'SUBCONTRACTOR_COORDINATION',
   [join('domain', 'grid')]: 'GRID_CONNECTION',
   [join('domain', 'contracts')]: 'CONTRACTS_STUDIO',
+  [join('domain', 'finance')]: 'FINANCE',
 };
 
 async function sources(dir: string): Promise<string[]> {
@@ -99,6 +100,7 @@ describe('which AI work is add-on work', () => {
     assert.equal(aiRateFactor('coordination_owner_suggestions'), 2);
     assert.equal(aiRateFactor('grid_step:G2:DESIGN:S12'), 2);
     assert.equal(aiRateFactor('contract_prefill'), 2);
+    assert.equal(aiRateFactor('finance_close_commentary'), 2);
     assert.equal(aiRateFactor('delay_risk_forecast'), 1);
     assert.equal(aiRateFactor('itt_requirement_extraction_file_text'), 1);
   });

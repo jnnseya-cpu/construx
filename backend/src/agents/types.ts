@@ -221,6 +221,21 @@ export type Finding = {
    * judgement, and the runtime only applies the floor where one is stated.
    */
   confidence?: number;
+  /**
+   * The published rule a deterministic finding applies, where it applies one
+   * (the finance warning catalogue, FIN-001 to FIN-030): its id and version,
+   * the function that owns it, by when, the fact it rests on — read from the
+   * record, never estimated — and whether the rule blocks something until it is
+   * resolved. A finding without a rule is an observation, not a control.
+   */
+  rule?: {
+    id: string;
+    version: string;
+    ownerRole: string;
+    blocking: boolean;
+    dueOn?: string;
+    fact?: { metric: string; amountMinor?: number; currency?: 'GBP'; days?: number };
+  };
 };
 
 /**

@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 import type { Server } from 'node:http';
 import { after, before, describe, it } from 'node:test';
 import { createGateway } from '../src/api/gateway.ts';
+import * as financeAgents from '../src/agents/finance.ts';
+import * as agentRuntime from '../src/agents/runtime.ts';
 import * as bank from '../src/domain/finance/bank.ts';
 import * as close from '../src/domain/finance/close.ts';
 import * as closeReview from '../src/domain/finance/closereview.ts';
@@ -249,11 +251,15 @@ describe('the statutory pack (§13.3, C12)', () => {
     throwsCode(() => pack.recordPackOutcome(books(controller), id, { authority: 'COMPANIES_HOUSE', outcome: 'REJECTED', on: '2026-06-22', receiptReference: 'CH-REJ-1' }), 'FIELD_INVALID', 'a rejection gives its reason');
     pack.recordPackOutcome(books(controller), id, { authority: 'COMPANIES_HOUSE', outcome: 'REJECTED', on: '2026-06-22', receiptReference: 'CH-REJ-1', reason: 'Director’s name on the balance sheet does not match the register' });
     assert.equal(pack.packFiling(books(controller), YEAR_END, 'COMPANIES_HOUSE'), 'REJECTED');
+    const settings = platform.ledger.list(`${seed.tenantId}-governance`, 'FinanceSettings')[0]!.refId;
+    const rejected = financeAgents.closeFindings(books(controller), '2026-06-22', settings).find((finding) => finding.key.startsWith(`finance:pack-rejected:${id}:`))!;
+    assert.deepEqual([rejected.severity, rejected.rule!.id, rejected.rule!.blocking, rejected.rule!.ownerRole], ['URGENT', 'FIN-021', true, 'DIRECTOR']);
     throwsCode(() => pack.recordPackSubmission(books(controller), id, { authority: 'COMPANIES_HOUSE', channel: 'COMMERCIAL_SOFTWARE', submittedOn: '2026-06-23', reference: 'CH-SUB-0003' }), 'FINANCE_PACK_SUBMITTED');
 
     const second = pack.generatePack(books(controller), { yearEnd: YEAR_END, averageEmployees: 2, employeesBasis: 'Two directors; no payroll is run through these books' });
     assert.equal(second.id, `PACK-${YEAR_END}-e2`);
     assert.equal(pack.packOverview(books(director)).packs.find((entry) => entry.id === id)!.status, 'SUPERSEDED');
+    assert.ok(!financeAgents.closeFindings(books(controller), '2026-06-23', settings).some((finding) => finding.key.startsWith('finance:pack-rejected:')), 'a corrected edition answers the rejection');
     for (const kind of second.requiredArtifacts) pack.attachArtifact(books(accountant), second.id, { kind, sha256: sha(`${kind} e2`), reference: `${kind}, second edition` });
     const hash = pack.packOverview(books(director)).packs.find((entry) => entry.id === second.id)!.manifestHash;
     // A qualified accountant on the board may review, but then may not also approve what they reviewed.
@@ -289,6 +295,58 @@ describe('obligations calendar', () => {
     assert.equal(ct.calculatedDueDate, '2027-02-01');
     assert.equal(ct.status, 'UPCOMING');
     assert.ok(list.some((entry) => entry.key === `ACCOUNTS:${YEAR_END}` && entry.calculatedDueDate === '2027-01-31'));
+  });
+});
+
+describe('the books watch (§14.3)', () => {
+  const settingsRef = () => platform.ledger.list(`${seed.tenantId}-governance`, 'FinanceSettings')[0]!.refId;
+  const onProject = (user: PlatformUser) => platform.context(authOf(platform, user.id), seed.projectId, { source: 'WEB' });
+  const watch = (ctx: EngineContext, on: string) => financeAgents.closeFindings(ctx, on, settingsRef());
+  const stageOf = (on: string, key: string) => watch(books(controller), on).filter((finding) => finding.key.startsWith(`finance:obligation:${key}:`));
+
+  it('raises a statutory deadline at 30, 14, 7 and 1 days and once it is late, from the calendar’s own date', () => {
+    const due = obligations.obligations(books(controller), '2027-01-03').find((entry) => entry.key === `CT_PAYMENT:${YEAR_END}`)!;
+    assert.equal(due.dueDate, '2027-02-02', 'the date confirmed from HMRC, not the calculation');
+    assert.deepEqual(stageOf('2026-12-01', `CT_PAYMENT:${YEAR_END}`), [], 'nothing more than thirty days out');
+    const expectations: Array<[string, string, string]> = [['2027-01-03', '30', 'INFO'], ['2027-01-20', '14', 'INFO'], ['2027-01-28', '7', 'ATTENTION'], ['2027-02-01', '1', 'URGENT'], ['2027-02-05', 'overdue', 'URGENT']];
+    for (const [on, stage, severity] of expectations) {
+      const [finding, ...rest] = stageOf(on, `CT_PAYMENT:${YEAR_END}`);
+      assert.equal(rest.length, 0, on);
+      assert.equal(finding!.key, `finance:obligation:CT_PAYMENT:${YEAR_END}:2027-02-02:${stage}`, on);
+      assert.equal(finding!.severity, severity, on);
+      assert.deepEqual([finding!.rule!.id, finding!.rule!.ownerRole, finding!.rule!.dueOn, finding!.rule!.blocking, finding!.rule!.version], ['FIN-015', 'TAX', '2027-02-02', false, financeAgents.FINANCE_RULE_VERSION], on);
+      assert.equal(finding!.rule!.fact!.amountMinor, due.amountMinor, 'the fact is the calendar’s figure');
+      assert.doesNotMatch(finding!.summary, /\d{5,}/, 'money is written as money');
+    }
+    assert.match(stageOf('2027-02-05', `CT_PAYMENT:${YEAR_END}`)[0]!.summary, /is 3 days late/);
+    assert.match(stageOf('2027-02-01', `CT_PAYMENT:${YEAR_END}`)[0]!.summary, /due in 1 day, on 2027-02-02: £/);
+    const accounts = stageOf('2027-01-25', `ACCOUNTS:${YEAR_END}`)[0]!;
+    assert.deepEqual([accounts.rule!.ownerRole, accounts.severity], ['DIRECTOR', 'ATTENTION']);
+    assert.match(accounts.consequence, /Companies House penalty/);
+  });
+
+  it('says when the bank position is out of date (FIN-027)', () => {
+    const stale = watch(books(controller), '2026-12-17').find((finding) => finding.key.startsWith('finance:bank-stale:1000:'))!;
+    assert.match(stale.summary, /runs to 2026-04-30.*231 days old/);
+    assert.deepEqual([stale.rule!.id, stale.rule!.ownerRole, stale.rule!.fact!.days], ['FIN-027', 'TREASURY', 231]);
+    assert.ok(!watch(books(controller), '2026-05-20').some((finding) => finding.key.startsWith('finance:bank-stale:')), 'a statement three weeks old is current');
+  });
+
+  it('reads the books on the company record whichever project it wakes on, and says nothing to somebody who may not read them', () => {
+    const fromProject = watch(onProject(controller), '2027-01-28').map((finding) => finding.key);
+    assert.ok(fromProject.includes(`finance:obligation:CT_PAYMENT:${YEAR_END}:2027-02-02:7`));
+    const supervisor = platform.users(seed.tenantId).find((user) => user.roles.includes('SUPERVISOR'))!;
+    assert.deepEqual(watch(onProject(supervisor), '2027-01-28'), []);
+  });
+
+  it('keeps its findings off the project queue of somebody who may not read the books', async () => {
+    const report = await agentRuntime.runAgents(onProject(controller), { only: ['books watch'] });
+    assert.ok(report.proposals.length > 0, 'the watch raised what it found');
+    const supervisor = platform.users(seed.tenantId).find((user) => user.roles.includes('SUPERVISOR'))!;
+    const fromBooks = (user: PlatformUser) => agentRuntime.pendingProposals(onProject(user)).filter((proposal) => proposal.agent === 'books watch');
+    assert.ok(fromBooks(controller).length > 0);
+    assert.ok(fromBooks(controller).every((proposal) => proposal.finding.key.startsWith('finance:')));
+    assert.deepEqual(fromBooks(supervisor), []);
   });
 });
 

@@ -722,7 +722,7 @@ describe('the expenses and fleet watches observe, name the record and never the 
     const fuel = fleet.recordVehicleCost(company(fleetManager), plant.id, { date: `${month(2)}-07`, type: 'FUEL', funding: 'BANK', supplier: 'Certas Energy', grossMinor: 30_000, projectId: P1 });
     fleet.postVehicleCost(company(controller), fuel.id, { taxCode: 'NON_RECOVERABLE' }, () => false);
     const swing = agents.fleetFindings(company(controller), `${month(3)}-15`).find((finding) => finding.key.startsWith(`finance:fleet-variance:${seed.tenantId}/${plant.id}:`))!;
-    assert.match(swing.summary, /cost per hour 30\.00 GBP .* against 20\.00 GBP/);
+    assert.match(swing.summary, /cost per hour £30\.00 .* against £20\.00/);
     const bare = fleet.registerVehicle(company(fleetManager), { registration: 'BK20 BEN', category: 'CAR', makeModel: 'Vauxhall Astra', acquisition: 'CONTRACT_HIRE', fuel: 'PETROL', engineCc: 1199, deliveredOn: today });
     fleet.assign(company(fleetManager), bare.id, { userId: driver.id, from: today, privateUse: true, reason: 'Replacement company car' }, people());
     const benefit = agents.fleetFindings(company(controller), today).find((finding) => finding.key.startsWith('finance:benefit-evidence:'))!;

@@ -27,6 +27,7 @@ export const ADDON_AI_TASKS: ReadonlyArray<{ module: ModuleId; prefix: string }>
   { module: 'SUBCONTRACTOR_COORDINATION', prefix: 'coordination_' },
   { module: 'GRID_CONNECTION', prefix: 'grid_step:' },
   { module: 'CONTRACTS_STUDIO', prefix: 'contract_prefill' },
+  { module: 'FINANCE', prefix: 'finance_' },
 ];
 
 /** The billed add-on a run of this task type belongs to, or undefined for ordinary AI work. */

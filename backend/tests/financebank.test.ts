@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { before, describe, it } from 'node:test';
+import * as financeAgents from '../src/agents/finance.ts';
 import * as bank from '../src/domain/finance/bank.ts';
 import { financeAddDays, financeAddMonths } from '../src/domain/finance/calc.ts';
 import * as common from '../src/domain/finance/common.ts';
@@ -125,12 +126,24 @@ describe('the bank reconciliation', () => {
     assert.equal(paper.unmatched.length, 1);
     throwsCode(() => bank.signOff(books(controllerTwo), first.id, { hash: paper.hash, note: 'Reviewed' }), 'FINANCE_RECONCILIATION_OPEN');
   });
+  it('says when a bank line has gone unexplained for more than a week (FIN-019), and when the statements stop (FIN-027)', () => {
+    const settings = platform.ledger.list(`${seed.tenantId}-governance`, 'FinanceSettings')[0]!.refId;
+    const watch = (on: string) => financeAgents.closeFindings(books(treasurer), on, settings);
+    assert.ok(!watch(d(37)).some((finding) => finding.key.startsWith('finance:bank-unmatched:')), 'seven days is not yet more than a week');
+    const late = watch(d(38)).find((finding) => finding.key.startsWith(`finance:bank-unmatched:${first.id}:`))!;
+    assert.match(late.summary, /has 1 line \(£15\.00\) unexplained for more than 7 days/);
+    assert.deepEqual([late.rule!.id, late.rule!.blocking, late.rule!.fact!.amountMinor, late.rule!.fact!.days], ['FIN-019', true, 15_00, 8]);
+    assert.ok(!watch(d(65)).some((finding) => finding.key.startsWith('finance:bank-stale:1000:')));
+    assert.equal(watch(d(66)).find((finding) => finding.key.startsWith('finance:bank-stale:1000:'))!.rule!.fact!.days, 36);
+  });
   it('posts an unidentified movement to suspense, never to cost', () => {
     const after = bank.toSuspense(books(controller), first.id, { lineId: 'L0003', note: 'Unexplained debit — asking the bank' });
     const line = after.lines.find((entry) => entry.lineId === 'L0003')!;
     assert.equal(line.status, 'SUSPENSE');
     assert.deepEqual(linesOf(line.matches[0]!.journalId), [['2390', 15_00], ['1000', -15_00]]);
     throwsCode(() => bank.toSuspense(books(controller), first.id, { lineId: 'L0003', note: 'Again please' }), 'FINANCE_BANK_LINE_STATE');
+    const settings = platform.ledger.list(`${seed.tenantId}-governance`, 'FinanceSettings')[0]!.refId;
+    assert.ok(!financeAgents.closeFindings(books(treasurer), d(40), settings).some((finding) => finding.key.startsWith('finance:bank-unmatched:')), 'a line put to suspense is explained; the suspense balance is its own finding');
   });
   it('explains the books against the bank with the cheque not yet presented, and is signed off by someone other than the importer', () => {
     const paper = bank.reconciliationWorkpaper(books(controllerTwo), first.id);

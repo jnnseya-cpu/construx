@@ -321,6 +321,15 @@ export function projectCvr(ctx: EngineContext, projectId: string, asOf = nowIso(
   const budgets = ctx.ledger.list(project.projectId, 'Budget').map((record) => record.state).filter((budget) => budget.status === 'APPROVED');
   const first = budgets[0];
   const latest = budgets.at(-1);
+  // FIN-007. New commitments beyond the budget are already refused where they are
+  // made (a requisition or order the budget cannot cover); this is the case the
+  // refusal cannot reach — the budget revised down, or a subcontract executed,
+  // under what is already cost or committed. What is owed stays owed.
+  const latestBudgetMinor = latest ? Number(latest.directTotalMinor ?? latest.totalMinor ?? 0) : null;
+  const spokenFor = actualMinor + worked.openCommitmentMinor;
+  if (latestBudgetMinor !== null && spokenFor > latestBudgetMinor) {
+    warnings.push({ code: 'FIN-007', severity: 'AMBER', message: `Cost to date and open commitments come to ${gbp(spokenFor)}, ${gbp(spokenFor - latestBudgetMinor)} more than the approved budget of ${gbp(latestBudgetMinor)}. New discretionary commitments need a risk approval; what is already owed is still paid.` });
+  }
   return {
     project,
     asOf,
@@ -346,7 +355,7 @@ export function projectCvr(ctx: EngineContext, projectId: string, asOf = nowIso(
     },
     budget: {
       originalMinor: first ? Number(first.directTotalMinor ?? first.totalMinor ?? 0) : null,
-      latestMinor: latest ? Number(latest.directTotalMinor ?? latest.totalMinor ?? 0) : null,
+      latestMinor: latestBudgetMinor,
       contingencyMinor: latest ? Number(latest.contingencyMinor ?? 0) - Number(latest.contingencyDrawnMinor ?? 0) : null,
     },
     forecast: forecast ? { revision: forecast.revision, by: forecast.by, at: forecast.at, note: forecast.note, version: forecast.version, history: forecast.history } : null,

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { before, describe, it } from 'node:test';
+import * as financeAgents from '../src/agents/finance.ts';
 import { financeAddDays, financeAddMonths } from '../src/domain/finance/calc.ts';
 import * as common from '../src/domain/finance/common.ts';
 import * as cvr from '../src/domain/finance/cvr.ts';
@@ -246,5 +247,27 @@ describe('CVR-03 and FIN-010 — revenue is only what was approved', () => {
     const site = platform.users(seed.tenantId).find((entry) => entry.id === seed.users.supervisor?.id) ?? platform.createUser({ tenantId: seed.tenantId, name: 'Site Supervisor', email: 'site@cvr.example', roles: ['SUPERVISOR'] });
     throwsCode(() => cvr.projectCvr(books(site), project), 'ACCESS_DENIED');
     throwsCode(() => cvr.reviseForecast(books(site), { projectId: project, items: [], note: 'Not mine to change' }), 'ACCESS_DENIED');
+  });
+});
+
+describe('FIN-007 — cost and commitments past the approved budget', () => {
+  const budget = (version: string, amountMinor: number) => cost.approveBudget(as('owner'), { version, byCostCode: [{ costCode: '2.1', description: 'External works', budgetMinor: amountMinor }], contingencyMinor: 0, managementReserveMinor: 0, tenderMarginPercent: 10 });
+  it('is silent while the budget covers what is spent and committed, and amber once a revision falls under it', () => {
+    const before = read();
+    const spokenFor = before.figures.actualMinor + before.figures.openCommitmentMinor;
+    budget('B2', spokenFor);
+    assert.ok(!read().warnings.some((warning) => warning.code === 'FIN-007'), 'a budget that exactly covers it is not exceeded');
+    budget('B3', spokenFor - 1_000_00);
+    const view = read();
+    assert.equal(view.budget.latestMinor, spokenFor - 1_000_00);
+    const warning = view.warnings.find((entry) => entry.code === 'FIN-007')!;
+    assert.equal(warning.severity, 'AMBER');
+    assert.match(warning.message, /£1,000\.00 more than the approved budget/);
+  });
+  it('reaches the project’s queue through the books watch, read on the company record', () => {
+    const settings = platform.ledger.list(`${seed.tenantId}-governance`, 'FinanceSettings')[0]!.refId;
+    const found = financeAgents.closeFindings(on(authOf(platform, controller.id), project), today, settings).find((finding) => finding.key.startsWith(`finance:cvr:${project}:FIN-007:`))!;
+    assert.deepEqual([found.severity, found.rule!.id, found.rule!.fact!.amountMinor], ['ATTENTION', 'FIN-007', 1_000_00]);
+    assert.match(found.summary, /^Bus depot: /);
   });
 });

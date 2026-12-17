@@ -32,8 +32,11 @@
  * approves. Payroll imports a pay run with the hours behind each project and is
  * not offered its decision; the controller approves it and records the
  * month's management review on the figures shown, with the obligations
- * calendar and the statutory pack's filing label on the same tab; treasury
- * pays the net pay; and a company outside any group is told so.
+ * calendar and the statutory pack's filing label on the same tab; asks the
+ * finance assistant for a close commentary, is shown the price first and,
+ * with no provider cleared for the company's figures, is told plainly the
+ * draft is written by hand; treasury pays the net pay; and a company outside
+ * any group is told so.
  *
  *   npm install --no-save playwright-core
  *   node tools/financewalk.mjs
@@ -647,6 +650,16 @@ try {
     if (!/Obligations calendar/i.test(text)) throw new Error('the obligations calendar is missing');
     if (!/Corporation tax, year to/.test(text)) throw new Error(`no corporation tax obligation: ${text.replace(/\s+/g, ' ').slice(text.search(/obligations calendar/i), text.search(/obligations calendar/i) + 900)}`);
     if (!/not recognised by HMRC or Companies House/.test(text)) throw new Error('the pack’s filing label is missing');
+  });
+  await step('the controller is shown what a draft costs, asks the assistant for one, and is told plainly it is written by hand', async () => {
+    await tab(closeDecider.page, 'data-fin-tab', 'assistant');
+    await waitFor(closeDecider.page, /The finance assistant/);
+    if (!/written by hand at no charge/.test(await view(closeDecider.page))) throw new Error('the cost before asking is not shown');
+    await act(closeDecider.page, '[data-fin="assist-close"]');
+    await waitFor(closeDecider.page, /Close commentary .* written by hand/);
+    const text = await view(closeDecider.page);
+    if (!/cleared for its commercial figures/.test(text)) throw new Error('the reason it was written by hand is not given');
+    if (/I used it/.test(text)) throw new Error('a run that drafted nothing is offered as a draft');
   });
   await step('the group tab says this company is in no group', async () => {
     await tab(closeDecider.page, 'data-fin-tab', 'group');

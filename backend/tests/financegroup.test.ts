@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { before, describe, it } from 'node:test';
+import * as financeAgents from '../src/agents/finance.ts';
 import { financeAddDays, financeAddMonths } from '../src/domain/finance/calc.ts';
 import * as close from '../src/domain/finance/close.ts';
 import * as common from '../src/domain/finance/common.ts';
@@ -136,11 +137,16 @@ describe('an intercompany recharge: one pair, two sides, each in its own books',
     const wrong = ic.proposeIntercompany(books(a, a.controller), groupScope, { counterpartyTenantId: b.tenantId, kind: 'RECHARGE', purpose: 'Recharge raised in error', accountingDate: d(14), netMinor: 5_000_00, taxTreatment: 'VAT_GROUP', taxNote: 'Both companies are members of one VAT group', account: '4040' });
     ic.disputeIntercompany(books(b, b.controller), groupScope, wrong.id, { reason: 'No such service was provided to us' });
     assert.equal(ic.intercompanyReconciliation(books(a, a.controller), p1End).pairs.find((entry) => entry.id === wrong.id)!.status, 'DISPUTED');
+    const settings = platform.ledger.list(`${a.tenantId}-governance`, 'FinanceSettings')[0]!.refId;
+    const disputed = financeAgents.closeFindings(books(a, a.controller), p1End, settings).find((finding) => finding.key.startsWith(`finance:ic:${wrong.id}:DISPUTED`))!;
+    assert.deepEqual([disputed.severity, disputed.rule!.id, disputed.rule!.blocking], ['ATTENTION', 'FIN-020', true]);
+    assert.match(disputed.summary, /is disputed \(FIN-020\)/);
     const withdrawn = ic.withdrawIntercompany(books(a, a.controller), wrong.id, { reason: 'Raised in error; agreed with the consultancy', accountingDate: d(15) });
     assert.equal(withdrawn.status, 'WITHDRAWN');
     assert.equal(ledger.subledgerBalance(books(a, a.controller), { type: ic.IC_PAIR, id: wrong.id }, '1170'), 0);
     throwsCode(() => ic.acceptIntercompany(books(b, b.controller), groupScope, wrong.id, { account: '5010', projectId: b.projectId }), 'FINANCE_IC_STATE');
     assert.equal(ic.intercompanyReconciliation(books(a, a.controller), p1End).open, 0);
+    assert.ok(!financeAgents.closeFindings(books(a, a.controller), p1End, settings).some((finding) => finding.key.startsWith('finance:ic:')), 'withdrawn, nothing is left to resolve');
   });
 });
 

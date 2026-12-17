@@ -396,6 +396,7 @@ import * as riskChanges from '../domain/commercialrisk/changes.ts';
 import * as riskCostToComplete from '../domain/commercialrisk/costtocomplete.ts';
 import * as riskLiquidity from '../domain/commercialrisk/liquidity.ts';
 import * as finAssets from '../domain/finance/assets.ts';
+import * as finAssist from '../domain/finance/assist.ts';
 import * as finBank from '../domain/finance/bank.ts';
 import * as finCis from '../domain/finance/cisreturns.ts';
 import * as finCloseReview from '../domain/finance/closereview.ts';
@@ -14049,6 +14050,55 @@ export const ROUTES: Route[] = [
     readOnly: true,
     description: 'Every statutory date the records give (?asOf=): VAT, CIS, PAYE, pension, corporation tax and the accounts, each with its basis',
     handler: (platform, ctx) => finObligations.obligations(tenantContext(platform, ctx), ctx.query.get('asOf') ?? new Date().toISOString().slice(0, 10)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/assist',
+    readOnly: true,
+    description: 'The finance assistant’s drafts: each with the facts it was given, the lines that survived the checks, what was dropped and why, the model, the cost and what became of it',
+    handler: (platform, ctx) => ({ tasks: finAssist.FINANCE_ASSIST_TASKS, runs: finAssist.assistRuns(tenantContext(platform, ctx)) }),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/assist/estimate',
+    money: 'PUBLISHED',
+    readOnly: true,
+    description: 'What each finance assistant draft would cost before it is asked for: priced against the provider cleared for the company’s commercial figures, at the add-on rate, with whether the wallet can carry it. The quote every finance assistant route is shown against',
+    handler: (platform, ctx) => finAssist.assistEstimate(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/assist/close-commentary',
+    ai: { engine: 'RESOURCE_COST', taskType: 'finance_close_commentary', capability: 'REASONING' },
+    quoteScope: 'TENANT',
+    description: 'Draft the management review notes for a period (subject: the period id) from its figures and the gates still blocking it. A draft only, every amount checked against the books; with no model the run is recorded as written by hand and nothing is charged',
+    schema: { type: 'object', required: ['subject'], properties: { subject: { type: 'string', minLength: 1, maxLength: 120 } }, additionalProperties: false },
+    handler: (platform, ctx) => finAssist.requestDraft(tenantContext(platform, ctx), { task: 'CLOSE_COMMENTARY', subject: body<{ subject: string }>(ctx).subject }),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/assist/cash-commentary',
+    ai: { engine: 'RESOURCE_COST', taskType: 'finance_cash_commentary', capability: 'REASONING' },
+    quoteScope: 'TENANT',
+    description: 'Explain the 13-week cash forecast from a date (subject: the date): its lowest point, the reserve, the weeks and scenarios that drive it, and what to confirm. A draft only, every amount checked against the books; with no model the run is recorded as written by hand and nothing is charged',
+    schema: { type: 'object', required: ['subject'], properties: { subject: { type: 'string', minLength: 1, maxLength: 120 } }, additionalProperties: false },
+    handler: (platform, ctx) => finAssist.requestDraft(tenantContext(platform, ctx), { task: 'CASH_COMMENTARY', subject: body<{ subject: string }>(ctx).subject }),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/assist/collections-reminder',
+    ai: { engine: 'RESOURCE_COST', taskType: 'finance_collections_reminder', capability: 'REASONING' },
+    quoteScope: 'TENANT',
+    description: 'Draft a reminder to the customer for one overdue invoice (subject: the invoice id), stating its number, what is owed and when it was due. A draft only, every amount checked against the books; with no model the run is recorded as written by hand and nothing is charged',
+    schema: { type: 'object', required: ['subject'], properties: { subject: { type: 'string', minLength: 1, maxLength: 120 } }, additionalProperties: false },
+    handler: (platform, ctx) => finAssist.requestDraft(tenantContext(platform, ctx), { task: 'COLLECTIONS_REMINDER', subject: body<{ subject: string }>(ctx).subject }),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/assist/:runId/decision',
+    description: 'Say what became of a draft: USED (in a review or a reminder you then recorded yourself) or REJECTED with the reason. Changes nothing else',
+    schema: { type: 'object', required: ['decision', 'note'], properties: { decision: { type: 'string', enum: ['USED', 'REJECTED'] }, note: { type: 'string', minLength: 1, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finAssist.decideDraft(tenantContext(platform, ctx), ctx.params.runId as string, body(ctx)),
   },
   {
     method: 'POST',

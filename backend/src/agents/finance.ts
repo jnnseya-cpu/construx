@@ -1,4 +1,13 @@
+import { DomainError } from '../core/errors.ts';
 import type { EngineContext } from '../engines/context.ts';
+import { STATEMENT, statements } from '../domain/finance/bank.ts';
+import { gbp, guardRead } from '../domain/finance/common.ts';
+import { CT_COMPUTATION, ctOverview } from '../domain/finance/corptax.ts';
+import { projectCvr } from '../domain/finance/cvr.ts';
+import { IC_PAIR, intercompanyReconciliation } from '../domain/finance/intercompany.ts';
+import { obligations } from '../domain/finance/obligations.ts';
+import { PACK, packOverview } from '../domain/finance/pack.ts';
+import { PAY_RUN, payrollLiabilities } from '../domain/finance/payroll.ts';
 import type { AgentDefinition, AgentOutput, Finding } from './types.ts';
 
 /**
@@ -15,8 +24,19 @@ import type { AgentDefinition, AgentOutput, Finding } from './types.ts';
 const WAITING_DAYS = 5;
 const CLOSE_GRACE_DAYS = 10;
 const UNVERIFIED_DAYS = 14;
+/** FIN-015: a statutory obligation is raised at 30, 14, 7 and 1 days before it falls due. */
+const OBLIGATION_STAGES = [30, 14, 7, 1] as const;
+/** FIN-019: a bank line unexplained for longer than this. */
+const UNMATCHED_DAYS = 7;
+/** FIN-027: a monthly statement or pay run older than this is not current. */
+const STALE_BANK_DAYS = 35;
+const STALE_PAYROLL_DAYS = 40;
+/** The version of the warning catalogue these findings apply (specification §14.3). */
+export const FINANCE_RULE_VERSION = '2026.12.v1';
 
 type Row = Record<string, unknown>;
+type Rule = NonNullable<Finding['rule']>;
+const rule = (id: string, ownerRole: string, blocking: boolean, extra: Omit<Rule, 'id' | 'version' | 'ownerRole' | 'blocking'> = {}): Rule => ({ id, version: FINANCE_RULE_VERSION, ownerRole, blocking, ...extra });
 
 const daysBetween = (from: string, to: string) => Math.floor((Date.parse(`${to.slice(0, 10)}T00:00:00Z`) - Date.parse(`${from.slice(0, 10)}T00:00:00Z`)) / 86_400_000);
 
@@ -53,9 +73,10 @@ export function financeFindings(ctx: EngineContext, on: string): Finding[] {
     findings.push({
       key: `finance:suspense:${oldestSuspense}:${suspense}`,
       severity: 'ATTENTION',
-      summary: `Suspense carries ${(suspense / 100).toFixed(2)} GBP, the oldest item dated ${oldestSuspense} (FIN-019).`,
+      summary: `Suspense carries ${gbp(suspense)}, the oldest item dated ${oldestSuspense} (FIN-019).`,
       consequence: 'Unexplained money in suspense is either income, cost or a balance owed that the reports do not show; the hard close is blocked until it is cleared.',
       evidence: [{ refType: 'FinanceAccount', refId: `${ctx.tenantId}/2390`, note: 'Suspense — unmatched bank movements' }],
+      rule: rule('FIN-019', 'CONTROLLER', true, { fact: { metric: 'suspense_balance', amountMinor: suspense, currency: 'GBP', days: daysBetween(oldestSuspense, on) } }),
     });
   }
 
@@ -81,6 +102,161 @@ export function financeFindings(ctx: EngineContext, on: string): Finding[] {
         summary: `The ${String(registration.scheme)} registration ${String(registration.masked)} was recorded ${String(registration.recordedAt).slice(0, 10)} and nobody has verified it.`,
         consequence: 'A tax treatment resting on an unverified registration may be wrong from the first transaction (FIN-016).',
         evidence: [{ refType: 'FinanceTaxRegistration', refId: record.refId, note: String(registration.evidenceNote ?? '') }],
+        rule: rule('FIN-016', 'TAX', false, { fact: { metric: 'days_unverified', days: daysBetween(String(registration.recordedAt), on) } }),
+      });
+    }
+  }
+  const settingsRecord = list('FinanceSettings')[0]!;
+  return [...findings, ...closeFindings(ctx, on, settingsRecord.refId)];
+}
+
+/** Whether the person the watch runs as may read the books; the books findings are read through the same door. */
+function readsBooks(ctx: EngineContext): boolean {
+  try {
+    guardRead(ctx);
+    return true;
+  } catch (error) {
+    if (error instanceof DomainError && (error.status === 403 || error.status === 402)) return false;
+    throw error;
+  }
+}
+
+const OWNER_OF_OBLIGATION: Record<string, string> = {
+  VAT_RETURN: 'TAX', VAT_PAYMENT: 'TAX', CIS_RETURN: 'TAX', CIS_PAYMENT: 'TAX', CT_PAYMENT: 'TAX', CT_RETURN: 'TAX',
+  PAYE_PAYMENT: 'PAYROLL', PENSION_PAYMENT: 'PAYROLL', ACCOUNTS: 'DIRECTOR',
+};
+
+/**
+ * The rest of the catalogue the books can answer (FIN-007, FIN-008, FIN-010,
+ * FIN-015, FIN-019, FIN-020, FIN-021, FIN-027, FIN-030), each read through the
+ * same calculation the finance screens show — the obligations calendar, the
+ * bank statements, the intercompany reconciliation, the statutory packs, the
+ * corporation tax computations and the project's CVR — so a finding can never
+ * say something the screen it points to does not.
+ */
+export function closeFindings(context: EngineContext, on: string, settingsRef: string): Finding[] {
+  // The books are read on the company's record, whichever project the watch was woken on.
+  const ctx: EngineContext = { ...context, projectId: `${context.tenantId}-governance` };
+  if (!readsBooks(ctx)) return [];
+  const findings: Finding[] = [];
+
+  for (const due of obligations(ctx, on)) {
+    if (due.status === 'DONE') continue;
+    const days = daysBetween(on, due.dueDate);
+    if (days > OBLIGATION_STAGES[0]) continue;
+    const stage = days < 0 ? 'overdue' : String(OBLIGATION_STAGES.filter((limit) => days <= limit).at(-1));
+    const amount = due.amountMinor ? `: ${gbp(due.amountMinor)} to pay` : '';
+    findings.push({
+      key: `finance:obligation:${due.key}:${due.dueDate}:${stage}`,
+      severity: days <= 1 ? 'URGENT' : days <= 7 ? 'ATTENTION' : 'INFO',
+      summary: days < 0
+        ? `${due.label} was due ${due.dueDate} and is ${-days} day${days === -1 ? '' : 's'} late${amount} (FIN-015).`
+        : `${due.label} is due ${days === 0 ? 'today' : `in ${days} day${days === 1 ? '' : 's'}`}, on ${due.dueDate}${amount} (FIN-015).`,
+      consequence: due.authority === 'COMPANIES_HOUSE'
+        ? 'Accounts delivered late bring an automatic Companies House penalty, and a company that does not deliver them can be struck off.'
+        : 'A return or payment that reaches HMRC late brings penalties and interest. The date is the one on the obligations calendar, which a confirmed date from HMRC replaces.',
+      evidence: [{ refType: 'FinanceSettings', refId: settingsRef, note: `${due.dateBasis}. ${due.detail}` }],
+      rule: rule('FIN-015', OWNER_OF_OBLIGATION[due.kind] ?? 'CONTROLLER', false, { dueOn: due.dueDate, fact: { metric: 'days_to_due', days, ...(due.amountMinor ? { amountMinor: due.amountMinor, currency: 'GBP' as const } : {}) } }),
+    });
+  }
+
+  const latestByAccount = new Map<string, { statementDate: string; importedAt: string; id: string }>();
+  for (const statement of statements(ctx)) {
+    const unmatched = statement.lines.filter((line) => line.status === 'UNMATCHED' && daysBetween(line.date, on) > UNMATCHED_DAYS);
+    if (unmatched.length > 0) {
+      const oldest = unmatched.map((line) => line.date).sort()[0]!;
+      const total = unmatched.reduce((sum, line) => sum + Math.abs(line.amountMinor), 0);
+      findings.push({
+        key: `finance:bank-unmatched:${statement.id}:${unmatched.length}:${oldest}`,
+        severity: 'ATTENTION',
+        summary: `Statement ${statement.id} for account ${statement.account} has ${unmatched.length} line${unmatched.length === 1 ? '' : 's'} (${gbp(total)}) unexplained for more than ${UNMATCHED_DAYS} days, the oldest dated ${oldest} (FIN-019).`,
+        consequence: 'An unexplained bank line is money in or out that the books do not show; the account cannot be reconciled and the month cannot close until each is matched or put to suspense with a note.',
+        evidence: [{ refType: STATEMENT, refId: `${ctx.tenantId}/${statement.id}`, note: `${statement.fromDate} to ${statement.statementDate}` }],
+        rule: rule('FIN-019', 'CONTROLLER', true, { fact: { metric: 'unmatched_bank_lines', amountMinor: total, currency: 'GBP', days: daysBetween(oldest, on) } }),
+      });
+    }
+    const latest = latestByAccount.get(statement.account);
+    if (!latest || statement.statementDate > latest.statementDate) latestByAccount.set(statement.account, { statementDate: statement.statementDate, importedAt: statement.importedAt, id: statement.id });
+  }
+  for (const [account, latest] of latestByAccount) {
+    const age = daysBetween(latest.statementDate, on);
+    if (age <= STALE_BANK_DAYS) continue;
+    findings.push({
+      key: `finance:bank-stale:${account}:${latest.statementDate}`,
+      severity: 'INFO',
+      summary: `The last statement for account ${account} runs to ${latest.statementDate}, imported ${latest.importedAt.slice(0, 10)}: the bank position is ${age} days old (FIN-027).`,
+      consequence: 'Cash, the forecast that starts from it and the reconciliation gate all rest on the last statement imported. Until the next one is, they are not current.',
+      evidence: [{ refType: STATEMENT, refId: `${ctx.tenantId}/${latest.id}`, note: `To ${latest.statementDate}` }],
+      rule: rule('FIN-027', 'TREASURY', false, { fact: { metric: 'days_since_statement', days: age } }),
+    });
+  }
+  const lastRun = [...payrollLiabilities(ctx)].sort((a, b) => a.payDate.localeCompare(b.payDate)).at(-1);
+  if (lastRun && daysBetween(lastRun.payDate, on) > STALE_PAYROLL_DAYS) {
+    findings.push({
+      key: `finance:payroll-stale:${lastRun.id}`,
+      severity: 'INFO',
+      summary: `The last pay run posted, ${lastRun.providerReference}, was paid ${lastRun.payDate}: ${daysBetween(lastRun.payDate, on)} days ago (FIN-027).`,
+      consequence: 'Labour cost on the projects, the PAYE owed and the cash forecast stop at the last pay run imported. A month not imported is cost the reports do not show.',
+      evidence: [{ refType: PAY_RUN, refId: `${ctx.tenantId}/${lastRun.id}`, note: `Paid ${lastRun.payDate}` }],
+      rule: rule('FIN-027', 'PAYROLL', false, { fact: { metric: 'days_since_pay_run', days: daysBetween(lastRun.payDate, on) } }),
+    });
+  }
+
+  for (const pair of intercompanyReconciliation(ctx, on).pairs) {
+    if (pair.status !== 'DIFFERENCE' && pair.status !== 'DISPUTED') continue;
+    findings.push({
+      key: `finance:ic:${pair.id}:${pair.status}:${pair.differenceMinor ?? ''}`,
+      severity: 'ATTENTION',
+      summary: pair.status === 'DISPUTED'
+        ? `Intercompany ${pair.id} with ${pair.counterpartyName} is disputed (FIN-020).`
+        : `Intercompany ${pair.id} with ${pair.counterpartyName} differs by ${gbp(Math.abs(pair.differenceMinor ?? 0))}: ${gbp(pair.ownMinor)} here against ${gbp(pair.theirMinor ?? 0)} in their books (FIN-020).`,
+      consequence: 'Both controllers resolve it. Until the two sides agree, the group cannot eliminate the balance and the consolidation is blocked (C09).',
+      evidence: [{ refType: IC_PAIR, refId: `${ctx.tenantId}/${pair.id}`, note: pair.purpose }],
+      rule: rule('FIN-020', 'CONTROLLER', true, { fact: { metric: 'intercompany_difference', amountMinor: pair.differenceMinor ?? 0, currency: 'GBP' } }),
+    });
+  }
+
+  for (const pack of packOverview(ctx).packs) {
+    if (pack.status === 'SUPERSEDED') continue;
+    for (const submission of pack.submissions.filter((entry) => entry.state === 'REJECTED')) {
+      findings.push({
+        key: `finance:pack-rejected:${pack.id}:${submission.authority}:${submission.reference}`,
+        severity: 'URGENT',
+        summary: `Companies House rejected the filing of ${pack.id} for the year to ${pack.yearEnd} (FIN-021).`,
+        consequence: 'A rejected filing has not been delivered. A corrected edition needs the accountant’s review and the directors’ approval again before it is filed; the deadline does not move.',
+        evidence: [{ refType: PACK, refId: `${ctx.tenantId}/${pack.id}`, note: submission.reference }],
+        rule: rule('FIN-021', 'DIRECTOR', true, { dueOn: pack.yearEnd }),
+      });
+    }
+  }
+
+  for (const computation of ctOverview(ctx, on).computations) {
+    if (!computation.stale || computation.status === 'DRAFT') continue;
+    findings.push({
+      key: `finance:ct-stale:${computation.id}:${computation.version}`,
+      severity: 'ATTENTION',
+      summary: `Corporation tax computation ${computation.id} (${computation.periodStart} to ${computation.periodEnd}) was ${computation.status.toLowerCase()} on a profit the books no longer show (FIN-030).`,
+      consequence: 'The tax provided, the payment owed and the return rest on the old figure. The computation is prepared again and re-approved; nothing is filed or changed automatically.',
+      evidence: [{ refType: CT_COMPUTATION, refId: `${ctx.tenantId}/${computation.id}`, note: `Profit before tax ${gbp(computation.profitBeforeTaxMinor)} when prepared` }],
+      rule: rule('FIN-030', 'TAX', false),
+    });
+  }
+
+  const projectId = context.projectId;
+  if (projectId && projectId !== ctx.projectId && ctx.ledger.get({ refType: 'Project', refId: projectId })?.tenantId === ctx.tenantId) {
+    const cvr = projectCvr(ctx, projectId, on);
+    for (const warning of cvr.warnings) {
+      findings.push({
+        key: `finance:cvr:${projectId}:${warning.code}:${warning.severity}:${cvr.forecast?.revision ?? 0}`,
+        severity: warning.severity === 'CRITICAL' ? 'URGENT' : 'ATTENTION',
+        summary: `${cvr.project.name}: ${warning.message} (${warning.code})`,
+        consequence: warning.code === 'FIN-007'
+          ? 'The budget no longer covers what the project has spent and committed. The commercial owner revises the forecast or seeks the budget change before anything more is bought.'
+          : warning.code === 'FIN-010'
+            ? 'Revenue nobody has agreed is a scenario, not a forecast; the CVR uses the approved price.'
+            : 'The commercial owner reviews the forecast within a day; a falling margin found at month end is a month too late.',
+        evidence: [{ refType: 'Project', refId: projectId, note: `CVR as at ${on}, forecast revision ${cvr.forecast?.revision ?? 0}` }],
+        rule: rule(warning.code, 'CONTROLLER', false, { fact: { metric: warning.code === 'FIN-007' ? 'cost_and_commitments_over_budget' : 'eac_gross_profit', amountMinor: warning.code === 'FIN-007' ? cvr.figures.actualMinor + cvr.figures.openCommitmentMinor - (cvr.budget.latestMinor ?? 0) : cvr.figures.eacGpMinor, currency: 'GBP' } }),
       });
     }
   }
@@ -92,21 +268,23 @@ export const financeWatchAgent: AgentDefinition = {
   agentId: 'AGT-FINANCE-WATCH',
   module: 'FINANCE',
   division: 'COMPLIANCE',
-  purpose: 'Watches the company’s books and says where they are not being kept: journals waiting for a second person, months not closed, suspense carrying a balance, tax registrations nobody has verified.',
+  purpose: 'Watches the company’s books and says where they are not being kept: journals waiting for a second person, months not closed, suspense and bank lines unexplained, tax and payroll deadlines coming, statements and pay runs out of date, intercompany balances that disagree, filings rejected, tax computed on a profit that has changed, and a project spending past its budget.',
   activeIn: 'ANY',
   triggers: [
     { kind: 'SCHEDULE', at: '06:45' },
     { kind: 'EVENT', eventType: 'FINANCE_JOURNAL_PROPOSED' },
     { kind: 'EVENT', eventType: 'FINANCE_JOURNAL_POSTED' },
     { kind: 'EVENT', eventType: 'FINANCE_PERIOD_SOFT_CLOSED' },
+    { kind: 'EVENT', eventType: 'FINANCE_BANK_STATEMENT_IMPORTED' },
+    { kind: 'EVENT', eventType: 'FINANCE_PACK_OUTCOME_RECORDED' },
   ],
-  inputs: ['Journals and their status', 'Posted suspense lines', 'Financial periods', 'Tax registrations', 'Expense claims'],
-  outputs: ['Journals waiting for approval or posting', 'Suspense carrying a balance for more than a week', 'Months still open after they ended', 'Tax registrations unverified after two weeks'],
+  inputs: ['Journals and their status', 'Posted suspense lines', 'Financial periods', 'Tax registrations', 'The obligations calendar', 'Bank statements', 'Pay runs', 'The intercompany reconciliation', 'Statutory packs', 'Corporation tax computations', 'The project’s CVR'],
+  outputs: ['Journals waiting for approval or posting', 'Suspense and bank lines unexplained for more than a week (FIN-019)', 'Months still open after they ended', 'Tax registrations unverified after two weeks (FIN-016)', 'Tax, payroll and accounts deadlines at 30, 14, 7 and 1 days, and late (FIN-015)', 'Statements and pay runs out of date (FIN-027)', 'Intercompany differences and disputes (FIN-020)', 'Rejected filings (FIN-021)', 'Corporation tax computed on a profit that has changed (FIN-030)', 'Cost and commitments over budget, margin falling, revenue nobody agreed (FIN-007, FIN-008, FIN-010)'],
   emits: [],
   hitl: 'REVIEW',
   confidenceFloor: 0.9,
   acuTier: 'LOW',
-  memory: { reads: ['PROJECT'], writes: [] },
+  memory: { reads: ['ORGANISATION'], writes: [] },
   mandate: {
     reads: ['FINANCE', 'FINANCE_EXPENSES'],
     proposes: [],
@@ -165,17 +343,17 @@ export function expenseFindings(ctx: EngineContext, on: string): Finding[] {
       const holds = claim.ruleEvaluation.filter((finding) => finding.severity === 'HOLD' && finding.ruleId);
       if (holds.length > 0) {
         const rules = [...new Set(holds.map((finding) => finding.ruleId))].join(', ');
-        findings.push({ key: `finance:claim-held:${record.refId}:${claim.revision}`, severity: 'ATTENTION', summary: `Claim ${claim.id} is held (${rules}): ${[...new Set(holds.map((finding) => finding.code.toLowerCase().replaceAll('_', ' ')))].join('; ')}.`, consequence: 'A held line is not reimbursed until finance records what it checked — a company-car holder claiming own-car miles, or a receipt the fuel card may already have paid.', evidence: [ref] });
+        findings.push({ key: `finance:claim-held:${record.refId}:${claim.revision}`, severity: 'ATTENTION', summary: `Claim ${claim.id} is held (${rules}): ${[...new Set(holds.map((finding) => finding.code.toLowerCase().replaceAll('_', ' ')))].join('; ')}.`, consequence: 'A held line is not reimbursed until finance records what it checked — a company-car holder claiming own-car miles, or a receipt the fuel card may already have paid.', evidence: [ref], rule: rule(String(holds[0]!.ruleId), 'EXPENSE_APPROVER', true) });
       }
       const duplicates = claim.ruleEvaluation.filter((finding) => finding.code === 'POSSIBLE_DUPLICATE');
       if (duplicates.length > 0) {
-        findings.push({ key: `finance:claim-duplicate:${record.refId}:${claim.revision}`, severity: 'INFO', summary: `Claim ${claim.id} has ${duplicates.length} line${duplicates.length === 1 ? '' : 's'} with the same merchant, day and amount as another claim (FIN-003).`, consequence: 'A reviewer compares the evidence before approving. A look-alike is a question, not an accusation.', evidence: [ref] });
+        findings.push({ key: `finance:claim-duplicate:${record.refId}:${claim.revision}`, severity: 'INFO', summary: `Claim ${claim.id} has ${duplicates.length} line${duplicates.length === 1 ? '' : 's'} with the same merchant, day and amount as another claim (FIN-003).`, consequence: 'A reviewer compares the evidence before approving. A look-alike is a question, not an accusation.', evidence: [ref], rule: rule('FIN-003', 'EXPENSE_APPROVER', false) });
       }
     }
     if ((claim.status === 'PAYMENT_PROPOSED' || claim.status === 'PAYMENT_AUTHORISED') && claim.payment) {
       const bank = banks.get(claim.claimantId);
       if (!bank || bank.status !== 'VERIFIED' || bank.detailsHash !== claim.payment.bankDetailsHash) {
-        findings.push({ key: `finance:claim-bank-changed:${record.refId}:${claim.payment.proposedAt}`, severity: 'URGENT', summary: `The reimbursement on claim ${claim.id} is frozen: the employee’s bank details changed after it was proposed (FIN-004).`, consequence: 'Nothing is paid to details that were not verified independently. Verify the new account through a known channel and propose the payment again.', evidence: [ref] });
+        findings.push({ key: `finance:claim-bank-changed:${record.refId}:${claim.payment.proposedAt}`, severity: 'URGENT', summary: `The reimbursement on claim ${claim.id} is frozen: the employee’s bank details changed after it was proposed (FIN-004).`, consequence: 'Nothing is paid to details that were not verified independently. Verify the new account through a known channel and propose the payment again.', evidence: [ref], rule: rule('FIN-004', 'TREASURY', true) });
       }
     }
     if (claim.status === 'PAYMENT_FAILED') {
@@ -198,7 +376,7 @@ export function expenseFindings(ctx: EngineContext, on: string): Finding[] {
     const cost = record.state as Row & { conflicts?: Array<{ claimId: string; resolution: string | null }> };
     const open = (cost.conflicts ?? []).filter((conflict) => conflict.resolution === null);
     if (open.length > 0) {
-      findings.push({ key: `finance:fuel-card-conflict:${record.refId}:${open.map((conflict) => conflict.claimId).join(',')}`, severity: 'ATTENTION', summary: `Fuel-card entry ${String(cost.id)} carries the same receipt as ${open.map((conflict) => conflict.claimId).join(', ')} (FIN-023).`, consequence: 'One fill-up is paid once. The card entry is not posted and the claim line not reimbursed until finance resolves which paid it.', evidence: [{ refType: 'FinanceVehicleCost', refId: record.refId, note: String(cost.date) }] });
+      findings.push({ key: `finance:fuel-card-conflict:${record.refId}:${open.map((conflict) => conflict.claimId).join(',')}`, severity: 'ATTENTION', summary: `Fuel-card entry ${String(cost.id)} carries the same receipt as ${open.map((conflict) => conflict.claimId).join(', ')} (FIN-023).`, consequence: 'One fill-up is paid once. The card entry is not posted and the claim line not reimbursed until finance resolves which paid it.', evidence: [{ refType: 'FinanceVehicleCost', refId: record.refId, note: String(cost.date) }], rule: rule('FIN-023', 'FLEET_MANAGER', true) });
     }
   }
   return findings;
@@ -279,6 +457,7 @@ export function fleetFindings(ctx: EngineContext, on: string): Finding[] {
         summary: until < 0 ? `${String(vehicle.state.registration)}: the ${what} was due ${due} and is ${-until} days overdue. For the fleet manager.` : `${String(vehicle.state.registration)}: the ${what} is due ${due}, in ${until} days. For the fleet manager.`,
         consequence: what === 'insurance' ? 'An uninsured vehicle cannot be driven on a public road; the company carries the liability.' : what === 'MOT' ? 'A vehicle without a current MOT cannot be driven on a public road, and its insurance may not respond.' : 'A missed service can void the warranty and the lease conditions.',
         evidence: [{ refType: 'FinanceVehicle', refId: vehicle.refId, note: `${what} due ${due}` }],
+        rule: rule('FIN-024', 'FLEET_MANAGER', false, { dueOn: due, fact: { metric: 'days_to_due', days: until } }),
       });
     }
   }
@@ -341,9 +520,9 @@ export function fleetFindings(ctx: EngineContext, on: string): Finding[] {
     const unit = vehicle.state.category === 'PLANT' ? 'hour' : 'mile';
     const cost = costs.get(`${id}|${lastMonth}`) ?? 0;
     const used = units.get(`${id}|${lastMonth}`) ?? 0;
-    const evidence = [{ refType: 'FinanceVehicle', refId: vehicle.refId, note: `${lastMonth}: ${(cost / 100).toFixed(2)} GBP over ${used} ${unit}s` }];
+    const evidence = [{ refType: 'FinanceVehicle', refId: vehicle.refId, note: `${lastMonth}: ${gbp(cost)} over ${used} ${unit}s` }];
     if (cost > 0 && used === 0) {
-      findings.push({ key: `finance:fleet-no-trips:${vehicle.refId}:${lastMonth}`, severity: 'INFO', summary: `${String(vehicle.state.registration)} cost ${(cost / 100).toFixed(2)} GBP in ${lastMonth} with no business ${unit}s recorded (FIN-025).`, consequence: 'Its cost cannot be shared across the projects that used it; trips or hours are missing, or the vehicle stood idle.', evidence });
+      findings.push({ key: `finance:fleet-no-trips:${vehicle.refId}:${lastMonth}`, severity: 'INFO', summary: `${String(vehicle.state.registration)} cost ${gbp(cost)} in ${lastMonth} with no business ${unit}s recorded (FIN-025).`, consequence: 'Its cost cannot be shared across the projects that used it; trips or hours are missing, or the vehicle stood idle.', evidence, rule: rule('FIN-025', 'FLEET_MANAGER', false, { fact: { metric: 'cost_without_use', amountMinor: cost, currency: 'GBP' } }) });
       continue;
     }
     const priorCost = costs.get(`${id}|${priorMonth}`) ?? 0;
@@ -352,7 +531,7 @@ export function fleetFindings(ctx: EngineContext, on: string): Finding[] {
     const rate = cost / used;
     const priorRate = priorCost / priorUsed;
     if (Math.abs(rate - priorRate) * 10_000 > priorRate * COST_PER_UNIT_VARIANCE_BP) {
-      findings.push({ key: `finance:fleet-variance:${vehicle.refId}:${lastMonth}`, severity: 'INFO', summary: `${String(vehicle.state.registration)}: cost per ${unit} ${(rate / 100).toFixed(2)} GBP in ${lastMonth} against ${(priorRate / 100).toFixed(2)} GBP in ${priorMonth} (FIN-025).`, consequence: 'A change beyond a quarter is worth a look: a repair, a price change, or trips not logged.', evidence });
+      findings.push({ key: `finance:fleet-variance:${vehicle.refId}:${lastMonth}`, severity: 'INFO', summary: `${String(vehicle.state.registration)}: cost per ${unit} ${gbp(rate)} in ${lastMonth} against ${gbp(priorRate)} in ${priorMonth} (FIN-025).`, consequence: 'A change beyond a quarter is worth a look: a repair, a price change, or trips not logged.', evidence, rule: rule('FIN-025', 'FLEET_MANAGER', false, { fact: { metric: `cost_per_${unit}`, amountMinor: rate, currency: 'GBP' } }) });
     }
   }
 
@@ -387,6 +566,7 @@ export function fleetFindings(ctx: EngineContext, on: string): Finding[] {
       summary: `${missing.length} vehicle${missing.length === 1 ? '' : 's'} with private use lack benefit evidence for ${taxYear}–${String(taxYear + 1).slice(2)}, ${untilCutoff} days before the tax year ends (FIN-026). For payroll.`,
       consequence: 'A row without its evidence is held in the benefit workpaper with no figure, and nothing is exported to payroll with a gap in it.',
       evidence: missing.map((entry) => ({ refType: 'FinanceVehicle', refId: entry.refId, note: `${entry.registration}: ${entry.gaps.join(', ')}` })),
+      rule: rule('FIN-026', 'PAYROLL', true, { fact: { metric: 'vehicles_missing_benefit_evidence', days: untilCutoff } }),
     });
   }
   return findings;

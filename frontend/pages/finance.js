@@ -2,6 +2,7 @@ import { api } from '../lib/api.js';
 import { command } from '../lib/command.js';
 import { badge, date, exact, html, humanise, notice, raw, render, table, toast, toMinor } from '../lib/ui.js';
 import { can, draw, state } from '../app.js';
+import { ASSIST_TABS, assistClick, assistCommands, assistView, loadAssist } from './financeassist.js';
 import { CLOSE_TABS, closeChange, closeClick, closeCommands, closeView, loadClose } from './financeclose.js';
 import { COMMERCIAL_TABS, commercialClick, commercialCommands, commercialView, loadCommercial } from './financecommercial.js';
 import { OPS_TABS, loadOps, opsClick, opsCommands, opsView } from './financeops.js';
@@ -26,6 +27,7 @@ const TABS = [
   ...COMMERCIAL_TABS,
   ...CLOSE_TABS,
   ...OPS_TABS,
+  ...ASSIST_TABS,
 ];
 let tab = 'books';
 const today = () => new Date().toISOString().slice(0, 10);
@@ -320,6 +322,7 @@ export async function finance(root) {
   const ops = OPS_TABS.some(([id]) => id === tab) ? await loadOps(tab) : null;
   const commercial = COMMERCIAL_TABS.some(([id]) => id === tab) ? await loadCommercial(tab) : null;
   const close = CLOSE_TABS.some(([id]) => id === tab) ? await loadClose(tab) : null;
+  const assist = ASSIST_TABS.some(([id]) => id === tab) ? await loadAssist() : null;
 
   render(
     root,
@@ -335,7 +338,8 @@ export async function finance(root) {
       ${tab === 'chart' ? chartCard(chart.accounts, may, view.settings) : ''}
       ${commercial ? commercialView(tab, commercial, may, view) : ''}
       ${close ? closeView(tab, close, may, view) : ''}
-      ${ops ? opsView(tab, ops, may, view) : ''}`,
+      ${ops ? opsView(tab, ops, may, view) : ''}
+      ${assist ? (view.settings ? assistView(assist, may, view) : notice('Set up the books first.', 'info')) : ''}`,
   );
 
   const journalOf = (button) => journals.journals.find((journal) => journal.id === button.dataset.id);
@@ -345,6 +349,7 @@ export async function finance(root) {
     ...(ops ? opsCommands(ops, view) : {}),
     ...(commercial ? commercialCommands(commercial, view) : {}),
     ...(close ? closeCommands(close, view) : {}),
+    ...(assist ? assistCommands(assist, view) : {}),
     setup: () => ({
       title: 'Set up the books',
       intent: 'The legal entity is this company. The starter chart and the first year’s twelve periods come with the set-up; a director other than you activates the books once the opening balances are posted.',
@@ -627,6 +632,7 @@ export async function finance(root) {
     if (await opsClick(event, root, draw)) return;
     if (await commercialClick(event, root, draw)) return;
     if (await closeClick(event, root, draw)) return;
+    if (await assistClick(event, root)) return;
     const finButton = event.target.closest('[data-fin]');
     if (!finButton) return;
     if (finButton.dataset.fin === 'verify-chain') {

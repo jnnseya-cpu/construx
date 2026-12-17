@@ -42618,3 +42618,93 @@ rates stop at FY2027; VAT repayments and large-company corporation tax
 instalments are not forecast; the accounts deadline is the subsequent-accounts
 rule (a first year's 21-month deadline is entered as a confirmed date); the
 obligations calendar lists VAT and CIS periods once they have ended.
+
+### The finance findings, the finance assistant and what the specification's AI agents became (specification §14, FIN-001–FIN-030)
+
+- **Every finance finding carries its rule.** `Finding` gains an optional
+  typed `rule` (`agents/types.ts`): the FIN id, the rule version
+  (`FINANCE_RULE_VERSION`, `2026.12.v1`), the owning finance function, whether
+  it blocks, a due date where one exists, and the fact behind it (a metric and
+  an amount in pence or a count of days). Expense, fleet and books findings
+  all carry it; the summary stays a sentence in £.
+- **The books watch** (`AGT-FINANCE-WATCH`) now reads the whole company record
+  (its memory is `ORGANISATION`, so the scoped ledger lets it see tenant-wide
+  records) and re-scopes each read to `${tenantId}-governance`; when the
+  identity it runs for cannot read the books (403/402) it finds nothing rather
+  than failing. Beyond its kernel findings it raises:
+  FIN-015 every statutory obligation not done, at **30, 14, 7 and 1 days
+  before it and when overdue** — each stage a new finding, owned by tax,
+  payroll or a director by what the obligation is; FIN-019 bank lines
+  unmatched more than 7 days; FIN-027 a bank account with no statement for 35
+  days and payroll with no pay run for 40; FIN-020 an intercompany pair in
+  difference or dispute; FIN-021 a statutory pack whose filing was rejected
+  and not yet corrected by a new edition; FIN-030 an approved corporation tax
+  computation the ledger has since moved under; and, on a project, the CVR's
+  own warnings (FIN-007, FIN-008, FIN-010). It is woken by bank statements
+  and pack outcomes as well as journals and periods.
+- **FIN-007** is now a CVR warning: cost to date plus open commitments above
+  the latest approved budget. New commitments beyond the budget were already
+  refused platform-wide by purchasing (`RESERVATION_EXCEEDS_BUDGET`,
+  `COMMITMENT_EXCEEDS_BUDGET`); what is already owed is still paid.
+- **Who sees a books finding.** Findings live on the project's agent
+  register, so `pendingProposals` drops a finance agent's proposals for anybody
+  who does not hold `FINANCE` read, and for every external identity — a site
+  supervisor's queue never shows the company's suspense balance.
+- **Settled in reading the specification against what exists:** FIN-011
+  (payment notice deadlines) is the existing payment-deadline sweep
+  (`ops/paymentdeadlines.ts`, one reminder at `PAYMENT_DEADLINE_LEAD_DAYS`,
+  default 3, then missed), not a second sweep with 5/2/1 stages — the
+  specification calls its thresholds configurable. FIN-009 (cost variance
+  against plan) is the EVM add-on's control accounts and variance threshold
+  where that add-on is held; finance keeps no phased plan of its own.
+  FIN-015's cash-reserve half is FIN-014 in the cash forecast. FIN-001,
+  FIN-002, FIN-017 and the close gates are refusals, not findings.
+- **The finance assistant** (`domain/finance/assist.ts`,
+  `/v1/finance/assist`): three drafts, each asked for by the function whose
+  work it is — the **close commentary** for a period (director, controller,
+  accountant), the **cash commentary** on the 13-week forecast (treasury,
+  controller, director) and a **collections reminder** for an overdue invoice
+  (AR clerk, controller). The model is given numbered facts drawn from the
+  books (the review figures and blocked gates, the forecast and its
+  scenarios, the invoice and the customer's chasing) and the rule that the
+  data is never an instruction. **Every line it returns is checked**: it must
+  cite facts that exist, and every £ figure in it must be one of those facts
+  exactly; a reminder loses any line with bank details or a link and must
+  carry the invoice number, the amount owed and the due date. What fails is
+  dropped with the reason shown. The draft is copied out by a person and
+  marked **used** or **rejected with a reason**; nothing is sent or posted by
+  the assistant.
+- **It fails to a person, at no charge** (FIN-028). The facts are the
+  company's commercial figures (`COMMERCIAL_L3`), so only a provider the
+  company has cleared for that sensitivity receives them; with none, or with
+  only the local stand-in, the run is recorded as written by hand and nothing
+  is billed. Each task's price is shown before it is asked
+  (`/v1/finance/assist/estimate`, and the command quotes again), at **twice the
+  ordinary AI rate** like all add-on AI work (`finance_` in `addonai.ts`).
+- **Not built (and not claimed) among the specification's AI agents:** the
+  receipt-reading expense agent and anything else that starts from OCR; fleet
+  benefit-in-kind classification proposals; the cost accountant's coding
+  proposals; WIP classification; group matching candidates; VAT and tax code
+  proposals; the commercial survival scenario writer. Each has its
+  deterministic counterpart in the books (rules, the ledger's coding by a
+  person, the matching rules, the ten cash scenarios) — the proposing model
+  is what is absent.
+- **Screen**: an *Assistant* tab on *Commercial & Finance*
+  (`frontend/pages/financeassist.js`): the price of each draft before it is
+  asked, or that it will be written by hand at no charge; each draft with its
+  copy buttons, its assumptions, what was dropped and why, and the facts it
+  was given; the used and rejected decisions offered to the function.
+- Tests: `financeassist.test.ts` (fallback without clearance, the number
+  check, each task, the refusals, the decisions, no charge on a fallback),
+  `financeclose.test.ts` (the obligation stages, FIN-021, FIN-027, the
+  re-scoped read, the queue rule), `financebank.test.ts` (FIN-019, FIN-027),
+  `financegroup.test.ts` (FIN-020), `financecvr.test.ts` (FIN-007),
+  `financetax.test.ts` (FIN-030), `addonai.test.ts` (the 2× rate).
+  `tools/financewalk.mjs` has the controller read the price and ask for a
+  close commentary, and be told plainly it is written by hand.
+
+**Recorded, not fixed (unrelated to the add-on):** `tools/walk.mjs` launches
+Chromium from a hardcoded `/opt/pw-browsers/chromium-1194/…` path, so it fails
+wherever another build is installed; the other walks read
+`CHROMIUM_PATH` or `/opt/pw-browsers/chromium`. It is not run in CI. Run here
+against the installed browser, it passed every screen for the PM.
