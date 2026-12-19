@@ -414,6 +414,7 @@ import * as finCalc from '../domain/finance/calc.ts';
 import * as finClose from '../domain/finance/close.ts';
 import * as finCommon from '../domain/finance/common.ts';
 import * as finExpenses from '../domain/finance/expenses.ts';
+import * as finReceipts from '../domain/finance/receiptreading.ts';
 import * as finFleet from '../domain/finance/fleet.ts';
 import * as finLedger from '../domain/finance/ledger.ts';
 import * as finMileage from '../domain/finance/mileage.ts';
@@ -2182,6 +2183,7 @@ const FIN_VEHICLE_SCHEMA = {
 
 const FINANCE_PERSONAL = new Set([
   'FinanceExpenseClaim',
+  'FinanceReceiptReading',
   'FinanceEmployeeBank',
   'FinanceEmployeeAdvance',
   'FinanceMileageCounter',
@@ -13099,7 +13101,7 @@ export const ROUTES: Route[] = [
       // The claimant's own money is shown to the claimant, whatever their role;
       // anybody else reading it is subject to the ordinary rule (identity/money.ts).
       if (claim.claimantId === company.auth.actorId) ctx.moneyPublished = true;
-      return { claim, journals: finExpenses.claimJournals(company, claim.id) };
+      return { claim, journals: finExpenses.claimJournals(company, claim.id), receiptReadings: finReceipts.readingsFor(company, claim.id) };
     },
   },
   {
@@ -13122,6 +13124,40 @@ export const ROUTES: Route[] = [
     description: 'Change a line of a draft or returned claim (a returned claim starts its next revision)',
     schema: FIN_LINE_SCHEMA,
     handler: (platform, ctx) => finExpenses.replaceLine(tenantContext(platform, ctx), ctx.params.claimId as string, ctx.params.lineId as string, body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/expenses/receipt-reading/estimate',
+    readOnly: true,
+    money: 'PUBLISHED',
+    description: 'What reading a photographed or scanned receipt would cost before it is asked: priced against the provider cleared for the company’s commercial records, at the add-on rate — or that none can read an image here and it is typed in. A PDF with its own text is read free',
+    handler: (platform, ctx) => finReceipts.readingEstimate(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/expenses/claims/:claimId/lines/:lineId/read-receipt',
+    ai: { engine: 'RESOURCE_COST', taskType: 'finance_receipt_reading', capability: 'PERCEPTION' },
+    quoteScope: 'TENANT',
+    // The claimant's own receipt, read back to them.
+    money: 'PUBLISHED',
+    description: 'Read the receipt attached to a line of your own draft or returned claim. A PDF with its own text is read free; a photograph or a scan by a multimodal model the company cleared, at the price quoted. The answer is a proposal, every field checked; nothing on the claim changes until you confirm it. With no such model the run is recorded as typed by hand and nothing is charged',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => finReceipts.readReceipt(tenantContext(platform, ctx), platform.evidence, ctx.params.claimId as string, ctx.params.lineId as string),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/expenses/claims/:claimId/lines/:lineId/apply-reading',
+    money: 'PUBLISHED',
+    description: 'Change the line to what you confirmed from a receipt reading — the ordinary change of a line, with its version (If-Match) — and keep which fields you corrected with the reading',
+    schema: { ...FIN_LINE_SCHEMA, required: [...FIN_LINE_SCHEMA.required, 'readingId'], properties: { ...FIN_LINE_SCHEMA.properties, readingId: { type: 'string', minLength: 3, maxLength: 60 } } },
+    handler: (platform, ctx) => finReceipts.applyReading(tenantContext(platform, ctx), ctx.params.claimId as string, ctx.params.lineId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/expenses/receipt-readings/:readingId/reject',
+    description: 'Set a receipt reading aside, saying what was wrong with it. Nothing on the claim changes',
+    schema: { type: 'object', required: ['note'], properties: { note: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finReceipts.rejectReading(tenantContext(platform, ctx), ctx.params.readingId as string, body(ctx)),
   },
   {
     method: 'POST',
