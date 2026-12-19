@@ -42834,3 +42834,174 @@ link where it exists, else the driver's own download (what CI installs).
 matches no sign-in card (the chips read `PM`) — the same stale default once
 fixed in `walk.mjs` — and now defaults to `pm@meridian.example`. Each of the
 five was run here against the installed browser and finished clean.
+
+## Statutory accounts in iXBRL, Companies House filing and amended accounts
+
+**Built.** A director can now generate the accounts in a statutory pack from
+the pack's own figures, in Inline XBRL, and — where the operator has configured
+a Companies House presenter account — file them through Companies House's XML
+Gateway. After acceptance an amended edition can be prepared. This supersedes
+the pack section's earlier statement that "CONSTRUX does not generate iXBRL";
+that sentence is no longer shown anywhere.
+
+- **Accounts generation** (`backend/src/domain/finance/ixbrl.ts`).
+  - Formats:
+    - micro-entity accounts under FRS 105;
+    - small-company accounts under FRS 102 Section 1A, *filleted* (balance
+      sheet only, with the s444(1) statement) and *full* (with the format 1
+      profit and loss).
+  - Each line comes from the pack's balance sheet and profit and loss through a
+    fixed mapping of the chart's report groups. Reclassifications:
+    - a current asset in credit is presented as a creditor;
+    - a creditor in debit is presented as a debtor.
+  - Refusals:
+    - an unmapped group or equity account (share premium, a revaluation
+      reserve);
+    - creditors after one year greater than the borrowings;
+    - statutory lines that do not agree with the books' net assets and equity;
+    - a company sized medium or large, IFRS, full FRS 102, an LLP, a plc,
+      audited accounts, a dormant year and a missing company number — each
+      with its reason.
+  - Comparatives come from these books when they hold the prior year (both
+    years hard-closed). Otherwise they are entered line by line from the filed
+    accounts, with their reference, and must balance. The other option is "the
+    company's first accounts".
+  - The director enters the board's approval date and the signing director.
+    The date must be after the year end and not in the future, and the signer
+    must hold the DIRECTOR function on that date. Both are printed and tagged in
+    the document, so they are inside the SHA-256 the pack hashes.
+- **The document.**
+  - XHTML with the XML declaration first.
+  - Taxonomy: the FRC 2026-01-01 suite (FRS-105 or FRS-102 entry point), with
+    `core`, `bus` and `direp` facts.
+  - Contexts identify the company under `http://www.companieshouse.gov.uk/`.
+  - Units: `iso4217:GBP` and `xbrli:pure`.
+  - The dimensional status facts (audit exempt, accounting standards, accounts
+    type, legal form, signing director) are in `ix:hidden`.
+  - It carries the s477, s476, directors' responsibilities and small companies
+    regime / micro-entity statements.
+  - An amended edition carries the statements the revised-accounts regulations
+    ask for: what it replaces, that it is prepared as at the original date, and
+    the respects in which it is amended.
+- **Structural check.** `validateIxbrl` runs before the file is kept and again
+  before it is filed. It checks:
+  - the declaration;
+  - well-formedness;
+  - one `ix:header`;
+  - a schema reference;
+  - every context resolves;
+  - every unit resolves;
+  - the company identified in every context;
+  - no fact with two values;
+  - the format's required facts.
+- **Storage.**
+  - The file is kept in the evidence store at its SHA-256 and registered as
+    evidence.
+  - It is attached as both `IXBRL_ACCOUNTS` and `PUBLIC_FILING_EXTRACT`, which
+    withdraws any review or approval. C12-E reports whether the file was
+    generated and checked here.
+  - Download: `POST /v1/finance/statutory-packs/:packId/accounts/download`.
+  - **For the CT600:**
+    ```
+    accountsIxbrl(ctx, store, packId): Promise<{ bytes, sha256, filename, format }>
+    ```
+    It reads the file back and refuses one that no longer matches the pack's
+    hash.
+- **Companies House filing** (`backend/src/domain/finance/companieshouse.ts`).
+  The `CompaniesHouseGateway` client follows `engines/aps.ts`.
+  - Message: a GovTalk envelope.
+    - SenderID and Value are MD5 of the presenter ID and authentication value,
+      method `clear` (Companies House guidance, updated 1 April 2026).
+    - `GatewayTest` comes from `CH_TEST_FLAG`.
+    - `FormSubmission` carries the package reference, the company type from the
+      number's prefix, the company authentication code, `FormIdentifier`
+      Accounts and a six-character submission number unique across the shared
+      presenter.
+    - The iXBRL goes in base64, `Category` ACCOUNTS.
+  - The outcome comes from `GetSubmissionStatus`:
+    - PENDING, PARKED and INTERNAL_FAILURE are reported and record nothing;
+    - ACCEPT and REJECT are recorded, a rejection with its reject codes.
+  - The company authentication code:
+    - entered by a director;
+    - sealed with the tenancy's key (the same seal as bank details and tax
+      references);
+    - never returned — the screen shows only that one is held, by whom and
+      when.
+  - Who files: only the director who approved the pack, signed in, with the
+    declaration, on the exact hash read. Only accounts generated here are filed
+    from here.
+  - **Never twice.**
+    - The submission is written as SENDING before the request leaves.
+    - A message the gateway refuses is NOT_DELIVERED.
+    - A lost answer stays SENDING. Filing again first asks Companies House
+      whether it holds that submission number, and resends under the same
+      number only if it does not.
+  - Config:
+    - names: `CH_PRESENTER_ID`, `CH_PRESENTER_AUTH`, `CH_PACKAGE_REFERENCE`,
+      `CH_GATEWAY_URL`, `CH_TEST_FLAG` (default on), `CH_TIMEOUT_MS`;
+    - off unless the first three are all set;
+    - the readiness check advises when they are half-set, or set with the test
+      flag on.
+- **Amended accounts.**
+  - Prepared with `POST /v1/finance/statutory-packs/amend` once Companies
+    House has accepted the year, with a reason of at least 20 characters.
+  - It is a new edition marked "amended", generated from the year as it
+    stands. A figure changes only through the existing second-person reopening
+    of a hard close.
+  - It is reviewed and approved again under the same independence rules.
+  - The accepted edition stays on record as SUPERSEDED with its acceptance;
+    nothing is overwritten.
+  - Amended accounts are **not filed through the gateway**. Companies House
+    enables its amended-accounts option per presenter on request, and its
+    indicator was not in the material this was built from. They are filed
+    outside CONSTRUX and the receipt recorded.
+- **Screen** (`frontend/pages/financeclose.js`, *Reviews and filing*). It
+  shows:
+  - whether filing from here is off, on the test service or live;
+  - whether the authentication code is held;
+  - the generated accounts (format, approval, signer, comparatives, taxonomy,
+    hash, facts checked), with a download;
+  - each submission with its channel, state and the reject codes.
+
+  The actions are generate accounts, enter the code, file, ask for the
+  outcome, prepare amended accounts, and record a filing made outside. The
+  label states that CONSTRUX is not recognised by HMRC or Companies House as
+  filing software.
+- **Tests.**
+  - `backend/tests/financeaccounts.test.ts` (17) covers:
+    - the document and every validator refusal;
+    - micro and small generation and their refusals;
+    - the signer and the approval date;
+    - the review withdrawn on regeneration;
+    - the sealed, never-echoed code;
+    - filing refused to anyone but the approving director;
+    - the stand-in gateway's checks of the MD5 sender, method `clear`,
+      `GatewayTest`, package reference, company type, authentication code and
+      base64 document;
+    - PENDING, then REJECT with codes;
+    - a refused message as NOT_DELIVERED;
+    - a lost send resent under its own number only when it never arrived, and
+      not resent when it did;
+    - the acceptance, then the amended edition with its independence rule and
+      its refusal at the gateway;
+    - 409 when not configured;
+    - the download route.
+  - `tools/financewalk.mjs` checks that the screen says filing from here is off
+    and no longer shows the old label.
+- **Not built (and not claimed).**
+  - Tested against a **stand-in** for the XML Gateway, never against Companies
+    House. The first real check is a filing on its test service.
+  - The FRC taxonomy element names were written from the published taxonomy's
+    naming. They were **not checked against the schema files**, which could not
+    be fetched from this environment; Companies House's own validation on the
+    test service is the check.
+  - Not generated: dormant company accounts, LLP accounts, plc, audited or full
+    FRS 102 accounts, abridged accounts, and the notes beyond average employees
+    (accounting policies, directors' advances, guarantees). Accounts that need
+    them are produced elsewhere and attached by hash.
+  - Not built:
+    - amended accounts through the gateway;
+    - `GetStatusAck`;
+    - background polling for the outcome (a person asks);
+    - the CT600 attachment of the accounts, which is the CT600 work's to call
+      through `accountsIxbrl`.

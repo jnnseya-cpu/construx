@@ -1072,6 +1072,7 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   FinanceObligationDate: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceCloseReview: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceStatutoryPack: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  FinanceFilingCredential: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceAssistRun: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceBudget: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceCorporateTransaction: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },

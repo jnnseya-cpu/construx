@@ -9,24 +9,33 @@
  * with the prior year beside them where these books hold it, and the tax
  * position (the corporation tax computation, the VAT returns of the year).
  *
- * What CONSTRUX does not produce, it names and waits for: the full statutory
- * accounts with their notes and policies, the iXBRL accounts and computation,
- * the CT600, the auditor's report where one is required, and the version for
- * the public register. The accountant produces them in recognised software
- * and attaches each one here by its SHA-256, so the pack's hash covers them.
+ * For a private company filing micro-entity (FRS 105) or small-company
+ * (FRS 102 Section 1A) accounts, CONSTRUX generates the accounts in iXBRL from
+ * the pack's own figures (`ixbrl.ts`); that file is both the iXBRL accounts and
+ * the version for the public register, and is attached by its SHA-256 like
+ * anything else. What CONSTRUX does not produce, it names and waits for: the
+ * full statutory accounts with their notes and policies, the iXBRL computation,
+ * the CT600, the auditor's report where one is required, and any accounts it
+ * does not generate. The accountant produces them in other software and
+ * attaches each one here by its SHA-256, so the pack's hash covers them.
  *
  * The accountant reviews and a director approves against that hash; adding or
  * changing an attachment, or a journal posted into the year, invalidates both.
  * Filing-ready (C12) is the check that the approvals are of the pack as it now
- * is, everything required is attached and the books have not moved. Each
- * authority's submission is then its own record — submitted outside CONSTRUX,
- * then accepted or rejected on the authority's receipt. A rejection is
- * corrected in a new edition of the pack, reviewed and approved again. The
- * CT600 is recorded on the corporation tax computation it came from, so it has
- * one record, and Companies House accepting the accounts says nothing about
- * HMRC accepting the return. CONSTRUX is not recognised by HMRC or Companies House for filing.
+ * is, everything required is attached and the books have not moved. The
+ * accounts then go to Companies House either through its XML Gateway from here
+ * (`companieshouse.ts`, once the operator's presenter credentials are
+ * configured) or outside CONSTRUX, recorded with the registrar's receipt. A
+ * rejection is corrected in a new edition of the pack, reviewed and approved
+ * again. Accepted accounts are corrected by an **amended edition**, with its
+ * reason: it supersedes the original record without overwriting it. The CT600
+ * is recorded on the corporation tax computation it came from, so it has one
+ * record, and Companies House accepting the accounts says nothing about HMRC
+ * accepting the return. Neither Companies House nor HMRC has recognised or
+ * accredited CONSTRUX.
  */
 import { DomainError, NotFoundError } from '../../core/errors.ts';
+import type { AccountsPreparation } from './ixbrl.ts';
 import { write, type EngineContext } from '../../engines/context.ts';
 import { invalid, isoDate, oneOf, optionalText, text } from '../commercialrisk/common.ts';
 import { companySize } from './calc.ts';
@@ -43,9 +52,13 @@ import { vatReturns } from './vat.ts';
 
 export const PACK = 'FinanceStatutoryPack';
 
+/** What the screen says about filing, and nothing more than is true. */
+export const COMPANIES_HOUSE_LABEL =
+  'Micro-entity and small-company accounts are generated here in iXBRL from the pack. They are filed through the Companies House XML Gateway once the operator’s presenter credentials are configured, or outside CONSTRUX and recorded here. CONSTRUX is not recognised by HMRC or Companies House as filing software: Companies House’s own checks decide whether accounts filed from here are accepted.';
+
 export const ARTIFACT_KINDS = {
   FULL_ACCOUNTS: 'Full statutory accounts with notes and accounting policies, as approved',
-  IXBRL_ACCOUNTS: 'The accounts in iXBRL, from recognised software',
+  IXBRL_ACCOUNTS: 'The accounts in iXBRL — generated here, or from other software',
   IXBRL_COMPUTATION: 'The tax computation in iXBRL',
   CT600: 'The CT600 return and its supplementary pages',
   AUDIT_REPORT: 'The independent auditor’s report',
@@ -57,17 +70,37 @@ export const AUTHORITIES = ['COMPANIES_HOUSE'] as const;
 export type Authority = (typeof AUTHORITIES)[number];
 
 type Approval = { by: string; at: string; hash: string; note: string };
-type Submission = {
+export type Submission = {
   authority: Authority;
-  channel: 'ACCOUNTANT_EXPORT' | 'COMMERCIAL_SOFTWARE';
-  state: 'SUBMITTED_EXTERNALLY' | 'ACCEPTED' | 'REJECTED';
+  /** Outside CONSTRUX (an accountant's export or other software), or from here through the registrar's XML Gateway. */
+  channel: 'ACCOUNTANT_EXPORT' | 'COMMERCIAL_SOFTWARE' | 'CONSTRUX_XML_GATEWAY';
+  /**
+   * SUBMITTED_EXTERNALLY: recorded as sent elsewhere. Through the gateway:
+   * SENDING (written before the request, so a lost answer is retried under the
+   * same submission number and never filed twice), SUBMITTED (acknowledged,
+   * awaiting the examiner), NOT_DELIVERED (the gateway refused the message; it
+   * never reached Companies House). Then ACCEPTED or REJECTED.
+   */
+  state: 'SUBMITTED_EXTERNALLY' | 'SENDING' | 'SUBMITTED' | 'NOT_DELIVERED' | 'ACCEPTED' | 'REJECTED';
   submittedOn: string;
   reference: string;
   payloadHash: string;
   outcome?: { on: string; receiptReference: string; reason?: string; by: string; at: string };
+  /** Through the gateway: the presenter's submission number, the message's transaction id and the file sent. */
+  submissionNumber?: string;
+  transactionId?: string;
+  documentSha256?: string;
+  /** The registrar's rejection codes and descriptions, as it gave them. */
+  rejections?: Array<{ code: string; description: string }>;
+  /** Why the gateway refused the message, as it said. */
+  error?: string;
+  declaration?: string;
   by: string;
   at: string;
 };
+
+/** What an amended edition corrects: the accounts accepted for the year, and why. */
+export type Amendment = { packId: string; originalDeliveredOn: string; originalReference: string; reason: string };
 
 export type StatutoryPack = {
   id: string;
@@ -87,6 +120,10 @@ export type StatutoryPack = {
   history: Array<{ at: string; by: string; status: string; note?: string }>;
   generatedBy: string;
   generatedAt: string;
+  /** The accounts generated in iXBRL for this edition, and what the director entered for them. */
+  accounts?: AccountsPreparation;
+  /** Set on an amended edition: the accepted accounts it replaces. */
+  amends?: Amendment;
 };
 
 export const packs = (ctx: EngineContext) => states<StatutoryPack>(ctx, PACK).sort((a, b) => a.yearEnd.localeCompare(b.yearEnd) || a.edition - b.edition);
@@ -98,7 +135,7 @@ function requirePack(ctx: EngineContext, id: string): StatutoryPack & { version:
   return pack as StatutoryPack & { version: number };
 }
 
-const hashPack = (pack: Pick<StatutoryPack, 'manifest' | 'artifacts' | 'ledgerFingerprint'>) => hashOf({ manifest: pack.manifest, artifacts: pack.artifacts.map(({ kind, sha256, reference }) => ({ kind, sha256, reference })), ledgerFingerprint: pack.ledgerFingerprint });
+export const hashPack = (pack: Pick<StatutoryPack, 'manifest' | 'artifacts' | 'ledgerFingerprint'>) => hashOf({ manifest: pack.manifest, artifacts: pack.artifacts.map(({ kind, sha256, reference }) => ({ kind, sha256, reference })), ledgerFingerprint: pack.ledgerFingerprint });
 
 /** The year's periods, and the year itself, from a year end. */
 function yearOf(ctx: EngineContext, yearEnd: string) {
@@ -108,11 +145,40 @@ function yearOf(ctx: EngineContext, yearEnd: string) {
   return { label: last.fiscalYear, start: year[0]!.start, end: yearEnd, periods: year, lastPeriodId: last.id };
 }
 
+/** A submission still waiting on the registrar: recorded as sent elsewhere, being sent, or acknowledged. */
+export const AWAITING_STATES: ReadonlyArray<Submission['state']> = ['SUBMITTED_EXTERNALLY', 'SENDING', 'SUBMITTED'];
+
 /** Generate the pack for a year whose periods are all hard-closed. A new version supersedes one not yet filed. */
 export function generatePack(ctx: EngineContext, input: { yearEnd: string; averageEmployees?: number; employeesBasis?: string }): StatutoryPack {
   guard(ctx, 'C');
   personOnly(ctx, 'Generating the statutory pack');
   requireFunction(ctx, ['CONTROLLER', 'ACCOUNTANT'], 'Generating the statutory pack');
+  return makePack(ctx, input, null);
+}
+
+/**
+ * An amended edition of accounts Companies House has accepted. Generated from
+ * the year as the books hold it now: a figure changes only if a period was
+ * reopened through the close's own reopening (a reason, a second person) and
+ * closed again; otherwise what changes is what the director enters for the
+ * accounts. It supersedes the accepted edition's record without overwriting
+ * it, and is reviewed and approved again under the same rules.
+ */
+export function amendPack(ctx: EngineContext, input: { yearEnd: string; reason: string; averageEmployees?: number; employeesBasis?: string }): StatutoryPack {
+  guard(ctx, 'C');
+  personOnly(ctx, 'Preparing amended accounts');
+  requireFunction(ctx, ['CONTROLLER', 'ACCOUNTANT'], 'Preparing amended accounts');
+  const yearEnd = isoDate(input.yearEnd, 'yearEnd');
+  const reason = text(input.reason, 'reason', 20, 2000);
+  const accepted = packs(ctx)
+    .filter((pack) => pack.yearEnd === yearEnd)
+    .flatMap((pack) => pack.submissions.filter((entry) => entry.authority === 'COMPANIES_HOUSE' && entry.state === 'ACCEPTED').map((entry) => ({ pack, entry })))
+    .at(-1);
+  if (!accepted) throw new DomainError('FINANCE_PACK_NOT_FILED', 'Companies House has not accepted accounts for this year: there is nothing to amend. Correct the pack in a new edition instead.', 409);
+  return makePack(ctx, input, { packId: accepted.pack.id, originalDeliveredOn: accepted.entry.submittedOn, originalReference: accepted.entry.outcome?.receiptReference ?? accepted.entry.reference, reason });
+}
+
+function makePack(ctx: EngineContext, input: { yearEnd: string; averageEmployees?: number; employeesBasis?: string }, amendment: Amendment | null): StatutoryPack {
   const settings = requireSettings(ctx);
   const year = yearOf(ctx, isoDate(input.yearEnd, 'yearEnd'));
   const open = year.periods.filter((period) => period.status !== 'HARD_CLOSED');
@@ -121,10 +187,10 @@ export function generatePack(ctx: EngineContext, input: { yearEnd: string; avera
   const review = reviewOf(ctx, year.lastPeriodId, 'YEAR_END');
   if (!review) throw new DomainError('FINANCE_PACK_NO_REVIEW', 'The year-end technical review (C11) states the audit status the pack carries; record it first.', 409);
   const previous = livePack(ctx, year.end);
-  const awaiting = packs(ctx).filter((pack) => pack.yearEnd === year.end).flatMap((pack) => pack.submissions).find((entry) => entry.state === 'SUBMITTED_EXTERNALLY');
-  if (awaiting) throw new DomainError('FINANCE_PACK_AWAITING', `${awaiting.authority} has not answered the filing ${awaiting.reference}; record its outcome first.`, 409);
-  if (settings.companyNumber && packFiling(ctx, year.end, 'COMPANIES_HOUSE') === 'ACCEPTED') {
-    throw new DomainError('FINANCE_PACK_FILED', 'Companies House has accepted the accounts for this year. Amended accounts are a filing of their own and are not built here.', 409);
+  const awaiting = packs(ctx).filter((pack) => pack.yearEnd === year.end).flatMap((pack) => pack.submissions).find((entry) => AWAITING_STATES.includes(entry.state));
+  if (awaiting) throw new DomainError('FINANCE_PACK_AWAITING', `${awaiting.authority} has not answered the filing ${awaiting.reference}; record or fetch its outcome first.`, 409);
+  if (!amendment && settings.companyNumber && packFiling(ctx, year.end, 'COMPANIES_HOUSE') === 'ACCEPTED') {
+    throw new DomainError('FINANCE_PACK_FILED', 'Companies House has accepted the accounts for this year. Correcting them is an amended edition, prepared with its reason.', 409);
   }
 
   const company = settings.registrationType !== 'SOLE_TRADER' && settings.registrationType !== 'PARTNERSHIP';
@@ -179,7 +245,7 @@ export function generatePack(ctx: EngineContext, input: { yearEnd: string; avera
       leases: { count: leaseRegister.length, liabilityMinor: leaseRegister.reduce((sum, lease) => sum + lease.liabilityMinor, 0) },
       averageEmployees,
     },
-    notGenerated: 'The full accounts, notes and policies, iXBRL, the CT600 and any auditor’s report are produced in recognised software by the accountant and attached by hash.',
+    notGenerated: 'The full accounts with their notes and policies, the iXBRL computation, the CT600 and any auditor’s report are produced in other software by the accountant and attached by hash. Micro-entity and small-company accounts for Companies House can be generated here in iXBRL from these figures.',
   };
   const required: ArtifactKind[] = ['FULL_ACCOUNTS'];
   if (company) required.push('IXBRL_ACCOUNTS', 'IXBRL_COMPUTATION', 'CT600');
@@ -189,7 +255,7 @@ export function generatePack(ctx: EngineContext, input: { yearEnd: string; avera
   const at = nowIso();
   if (previous) {
     const { version: _v, ...rest } = previous;
-    write(ctx, { eventType: 'FINANCE_PACK_SUPERSEDED', entity: entityOf(ctx, PACK, previous.id), nextState: { ...rest, status: 'SUPERSEDED', history: [...rest.history, { at, by: ctx.auth.actorId, status: 'SUPERSEDED', note: `Replaced by edition ${edition}` }] } });
+    write(ctx, { eventType: 'FINANCE_PACK_SUPERSEDED', entity: entityOf(ctx, PACK, previous.id), nextState: { ...rest, status: 'SUPERSEDED', history: [...rest.history, { at, by: ctx.auth.actorId, status: 'SUPERSEDED', note: amendment ? `Amended by edition ${edition}: ${amendment.reason}` : `Replaced by edition ${edition}` }] } });
   }
   const body = { manifest, artifacts: [] as StatutoryPack['artifacts'], ledgerFingerprint: fingerprintThrough(postedJournals(ctx), year.end) };
   const pack: StatutoryPack = {
@@ -205,8 +271,9 @@ export function generatePack(ctx: EngineContext, input: { yearEnd: string; avera
     history: [{ at, by: ctx.auth.actorId, status: 'GENERATED' }],
     generatedBy: ctx.auth.actorId,
     generatedAt: at,
+    ...(amendment ? { amends: amendment } : {}),
   };
-  write(ctx, { eventType: 'FINANCE_PACK_GENERATED', entity: entityOf(ctx, PACK, pack.id), nextState: pack, reason: `Statutory pack for the year to ${year.end}` });
+  write(ctx, { eventType: 'FINANCE_PACK_GENERATED', entity: entityOf(ctx, PACK, pack.id), nextState: pack, reason: amendment ? `Amended statutory pack for the year to ${year.end}: ${amendment.reason}` : `Statutory pack for the year to ${year.end}` });
   return pack;
 }
 
@@ -268,6 +335,22 @@ export function approvePack(ctx: EngineContext, id: string, input: { hash: strin
   return save(ctx, current, { eventType: 'FINANCE_PACK_DIRECTOR_APPROVED' }, { status: 'DIRECTOR_APPROVED', directorApproval: { by: ctx.auth.actorId, at: nowIso(), hash: current.manifestHash, note } }, note);
 }
 
+/**
+ * C12-E. Accounts generated here passed the structural check before they were
+ * kept (declaration, well-formed XHTML, schema reference, every context and
+ * unit resolving, required facts present); the taxonomy itself is checked by
+ * Companies House when the accounts are filed. A file attached from other
+ * software was checked by that software.
+ */
+function ixbrlGate(pack: StatutoryPack): { id: string; title: string; status: 'PASS' | 'BLOCKED'; detail: string } {
+  const title = 'iXBRL accounts checked';
+  if (!pack.requiredArtifacts.includes('IXBRL_ACCOUNTS')) return { id: 'C12-E', title, status: 'PASS', detail: 'No iXBRL accounts are required of this entity' };
+  const attached = pack.artifacts.find((entry) => entry.kind === 'IXBRL_ACCOUNTS');
+  if (!attached) return { id: 'C12-E', title, status: 'BLOCKED', detail: 'No iXBRL accounts attached or generated' };
+  if (pack.accounts && pack.accounts.sha256 === attached.sha256) return { id: 'C12-E', title, status: 'PASS', detail: `Generated here and checked: ${pack.accounts.validation.facts} facts in ${pack.accounts.validation.contexts} contexts, FRC ${pack.accounts.taxonomy.suite} taxonomy. Companies House validates the taxonomy on filing.` };
+  return { id: 'C12-E', title, status: 'PASS', detail: 'Attached from other software, which checked it; CONSTRUX did not generate this file' };
+}
+
 /** C12: the approvals are of the pack as it is now, everything required is attached, and the books have not moved. */
 export function packGates(ctx: EngineContext, id: string) {
   guardRead(ctx);
@@ -278,7 +361,7 @@ export function packGates(ctx: EngineContext, id: string) {
     { id: 'C12-B', title: 'Accountant review of this exact pack', status: pack.accountantReview?.hash === pack.manifestHash ? 'PASS' : 'BLOCKED', detail: pack.accountantReview ? `Reviewed ${pack.accountantReview.at.slice(0, 10)}` : 'Not reviewed' },
     { id: 'C12-C', title: 'Director approval of the reviewed hash', status: pack.directorApproval?.hash === pack.manifestHash ? 'PASS' : 'BLOCKED', detail: pack.directorApproval ? `Approved ${pack.directorApproval.at.slice(0, 10)}` : 'Not approved' },
     { id: 'C12-D', title: 'Books unchanged since the pack was generated', status: booksMoved(ctx, pack) ? 'BLOCKED' : 'PASS', detail: booksMoved(ctx, pack) ? 'A journal was posted into the year: generate the pack again' : 'The journals behind the year are those the pack was generated on' },
-    { id: 'C12-E', title: 'iXBRL taxonomy and schema validation', status: pack.requiredArtifacts.includes('IXBRL_ACCOUNTS') ? (pack.artifacts.some((entry) => entry.kind === 'IXBRL_ACCOUNTS') ? 'PASS' : 'BLOCKED') : 'PASS', detail: 'Validated in the recognised software that produced the iXBRL; CONSTRUX does not validate iXBRL itself' },
+    ixbrlGate(pack),
   ] as Array<{ id: string; title: string; status: 'PASS' | 'BLOCKED'; detail: string }>;
   return { pack, gates, blocked: gates.some((gate) => gate.status === 'BLOCKED') };
 }
@@ -303,9 +386,9 @@ export function recordPackSubmission(ctx: EngineContext, id: string, input: { au
   if (current.status !== 'FILING_READY') throw new DomainError('FINANCE_PACK_STATE', 'Only a filing-ready pack is submitted.', 409);
   const authority = oneOf(input.authority, 'authority', AUTHORITIES);
   if (!current.requiredArtifacts.includes('PUBLIC_FILING_EXTRACT')) invalid('authority', 'This entity files no accounts at Companies House');
-  if (packFiling(ctx, current.yearEnd, authority) === 'ACCEPTED') throw new DomainError('FINANCE_PACK_SUBMITTED', 'Companies House has already accepted accounts for this year.', 409);
-  const earlier = current.submissions.find((entry) => entry.authority === authority);
-  if (earlier) throw new DomainError('FINANCE_PACK_SUBMITTED', earlier.state === 'REJECTED' ? 'This edition was rejected: correct it in a new edition of the pack, reviewed and approved again.' : 'This edition is already with the authority; record its outcome.', 409);
+  if (!current.amends && packFiling(ctx, current.yearEnd, authority) === 'ACCEPTED') throw new DomainError('FINANCE_PACK_SUBMITTED', 'Companies House has already accepted accounts for this year: correcting them is an amended edition.', 409);
+  const earlier = current.submissions.find((entry) => entry.authority === authority && entry.state !== 'NOT_DELIVERED');
+  if (earlier) throw new DomainError('FINANCE_PACK_SUBMITTED', earlier.state === 'REJECTED' ? 'This edition was rejected: correct it in a new edition of the pack, reviewed and approved again.' : earlier.channel === 'CONSTRUX_XML_GATEWAY' ? 'This edition was sent through the XML Gateway; fetch its outcome from Companies House.' : 'This edition is already with the authority; record its outcome.', 409);
   const submittedOn = isoDate(input.submittedOn, 'submittedOn');
   if (submittedOn > nowIso().slice(0, 10)) invalid('submittedOn', 'Not in the future');
   const submission: Submission = { authority, channel: oneOf(input.channel, 'channel', ['ACCOUNTANT_EXPORT', 'COMMERCIAL_SOFTWARE'] as const), state: 'SUBMITTED_EXTERNALLY', submittedOn, reference: text(input.reference, 'reference', 3, 120), payloadHash: current.manifestHash, by: ctx.auth.actorId, at: nowIso() };
@@ -327,9 +410,9 @@ export function recordPackOutcome(ctx: EngineContext, id: string, input: { autho
   return save(ctx, current, { eventType: 'FINANCE_PACK_OUTCOME_RECORDED' }, { submissions }, `${authority} ${outcome.toLowerCase()}`);
 }
 
-/** Where an authority's filing of a year's accounts stands, for the obligations calendar. */
+/** Where an authority's filing of a year's accounts stands, for the obligations calendar. A message the gateway refused was never filed. */
 export function packFiling(ctx: EngineContext, yearEnd: string, authority: Authority): Submission['state'] | null {
-  const submissions = packs(ctx).filter((pack) => pack.yearEnd === yearEnd).flatMap((pack) => pack.submissions).filter((entry) => entry.authority === authority);
+  const submissions = packs(ctx).filter((pack) => pack.yearEnd === yearEnd).flatMap((pack) => pack.submissions).filter((entry) => entry.authority === authority && entry.state !== 'NOT_DELIVERED');
   if (submissions.some((entry) => entry.state === 'ACCEPTED')) return 'ACCEPTED';
   return submissions.at(-1)?.state ?? null;
 }
@@ -359,6 +442,6 @@ export function packOverview(ctx: EngineContext) {
     years,
     packs: packs(ctx).map((pack) => ({ ...pack, gates: pack.status === 'SUPERSEDED' ? [] : packGates(ctx, pack.id).gates })),
     artifactKinds: ARTIFACT_KINDS,
-    label: 'Accountant export, filed outside CONSTRUX. CONSTRUX does not generate iXBRL and is not recognised by HMRC or Companies House for filing.',
+    label: COMPANIES_HOUSE_LABEL,
   };
 }
