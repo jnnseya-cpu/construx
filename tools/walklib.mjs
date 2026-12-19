@@ -12,6 +12,7 @@
  */
 
 import { strict as assert } from 'node:assert';
+import { existsSync } from 'node:fs';
 
 export const log = (...parts) => process.stdout.write(parts.join(' ') + '\n');
 
@@ -271,6 +272,17 @@ export async function apiCall(base, method, path, token, payload) {
   return { status: response.status, body: text ? JSON.parse(text) : undefined, text };
 }
 
+/**
+ * How every tool launches Chromium. `CHROMIUM_PATH` (or the older `CHROMIUM`)
+ * names a binary; otherwise the pre-installed `/opt/pw-browsers/chromium`
+ * link is used where it exists, and otherwise the driver's own download (what
+ * CI installs). Never a versioned path: the build number moves with the image.
+ */
+export function launchOptions() {
+  const binary = process.env.CHROMIUM_PATH ?? process.env.CHROMIUM ?? '/opt/pw-browsers/chromium';
+  return { ...(existsSync(binary) ? { executablePath: binary } : {}), args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'] };
+}
+
 /** A browser, configured the way every walk needs it. */
 export async function openBrowser() {
   let chromium;
@@ -288,10 +300,7 @@ export async function openBrowser() {
     );
     process.exit(1);
   }
-  const browser = await chromium.launch({
-    executablePath: process.env.CHROMIUM ?? '/opt/pw-browsers/chromium-1194/chrome-linux/chrome',
-    args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
-  });
+  const browser = await chromium.launch(launchOptions());
   const page = await browser.newPage({ viewport: { width: 1600, height: 1100 } });
   const notices = [];
   page.on('pageerror', (e) => notices.push(`PAGEERROR ${e.message}`));

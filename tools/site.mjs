@@ -33,6 +33,7 @@
  *
  * Exit code 1 if a link is broken or anything clips.
  */
+import { launchOptions } from './walklib.mjs';
 let chromium;
 try {
   ({ chromium } = await import('playwright-core'));
@@ -67,10 +68,7 @@ const PAGES = process.argv[2] ? process.argv[2].split(',') : [...STANDING, ...(a
 // so far were both in the gaps between the obvious breakpoints.
 const WIDTHS = [1440, 1024, 820, 760, 500, 390];
 
-const browser = await chromium.launch({
-  executablePath: '/opt/pw-browsers/chromium-1194/chrome-linux/chrome',
-  args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
-});
+const browser = await chromium.launch(launchOptions());
 
 let failures = 0;
 

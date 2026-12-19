@@ -42823,8 +42823,14 @@ obligations calendar lists VAT and CIS periods once they have ended.
   nominal value is recorded whole to 3000 — split it by journal); prepayments,
   accruals, provisions and write-offs remain manual journals and the sales
   ledger's own write-off.
-**Recorded, not fixed (unrelated to the add-on):** `tools/walk.mjs` launches
-Chromium from a hardcoded `/opt/pw-browsers/chromium-1194/…` path, so it fails
-wherever another build is installed; the other walks read
-`CHROMIUM_PATH` or `/opt/pw-browsers/chromium`. It is not run in CI. Run here
-against the installed browser, it passed every screen for the PM.
+**Fixed: the browser tools launch whatever Chromium is installed.**
+`tools/walk.mjs`, `handset.mjs`, `inputs.mjs`, `outbox.mjs`, `site.mjs` and
+`walklib.mjs`'s `openBrowser` launched Chromium from a hardcoded
+`/opt/pw-browsers/chromium-1194/…` path, so they failed wherever another build
+was installed. They now share `launchOptions()` in `tools/walklib.mjs`:
+`CHROMIUM_PATH` (or the older `CHROMIUM`), else the `/opt/pw-browsers/chromium`
+link where it exists, else the driver's own download (what CI installs).
+`inputs.mjs` also defaulted to the identity label "Project Manager", which
+matches no sign-in card (the chips read `PM`) — the same stale default once
+fixed in `walk.mjs` — and now defaults to `pm@meridian.example`. Each of the
+five was run here against the installed browser and finished clean.

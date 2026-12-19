@@ -37,6 +37,7 @@ try {
   process.exit(1);
 }
 
+import { launchOptions } from './walklib.mjs';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -140,10 +141,7 @@ log('gateway up\n');
 
 // --------------------------------------------------------------- the browser
 
-const browser = await chromium.launch({
-  executablePath: '/opt/pw-browsers/chromium-1194/chrome-linux/chrome',
-  args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
-});
+const browser = await chromium.launch(launchOptions());
 const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
 const pageErrors = [];
 page.on('pageerror', (error) => pageErrors.push(`PAGEERROR ${error.message}`));

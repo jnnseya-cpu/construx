@@ -19,6 +19,7 @@
  * `playwright-core` is deliberately NOT in package.json — see `tools/walk.mjs`.
  *   npm install --no-save playwright-core
  */
+import { launchOptions } from './walklib.mjs';
 let chromium;
 try {
   ({ chromium } = await import('playwright-core'));
@@ -45,10 +46,7 @@ const SHOT = process.argv[4] === 'shots';
 // handset, and the one the layout has least room in.
 const VIEWPORT = { width: 390, height: 844 };
 
-const b = await chromium.launch({
-  executablePath: '/opt/pw-browsers/chromium-1194/chrome-linux/chrome',
-  args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
-});
+const b = await chromium.launch(launchOptions());
 const p = await b.newPage({
   viewport: VIEWPORT,
   deviceScaleFactor: SHOT ? 2 : 1,

@@ -6,6 +6,7 @@
  * verification utility rather than part of the platform, so it asks for the
  * package when it needs one instead of making everyone carry it.
  */
+import { launchOptions } from './walklib.mjs';
 let chromium;
 try {
   ({ chromium } = await import('playwright-core'));
@@ -31,10 +32,7 @@ const SHOT = process.argv[4] === 'shots';
 /** Prefix so a second role's capture does not overwrite the first's. */
 const PREFIX = process.argv[5] ? `${process.argv[5]}-` : '';
 
-const b = await chromium.launch({
-  executablePath: '/opt/pw-browsers/chromium-1194/chrome-linux/chrome',
-  args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
-});
+const b = await chromium.launch(launchOptions());
 const p = await b.newPage({ viewport: { width: 1560, height: 1000 }, deviceScaleFactor: SHOT ? 2 : 1 });
 const errors = [];
 p.on('pageerror', e => errors.push(`PAGEERROR ${e.message}`));

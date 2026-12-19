@@ -6,6 +6,7 @@
  * verification utility rather than part of the platform, so it asks for the
  * package when it needs one instead of making everyone carry it.
  */
+import { launchOptions } from './walklib.mjs';
 let chromium;
 try {
   ({ chromium } = await import('playwright-core'));
@@ -18,8 +19,9 @@ try {
   process.exit(1);
 }
 const log = (...a) => process.stdout.write(a.join(' ') + '\n');
-const ROLE = process.argv[2] ?? 'Project Manager';
-const b = await chromium.launch({ executablePath: '/opt/pw-browsers/chromium-1194/chrome-linux/chrome', args: ['--no-sandbox','--disable-dev-shm-usage','--disable-gpu'] });
+// An email is an identifier; the role chips read `PM`, so a role label matched no identity.
+const ROLE = process.argv[2] ?? 'pm@meridian.example';
+const b = await chromium.launch(launchOptions());
 const p = await b.newPage({ viewport: { width: 1560, height: 1000 } });
 const errors = []; p.on('pageerror', e => errors.push(`PAGEERROR ${e.message}`));
 await p.goto('http://localhost:8123/app', { waitUntil: 'domcontentloaded' });
