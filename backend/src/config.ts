@@ -518,6 +518,26 @@ export const config = {
     timeoutMs: num('HMRC_TIMEOUT_MS', 30_000),
   },
 
+  /**
+   * Payroll providers a company pulls finished pay runs from
+   * (`domain/finance/payrollproviders.ts`). Staffology is reached with the
+   * company's own API key, which it enters and which is held sealed, so it
+   * needs nothing here but where the API is. Xero Payroll UK is OAuth 2.0: the
+   * deployment registers one app with Xero (developer.xero.com) whose redirect
+   * URI is `PUBLIC_BASE_URL` + `/v1/finance/payroll/providers/xero/callback`,
+   * and is off until both credentials are set. The base URLs change only to
+   * point a test at a stand-in.
+   */
+  payrollProviders: {
+    staffologyBaseUrl: str('STAFFOLOGY_BASE_URL', 'https://api.staffology.co.uk'),
+    xeroClientId: str('XERO_CLIENT_ID', ''),
+    xeroClientSecret: str('XERO_CLIENT_SECRET', ''),
+    xeroLoginUrl: str('XERO_LOGIN_URL', 'https://login.xero.com'),
+    xeroIdentityUrl: str('XERO_IDENTITY_URL', 'https://identity.xero.com'),
+    xeroApiUrl: str('XERO_API_URL', 'https://api.xero.com'),
+    timeoutMs: num('PAYROLL_PROVIDER_TIMEOUT_MS', 30_000),
+  },
+
   objectStore: {
     endpoint: str('OBJECT_STORE_ENDPOINT', ''),
     region: str('OBJECT_STORE_REGION', 'us-east-1'),
@@ -2507,6 +2527,9 @@ export function productionSafetyWarnings(): ProductionWarning[] {
         if (hmrcParts.some((part) => part !== '') && hmrcParts.some((part) => part === '')) {
           advise('HMRC_CLIENT_ID, HMRC_CLIENT_SECRET, HMRC_REDIRECT_URI and HMRC_VENDOR_PUBLIC_IP are not all set — filing VAT returns with HMRC is off until every one is');
         }
+      }
+      if ((config.payrollProviders.xeroClientId === '') !== (config.payrollProviders.xeroClientSecret === '')) {
+        advise('XERO_CLIENT_ID and XERO_CLIENT_SECRET are set one without the other — connecting Xero Payroll UK is off until both are');
       }
       const raw = (process.env.LEDGER_POSTGRES_MODE ?? '').trim().toLowerCase();
       if (raw !== '' && raw !== 'off' && raw !== 'mirror' && raw !== 'primary' && raw !== 'follower') {

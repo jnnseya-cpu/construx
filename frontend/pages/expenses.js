@@ -18,6 +18,7 @@ const TABS = [
   ['claims', 'My claims'],
   ['approvals', 'Waiting for me'],
   ['vehicles', 'My vehicles'],
+  ['payslips', 'My payslips'],
 ];
 let tab = 'claims';
 /** The claim whose detail is open, and one to reopen after the page is drawn again (a receipt just read). */
@@ -489,6 +490,21 @@ function vehiclesCard(mine, may) {
   </section>`;
 }
 
+/** Your payslips from runs calculated here, once each run is approved. */
+function payslipsCard(payslips) {
+  if (payslips.error) return notice(payslips.error.message ?? String(payslips.error), payslips.error.status === 403 ? 'warn' : 'err');
+  return html`<section class="card" aria-labelledby="exp-pay-h">
+    <h2 id="exp-pay-h">My payslips</h2>
+    <p class="metric-sub">Each pay run calculated by your company’s payroll in CONSTRUX, once the controller has approved it. Only you and payroll read your payslip. Pay run by a separate payroll provider is on that provider’s payslip.</p>
+    ${table({
+      headers: ['Paid', 'Tax period', 'Gross', 'Net', ''],
+      align: ['', '', 'right', 'right', ''],
+      empty: 'No payslips here yet',
+      rows: payslips.payslips.map((slip) => [date(slip.payDate), `${slip.taxPeriod} of ${slip.taxYear}`, pounds(slip.grossMinor), pounds(slip.netPayMinor), html`<button class="btn quiet sm" data-exp-payslip="${slip.payRunId}|${slip.employeeId}">Download</button>`]),
+    })}
+  </section>`;
+}
+
 export async function expenses(root) {
   const mine = await api.read('/v1/finance/expenses/mine', 'FINANCE_EXPENSES').catch((error) => ({ error }));
   if (mine.error) {
@@ -508,6 +524,7 @@ export async function expenses(root) {
   const queue = tab === 'approvals' ? await api.get('/v1/finance/expenses/approvals').catch((error) => ({ error })) : null;
   // The price of reading a photographed receipt, or that none can be read here — shown before anybody asks.
   const reading = tab === 'claims' ? await api.get('/v1/finance/expenses/receipt-reading/estimate').catch((error) => ({ error })) : null;
+  const payslips = tab === 'payslips' ? await api.get('/v1/finance/payslips/mine').catch((error) => ({ error })) : null;
 
   render(
     root,
@@ -518,7 +535,8 @@ export async function expenses(root) {
       </div>
       ${tab === 'claims' ? claimsCard(mine, may) : ''}
       ${tab === 'approvals' ? (queue.error ? notice(queue.error.message, queue.error.status === 403 ? 'warn' : 'err') : approvalsCard(queue)) : ''}
-      ${tab === 'vehicles' ? vehiclesCard(mine, may) : ''}`,
+      ${tab === 'vehicles' ? vehiclesCard(mine, may) : ''}
+      ${tab === 'payslips' ? payslipsCard(payslips) : ''}`,
   );
 
   const all = () => [...mine.claims, ...(queue && !queue.error ? [...queue.manager, ...queue.finance, ...queue.payments, ...queue.cards, ...queue.recoveries] : [])];
@@ -870,6 +888,16 @@ export async function expenses(root) {
     if (tabButton) {
       tab = tabButton.dataset.expTab;
       await draw();
+      return;
+    }
+    const payslip = event.target.closest('[data-exp-payslip]');
+    if (payslip) {
+      const [payRunId, employeeId] = payslip.dataset.expPayslip.split('|');
+      try {
+        await api.download(`/v1/finance/pay-runs/${encodeURIComponent(payRunId)}/payslips/${encodeURIComponent(employeeId)}`, {});
+      } catch (error) {
+        toast('Not downloaded', error.message ?? String(error), 'err');
+      }
       return;
     }
     if (event.target.closest('[data-exp-close]')) {

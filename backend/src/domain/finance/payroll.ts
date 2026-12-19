@@ -1,10 +1,14 @@
 /**
  * Payroll in the books (specification §10.1, §12.3, §13.2 C05).
  *
- * CONSTRUX does not calculate pay: the payroll provider is authoritative for
- * pay, PAYE, NIC and RTI. Payroll imports each pay run's approved summary —
- * gross pay, employer NIC and pension, what was deducted from employees and the
- * net pay — which must add up, once per provider reference. The employer's
+ * A pay run reaches the books by one of three doors, all into the same record
+ * and the same approval: payroll **imports** a provider's approved summary by
+ * hand; payroll **pulls** a finished run from a connected provider
+ * (`payrollproviders.ts` — Staffology or Xero Payroll UK), once per provider
+ * run; or payroll **calculates** it here (`paye.ts`, from the employees'
+ * records and HMRC's rates). Each run's summary — gross pay, employer NIC and
+ * pension, what was deducted from employees and the net pay — must add up,
+ * once per provider reference. The employer's
  * cost (gross, employer NIC, employer pension) is spread across projects by
  * the hours each worked, as payroll states them from approved timesheets, and
  * the rest to head office. Employee deductions are liabilities, never a second
@@ -56,6 +60,8 @@ export type PayRun = {
   allocations: Array<{ projectId: string | null; hoursHundredths: number; costMinor: number }>;
   allocationBasis: string;
   fileHash?: string;
+  /** Where the run came from when it was not keyed in: calculated here, or pulled from a provider's API. */
+  origin?: { kind: 'CALCULATED'; calculationId: string; linesHash: string } | { kind: 'PROVIDER_API'; provider: string; providerRunId: string; draftId: string };
   contentHash: string;
   status: 'IMPORTED' | 'POSTED' | 'REJECTED';
   importedBy: string;
@@ -82,25 +88,33 @@ function requireRun(ctx: EngineContext, id: string) {
   return found;
 }
 
-export function importPayRun(
-  ctx: EngineContext,
-  input: {
-    provider: string;
-    providerReference: string;
-    reportReference: string;
-    periodStart: string;
-    periodEnd: string;
-    payDate: string;
-    totals: PayRunTotals;
-    allocations: Array<{ projectId?: string | null; hours: number }>;
-    allocationBasis: string;
-    fileHash?: string;
-  },
-): PayRun {
+export type PayRunInput = {
+  provider: string;
+  providerReference: string;
+  reportReference: string;
+  periodStart: string;
+  periodEnd: string;
+  payDate: string;
+  totals: PayRunTotals;
+  allocations: Array<{ projectId?: string | null; hours: number }>;
+  allocationBasis: string;
+  fileHash?: string;
+};
+
+export function importPayRun(ctx: EngineContext, input: PayRunInput): PayRun {
   guard(ctx, 'C');
   personOnly(ctx, 'Importing a pay run');
   requireFunction(ctx, 'PAYROLL', 'Importing a pay run');
   requireSettings(ctx);
+  return recordPayRun(ctx, input);
+}
+
+/**
+ * The one way a pay run is recorded, whichever door it came through: checked
+ * to add up, once per provider reference, its employer cost spread by hours.
+ * The caller has already applied its own guard and function check.
+ */
+export function recordPayRun(ctx: EngineContext, input: PayRunInput, origin?: PayRun['origin']): PayRun {
   const providerReference = text(input.providerReference, 'providerReference', 2, 80);
   if (payRuns(ctx).some((run) => run.providerReference === providerReference && run.status !== 'REJECTED')) {
     throw new DomainError('FINANCE_PAY_RUN_EXISTS', `Pay run ${providerReference} is already imported.`, 409);
@@ -148,13 +162,16 @@ export function importPayRun(
     allocations,
     allocationBasis: text(input.allocationBasis, 'allocationBasis', 10, 1000),
     ...(optionalText(input.fileHash, 'fileHash', 128) ? { fileHash: String(input.fileHash) } : {}),
-    contentHash: hashOf({ providerReference, totals, allocations, payDate }),
+    ...(origin ? { origin } : {}),
+    // A calculated run's hash also covers the employee lines it was calculated
+    // from, so the controller approves exactly those — without reading them.
+    contentHash: hashOf({ providerReference, totals, allocations, payDate, ...(origin ? { origin } : {}) }),
     status: 'IMPORTED',
     importedBy: ctx.auth.actorId,
     importedAt: nowIso(),
     payments: [],
   };
-  write(ctx, { eventType: 'FINANCE_PAY_RUN_IMPORTED', entity: entityOf(ctx, PAY_RUN, run.id), nextState: run, reason: `${totals.headcount} paid ${payDate}` });
+  write(ctx, { eventType: 'FINANCE_PAY_RUN_IMPORTED', entity: entityOf(ctx, PAY_RUN, run.id), nextState: run, reason: `${totals.headcount} paid ${payDate}${origin ? (origin.kind === 'CALCULATED' ? ', calculated here' : `, pulled from ${origin.provider}`) : ''}` });
   return run;
 }
 

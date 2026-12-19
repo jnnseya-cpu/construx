@@ -16,6 +16,14 @@ import type { CapabilityArea } from './roles.ts';
 export type EntityClassification = {
   area: CapabilityArea;
   sensitivity?: DataSensitivity;
+  /**
+   * Read only through the type's own routes, which decide who may see whose.
+   * `classifyEntity` answers such a type as unclassified, so every generic
+   * reader — the entity read, the audit feed, the timeline and replay, the
+   * copilot's grounding, sharing, field sync and lineage — refuses it or
+   * withholds its content, whichever roles the reader holds.
+   */
+  ownRoutesOnly?: true;
 };
 
 export const ENTITY_ACCESS: Record<string, EntityClassification> = {
@@ -1097,8 +1105,18 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   FinanceExpenseClaim: { area: 'FINANCE_EXPENSES', sensitivity: 'COMMERCIAL_L3' },
   // What a receipt said, read for its claimant: the claim's own sensitivity, read by whoever may read the claim.
   FinanceReceiptReading: { area: 'FINANCE_EXPENSES', sensitivity: 'COMMERCIAL_L3' },
+  // An employee's identity, NINO, date of birth, address and pay, and each
+  // run's lines: payroll's alone (and the employee's own payslip), so never
+  // served by a generic reader to whoever holds the finance area.
+  FinancePayrollEmployee: { area: 'FINANCE', sensitivity: 'LEGAL_L4', ownRoutesOnly: true },
+  FinancePayrollCalculation: { area: 'FINANCE', sensitivity: 'LEGAL_L4', ownRoutesOnly: true },
+  // A provider connection holds the company's sealed API key or OAuth tokens;
+  // a pulled run's draft holds the provider's figures before payroll confirms.
+  FinancePayrollProvider: { area: 'FINANCE', sensitivity: 'LEGAL_L4', ownRoutesOnly: true },
+  FinancePayrollProviderDraft: { area: 'FINANCE', sensitivity: 'LEGAL_L4', ownRoutesOnly: true },
 };
 
 export function classifyEntity(refType: string): EntityClassification | undefined {
-  return ENTITY_ACCESS[refType];
+  const classification = ENTITY_ACCESS[refType];
+  return classification?.ownRoutesOnly ? undefined : classification;
 }
