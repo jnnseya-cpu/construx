@@ -353,7 +353,7 @@ function payrunsView(data, may, view) {
   const stockDecider = may.approve && holds(view, 'CONTROLLER', 'DIRECTOR');
   return html`<section class="card" style="margin-bottom:14px" aria-labelledby="fin-pay-h">
       <h2 id="fin-pay-h">Pay runs ${importer ? html`<button class="btn sm" data-fin="payrun-import">Import a pay run</button>` : ''}</h2>
-      <p class="metric-sub">Payroll is calculated by the payroll provider. Its report is imported here with the hours behind each project’s cost, approved by the controller (never the importer) and posted; net pay, PAYE and NIC and the pension are paid against it by their dates.</p>
+      <p class="metric-sub">A run reaches the books one of three ways: calculated here on the Payroll tab, pulled from a connected provider (Staffology or Xero Payroll UK), or imported by hand from a provider’s report. Each comes with the hours behind each project’s cost, is approved by the controller (never whoever recorded it) and posted; net pay, PAYE and NIC and the pension are paid against it by their dates.</p>
       ${data.payroll.error
         ? refused(data.payroll.error)
         : table({
@@ -362,7 +362,7 @@ function payrunsView(data, may, view) {
             empty: 'No pay runs imported',
             rows: data.payroll.map((run) => [
               date(run.payDate),
-              html`${run.provider} ${run.providerReference}<div class="sub">${run.totals.headcount} people · imported by ${nameOf(view, run.importedBy)}</div>`,
+              html`${run.provider} ${run.providerReference}<div class="sub">${run.totals.headcount} people · ${run.origin?.kind === 'CALCULATED' ? 'calculated' : run.origin?.kind === 'PROVIDER_API' ? 'pulled' : 'imported'} by ${nameOf(view, run.importedBy)}</div>`,
               pounds(run.totals.grossMinor),
               pounds(run.totals.grossMinor + run.totals.employerNicMinor + run.totals.employerPensionMinor),
               status(run.status),
@@ -665,7 +665,7 @@ function parseAdjustments(text) {
 }
 
 /** Hours per project as typed: `project name or id | hours`; `office` for head office. */
-function parseAllocations(text) {
+export function parseAllocations(text) {
   return String(text ?? '')
     .split('\n')
     .map((line) => line.trim())
@@ -913,7 +913,7 @@ export function closeCommands(data, view) {
         intent: 'Approving posts the cost to each project by its hours and the liabilities to the staff, HMRC and the pension scheme.',
         path: `/v1/finance/pay-runs/${encodeURIComponent(button.dataset.id)}/decision`,
         submitLabel: 'Record the decision',
-        brief: run ? String(html`${run.provider} ${run.providerReference} · ${run.periodStart} to ${run.periodEnd}, paid ${run.payDate} · gross ${exact(run.totals.grossMinor)} · employer NIC ${exact(run.totals.employerNicMinor)} · employer pension ${exact(run.totals.employerPensionMinor)} · net ${exact(run.totals.netPayMinor)} · ${run.totals.headcount} people · ${run.allocations.length} allocation(s): ${run.allocationBasis}`) : '',
+        brief: run ? String(html`${run.provider} ${run.providerReference}${run.origin?.kind === 'CALCULATED' ? ' (calculated here: the hash you approve covers every employee’s line, which payroll alone reads)' : run.origin?.kind === 'PROVIDER_API' ? ` (pulled from ${run.origin.provider}, run ${run.origin.providerRunId})` : ''} · ${run.periodStart} to ${run.periodEnd}, paid ${run.payDate} · gross ${exact(run.totals.grossMinor)} · employer NIC ${exact(run.totals.employerNicMinor)} · employer pension ${exact(run.totals.employerPensionMinor)} · net ${exact(run.totals.netPayMinor)} · ${run.totals.headcount} people · ${run.allocations.length} allocation(s): ${run.allocationBasis}`) : '',
         fields: [{ name: 'decision', label: 'Decision', type: 'select', options: options(['APPROVE', 'REJECT']) }, ...note('What you agreed it to')],
         transform: (v) => ({ decision: v.decision, contentHash: button.dataset.hash, note: v.note }),
       };

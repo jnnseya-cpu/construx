@@ -1,5 +1,5 @@
 import { config } from '../config.ts';
-import { ENTITY_ACCESS } from '../identity/entityAccess.ts';
+import { classifyEntity } from '../identity/entityAccess.ts';
 import { evaluateAccess } from '../identity/abac.ts';
 import type { AuthContext } from '../identity/auth.ts';
 import type { GoldenThreadLedger } from './ledger.ts';
@@ -219,7 +219,7 @@ export function lineage(
     const cached = readableCache.get(ref.refType);
     if (cached) return cached;
 
-    const classification = ENTITY_ACCESS[ref.refType];
+    const classification = classifyEntity(ref.refType);
     if (!classification) {
       // An unmapped type is not readable, the same rule the generic entity read
       // runs on. A new entity type declares where it belongs before it is served.

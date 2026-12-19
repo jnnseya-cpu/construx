@@ -42834,3 +42834,123 @@ link where it exists, else the driver's own download (what CI installs).
 matches no sign-in card (the chips read `PM`) — the same stale default once
 fixed in `walk.mjs` — and now defaults to `pm@meridian.example`. Each of the
 five was run here against the installed browser and finished clean.
+
+## 2026-12 UK payroll calculation and payroll-provider links
+
+**Built.** PAYROLL can now calculate a pay run in CONSTRUX or pull one from a
+provider. Both kinds of run land in the same `FinancePayRun` record as an
+imported run, and they share its approval, posting and payment path.
+`recordPayRun()` in `domain/finance/payroll.ts` is the single writer; the run's
+`origin` says CALCULATED or PROVIDER_API, and its content hash covers that
+origin. PAYROLL prepares a run; a controller who did not prepare it approves it
+(SEGREGATION_OF_DUTIES).
+
+- **Rules** (`payrollrules.ts`): only 2026-27 is held (version `PAYE-2026-27`,
+  6 Apr 2026 to 5 Apr 2027). This covers:
+  - income tax bands for the rest of the UK, Wales and Scotland, and the D-code
+    rates;
+  - weekly, monthly and annual NIC thresholds and rates (8% / 2% employee,
+    1.85% reduced rate for letter B, 2% deferred for J/Z, 15% employer);
+  - student loan Plans 1/2/4/5 and the postgraduate loan;
+  - auto-enrolment qualifying-earnings bands.
+
+  Each figure has a source in a comment. A pay date in any other tax year is
+  refused with `FINANCE_PAYE_RATES_NOT_CONFIGURED`.
+- **Calculation** (`payrollcalc.ts`, pure functions):
+  - tax codes L/M/N/T, 0T, BR, D0/D1/D2, NT, K with the 50% overriding limit,
+    S/C prefixes, W1/M1 and week 53;
+  - cumulative PAYE using HMRC's published table method;
+  - NIC letters A, B, C, H, J, M, Z, X, V per period, and annual earnings
+    periods for directors;
+  - student and postgraduate loans;
+  - pensions as relief at source or net pay arrangement, on qualifying earnings
+    or on all pay;
+  - weekly, fortnightly, four-weekly and monthly frequencies.
+- **Employees and runs** (`paye.ts`):
+  - employees with starter information (A/B/C, a P45 or none, which gives the
+    emergency code), tax-code changes, details and leavers (P45 figures);
+  - `prepareCalculatedRun` builds a run with provider reference
+    `CALC-{freq}-{taxYear}-{period}`.
+  - **FPS feed:** `payRunEmployeeLines(ctx, payRunId)` returns
+    `PayrollEmployeeLine[]`, one per employee per run. Each line carries the
+    identity fields, tax code and basis, NIC letter, pay, tax, NIC by band,
+    loans, pension and year-to-date totals. This is the data an RTI FPS is
+    built from.
+  - P32-style monthly summary (`p32`), payslip PDFs for PAYROLL, and
+    `GET /v1/finance/payslips/mine` for the employee: their own payslips only,
+    on the *My payslips* tab in Expenses.
+- **Providers** (`payrollproviders.ts`):
+  - Staffology uses an API key over Basic auth. Xero Payroll UK uses the OAuth
+    2.0 authorisation code flow with token refresh and organisation choice.
+  - Credentials are sealed with `sealValue('payroll-provider', …)` and never
+    returned.
+  - Config is in `config.ts` / `.env.example` (`STAFFOLOGY_BASE_URL`,
+    `XERO_CLIENT_ID`, `XERO_CLIENT_SECRET`, `XERO_*_URL`,
+    `PAYROLL_PROVIDER_TIMEOUT_MS`). It is off when unset, and an advisory is
+    raised when half-set.
+  - A pulled run becomes a draft, and PAYROLL confirms it. Gross, net,
+    headcount and dates are locked from the provider. Each provider run id is
+    recorded once (`{provider}:{runId}`); a second pull is refused unless the
+    earlier run was rejected.
+  - Only closed Staffology runs and posted Xero runs are accepted. Figures that
+    do not add up, or are not whole pence, are refused.
+- **Privacy:**
+  - The four new entity types (`FinancePayrollEmployee`,
+    `FinancePayrollCalculation`, `FinancePayrollProvider` and
+    `FinancePayrollProviderDraft`) are LEGAL_L4 with the new
+    `ownRoutesOnly: true` flag.
+  - `classifyEntity()` returns undefined for them, so the generic readers
+    refuse them or withhold their content. Those readers are the audit feed
+    (`visibleTo`), the entity, replay and timeline routes, AI grounding,
+    sharing, sync and lineage (which now calls `classifyEntity`).
+  - They are readable only through the payroll routes, by PAYROLL. The
+    employee is the exception and sees their own payslips.
+- **Screen:** a *Payroll* tab (`frontend/pages/financepayroll.js`) with
+  employees, calculation, payslips, the FPS lines, P32 and providers. Pay runs
+  on the close tab show calculated / pulled / imported.
+- **Tests:** `financepayroll.test.ts`, 47 tests:
+  - hand-computed tax for each code type and frequency, W1/M1, K limit and
+    Scotland;
+  - NIC for each letter, with rounding;
+  - loans, pensions and director NIC;
+  - a two-month company run that is rejected, recalculated, approved, posted
+    and paid, with segregation enforced;
+  - FPS lines, leaver, P32 and payslips;
+  - Staffology and Xero against stand-in HTTP servers (token rotation, two
+    organisations, duplicate refusal);
+  - HTTP refusals on the generic entity route.
+
+**Limits, stated plainly.**
+- The 2026-27 figures were taken from search summaries of the published HMRC,
+  Scottish Government and Welsh Government rates, because gov.uk was not
+  reachable from the build environment.
+- The PAYE rounding follows HMRC's documented table method. It has **not** been
+  validated against HMRC's Basic PAYE Tools or its test data.
+- The Staffology and Xero field mappings follow their published API references
+  and have **not** been run against a live account. The Xero split between
+  pension and other deductions is confirmed by PAYROLL on the draft.
+- The pending Xero consent is held in process memory for 10 minutes, so the
+  consent has to finish on the same process that started it.
+- Nothing here is recognised by HMRC, and no claim of recognition is made.
+
+**Refused as specialist** (`FINANCE_PAYROLL_SPECIALIST`), for a bureau or the
+provider:
+- statutory payments (SSP, SMP, SPP, ShPP, SAP, SPBP);
+- salary sacrifice; benefits in kind and payrolled benefits; attachment
+  orders;
+- freeport, investment-zone and mariner NIC letters; an NIC letter change
+  mid-year;
+- a director appointed in-year, and a director with student loans;
+- pay after leaving; supplementary runs; net-refund runs;
+- Xero reimbursements and earlier-year updates;
+- more than one undergraduate loan plan.
+
+**Not built (and not claimed):** RTI submission to HMRC, meaning FPS and EPS.
+The per-employee lines above are its input; the submission itself is not
+built.
+
+**Recorded, not fixed (pre-existing):** the older `FINANCE_PERSONAL` types,
+such as `FinanceEmployeeBank` (COMMERCIAL_L3), are kept off the generic entity
+route. However, their event diffs still reach generic event readers for anyone
+with FINANCE read. Marking them `ownRoutesOnly` would close this, but that
+change reaches existing behaviour and is outside this change.

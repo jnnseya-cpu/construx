@@ -5,6 +5,7 @@ import { can, draw, state } from '../app.js';
 import { ASSIST_TABS, assistClick, assistCommands, assistView, loadAssist } from './financeassist.js';
 import { CORPORATE_TABS, corporateCommands, corporateView, loadCorporate } from './financecorporate.js';
 import { CLOSE_TABS, closeChange, closeClick, closeCommands, closeView, loadClose } from './financeclose.js';
+import { PAYROLL_TABS, loadPayroll, payrollChange, payrollClick, payrollCommands, payrollView } from './financepayroll.js';
 import { COMMERCIAL_TABS, commercialClick, commercialCommands, commercialView, loadCommercial } from './financecommercial.js';
 import { OPS_TABS, loadOps, opsClick, opsCommands, opsView } from './financeops.js';
 import { BUDGET_TABS, MORE_REPORT_BUTTONS, budgetCommands, budgetView, loadBudget, remember, reportsClick } from './financereports.js';
@@ -30,6 +31,7 @@ const TABS = [
   ['chart', 'Chart of accounts'],
   ...COMMERCIAL_TABS,
   ...CLOSE_TABS,
+  ...PAYROLL_TABS,
   ...OPS_TABS,
   ...ASSIST_TABS,
 ];
@@ -327,6 +329,7 @@ export async function finance(root) {
   const ops = OPS_TABS.some(([id]) => id === tab) ? await loadOps(tab) : null;
   const commercial = COMMERCIAL_TABS.some(([id]) => id === tab) ? await loadCommercial(tab) : null;
   const close = CLOSE_TABS.some(([id]) => id === tab) ? await loadClose(tab) : null;
+  const payroll = PAYROLL_TABS.some(([id]) => id === tab) && view.settings ? await loadPayroll() : null;
   const assist = ASSIST_TABS.some(([id]) => id === tab) ? await loadAssist() : null;
   const budget = BUDGET_TABS.some(([id]) => id === tab) && view.settings ? await loadBudget() : null;
   const corporate = CORPORATE_TABS.some(([id]) => id === tab) && view.settings ? await loadCorporate() : null;
@@ -347,6 +350,7 @@ export async function finance(root) {
       ${tab === 'chart' ? chartCard(chart.accounts, may, view.settings) : ''}
       ${commercial ? commercialView(tab, commercial, may, view) : ''}
       ${close ? closeView(tab, close, may, view) : ''}
+      ${PAYROLL_TABS.some(([id]) => id === tab) ? (payroll ? payrollView(payroll, may, view) : notice('Set up the books first.', 'info')) : ''}
       ${ops ? opsView(tab, ops, may, view) : ''}
       ${assist ? (view.settings ? assistView(assist, may, view) : notice('Set up the books first.', 'info')) : ''}`,
   );
@@ -358,6 +362,7 @@ export async function finance(root) {
     ...(ops ? opsCommands(ops, view) : {}),
     ...(commercial ? commercialCommands(commercial, view) : {}),
     ...(close ? closeCommands(close, view) : {}),
+    ...(payroll ? payrollCommands(payroll, view) : {}),
     ...(assist ? assistCommands(assist, view) : {}),
     ...(budget ? budgetCommands(budget, view) : {}),
     ...(corporate ? corporateCommands(corporate, view) : {}),
@@ -609,6 +614,7 @@ export async function finance(root) {
 
   root.addEventListener('change', (event) => {
     closeChange(event, draw).catch((error) => toast('Not read', error.message ?? String(error), 'err'));
+    payrollChange(event, draw).catch((error) => toast('Not read', error.message ?? String(error), 'err'));
   });
   root.addEventListener('click', async (event) => {
     const tabButton = event.target.closest('[data-fin-tab]');
@@ -648,6 +654,12 @@ export async function finance(root) {
     if (await opsClick(event, root, draw)) return;
     if (await commercialClick(event, root, draw)) return;
     if (await closeClick(event, root, draw)) return;
+    try {
+      if (await payrollClick(event, root, draw)) return;
+    } catch (error) {
+      toast('Not done', error.message ?? String(error), 'err');
+      return;
+    }
     if (await assistClick(event, root)) return;
     const finButton = event.target.closest('[data-fin]');
     if (!finButton) return;

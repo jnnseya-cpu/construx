@@ -408,6 +408,8 @@ import * as finIc from '../domain/finance/intercompany.ts';
 import * as finObligations from '../domain/finance/obligations.ts';
 import * as finPack from '../domain/finance/pack.ts';
 import * as finPayroll from '../domain/finance/payroll.ts';
+import * as finPaye from '../domain/finance/paye.ts';
+import * as finPayrollProviders from '../domain/finance/payrollproviders.ts';
 import * as finStock from '../domain/finance/inventory.ts';
 import * as finVat from '../domain/finance/vat.ts';
 import * as finCalc from '../domain/finance/calc.ts';
@@ -2193,8 +2195,11 @@ const FINANCE_PERSONAL = new Set([
   'FinanceBenefitRule',
   'FinanceBenefitExport',
   'FinanceTaxRegistration',
+  'FinancePayrollEmployee',
+  'FinancePayrollCalculation',
+  'FinancePayrollProviderDraft',
 ]);
-const CREDENTIAL_BEARING = new Set(['WebhookSubscription', 'ApiKey', 'IdentityProvider', 'ScimToken', 'Device', 'Passkey', 'Authenticator', 'BidOnBid', 'BidOnEngagement']);
+const CREDENTIAL_BEARING = new Set(['WebhookSubscription', 'ApiKey', 'IdentityProvider', 'ScimToken', 'Device', 'Passkey', 'Authenticator', 'BidOnBid', 'BidOnEngagement', 'FinancePayrollProvider']);
 
 function entityReadGate(
   platform: Platform,
@@ -2204,20 +2209,20 @@ function entityReadGate(
   const projectId = ctx.params.projectId as string;
   const refType = ctx.params.refType as string;
 
-  const classification = classifyEntity(refType);
-  if (!classification) throw new NotFoundError(`No entity type named ${refType}`);
   // Records that hold a credential, even sealed or hashed, are read through
   // their own routes, which withhold it. Here the whole state came back, and a
   // reader of the company's records read its webhook signing secrets.
   if (CREDENTIAL_BEARING.has(refType)) {
     throw new ForbiddenError(`${refType} records are read through their own routes, which withhold the credential they hold`, 'CREDENTIAL_RECORD');
   }
-  // A person's claims, bank details, car and benefits are read through the
-  // finance routes, which show them to that person, their reviewer and the
+  // A person's claims, bank details, car, benefits and pay are read through
+  // the finance routes, which show them to that person, their reviewer and the
   // finance functions — not to everybody who holds the area.
   if (FINANCE_PERSONAL.has(refType)) {
     throw new ForbiddenError(`${refType} records are read through the finance routes, which apply who may see whose`, 'FINANCE_PERSONAL_RECORD');
   }
+  const classification = classifyEntity(refType);
+  if (!classification) throw new NotFoundError(`No entity type named ${refType}`);
 
   // An external member is confined to the projects their membership names; this
   // family of routes takes the project id straight from the path, so the
@@ -14070,6 +14075,169 @@ export const ROUTES: Route[] = [
     description: 'Record a payment of a pay run’s net pay, PAYE and NIC, pension or other deductions',
     schema: { type: 'object', required: ['kind', 'paidOn', 'bankReference', 'amountMinor'], properties: { kind: { type: 'string', enum: ['NET', 'HMRC', 'PENSION', 'OTHER'] }, paidOn: { type: 'string', maxLength: 10 }, bankReference: { type: 'string', minLength: 3, maxLength: 120 }, amountMinor: { type: 'integer', minimum: 1 } }, additionalProperties: false },
     handler: (platform, ctx) => finPayroll.recordPayRunPayment(tenantContext(platform, ctx), ctx.params.payRunId as string, body(ctx)),
+  },
+  // ------------------------------------------- payroll calculated here (paye.ts)
+  //
+  // An employee's identity, NINO, date of birth, address and pay are payroll's
+  // alone: every route here but the payslips names the PAYROLL function, and
+  // the generic entity read and every event feed withhold these records.
+  {
+    method: 'GET',
+    pattern: '/v1/finance/payroll/employees',
+    readOnly: true,
+    description: 'The employees on payroll with their tax code, NIC letter, loans, pension, year to date and, for a leaver, the P45 figures; and the calculated runs line by line (payroll only)',
+    handler: (platform, ctx) => finPaye.payrollEmployeesView(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/payroll/employees',
+    description: 'Add an employee to payroll: identity as HMRC holds it, the starter checklist statement or the P45, NIC letter, loans, pension and pay frequency',
+    schema: { type: 'object', required: ['payrollId', 'forename', 'surname', 'dateOfBirth', 'gender', 'address', 'startDate', 'frequency', 'hoursBand', 'niCategory', 'starter'], properties: { payrollId: { type: 'string', minLength: 1, maxLength: 35 }, title: { type: 'string', maxLength: 35 }, forename: { type: 'string', minLength: 1, maxLength: 35 }, surname: { type: 'string', minLength: 1, maxLength: 35 }, nino: { type: ['string', 'null'], maxLength: 13 }, dateOfBirth: { type: 'string', maxLength: 10 }, gender: { type: 'string', enum: ['M', 'F'] }, address: { type: 'object', required: ['lines', 'postcode'], properties: { lines: { type: 'array', minItems: 2, maxItems: 4, items: { type: 'string', minLength: 1, maxLength: 35 } }, postcode: { type: 'string', minLength: 5, maxLength: 8 } }, additionalProperties: false }, userId: { type: ['string', 'null'], maxLength: 120 }, startDate: { type: 'string', maxLength: 10 }, frequency: { type: 'string', enum: ['WEEKLY', 'FORTNIGHTLY', 'FOUR_WEEKLY', 'MONTHLY'] }, hoursBand: { type: 'string', enum: ['A', 'B', 'C', 'D', 'E'] }, niCategory: { type: 'string', minLength: 1, maxLength: 1 }, director: { type: ['object', 'null'], required: ['appointedOn'], properties: { appointedOn: { type: 'string', maxLength: 10 } }, additionalProperties: false }, studentLoanPlan: { type: ['string', 'null'], enum: ['PLAN_1', 'PLAN_2', 'PLAN_4', 'PLAN_5', null] }, postgraduateLoan: { type: 'boolean' }, pension: { type: ['object', 'null'], required: ['scheme', 'basis', 'method', 'employeeBp', 'employerBp', 'enrolledOn'], properties: { scheme: { type: 'string', minLength: 2, maxLength: 120 }, basis: { type: 'string', enum: ['QUALIFYING', 'ALL'] }, method: { type: 'string', enum: ['RELIEF_AT_SOURCE', 'NET_PAY'] }, employeeBp: { type: 'integer', minimum: 0, maximum: 10000 }, employerBp: { type: 'integer', minimum: 0, maximum: 10000 }, enrolledOn: { type: 'string', maxLength: 10 } }, additionalProperties: false }, starter: { type: 'object', required: ['statement'], properties: { statement: { type: 'string', enum: ['A', 'B', 'C', 'NONE', 'P45'] }, p45: { type: 'object', required: ['leavingDate', 'taxCode', 'previousPayMinor', 'previousTaxMinor'], properties: { leavingDate: { type: 'string', maxLength: 10 }, taxCode: { type: 'string', minLength: 2, maxLength: 12 }, previousPayMinor: { type: 'integer', minimum: 0, maximum: 100000000000 }, previousTaxMinor: { type: 'integer', minimum: 0, maximum: 100000000000 } }, additionalProperties: false } }, additionalProperties: false } }, additionalProperties: false },
+    handler: (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      return finPaye.addEmployee(company, body(ctx), platform.users(company.tenantId).map((user) => ({ id: user.id, name: user.name, roles: user.roles, status: user.status })));
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/payroll/employees/:employeeId/tax-code',
+    description: 'Apply a tax code HMRC sent (P6, P9 or the employee’s P45), from the pay date it takes effect',
+    schema: { type: 'object', required: ['taxCode', 'effectiveFrom', 'reference'], properties: { taxCode: { type: 'string', minLength: 2, maxLength: 12 }, effectiveFrom: { type: 'string', maxLength: 10 }, reference: { type: 'string', minLength: 3, maxLength: 200 } }, additionalProperties: false },
+    handler: (platform, ctx) => finPaye.changeTaxCode(tenantContext(platform, ctx), ctx.params.employeeId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/payroll/employees/:employeeId/details',
+    description: 'Change an employee’s address, hours band, NIC letter (not part-way through a tax year), loans, pension or linked person, with the reason',
+    schema: { type: 'object', required: ['reason'], properties: { address: { type: 'object', required: ['lines', 'postcode'], properties: { lines: { type: 'array', minItems: 2, maxItems: 4, items: { type: 'string', minLength: 1, maxLength: 35 } }, postcode: { type: 'string', minLength: 5, maxLength: 8 } }, additionalProperties: false }, hoursBand: { type: 'string', enum: ['A', 'B', 'C', 'D', 'E'] }, niCategory: { type: 'string', minLength: 1, maxLength: 1 }, studentLoanPlan: { type: ['string', 'null'], enum: ['PLAN_1', 'PLAN_2', 'PLAN_4', 'PLAN_5', null] }, postgraduateLoan: { type: 'boolean' }, pension: { type: ['object', 'null'], required: ['scheme', 'basis', 'method', 'employeeBp', 'employerBp', 'enrolledOn'], properties: { scheme: { type: 'string', minLength: 2, maxLength: 120 }, basis: { type: 'string', enum: ['QUALIFYING', 'ALL'] }, method: { type: 'string', enum: ['RELIEF_AT_SOURCE', 'NET_PAY'] }, employeeBp: { type: 'integer', minimum: 0, maximum: 10000 }, employerBp: { type: 'integer', minimum: 0, maximum: 10000 }, enrolledOn: { type: 'string', maxLength: 10 } }, additionalProperties: false }, userId: { type: ['string', 'null'], maxLength: 120 }, reason: { type: 'string', minLength: 5, maxLength: 500 } }, additionalProperties: false },
+    handler: (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      return finPaye.updateEmployee(company, ctx.params.employeeId as string, body(ctx), platform.users(company.tenantId).map((user) => ({ id: user.id, name: user.name, roles: user.roles, status: user.status })));
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/payroll/employees/:employeeId/leaver',
+    description: 'Record that an employee has left; their P45 figures are shown from their last pay',
+    schema: { type: 'object', required: ['leaveDate', 'reason'], properties: { leaveDate: { type: 'string', maxLength: 10 }, reason: { type: 'string', minLength: 5, maxLength: 500 } }, additionalProperties: false },
+    handler: (platform, ctx) => finPaye.recordLeaver(tenantContext(platform, ctx), ctx.params.employeeId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/payroll/calculations',
+    description: 'Calculate a pay run from the employees’ records and HMRC’s rates for the pay date: tax, NIC, loans and pension for each employee, recorded as a pay run for the controller to approve',
+    schema: { type: 'object', required: ['frequency', 'payDate', 'periodStart', 'periodEnd', 'allocationBasis', 'lines'], properties: { frequency: { type: 'string', enum: ['WEEKLY', 'FORTNIGHTLY', 'FOUR_WEEKLY', 'MONTHLY'] }, payDate: { type: 'string', maxLength: 10 }, periodStart: { type: 'string', maxLength: 10 }, periodEnd: { type: 'string', maxLength: 10 }, allocationBasis: { type: 'string', minLength: 10, maxLength: 1000 }, lines: { type: 'array', minItems: 1, maxItems: 500, items: { type: 'object', required: ['employeeId', 'pay', 'hours'], properties: { employeeId: { type: 'string', minLength: 1, maxLength: 40 }, pay: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'object', required: ['kind', 'amountMinor'], properties: { kind: { type: 'string', minLength: 2, maxLength: 40 }, description: { type: 'string', maxLength: 120 }, amountMinor: { type: 'integer', minimum: 0, maximum: 100000000000 } }, additionalProperties: false } }, hours: { type: 'array', minItems: 1, maxItems: 50, items: { type: 'object', required: ['hours'], properties: { projectId: { type: ['string', 'null'], maxLength: 80 }, hours: { type: 'number', minimum: 0 } }, additionalProperties: false } } }, additionalProperties: false } } }, additionalProperties: false },
+    handler: (platform, ctx) => finPaye.prepareCalculatedRun(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/pay-runs/:payRunId/employee-lines',
+    readOnly: true,
+    description: 'Each employee’s line on a calculated pay run — identity, code, NIC letter and bands, loans, pension, hours band, period and year to date: what a Full Payment Submission reports (payroll only)',
+    handler: (platform, ctx) => ({ lines: finPaye.payRunEmployeeLines(tenantContext(platform, ctx), ctx.params.payRunId as string) }),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/payroll/p32',
+    readOnly: true,
+    description: 'The employer’s PAYE summary for a tax year by tax month, from posted calculated runs: tax, loans, employee and employer NIC, and what is due to HMRC by the 22nd',
+    handler: (platform, ctx) => finPaye.p32(tenantContext(platform, ctx), ctx.query.get('taxYear') ?? ''),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/pay-runs/:payRunId/payslips/:employeeId',
+    binary: true,
+    readOnly: true,
+    description: 'A payslip as a PDF: payroll for any employee’s, an employee for their own once the run is approved',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      return finPaye.payslipPdf(company, ctx.params.payRunId as string, ctx.params.employeeId as string, platform.exports.brandingIfConfigured(company.tenantId) ?? PLATFORM_BRANDING);
+    },
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/payslips/mine',
+    readOnly: true,
+    // The caller's own pay and nobody else's (identity/money.ts).
+    money: 'PUBLISHED',
+    description: 'My payslips: each approved run I was paid in, with gross and net pay',
+    handler: (platform, ctx) => ({ payslips: finPaye.myPayslips(tenantContext(platform, ctx)) }),
+  },
+  // ------------------------------------- payroll providers (payrollproviders.ts)
+  {
+    method: 'GET',
+    pattern: '/v1/finance/payroll/providers',
+    readOnly: true,
+    description: 'Staffology and Xero Payroll UK: whether each is available and connected (never the credential), Xero consents waiting for you, and the runs pulled from them',
+    handler: (platform, ctx) => finPayrollProviders.payrollProvidersView(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/payroll/providers/staffology',
+    description: 'Connect Staffology with the company’s API key and employer id: checked by reading the employer, then held sealed',
+    schema: { type: 'object', required: ['employerId', 'apiKey'], properties: { employerId: { type: 'string', minLength: 3, maxLength: 80 }, apiKey: { type: 'string', minLength: 10, maxLength: 400 } }, additionalProperties: false },
+    handler: (platform, ctx) => finPayrollProviders.connectStaffology(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/payroll/providers/xero/authorise',
+    description: 'Start connecting Xero Payroll UK: the address of Xero’s consent page, valid for ten minutes',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => finPayrollProviders.startXero(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/payroll/providers/xero/callback',
+    public: true,
+    html: true,
+    description: 'Where Xero returns after consent: the code is only held against the consent for the person who started it to finish, signed in — no token is issued and nothing is connected here',
+    handler: (_platform, ctx) => {
+      const answer = finPayrollProviders.xeroCallback({ ...(ctx.query.get('code') ? { code: ctx.query.get('code')! } : {}), ...(ctx.query.get('state') ? { state: ctx.query.get('state')! } : {}), ...(ctx.query.get('error') ? { error: ctx.query.get('error')! } : {}) });
+      return signInPage(answer.ok ? 'Xero has answered' : 'Xero is not connected', `<p>${escapeHtml(answer.message)}</p><p><a href="/app">Back to CONSTRUX</a></p>`);
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/payroll/providers/xero/finish',
+    description: 'Finish connecting Xero: the consent’s code is exchanged and the organisation connected (chosen when the consent covered several); the tokens are held sealed',
+    schema: { type: 'object', required: ['state'], properties: { state: { type: 'string', minLength: 20, maxLength: 200 }, xeroTenantId: { type: 'string', minLength: 8, maxLength: 64 } }, additionalProperties: false },
+    handler: (platform, ctx) => finPayrollProviders.finishXero(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/payroll/providers/xero/runs',
+    description: 'Ask Xero for its posted pay runs, to choose one to pull (refreshes the connection when its access has expired)',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: async (platform, ctx) => ({ runs: await finPayrollProviders.xeroPostedRuns(tenantContext(platform, ctx)) }),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/payroll/providers/:provider/disconnect',
+    description: 'Disconnect a payroll provider: its stored credential is dropped. Revoke the key or the app in the provider too',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => finPayrollProviders.disconnectProvider(tenantContext(platform, ctx), ctx.params.provider as string),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/payroll/provider-runs',
+    description: 'Pull a finished run from a connected provider into a draft: its figures and how they map onto the pay-run summary, once per provider run',
+    schema: { type: 'object', required: ['provider'], properties: { provider: { type: 'string', enum: ['STAFFOLOGY', 'XERO'] }, taxYear: { type: 'string', maxLength: 7 }, frequency: { type: 'string', enum: ['WEEKLY', 'FORTNIGHTLY', 'FOUR_WEEKLY', 'MONTHLY'] }, period: { type: 'integer', minimum: 1, maximum: 56 }, ordinal: { type: 'integer', minimum: 1, maximum: 9 }, payRunId: { type: 'string', minLength: 8, maxLength: 64 } }, additionalProperties: false },
+    handler: async (platform, ctx) => finPayrollProviders.pullProviderRun(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/payroll/provider-runs/:draftId/confirm',
+    description: 'Confirm a pulled run’s split of deductions and employer costs and the hours by project; it is recorded as a pay run for the controller to approve',
+    schema: { type: 'object', required: ['allocations', 'allocationBasis'], properties: { employerNicMinor: { type: 'integer', minimum: 0, maximum: 100000000000 }, employerPensionMinor: { type: 'integer', minimum: 0, maximum: 100000000000 }, employeeTaxNicMinor: { type: 'integer', minimum: 0, maximum: 100000000000 }, employeePensionMinor: { type: 'integer', minimum: 0, maximum: 100000000000 }, otherDeductionsMinor: { type: 'integer', minimum: 0, maximum: 100000000000 }, allocations: { type: 'array', minItems: 1, maxItems: 500, items: { type: 'object', required: ['hours'], properties: { projectId: { type: ['string', 'null'], maxLength: 80 }, hours: { type: 'number', minimum: 0 } }, additionalProperties: false } }, allocationBasis: { type: 'string', minLength: 10, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finPayrollProviders.confirmProviderRun(tenantContext(platform, ctx), ctx.params.draftId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/payroll/provider-runs/:draftId/discard',
+    description: 'Discard a pulled run that will not be recorded, with the reason',
+    schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 5, maxLength: 500 } }, additionalProperties: false },
+    handler: (platform, ctx) => finPayrollProviders.discardProviderRun(tenantContext(platform, ctx), ctx.params.draftId as string, body(ctx)),
   },
   {
     method: 'GET',
