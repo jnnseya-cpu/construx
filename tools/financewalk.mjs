@@ -323,6 +323,13 @@ try {
     const [popup] = await Promise.all([claimant.page.waitForEvent('popup', { timeout: 10_000 }), claimant.page.click('[data-exp-receipt]')]);
     await popup.close();
   });
+  await step('asked to read the photographed receipt with no engine that can see, the screen says to type it in and charges nothing', async () => {
+    await act(claimant.page, '[data-exp="read-receipt"]');
+    await claimant.page.waitForSelector('[data-exp-detail] h2', { timeout: 10_000 });
+    await waitFor(claimant.page, /What the receipts say/);
+    const detail = await claimant.page.locator('[data-exp-detail]').innerText();
+    if (!/manual fallback/i.test(detail) || !/Type the receipt in; nothing was charged/.test(detail) || /Check and use these figures/.test(detail)) throw new Error(detail.replace(/\s+/g, ' ').slice(0, 900));
+  });
   await step('they sign the declaration and submit it to their manager', async () => {
     await act(claimant.page, '[data-exp="submit"]');
     await waitFor(claimant.page, /manager review/);

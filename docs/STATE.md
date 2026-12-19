@@ -42912,3 +42912,104 @@ given UK bank returns is checked the first time a deployment with credentials
 links an account. No scheduled sync (each draw is a person's act). No
 foreign-currency accounts. No payment initiation. Consent renewal is a new
 link, not an extension of the old one. A 429 is reported, not queued.
+
+## 2026-12 Reading a receipt for an expense claim
+
+A claimant can ask the platform to read a receipt already attached to a line
+of their own open claim. What comes back is a proposal they check field by
+field; nothing reaches the claim until they confirm it.
+
+- **Module**: `backend/src/domain/finance/receiptreading.ts`, beside
+  `expenses.ts`. A reading is a `FinanceReceiptReading` record
+  (`FINANCE_RECEIPT_READING_RECORDED` and `_DECIDED`, registered in
+  `entityAccess.ts` as FINANCE_EXPENSES and COMMERCIAL_L3). It joins the
+  `FINANCE_PERSONAL` set, so the generic entity read refuses it with
+  `FINANCE_PERSONAL_RECORD`. Readings come back with the claim detail, to
+  anyone who may read that claim.
+- **Two ways to read:**
+  - *A PDF with a text layer* is read from its own text with
+    `extractText` (`evidence/ingest.ts`). This costs nothing and calls no
+    model. Each field shows the printed line it came from.
+  - *A photograph or a scanned PDF* goes through `runAI`, using the
+    PERCEPTION capability and the `finance_receipt_reading` task type. The
+    price comes from the gateway's quote, at the FINANCE add-on rate (2×).
+    The image is sent only to a provider cleared for COMMERCIAL_L3, and the
+    run follows the `finance/assist.ts` patterns: proposed, output rejected
+    or manual fallback; nothing is charged on a fallback; asking again about
+    the same file returns the same open reading.
+  - *Fallback*: with no cleared provider that can read images (including the
+    local stand-in) the reading is a manual fallback. The screen says why and
+    says that nothing was charged, and the claimant types the receipt in with
+    *Change*.
+- **The proposal** covers merchant, date, total, VAT, VAT rate, the
+  supplier's VAT number, currency, and a category mapped onto the existing
+  expense categories (not the mileage ones).
+- **Checks** (`checkReading`, deterministic). A field that fails a check is
+  dropped, with the reason shown under "Not proposed":
+  - net + VAT must equal the total within 1p;
+  - the VAT may not exceed the rate's share of the total (20%, 5% or 0%);
+  - the UK VAT number must pass its check digits (mod-97 and the 97-55
+    scheme; a 12-digit branch is checked on its first nine digits);
+  - the date may not be in the future and must be within the submission
+    window;
+  - an unrecognised category is dropped;
+  - a receipt in another currency has its amounts dropped and is never
+    converted, and the claimant enters the sterling amount actually charged.
+  - A valid VAT invoice is proposed only when the supplier, the date, a valid
+    VAT number, the VAT and the rate are all present.
+- **Duplicates**: a reading raises a warning, using the existing finding
+  codes, in two cases:
+  - FIN-003: the same supplier, date and total on another live claim line;
+  - FIN-023: the same receipt file already on a fuel-card vehicle cost.
+- **Confirming**:
+  - *Check and use these figures* opens the line form filled in from the
+    reading. It goes through `replaceLine` with the claim's If-Match, which
+    keeps every existing line rule. It is refused if the receipt on the line
+    has changed since the reading (`FIN_READING_STALE`), and it records which
+    fields the claimant corrected.
+  - *Not right* sets the reading aside with a note, and the next ask reads
+    the receipt again.
+- **Routes**:
+  - GET `/v1/finance/expenses/receipt-reading/estimate`, which returns
+    whether an image can be read, the price and the reason if not;
+  - POST `…/claims/:claimId/lines/:lineId/read-receipt`, carrying AI quoting;
+  - POST `…/lines/:lineId/apply-reading`;
+  - POST `…/receipt-readings/:readingId/reject`.
+  Amounts are published to the claimant, whatever their role.
+- **Screen** (`frontend/pages/expenses.js`):
+  - *Read the receipt* appears on each receipt line of an editable claim,
+    with the price shown before the ask, or the reason it will be a typed
+    entry;
+  - *What the receipts say* shows each field, its check, its source line,
+    what was dropped and why, and the two answers.
+- **Fixed along the way**: the claim detail never showed a line's *Change*
+  and *Remove* buttons, because `linesTable` was always called as
+  read-only. They now appear on the claimant's own claim while it is a draft
+  or has been returned, which is how a confirmed reading reaches the line.
+- **Tests**: `backend/tests/financereceipts.test.ts`, with 16 tests. They
+  use a stub multimodal provider and a native-text PDF built with
+  `tests/fixtures/pdf.ts`, and cover:
+  - the checks and the printed-text reader;
+  - the free PDF path;
+  - reuse of an identical ask;
+  - the FIN-003 warning;
+  - the uncleared and cannot-see fallbacks, with nothing sent or charged;
+  - the add-on charge on a model reading;
+  - output rejected;
+  - confirm with If-Match, a stale receipt and the corrected fields;
+  - reject and read again;
+  - every refusal;
+  - visibility to the controller and refusal to a colleague;
+  - the HTTP routes and the generic-read refusal.
+
+  `tools/financewalk.mjs` has the claimant ask for a photographed receipt to
+  be read in the browser and see the manual fallback, with nothing charged.
+- **Not built (and not claimed):**
+  - no real vendor's vision model has been run against a real receipt, so
+    the stub stands in for one;
+  - HEIC photographs are refused (export as JPEG);
+  - no foreign-currency conversion;
+  - no lookup of a VAT number against HMRC's register, only its check
+    digits;
+  - no reading of a receipt before its line exists;
+  - no reading of card or bank statements.

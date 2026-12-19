@@ -20,6 +20,9 @@ const TABS = [
   ['vehicles', 'My vehicles'],
 ];
 let tab = 'claims';
+/** The claim whose detail is open, and one to reopen after the page is drawn again (a receipt just read). */
+let openDetail = null;
+let reopen = null;
 const today = () => new Date().toISOString().slice(0, 10);
 const pounds = (minor) => exact(minor ?? 0);
 const major = (minor) => (minor === null || minor === undefined ? '' : (minor / 100).toFixed(2));
@@ -213,12 +216,81 @@ function linesTable(claim, { editable = false } = {}) {
       html`${status(line.status)}${line.manager ? html`<div class="sub">Manager: ${humanise(line.manager.outcome).toLowerCase()}${line.manager.reason ? ` — ${line.manager.reason}` : ''}</div>` : ''}${
         line.finance ? html`<div class="sub">Finance: ${humanise(line.finance.outcome).toLowerCase()}${line.finance.taxCode ? ` · ${humanise(line.finance.taxCode)}` : ''}${line.finance.reason ? ` — ${line.finance.reason}` : ''}</div>` : ''
       }`,
-      editable ? html`<button class="btn quiet sm" data-exp="replace" data-claim="${claim.id}" data-line="${line.lineId}">Change</button> <button class="btn quiet sm" data-exp="remove" data-claim="${claim.id}" data-line="${line.lineId}">Remove</button>` : '',
+      editable
+        ? html`<button class="btn quiet sm" data-exp="replace" data-claim="${claim.id}" data-line="${line.lineId}">Change</button> <button class="btn quiet sm" data-exp="remove" data-claim="${claim.id}" data-line="${line.lineId}">Remove</button>${
+            line.receipt && !line.mileage ? html` <button class="btn quiet sm" data-exp="read-receipt" data-claim="${claim.id}" data-line="${line.lineId}">Read the receipt</button>` : ''
+          }`
+        : '',
     ]),
   });
 }
 
-function claimDetail(detail) {
+const FIELD_LABEL = {
+  merchant: 'Supplier',
+  expenseDate: 'Date',
+  grossMinor: 'Total paid',
+  taxMinor: 'VAT',
+  vatRatePercent: 'VAT rate',
+  supplierVatNumber: 'Supplier’s VAT number',
+  currency: 'Currency',
+  category: 'What it was',
+};
+
+function proposedValue(field, proposal, categories) {
+  const value = proposal[field];
+  if (value === null || value === undefined) return html`<span class="sub">Not read</span>`;
+  if (field === 'grossMinor' || field === 'taxMinor') return pounds(value);
+  if (field === 'expenseDate') return date(value);
+  if (field === 'vatRatePercent') return `${value}%`;
+  if (field === 'category') return categories?.[value]?.label ?? humanise(value);
+  return String(value);
+}
+
+/**
+ * What each receipt on the claim said, newest reading first per line: the
+ * proposal with each field's source or check, what was dropped and why, and —
+ * on the claimant's own open reading — the two ways to answer it.
+ */
+function readingsCard(claim, readings, { editable, categories }) {
+  const latest = [];
+  for (const reading of readings ?? []) if (!latest.some((entry) => entry.lineId === reading.lineId)) latest.push(reading);
+  if (!latest.length) return '';
+  return html`<h3 style="margin:12px 0 4px">What the receipts say</h3>
+    ${latest.map((reading) => {
+      const fields = Object.keys(FIELD_LABEL);
+      const tone = reading.outcome === 'PROPOSED' ? 'info' : 'warn';
+      const how = reading.method === 'NATIVE_TEXT' ? 'Read from the PDF’s own text, at no AI cost.' : reading.provider ? `Read by ${reading.provider}${reading.modelClass ? ` (${reading.modelClass})` : ''}${reading.acuConsumed ? `, ${reading.acuConsumed} ACU` : ''}${reading.confidence !== null ? `, confidence ${Math.round(reading.confidence * 100)}%` : ''}.` : '';
+      return html`<div style="margin:8px 0 12px">
+        <p><b>${reading.lineId}</b> ${badge(humanise(reading.outcome).toLowerCase(), reading.outcome === 'PROPOSED' ? 'info' : 'warn')} ${reading.disposition === 'USED' || reading.disposition === 'REJECTED' ? status(reading.disposition === 'USED' ? 'APPROVED' : 'REJECTED') : ''}
+          <span class="sub">${date(reading.requestedAt)} · ${how}</span></p>
+        ${notice(reading.reason, tone)}
+        ${
+          reading.outcome === 'PROPOSED'
+            ? table({
+                headers: ['Field', 'The receipt says', 'Checked'],
+                rows: fields.map((field) => [
+                  FIELD_LABEL[field],
+                  proposedValue(field, reading.proposal, categories),
+                  html`${reading.checks.filter((check) => check.field === field).map((check) => html`<div>${badge(check.status === 'PASS' ? 'checked' : 'look', check.status === 'PASS' ? 'ok' : 'warn')} ${check.message}</div>`)}${
+                    reading.sources[field] ? html`<div class="sub">From the line “${reading.sources[field]}”</div>` : ''
+                  }`,
+                ]),
+              })
+            : ''
+        }
+        ${reading.checks.filter((check) => check.field === 'duplicate').map((check) => notice(check.message, 'warn'))}
+        ${reading.dropped.length ? html`<p class="metric-sub">Not proposed:</p><ul style="margin:0;padding-left:18px;font-size:12px">${reading.dropped.map((reason) => html`<li>${reason}</li>`)}</ul>` : ''}
+        ${reading.decision ? html`<p class="metric-sub">${reading.decision.note}</p>` : ''}
+        ${
+          editable && reading.disposition === 'OPEN'
+            ? html`<p><button class="btn sm" data-exp="use-reading" data-claim="${claim.id}" data-line="${reading.lineId}" data-reading="${reading.id}">Check and use these figures</button> <button class="btn quiet sm" data-exp="reject-reading" data-claim="${claim.id}" data-reading="${reading.id}">Not right</button></p>`
+            : ''
+        }
+      </div>`;
+    })}`;
+}
+
+function claimDetail(detail, { editable = false, categories } = {}) {
   const claim = detail.claim;
   return html`<section class="card" style="margin-bottom:14px" aria-labelledby="exp-detail-h">
     <h2 id="exp-detail-h">${claim.id} — ${claim.title} ${status(claim.status)} <button class="btn quiet sm" data-exp-close>Close</button></h2>
@@ -227,7 +299,8 @@ function claimDetail(detail) {
     }</p>
     ${claim.query ? notice(`Returned by ${claim.query.stage === 'MANAGER' ? 'the manager' : 'finance'}: ${claim.query.reason}`, 'warn') : ''}
     ${findingsList(claim)}
-    ${linesTable(claim)}
+    ${linesTable(claim, { editable })}
+    ${readingsCard(claim, detail.receiptReadings, { editable, categories })}
     ${claim.payment ? html`<p class="metric-sub">Payment: ${pounds(claim.payment.amountMinor)} due ${date(claim.payment.dueDate)}${claim.payment.authorisedAt ? `, authorised ${date(claim.payment.authorisedAt)}` : ''}${claim.payment.bankReference ? `, bank reference ${claim.payment.bankReference}` : ''}${claim.payment.failure ? ` — failed: ${claim.payment.failure}` : ''}${claim.payment.settledOn ? `, settled ${date(claim.payment.settledOn)}` : ''}</p>` : ''}
     ${claim.reversal ? notice(`Reversed: ${claim.reversal.reason} (${claim.reversal.journalId})`, 'warn') : ''}
     <h3 style="margin:12px 0 4px">History</h3>
@@ -433,6 +506,8 @@ export async function expenses(root) {
     approve: can('FINANCE_EXPENSES', 'A', { tenantScoped: true }) || can('FINANCE', 'A', { tenantScoped: true }),
   };
   const queue = tab === 'approvals' ? await api.get('/v1/finance/expenses/approvals').catch((error) => ({ error })) : null;
+  // The price of reading a photographed receipt, or that none can be read here — shown before anybody asks.
+  const reading = tab === 'claims' ? await api.get('/v1/finance/expenses/receipt-reading/estimate').catch((error) => ({ error })) : null;
 
   render(
     root,
@@ -519,6 +594,60 @@ export async function expenses(root) {
         transform: (v) => (trip ? tripBody(v) : receiptBody(v, line)),
       };
     },
+    'read-receipt': (button) => {
+      const images = reading && !reading.error && reading.canReadImages;
+      return {
+        title: `Read the receipt on ${button.dataset.line}`,
+        intent: `What the receipt says comes back as a proposal you check field by field; nothing on the claim changes until you confirm it. A PDF with its own text is read free. ${
+          images
+            ? `A photograph or a scan is read by AI the company has cleared for its records, at the price shown (add-on AI work, ${reading.addonRateFactor}× the ordinary rate).`
+            : `${reading?.error ? 'Whether a photograph can be read here is not known.' : reading?.reason ?? ''} A photograph or a scan is not sent anywhere: you type it in, and nothing is charged.`
+        }`,
+        path: `/v1/finance/expenses/claims/${button.dataset.claim}/lines/${button.dataset.line}/read-receipt`,
+        aiCost: Boolean(images),
+        submitLabel: 'Read it',
+        fields: [],
+      };
+    },
+    'use-reading': (button) => {
+      const line = lineOf(button);
+      const found = (openDetail?.receiptReadings ?? []).find((entry) => entry.id === button.dataset.reading);
+      const proposal = found?.proposal ?? {};
+      const pick = (key, fallback) => (proposal[key] === null || proposal[key] === undefined ? fallback : proposal[key]);
+      const merged = {
+        ...line,
+        category: pick('category', line.category),
+        expenseDate: pick('expenseDate', line.expenseDate),
+        merchant: pick('merchant', line.merchant),
+        grossMinor: pick('grossMinor', line.grossMinor),
+        taxMinor: pick('taxMinor', line.taxMinor),
+        vatEvidence: proposal.vatEvidence ?? line.vatEvidence,
+      };
+      return {
+        title: `Check ${button.dataset.line} against its receipt`,
+        intent: 'Each field holds what the receipt said, where it was read and passed its checks; the rest is as you entered it. Correct anything that is wrong before you save — what you change is kept with the reading. A split across projects must still add up to the total.',
+        path: `/v1/finance/expenses/claims/${button.dataset.claim}/lines/${button.dataset.line}/apply-reading`,
+        ifMatch: claimOf(button).version,
+        submitLabel: 'Save the line',
+        fields: receiptFields(mine, merged),
+        validate: (v) => {
+          try {
+            parseSplits(v.splits, false);
+          } catch (error) {
+            return { field: 'splits', message: error.message };
+          }
+          return undefined;
+        },
+        transform: (v) => ({ ...receiptBody(v, line), readingId: button.dataset.reading }),
+      };
+    },
+    'reject-reading': (button) => ({
+      title: 'Set the reading aside',
+      intent: 'Say what it got wrong. Nothing on the claim changes; the line stays as you entered it.',
+      path: `/v1/finance/expenses/receipt-readings/${encodeURIComponent(button.dataset.reading)}/reject`,
+      submitLabel: 'Set aside',
+      fields: [{ name: 'note', label: 'What was wrong', type: 'text', placeholder: 'It read the date as the card expiry' }],
+    }),
     remove: (button) => ({
       title: `Remove ${button.dataset.line}`,
       intent: 'The line is taken off the claim. Its receipt stays on the record.',
@@ -713,6 +842,29 @@ export async function expenses(root) {
     }),
   };
 
+  /** A claim's detail; the claimant's own claim that can still change offers its lines' commands. */
+  async function showDetail(claimId) {
+    const host = root.querySelector('[data-exp-detail]');
+    if (!host) return;
+    try {
+      const detail = await api.get(`/v1/finance/expenses/claims/${encodeURIComponent(claimId)}`);
+      openDetail = detail;
+      const own = mine.claims.some((claim) => claim.id === detail.claim.id);
+      const editable = own && may.update && (detail.claim.status === 'DRAFT' || detail.claim.status === 'RETURNED');
+      render(host, claimDetail(detail, { editable, categories: mine.categories }));
+      host.scrollIntoView({ block: 'nearest' });
+    } catch (error) {
+      openDetail = null;
+      render(host, notice(error.message ?? String(error), error.status === 404 ? 'warn' : 'err'));
+    }
+  }
+
+  if (reopen && tab === 'claims') {
+    const claimId = reopen;
+    reopen = null;
+    await showDetail(claimId);
+  }
+
   root.addEventListener('click', async (event) => {
     const tabButton = event.target.closest('[data-exp-tab]');
     if (tabButton) {
@@ -727,14 +879,7 @@ export async function expenses(root) {
     }
     const opener = event.target.closest('[data-exp-open]');
     if (opener) {
-      const host = root.querySelector('[data-exp-detail]');
-      if (!host) return;
-      try {
-        render(host, claimDetail(await api.get(`/v1/finance/expenses/claims/${encodeURIComponent(opener.dataset.expOpen)}`)));
-        host.scrollIntoView({ block: 'nearest' });
-      } catch (error) {
-        render(host, notice(error.message ?? String(error), error.status === 404 ? 'warn' : 'err'));
-      }
+      await showDetail(opener.dataset.expOpen);
       return;
     }
     const receipt = event.target.closest('[data-exp-receipt]');
@@ -752,7 +897,12 @@ export async function expenses(root) {
     const make = COMMANDS[button.dataset.exp];
     if (!make) return;
     try {
-      if (await command(make(button))) await draw();
+      const done = await command(make(button));
+      if (done) {
+        // A line's commands are taken from the open claim; it opens again on the redrawn page.
+        if (button.dataset.claim && openDetail?.claim?.id === button.dataset.claim) reopen = button.dataset.claim;
+        await draw();
+      }
     } catch (error) {
       toast('Not recorded', error.message ?? String(error), 'err');
     }

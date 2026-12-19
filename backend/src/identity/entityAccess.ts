@@ -1089,6 +1089,8 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   FinanceMileageCounter: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   // A claim is its claimant's; the finance routes add the reviewer and finance rules.
   FinanceExpenseClaim: { area: 'FINANCE_EXPENSES', sensitivity: 'COMMERCIAL_L3' },
+  // What a receipt said, read for its claimant: the claim's own sensitivity, read by whoever may read the claim.
+  FinanceReceiptReading: { area: 'FINANCE_EXPENSES', sensitivity: 'COMMERCIAL_L3' },
 };
 
 export function classifyEntity(refType: string): EntityClassification | undefined {
