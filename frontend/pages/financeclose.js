@@ -9,6 +9,7 @@ import { state } from '../app.js';
  * intercompany side of a group with its consolidation.
  *
  * Every figure and every rule is the platform's (`domain/finance/bank.ts`,
+ * `bankfeed.ts` — the read-only bank feed —
  * `vat.ts`, `cisreturns.ts`, `corptax.ts`, `payroll.ts`, `inventory.ts`,
  * `closereview.ts`, `pack.ts`, `obligations.ts`, `intercompany.ts`,
  * `consolidation.ts`). A command is offered where the person's role and
@@ -61,8 +62,10 @@ let consolidationError = null;
 /** Read what a tab shows. Each read is settled on its own, so one refusal never hides the rest. */
 export async function loadClose(tab) {
   if (tab === 'bank') {
-    const [bank, recon] = await Promise.all([settle(api.get('/v1/finance/bank')), statementId ? settle(api.get(`/v1/finance/bank/statements/${encodeURIComponent(statementId)}/reconciliation`)) : null]);
-    return { bank, recon };
+    const [bank, recon, feeds] = await Promise.all([settle(api.get('/v1/finance/bank')), statementId ? settle(api.get(`/v1/finance/bank/statements/${encodeURIComponent(statementId)}/reconciliation`)) : null, settle(api.get('/v1/finance/bank/feeds'))]);
+    // The banks are asked for only where a feed can be linked: by somebody who may, on a deployment set up for it.
+    const institutions = !feeds.error && feeds.configured && feeds.mayLink ? await settle(api.get('/v1/finance/bank/feeds/institutions')) : null;
+    return { bank, recon, feeds, institutions };
   }
   if (tab === 'tax') {
     const [vat, cis, ct, vatPaper, cisPaper, ctPaper] = await Promise.all([
@@ -128,7 +131,45 @@ function bankView(data, may, view) {
       <p class="metric-sub">Bank movements posted here until somebody knows what they are. Clear each with a journal to where it belongs; the month does not hard-close while anything stays here.</p>
       ${table({ headers: ['Journal', 'Date', 'What', 'Amount'], align: ['', '', '', 'right'], empty: 'Nothing in suspense', rows: bank.suspense.map((line) => [line.journalId, date(line.date), `${line.narrative}${line.description ? ` — ${line.description}` : ''}`, pounds(line.amountMinor)]) })}
     </section>
+    ${feedView(data, may, view)}
     ${data.recon ? reconciliationView(data.recon, may, view) : ''}`;
+}
+
+const FEED_TONE = { AWAITING_CONSENT: 'warn', CHOOSE_ACCOUNT: 'warn', ACTIVE: 'ok', CONSENT_EXPIRED: 'bad', REFUSED: 'bad', UNLINKED: 'neutral' };
+
+/** The bank feed: read-only open banking into the same statements, the same matching and the same sign-off. */
+function feedView(data, may, view) {
+  const feeds = data.feeds;
+  if (!feeds) return '';
+  if (feeds.error) return html`<section class="card" style="margin-bottom:14px" aria-labelledby="fin-feed-h"><h2 id="fin-feed-h">Bank feed</h2>${refused(feeds.error)}</section>`;
+  const linker = may.create && feeds.mayLink;
+  const changer = may.update && feeds.mayLink;
+  const hasStatements = (code) => (data.bank && !data.bank.error ? data.bank.accounts.find((account) => account.code === code)?.statements.length ?? 0 : 0) > 0;
+  return html`<section class="card" style="margin-bottom:14px" aria-labelledby="fin-feed-h">
+    <h2 id="fin-feed-h">Bank feed ${linker && feeds.configured ? html`<button class="btn sm" data-fin="feed-start">Link a bank account</button>` : ''}</h2>
+    <p class="metric-sub">Read-only open banking through ${feeds.provider}, the FCA-authorised account information provider: with the account holder's consent at their bank it reads balances and transactions, and it cannot make a payment. Each draw is a statement like any other — the booked transactions since the last statement, closed on the bank's booked balance. Pending transactions are shown, never imported, and nothing is imported unless it adds up. Consent lasts as long as the bank allows; then the account is linked again.</p>
+    ${feeds.configured ? '' : notice('The bank feed is not set up on this deployment: its operator connects a GoCardless Bank Account Data account. Statements are imported by hand or from a file above.', 'info')}
+    ${data.institutions && data.institutions.error ? refused(data.institutions.error) : ''}
+    ${table({
+      headers: ['Account', 'Bank', 'State', 'Consent until', 'Last drawn', ''],
+      empty: 'No bank feed linked',
+      emptyDetail: feeds.configured ? 'Link a bank account to draw its statements from the bank.' : 'Import statements by hand or from a file.',
+      rows: feeds.feeds.map((link) => [
+        link.account,
+        html`${link.institution.name}${link.accountMasked ? html` <span style="font-size:12px">${link.accountName ?? ''} ${link.accountMasked}</span>` : ''}`,
+        html`${badge(humanise(link.status).toLowerCase(), FEED_TONE[link.status] ?? 'neutral')} <span style="font-size:12px">${link.statusReason}</span>`,
+        link.consentExpiresAt ? date(link.consentExpiresAt) : '—',
+        link.lastSync
+          ? html`${date(link.lastSync.at)} by ${nameOf(view, link.lastSync.by)}: ${link.lastSync.imported} imported${link.lastSync.pending.length ? html`<br><span style="font-size:12px">Pending, not imported: ${link.lastSync.pending.map((entry) => `${entry.date ? date(entry.date) : ''} ${entry.description} ${pounds(entry.amountMinor)}`).join(' · ')}</span>` : ''}`
+          : '—',
+        html`${link.status === 'AWAITING_CONSENT' && link.consentLink && /^https:\/\//.test(link.consentLink) ? html`<a class="btn quiet sm" href="${link.consentLink}" target="_blank" rel="noopener noreferrer">Give consent at the bank</a> ` : ''}${
+          changer && link.status === 'AWAITING_CONSENT' ? html`<button class="btn sm" data-fin="feed-complete" data-id="${link.id}">Finish linking</button> ` : ''}${
+          changer && link.status === 'CHOOSE_ACCOUNT' ? html`<button class="btn sm" data-fin="feed-choose" data-id="${link.id}">Choose the account</button> ` : ''}${
+          linker && link.status === 'ACTIVE' ? html`<button class="btn sm" data-fin="feed-sync" data-id="${link.id}" data-first="${hasStatements(link.account) ? '' : '1'}">Draw a statement</button> ` : ''}${
+          changer && link.status !== 'UNLINKED' ? html`<button class="btn quiet sm" data-fin="feed-unlink" data-id="${link.id}">Unlink</button>` : ''}`,
+      ]),
+    })}
+  </section>`;
 }
 
 function reconciliationView(recon, may, view) {
@@ -757,6 +798,62 @@ export function closeCommands(data, view) {
       submitLabel: 'Sign off',
       fields: note(),
       transform: (v) => ({ hash: button.dataset.hash, note: v.note }),
+    }),
+    // ------------------------------------------------------- bank feed
+    'feed-start': () => ({
+      title: 'Link a bank account',
+      intent: 'The bank is asked for consent to read this account — balances and transactions, read-only. Open the consent link that appears, approve at the bank, come back here and press Finish linking.',
+      path: '/v1/finance/bank/feeds',
+      submitLabel: 'Ask the bank',
+      fields: [
+        { name: 'account', label: 'Account in the books', type: 'select', options: cashChoices },
+        { name: 'institutionId', label: 'Bank', type: 'select', options: (data.institutions && !data.institutions.error ? data.institutions : []).map((entry) => ({ value: entry.id, label: entry.name + ' — history of ' + entry.transactionTotalDays + ' days, consent for ' + entry.maxAccessValidForDays + ' days' })) },
+      ],
+    }),
+    'feed-complete': (button) => ({
+      title: 'Finish linking',
+      intent: 'Reads the consent from the bank. One sterling account is linked at once; where the consent reached several, you choose next.',
+      path: `/v1/finance/bank/feeds/${encodeURIComponent(button.dataset.id)}/complete`,
+      submitLabel: 'Finish',
+      fields: [],
+    }),
+    'feed-choose': (button) => {
+      const link = (data.feeds && !data.feeds.error ? data.feeds.feeds : []).find((entry) => entry.id === button.dataset.id);
+      const unusable = (link?.candidates ?? []).filter((entry) => !entry.usable);
+      return {
+        title: 'Choose the account',
+        intent: `The account at the bank that is this account in the books.${unusable.length ? ` Not offered: ${unusable.map((entry) => `${entry.name} ${entry.masked} — ${entry.reason}`).join('; ')}.` : ''}`,
+        path: `/v1/finance/bank/feeds/${encodeURIComponent(button.dataset.id)}/account`,
+        submitLabel: 'Link',
+        fields: [{ name: 'candidate', label: 'Account at the bank', type: 'select', options: (link?.candidates ?? []).filter((entry) => entry.usable).map((entry) => ({ value: entry.key, label: `${entry.name} ${entry.masked} (${entry.currency})` })) }],
+      };
+    },
+    'feed-sync': (button) =>
+      button.dataset.first
+        ? {
+            title: 'Draw the first statement',
+            intent: 'This account has no statement yet. Name the day the feed starts and the balance at the end of the day before, from the bank’s last statement: the bank’s booked transactions from then must come to its booked balance, or nothing is imported.',
+            path: `/v1/finance/bank/feeds/${encodeURIComponent(button.dataset.id)}/sync`,
+            submitLabel: 'Draw',
+            fields: [
+              { name: 'fromDate', label: 'Feed starts on', type: 'date' },
+              { name: 'opening', label: 'Balance at the end of the day before, £', type: 'number', step: '0.01' },
+            ],
+            transform: (v) => ({ fromDate: v.fromDate, openingBalanceMinor: toMinor(v.opening) }),
+          }
+        : {
+            title: 'Draw a statement',
+            intent: 'From the day after the last statement to the date of the bank’s booked balance. It is matched and signed off like any statement.',
+            path: `/v1/finance/bank/feeds/${encodeURIComponent(button.dataset.id)}/sync`,
+            submitLabel: 'Draw',
+            fields: [],
+          },
+    'feed-unlink': (button) => ({
+      title: 'Unlink the bank feed',
+      intent: 'The access is ended at the provider. The statements already drawn stay, with their matches and sign-offs.',
+      path: `/v1/finance/bank/feeds/${encodeURIComponent(button.dataset.id)}/unlink`,
+      submitLabel: 'Unlink',
+      fields: reason(),
     }),
     // ------------------------------------------------------------- VAT
     'vat-prepare': (button) => ({

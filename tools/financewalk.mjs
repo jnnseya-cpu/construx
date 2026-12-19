@@ -39,7 +39,10 @@
  * approves, and reads the month against it, the cash flow reconciled and the
  * debtors aged, and downloads the report shown; proposes drawing down a bank
  * loan, which a director authorises and treasury records as received;
- * treasury pays the net pay;
+ * treasury pays the net pay, then links the deposit account to the bank feed
+ * (against a stand-in for GoCardless Bank Account Data), finishes linking once
+ * the account holder has approved at the bank, and draws the first statement —
+ * the booked transaction imported, the pending one shown and left out;
  * and a company outside any group is told so.
  *
  *   npm install --no-save playwright-core
@@ -58,6 +61,54 @@ const { tmpdir } = await import('node:os');
 const { join } = await import('node:path');
 // Somewhere for the receipt the claimant attaches.
 process.env.EVIDENCE_STORE_PATH ??= mkdtempSync(join(tmpdir(), 'financewalk-evidence-'));
+// A stand-in for GoCardless Bank Account Data, answering as its published API
+// does (the same calls `backend/tests/financebankfeed.test.ts` holds it to), so
+// the bank feed is walked end to end. The account holder's consent at their
+// bank is the one step a browser here cannot take; the walk takes it for them.
+const { createServer } = await import('node:http');
+const feedDay = (days) => new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+const bankData = { requisitions: new Map(), agreements: new Map(), tokens: new Set() };
+const bankDataServer = createServer(async (request, response) => {
+  const chunks = [];
+  for await (const chunk of request) chunks.push(chunk);
+  const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : undefined;
+  const url = new URL(request.url ?? '/', 'http://stand-in');
+  const path = url.pathname.replace(/^\/api\/v2\//, '');
+  const send = (status, payload) => {
+    response.writeHead(status, { 'content-type': 'application/json' });
+    response.end(JSON.stringify(payload));
+  };
+  if (path === 'token/new/') {
+    if (body?.secret_id !== 'walk-secret-id' || body?.secret_key !== 'walk-secret-key') return send(401, { summary: 'Authentication failed', status_code: 401 });
+    const access = `walk-access-${bankData.tokens.size + 1}`;
+    bankData.tokens.add(access);
+    return send(200, { access, access_expires: 86400, refresh: `walk-refresh-${bankData.tokens.size}`, refresh_expires: 2592000 });
+  }
+  if (!bankData.tokens.has(String(request.headers.authorization ?? '').replace(/^Bearer /, ''))) return send(401, { summary: 'Invalid token', status_code: 401 });
+  if (path === 'institutions/' && url.searchParams.get('country') === 'gb') return send(200, [{ id: 'WALK_BANK_WBGB2L', name: 'Walk Bank', bic: 'WBGB2L', transaction_total_days: '180', max_access_valid_for_days: '90', countries: ['GB'] }]);
+  if (path === 'agreements/enduser/' && request.method === 'POST') {
+    const agreement = { id: `walk-eua-${bankData.agreements.size + 1}`, institution_id: body.institution_id, max_historical_days: body.max_historical_days, access_valid_for_days: body.access_valid_for_days, access_scope: body.access_scope, accepted: null };
+    bankData.agreements.set(agreement.id, agreement);
+    return send(201, agreement);
+  }
+  const agreement = /^agreements\/enduser\/([^/]+)\/$/.exec(path);
+  if (agreement) return send(200, bankData.agreements.get(agreement[1]));
+  if (path === 'requisitions/' && request.method === 'POST') {
+    const requisition = { id: `walk-req-${bankData.requisitions.size + 1}`, status: 'CR', accounts: [], agreement: body.agreement, reference: body.reference, link: `https://ob.gocardless.example/psd2/start/walk-req-${bankData.requisitions.size + 1}/${body.institution_id}` };
+    bankData.requisitions.set(requisition.id, requisition);
+    return send(201, requisition);
+  }
+  const requisition = /^requisitions\/([^/]+)\/$/.exec(path);
+  if (requisition) return send(200, bankData.requisitions.get(requisition[1]));
+  if (path === 'accounts/walk-deposit/details/') return send(200, { account: { iban: 'GB29NWBK60161331926819', currency: 'GBP', name: 'Business Deposit Account' } });
+  if (path === 'accounts/walk-deposit/balances/') return send(200, { balances: [{ balanceAmount: { amount: '2500.00', currency: 'GBP' }, balanceType: 'closingBooked', referenceDate: feedDay(1) }, { balanceAmount: { amount: '2490.00', currency: 'GBP' }, balanceType: 'interimAvailable', referenceDate: feedDay(0) }] });
+  if (path === 'accounts/walk-deposit/transactions/') {
+    return send(200, { transactions: { booked: [{ transactionId: 'WALK-TX-1', bookingDate: feedDay(3), valueDate: feedDay(3), transactionAmount: { amount: '2500.00', currency: 'GBP' }, debtorName: 'Meridian Infrastructure Group Ltd', remittanceInformationUnstructured: 'Transfer from current account' }], pending: [{ valueDate: feedDay(0), transactionAmount: { amount: '-10.00', currency: 'GBP' }, remittanceInformationUnstructured: 'Account fee' }] } });
+  }
+  return send(404, { summary: 'Not found', status_code: 404 });
+});
+await new Promise((resolve) => bankDataServer.listen(0, '127.0.0.1', resolve));
+Object.assign(process.env, { GOCARDLESS_BAD_SECRET_ID: 'walk-secret-id', GOCARDLESS_BAD_SECRET_KEY: 'walk-secret-key', GOCARDLESS_BAD_BASE_URL: `http://127.0.0.1:${bankDataServer.address().port}`, GOCARDLESS_BAD_REDIRECT_URL: 'https://construx.example/app' });
 const { createGateway } = await import('../backend/src/api/gateway.ts');
 const { financeAddMonths } = await import('../backend/src/domain/finance/calc.ts');
 const common = await import('../backend/src/domain/finance/common.ts');
@@ -738,6 +789,23 @@ try {
     await act(closePaying.page, '[data-fin="payrun-payment"]', { kind: 'NET', bankReference: 'BACS-PAY-12', amount: '7500' });
     await closePaying.page.waitForFunction(() => !/Net £7,500\.00/.test(document.querySelector('#view')?.textContent ?? ''), null, { timeout: 15_000 });
   });
+  await step('treasury links the deposit account to the bank feed and draws its first statement — booked only', async () => {
+    await tab(closePaying.page, 'data-fin-tab', 'bank');
+    await waitFor(closePaying.page, /Bank feed/);
+    await act(closePaying.page, '[data-fin="feed-start"]', { account: '1010', institutionId: 'WALK_BANK_WBGB2L' });
+    await waitFor(closePaying.page, /Give consent at the bank/);
+    // The account holder approves at their bank.
+    for (const entry of bankData.requisitions.values()) Object.assign(entry, { status: 'LN', accounts: ['walk-deposit'] });
+    for (const entry of bankData.agreements.values()) entry.accepted = new Date().toISOString();
+    await act(closePaying.page, '[data-fin="feed-complete"]');
+    await waitFor(closePaying.page, /Draw a statement/);
+    await act(closePaying.page, '[data-fin="feed-sync"]', { fromDate: feedDay(10), opening: '0' });
+    await waitFor(closePaying.page, /1 imported/);
+    await waitFor(closePaying.page, /Pending, not imported: .*Account fee/);
+    const text = await view(closePaying.page);
+    if (!/1010 Bank — deposit account[\s\S]*Reconcile to/.test(text)) throw new Error('the drawn statement is not on the deposit account');
+  });
+  if (closePaying.errors.length) fail('no script errors for treasury on pay runs and the bank feed', closePaying.errors.join('; '));
   await closePaying.close();
 
   const refused = await as(driver, 'finance', '#view');
@@ -752,6 +820,7 @@ try {
 } finally {
   await browser.close();
   server.close();
+  bankDataServer.close();
 }
 process.stdout.write(failures === 0 ? 'WALK PASSED\n' : `WALK FAILED (${failures})\n`);
 process.exit(failures === 0 ? 0 : 1);

@@ -42834,3 +42834,81 @@ link where it exists, else the driver's own download (what CI installs).
 matches no sign-in card (the chips read `PM`) — the same stale default once
 fixed in `walk.mjs` — and now defaults to `pm@meridian.example`. Each of the
 five was run here against the installed browser and finished clean.
+
+### The bank feed: open banking into the bank reconciliation (GoCardless Bank Account Data)
+
+- **What it is** (`domain/finance/bankfeed.ts`, `/v1/finance/bank/feeds`):
+  read-only open banking through GoCardless Bank Account Data (formerly
+  Nordigen), the FCA-authorised account information provider — the company
+  needs no licence of its own, and nothing here can initiate a payment. The
+  client follows the provider's published API as its own client library
+  (`nordigen-node` 1.4.1) calls it, under `/api/v2`: token from secret id and
+  key (refreshed, re-signed on a 401), UK institutions with the history and
+  consent days each allows, an end-user agreement within those limits
+  (balances, details, transactions), a requisition with a redirect and a
+  unique reference, its status (CR, GC, UA, SA, GA, LN; RJ refused; EX
+  expired), account details, balances and transactions, and DELETE to end the
+  access. A 429 says when to try again from `HTTP_X_RATELIMIT_ACCOUNT_SUCCESS_RESET`
+  (or `HTTP_X_RATELIMIT_RESET`); nothing is retried behind the person's back.
+- **Linking** (controller or treasury, a person): a cash account of the chart
+  and a bank → the consent link the account holder opens at their bank →
+  *Finish linking* once they are back, which reads the consent: one sterling
+  account is linked at once, several are offered to choose from, and an
+  account in another currency is refused with the reason (the books are
+  sterling only). Consent runs from the agreement's acceptance for the days
+  the bank allows; a consent already over is never shown as linked. One live
+  feed per cash account, and one cash account per bank account. The
+  provider's requisition, agreement, reference and account ids stay on the
+  server — no read publishes them (tested over the API).
+- **A draw is a statement like any other**, through the same
+  `recordStatement` in `bank.ts` as a pasted or file statement, so it adds up,
+  follows on from the last statement without gap or overlap, and is matched,
+  sent to suspense and signed off exactly as before (tested end to end:
+  auto-matched and signed off by somebody other than the importer). Opening =
+  the last statement's closing (the first draw names the day the feed starts
+  and the balance at the end of the day before, from the bank's last
+  statement); lines = the bank's **booked** transactions since, each once by
+  the bank's transaction id (a re-listed id is never imported twice; a nil
+  line is counted, not imported); closing = the bank's **booked** balance
+  (`closingBooked`, else `interimBooked`) on its reference date. An available
+  or expected balance is never used. Pending transactions are shown on the
+  feed and never imported. Where opening plus the booked lines is not the
+  booked balance, **nothing is imported** and the difference is said (a late
+  booking dated inside an earlier statement is the likely cause, and that
+  period is imported from the bank's own statement). A statement drawn this
+  way carries `source: 'BANK_FEED'`, the feed and the bank's name; each line
+  its `feedId`.
+- **Consent ending**: past its expiry, or when the bank refuses an account
+  read (401/403/404/410 on an account endpoint), the feed is marked *consent
+  expired* and the account is linked again; statements already drawn stay.
+  Unlinking ends the access at the provider (DELETE requisition); where the
+  provider cannot be told, the feed is unlinked here and the person is told
+  to withdraw consent at the bank as well.
+- **Configuration**: `GOCARDLESS_BAD_SECRET_ID`, `GOCARDLESS_BAD_SECRET_KEY`
+  (off unless both; advised when one is set without the other),
+  `GOCARDLESS_BAD_BASE_URL`, `GOCARDLESS_BAD_REDIRECT_URL` (blank:
+  `PUBLIC_BASE_URL/app`), `GOCARDLESS_BAD_TIMEOUT_MS`; names in
+  `.env.example`. Off, the Bank tab says the deployment is not set up for it
+  and statements are imported by hand or from a file.
+- **Screen**: a *Bank feed* section on the Bank tab of *Commercial & Finance*
+  (`frontend/pages/financeclose.js`): link, the consent link, finish, choose
+  the account, draw (the first draw asks for the start day and the balance),
+  unlink; state, consent expiry, the last draw and the pending transactions
+  left out. Every command is offered only to the controller or treasury.
+- Tests: `financebankfeed.test.ts` (13) against a stand-in for the provider
+  that insists on what its API insists on — the agreement within the bank's
+  limits, a unique reference, a bearer token on every call, booked and pending
+  by date range, a rate limit with its reset header, account reads refused
+  once access has ended. `tools/financewalk.mjs` (CI, `browser`): treasury
+  links the deposit account against a stand-in, finishes linking once the
+  holder has approved, and draws the first statement — the booked
+  transaction imported, the pending one shown and left out.
+
+**Not built (and not claimed):** a live link to GoCardless has not been made
+from this environment — the provider and its documentation host cannot be
+reached from here, so the stand-in follows the official client library's
+calls and the published API's conventions; which balance types and fields a
+given UK bank returns is checked the first time a deployment with credentials
+links an account. No scheduled sync (each draw is a person's act). No
+foreign-currency accounts. No payment initiation. Consent renewal is a new
+link, not an extension of the old one. A 429 is reported, not queued.

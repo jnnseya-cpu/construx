@@ -464,6 +464,23 @@ export const config = {
     timeoutMs: num('APS_TIMEOUT_MS', 120_000),
   },
 
+  /**
+   * The bank feed (`domain/finance/bankfeed.ts`): GoCardless Bank Account Data,
+   * the regulated account information provider that reads a company's bank
+   * account with its holder's consent — balances, details and transactions,
+   * read-only. Off unless both secrets are set (from the provider's portal,
+   * User Secrets). The account holder is sent back to `redirectUrl` after
+   * consent; blank, this deployment's `/app`.
+   */
+  bankFeed: {
+    secretId: str('GOCARDLESS_BAD_SECRET_ID', ''),
+    secretKey: str('GOCARDLESS_BAD_SECRET_KEY', ''),
+    /** Where the API is, without `/api/v2`. Changed only to point a test at a stand-in. */
+    baseUrl: str('GOCARDLESS_BAD_BASE_URL', 'https://bankaccountdata.gocardless.com'),
+    redirectUrl: str('GOCARDLESS_BAD_REDIRECT_URL', ''),
+    timeoutMs: num('GOCARDLESS_BAD_TIMEOUT_MS', 30_000),
+  },
+
   objectStore: {
     endpoint: str('OBJECT_STORE_ENDPOINT', ''),
     region: str('OBJECT_STORE_REGION', 'us-east-1'),
@@ -2433,6 +2450,9 @@ export function productionSafetyWarnings(): ProductionWarning[] {
     {
       if ((config.ledger.primaryUrl === '') !== (config.ledger.forwardSecret === '')) {
         advise('LEDGER_PRIMARY_URL and LEDGER_FORWARD_SECRET are set one without the other — a follower forwards commands only with both');
+      }
+      if ((config.bankFeed.secretId === '') !== (config.bankFeed.secretKey === '')) {
+        advise('GOCARDLESS_BAD_SECRET_ID and GOCARDLESS_BAD_SECRET_KEY are set one without the other — the bank feed is off until both are');
       }
       if ((config.aps.clientId === '') !== (config.aps.clientSecret === '')) {
         advise('APS_CLIENT_ID and APS_CLIENT_SECRET are set one without the other — Revit and Navisworks conversion is off until both are');

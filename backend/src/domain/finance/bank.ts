@@ -45,6 +45,8 @@ export type StatementLine = {
   by?: string;
   at?: string;
   note?: string;
+  /** The bank's own id for the transaction, where it came by the bank feed: never imported twice. */
+  feedId?: string;
 };
 
 export type BankStatement = {
@@ -55,8 +57,10 @@ export type BankStatement = {
   openingBalanceMinor: number;
   closingBalanceMinor: number;
   lines: StatementLine[];
-  source: 'FILE' | 'MANUAL_ENTRY';
+  source: 'FILE' | 'MANUAL_ENTRY' | 'BANK_FEED';
   fileHash?: string;
+  /** Where a statement came by the bank feed (`bankfeed.ts`): the link and the bank it reads. */
+  feed?: { linkId: string; provider: 'GOCARDLESS'; institution: string };
   importedBy: string;
   importedAt: string;
 };
@@ -93,7 +97,7 @@ export const statements = (ctx: EngineContext, account?: string) =>
 export const statementOf = (ctx: EngineContext, id: string) => stateOf<BankStatement>(ctx, STATEMENT, id);
 export const reconciliations = (ctx: EngineContext) => states<BankReconciliation>(ctx, RECONCILIATION).sort((a, b) => a.asOf.localeCompare(b.asOf));
 
-function cashAccount(ctx: EngineContext, code: unknown) {
+export function cashAccount(ctx: EngineContext, code: unknown) {
   const account = chart(ctx).find((entry) => entry.code === code);
   if (!account || !account.cash || !account.active) invalid('account', 'A cash or bank account of this chart');
   return account!;
@@ -117,9 +121,22 @@ function bookLines(ctx: EngineContext, account: string, to?: string) {
 
 // --------------------------------------------------------------------- import
 
-export function importStatement(
+export type StatementInput = { account: string; fromDate: string; statementDate: string; openingBalanceMinor: number; closingBalanceMinor: number; lines: Array<{ date: string; description: string; reference?: string; amountMinor: number }>; fileHash?: string };
+
+export function importStatement(ctx: EngineContext, input: StatementInput): BankStatement {
+  return recordStatement(ctx, input);
+}
+
+/**
+ * Every statement — pasted, read from a file or drawn from the bank feed —
+ * passes the same rules here: it adds up, follows on from the account's last
+ * statement without a gap or an overlap, and repeats nothing already imported.
+ * The feed supplies the bank's id for each line and where the statement came from.
+ */
+export function recordStatement(
   ctx: EngineContext,
-  input: { account: string; fromDate: string; statementDate: string; openingBalanceMinor: number; closingBalanceMinor: number; lines: Array<{ date: string; description: string; reference?: string; amountMinor: number }>; fileHash?: string },
+  input: Omit<StatementInput, 'lines'> & { lines: Array<StatementInput['lines'][number] & { feedId?: string }> },
+  feed?: BankStatement['feed'],
 ): BankStatement {
   guard(ctx, 'C');
   personOnly(ctx, 'Importing a bank statement');
@@ -136,7 +153,8 @@ export function importStatement(
     const date = isoDate(line.date, `lines.${index}.date`);
     if (date < fromDate || date > statementDate) invalid(`lines.${index}.date`, `Between ${fromDate} and ${statementDate}`);
     const reference = optionalText(line.reference, `lines.${index}.reference`, 120);
-    return { lineId: `L${String(index + 1).padStart(4, '0')}`, date, description: text(line.description, `lines.${index}.description`, 1, 300), ...(reference ? { reference } : {}), amountMinor: signedInteger(line.amountMinor, `lines.${index}.amountMinor`), status: 'UNMATCHED', matches: [] };
+    const feedId = feed ? optionalText(line.feedId, `lines.${index}.feedId`, 200) : undefined;
+    return { lineId: `L${String(index + 1).padStart(4, '0')}`, date, description: text(line.description, `lines.${index}.description`, 1, 300), ...(reference ? { reference } : {}), amountMinor: signedInteger(line.amountMinor, `lines.${index}.amountMinor`), status: 'UNMATCHED', matches: [], ...(feedId ? { feedId } : {}) };
   });
   const movement = lines.reduce((sum, line) => sum + line.amountMinor, 0);
   if (opening + movement !== closing) {
@@ -158,12 +176,13 @@ export function importStatement(
     openingBalanceMinor: opening,
     closingBalanceMinor: closing,
     lines,
-    source: fileHash ? 'FILE' : 'MANUAL_ENTRY',
+    source: feed ? 'BANK_FEED' : fileHash ? 'FILE' : 'MANUAL_ENTRY',
     ...(fileHash ? { fileHash } : {}),
+    ...(feed ? { feed } : {}),
     importedBy: ctx.auth.actorId,
     importedAt: nowIso(),
   };
-  write(ctx, { eventType: 'FINANCE_BANK_STATEMENT_IMPORTED', entity: entityOf(ctx, STATEMENT, statement.id), nextState: statement, reason: `${lines.length} lines to ${statementDate}` });
+  write(ctx, { eventType: 'FINANCE_BANK_STATEMENT_IMPORTED', entity: entityOf(ctx, STATEMENT, statement.id), nextState: statement, reason: `${lines.length} lines to ${statementDate}${feed ? ` by the bank feed from ${feed.institution}` : ''}` });
   return statement;
 }
 
@@ -239,7 +258,7 @@ export function unmatchLine(ctx: EngineContext, id: string, input: { lineId: str
   if (!line) invalid('lineId', 'A line of this statement');
   if (line!.status !== 'MATCHED') throw new DomainError('FINANCE_BANK_LINE_STATE', line!.status === 'SUSPENSE' ? 'A line posted to suspense is cleared by a journal from suspense.' : 'This line is not matched.', 409);
   const reason = text(input.reason, 'reason', 5, 500);
-  const lines = statement.lines.map((entry) => (entry.lineId === line!.lineId ? { lineId: entry.lineId, date: entry.date, description: entry.description, ...(entry.reference ? { reference: entry.reference } : {}), amountMinor: entry.amountMinor, status: 'UNMATCHED' as const, matches: [], note: reason } : entry));
+  const lines = statement.lines.map((entry) => (entry.lineId === line!.lineId ? { lineId: entry.lineId, date: entry.date, description: entry.description, ...(entry.reference ? { reference: entry.reference } : {}), amountMinor: entry.amountMinor, status: 'UNMATCHED' as const, matches: [], note: reason, ...(entry.feedId ? { feedId: entry.feedId } : {}) } : entry));
   return save(ctx, { ...statement, lines }, { eventType: 'FINANCE_BANK_LINE_UNMATCHED', reason });
 }
 

@@ -398,6 +398,7 @@ import * as riskLiquidity from '../domain/commercialrisk/liquidity.ts';
 import * as finAssets from '../domain/finance/assets.ts';
 import * as finAssist from '../domain/finance/assist.ts';
 import * as finBank from '../domain/finance/bank.ts';
+import * as finBankFeed from '../domain/finance/bankfeed.ts';
 import * as finBudget from '../domain/finance/budget.ts';
 import * as finCis from '../domain/finance/cisreturns.ts';
 import * as finCorporate from '../domain/finance/corporate.ts';
@@ -14042,6 +14043,55 @@ export const ROUTES: Route[] = [
     description: 'Sign off the reconciliation read, by its hash; never the importer',
     schema: { type: 'object', required: ['hash', 'note'], properties: { hash: { type: 'string', minLength: 10, maxLength: 200 }, note: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
     handler: (platform, ctx) => finBank.signOff(tenantContext(platform, ctx), ctx.params.statementId as string, body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/bank/feeds',
+    readOnly: true,
+    description: 'The company’s bank feeds (GoCardless Bank Account Data, read-only) and whether this deployment and person can link one',
+    handler: (platform, ctx) => finBankFeed.bankFeeds(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/bank/feeds/institutions',
+    readOnly: true,
+    description: 'The UK banks the bank feed reaches, with the history and consent each allows (controller or treasury)',
+    handler: (platform, ctx) => finBankFeed.feedInstitutions(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/bank/feeds',
+    description: 'Ask a bank for consent to read one of the company’s cash accounts; the answer is the link the account holder opens',
+    schema: { type: 'object', required: ['account', 'institutionId'], properties: { account: { type: 'string', minLength: 4, maxLength: 8 }, institutionId: { type: 'string', minLength: 2, maxLength: 120 } }, additionalProperties: false },
+    handler: (platform, ctx) => finBankFeed.startConsent(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/bank/feeds/:feedId/complete',
+    description: 'After the bank has sent the account holder back: read the consent and the accounts it reached',
+    schema: { type: 'object', required: [], properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => finBankFeed.completeConsent(tenantContext(platform, ctx), ctx.params.feedId as string),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/bank/feeds/:feedId/account',
+    description: 'Choose which account the consent reached feeds the cash account (sterling only)',
+    schema: { type: 'object', required: ['candidate'], properties: { candidate: { type: 'string', minLength: 2, maxLength: 8 } }, additionalProperties: false },
+    handler: (platform, ctx) => finBankFeed.chooseAccount(tenantContext(platform, ctx), ctx.params.feedId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/bank/feeds/:feedId/sync',
+    description: 'Draw a statement from the bank: booked transactions since the last statement, to the bank’s booked balance',
+    schema: { type: 'object', required: [], properties: { fromDate: { type: 'string', maxLength: 10 }, openingBalanceMinor: { type: 'integer' } }, additionalProperties: false },
+    handler: (platform, ctx) => finBankFeed.syncFeed(tenantContext(platform, ctx), ctx.params.feedId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/bank/feeds/:feedId/unlink',
+    description: 'End a bank feed and its access at the provider; the statements already imported stay',
+    schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 5, maxLength: 500 } }, additionalProperties: false },
+    handler: (platform, ctx) => finBankFeed.unlinkFeed(tenantContext(platform, ctx), ctx.params.feedId as string, body(ctx)),
   },
   {
     method: 'GET',

@@ -1062,6 +1062,7 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   FinanceVatReturn: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceBankStatement: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceBankReconciliation: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  FinanceBankFeed: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinancePayRun: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceStockItem: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceCisReturn: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
