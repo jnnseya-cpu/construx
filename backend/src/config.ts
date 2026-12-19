@@ -481,6 +481,24 @@ export const config = {
     timeoutMs: num('GOCARDLESS_BAD_TIMEOUT_MS', 30_000),
   },
 
+  /**
+   * Companies House XML Gateway — filing accounts generated here, under the
+   * operator's own presenter account. Off unless the presenter ID, its
+   * authentication code and the software package reference Companies House
+   * issued are all set. `CH_TEST_FLAG` (on by default) sends GatewayTest 1:
+   * the test service, whose filings never reach the public register;
+   * Companies House's test package reference is 0012.
+   */
+  companiesHouse: {
+    presenterId: str('CH_PRESENTER_ID', ''),
+    presenterAuth: str('CH_PRESENTER_AUTH', ''),
+    /** The gateway's one entry point. Changed only to point a test at a stand-in. */
+    url: str('CH_GATEWAY_URL', 'https://xmlgw.companieshouse.gov.uk/v1-0/xmlgw/Gateway'),
+    packageReference: str('CH_PACKAGE_REFERENCE', ''),
+    test: bool('CH_TEST_FLAG', true),
+    timeoutMs: num('CH_TIMEOUT_MS', 60_000),
+  },
+
   objectStore: {
     endpoint: str('OBJECT_STORE_ENDPOINT', ''),
     region: str('OBJECT_STORE_REGION', 'us-east-1'),
@@ -2456,6 +2474,14 @@ export function productionSafetyWarnings(): ProductionWarning[] {
       }
       if ((config.aps.clientId === '') !== (config.aps.clientSecret === '')) {
         advise('APS_CLIENT_ID and APS_CLIENT_SECRET are set one without the other — Revit and Navisworks conversion is off until both are');
+      }
+      {
+        const ch = [config.companiesHouse.presenterId, config.companiesHouse.presenterAuth, config.companiesHouse.packageReference];
+        if (ch.some((value) => value !== '') && ch.some((value) => value === '')) {
+          advise('CH_PRESENTER_ID, CH_PRESENTER_AUTH and CH_PACKAGE_REFERENCE are not all set — filing accounts with Companies House from here is off until all three are');
+        } else if (ch.every((value) => value !== '') && config.companiesHouse.test) {
+          advise('CH_TEST_FLAG is on — accounts filed with Companies House go to its test service and never reach the public register. Set CH_TEST_FLAG=false to file live');
+        }
       }
       const raw = (process.env.LEDGER_POSTGRES_MODE ?? '').trim().toLowerCase();
       if (raw !== '' && raw !== 'off' && raw !== 'mirror' && raw !== 'primary' && raw !== 'follower') {

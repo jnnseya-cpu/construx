@@ -712,6 +712,8 @@ try {
     if (!/Obligations calendar/i.test(text)) throw new Error('the obligations calendar is missing');
     if (!/Corporation tax, year to/.test(text)) throw new Error(`no corporation tax obligation: ${text.replace(/\s+/g, ' ').slice(text.search(/obligations calendar/i), text.search(/obligations calendar/i) + 900)}`);
     if (!/not recognised by HMRC or Companies House/.test(text)) throw new Error('the pack’s filing label is missing');
+    if (!/Companies House filing from here: off/i.test(text)) throw new Error('the screen does not say filing from here is off while no presenter account is configured');
+    if (/does not generate iXBRL/.test(text)) throw new Error('the old “does not generate iXBRL” label is still shown');
   });
   await step('the controller is shown what a draft costs, asks the assistant for one, and is told plainly it is written by hand', async () => {
     await tab(closeDecider.page, 'data-fin-tab', 'assistant');

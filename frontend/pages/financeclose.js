@@ -1,5 +1,5 @@
 import { api, hashFile } from '../lib/api.js';
-import { badge, date, exact, html, humanise, notice, table, toMinor } from '../lib/ui.js';
+import { badge, date, exact, html, humanise, notice, table, toast, toMinor } from '../lib/ui.js';
 import { state } from '../app.js';
 
 /**
@@ -16,8 +16,11 @@ import { state } from '../app.js';
  * finance functions reach it; a refusal is the platform's own sentence. A
  * decision is taken on the workpaper the person is looking at — its hash goes
  * with the command — so nobody signs something that moved after they read it.
- * Nothing here files with HMRC or Companies House: a submission is recorded as
- * made outside CONSTRUX, with the authority's receipt.
+ * Micro-entity and small-company accounts can be generated here in iXBRL and,
+ * when the operator has configured a Companies House presenter account, filed
+ * through Companies House's XML Gateway by the director who approved them.
+ * Anything else — the CT600, accounts from other software, an amended edition —
+ * is filed outside CONSTRUX and recorded with the authority's receipt.
  */
 
 export const CLOSE_TABS = [
@@ -36,9 +39,10 @@ const TONE = {
   OPEN: 'info', DUE: 'warn', OVERDUE: 'bad', UPCOMING: 'neutral', DONE: 'ok', PREPARED: 'info', APPROVED: 'ok', SUBMITTED: 'ok', PAID: 'ok', AMENDMENT_NEEDED: 'bad',
   DRAFT: 'info', IMPORTED: 'warn', POSTED: 'ok', REJECTED: 'bad', PROPOSED: 'warn', DECLINED: 'neutral', MATCHED: 'ok', UNMATCHED: 'warn', SUSPENSE: 'bad',
   DIFFERENCE: 'bad', AWAITING_COUNTERPARTY: 'warn', DISPUTED: 'bad', WITHDRAWN: 'neutral', GENERATED: 'info', ACCOUNTANT_REVIEWED: 'info', DIRECTOR_APPROVED: 'ok', FILING_READY: 'ok', SUPERSEDED: 'neutral',
-  SUBMITTED_EXTERNALLY: 'info', ACCEPTED: 'ok', PASS: 'ok', BLOCKED: 'bad', STATUTORY_CANDIDATE: 'ok', MANAGEMENT_AGGREGATION: 'warn', RETURNED: 'bad',
+  SUBMITTED_EXTERNALLY: 'info', SENDING: 'warn', NOT_DELIVERED: 'bad', ACCEPTED: 'ok', PASS: 'ok', BLOCKED: 'bad', STATUTORY_CANDIDATE: 'ok', MANAGEMENT_AGGREGATION: 'warn', RETURNED: 'bad',
 };
 const AUTHORITY = { HMRC: 'HMRC', COMPANIES_HOUSE: 'Companies House' };
+const GATEWAY = 'CONSTRUX_XML_GATEWAY';
 const status = (value) => badge(humanise(value).toLowerCase(), TONE[value] ?? 'neutral');
 const refused = (error) => notice(error.message ?? String(error), error.status === 403 ? 'warn' : 'err');
 const settle = (promise) => promise.then((value) => value, (error) => ({ error }));
@@ -484,8 +488,14 @@ function packSection(data, may, view) {
   const accountant = may.approve && holds(view, 'ACCOUNTANT');
   const director = may.approve && holds(view, 'DIRECTOR');
   const filer = may.update && holds(view, 'ACCOUNTANT', 'CONTROLLER', 'TAX');
+  const preparer = may.update && holds(view, 'DIRECTOR');
+  const asker = may.update && holds(view, 'DIRECTOR', 'ACCOUNTANT', 'CONTROLLER', 'TAX');
+  const ch = overview.companiesHouse;
   const live = overview.packs.filter((pack) => pack.status !== 'SUPERSEDED');
   return html`${notice(overview.label, 'info')}
+    <p class="metric-sub">Companies House filing from here: ${ch.configured ? badge(ch.testService ? 'test service' : 'live service', ch.testService ? 'warn' : 'ok') : badge('off', 'neutral')} ${ch.note}
+      Authentication code: ${ch.authenticationCode.held ? html`${badge('held', 'ok')} entered by ${nameOf(view, ch.authenticationCode.setBy)} ${date(ch.authenticationCode.setAt)}` : badge('not entered', 'neutral')}
+      ${preparer && ch.configured ? html`<button class="btn quiet sm" data-fin="pack-ch-code">${ch.authenticationCode.held ? 'Replace the code' : 'Enter the code'}</button>` : ''}</p>
     ${table({
       headers: ['Financial year', 'Closed', 'Pack', 'Companies House', 'CT600', ''],
       rows: overview.years.map((year) => [
@@ -494,14 +504,21 @@ function packSection(data, may, view) {
         year.packId ?? '—',
         year.companiesHouse ? status(year.companiesHouse) : '—',
         year.ct600.length ? html`<span style="font-size:12px">${year.ct600.map((entry) => `${humanise(entry.status).toLowerCase()}${entry.receiptReference ? ` (${entry.receiptReference})` : ''}`).join(', ')}</span>` : '—',
-        year.closed && generator && !(year.companiesHouse === 'ACCEPTED') ? html`<button class="btn quiet sm" data-fin="pack-generate" data-end="${year.end}">${year.packId ? 'Generate a new edition' : 'Generate the pack'}</button>` : '',
+        year.closed && generator ? (year.companiesHouse === 'ACCEPTED' ? html`<button class="btn quiet sm" data-fin="pack-amend" data-end="${year.end}">Prepare amended accounts</button>` : html`<button class="btn quiet sm" data-fin="pack-generate" data-end="${year.end}">${year.packId ? 'Generate a new edition' : 'Generate the pack'}</button>`) : '',
       ]),
     })}
     ${live.map((pack) => {
       const manifest = pack.manifest;
       const missing = pack.requiredArtifacts.filter((kind) => !pack.artifacts.some((entry) => entry.kind === kind));
+      const accounts = pack.accounts;
+      const gateway = pack.submissions.filter((entry) => entry.channel === GATEWAY);
+      const waiting = gateway.some((entry) => entry.state === 'SENDING' || entry.state === 'SUBMITTED');
+      const fileable = pack.status === 'FILING_READY' && !pack.amends && accounts && pack.directorApproval?.by === view.me && ch.configured && ch.authenticationCode.held
+        && pack.artifacts.some((entry) => entry.kind === 'PUBLIC_FILING_EXTRACT' && entry.sha256 === accounts.sha256)
+        && !pack.submissions.some((entry) => entry.authority === 'COMPANIES_HOUSE' && entry.state !== 'NOT_DELIVERED' && entry.state !== 'SENDING');
       return html`<div style="border-top:1px solid var(--line);margin-top:12px;padding-top:10px">
-        <h3 style="margin:0 0 4px">${pack.id} ${status(pack.status)}</h3>
+        <h3 style="margin:0 0 4px">${pack.id} ${status(pack.status)} ${pack.amends ? badge('amended', 'warn') : ''}</h3>
+        ${pack.amends ? notice(`Amended accounts. They replace the accounts delivered on ${pack.amends.originalDeliveredOn} (${pack.amends.originalReference}), which stay on record as superseded. Reason: ${pack.amends.reason} Amended accounts are filed outside CONSTRUX and the receipt recorded here.`, 'warn') : ''}
         <p class="metric-sub">${manifest.entity.legalName} · ${manifest.entity.frameworkLabel} · ${manifest.size.size ? `${humanise(manifest.size.size).toLowerCase()} by two of three (${manifest.size.ruleVersion})` : `size not classified: ${manifest.size.reason}`} · audit: ${humanise(manifest.audit.status).toLowerCase()} · ledger sequence ${manifest.ledger.sequence} · profit before tax ${pounds(manifest.statements.profitAndLoss.summary.profitBeforeTaxMinor)} · net assets ${pounds(manifest.statements.balanceSheet.totals.netAssetsMinor)}. ${manifest.comparativesNote}</p>
         ${table({
           headers: ['Document', 'Attached', ''],
@@ -510,15 +527,34 @@ function packSection(data, may, view) {
             return [overview.artifactKinds[kind], attached ? html`<span style="font-size:12px">${attached.reference} · <code>${attached.sha256.slice(0, 16)}…</code> · ${nameOf(view, attached.by)}</span>` : badge('missing', 'warn'), attacher && (pack.status !== 'FILING_READY') ? html`<button class="btn quiet sm" data-fin="pack-attach" data-id="${pack.id}" data-kind="${kind}">${attached ? 'Replace' : 'Attach'}</button>` : ''];
           }),
         })}
+        ${accounts
+          ? html`<p class="metric-sub">Accounts generated here: ${overview.accountsOptions.formats[accounts.format]} · approved by the board on ${date(accounts.approvedOn)}, signed by ${accounts.signingDirector.name} · comparatives: ${overview.accountsOptions.comparativeSources[accounts.comparatives.source]}${accounts.comparatives.reference ? ` (${accounts.comparatives.reference})` : ''} · taxonomy ${accounts.taxonomy.suite} · <code>${accounts.sha256.slice(0, 16)}…</code> · ${accounts.validation.facts} facts passed the structural check
+              <button class="btn quiet sm" data-fin-close-accounts="${pack.id}">Download the iXBRL</button></p>`
+          : ''}
         <p style="margin-top:8px">
           <button class="btn quiet sm" data-fin-close-gates="${pack.id}">C12 checks</button>
+          ${preparer && pack.status !== 'FILING_READY' && pack.requiredArtifacts.includes('IXBRL_ACCOUNTS') ? html`<button class="btn quiet sm" data-fin="pack-accounts" data-id="${pack.id}">${accounts ? 'Generate the accounts again' : 'Generate the accounts in iXBRL'}</button>` : ''}
           ${pack.status === 'GENERATED' && accountant && !missing.length ? html`<button class="btn sm" data-fin="pack-review" data-id="${pack.id}" data-hash="${pack.manifestHash}">Accountant’s review</button>` : ''}
           ${pack.status === 'ACCOUNTANT_REVIEWED' && director && pack.accountantReview?.by !== view.me ? html`<button class="btn sm" data-fin="pack-approve" data-id="${pack.id}" data-hash="${pack.manifestHash}">Director’s approval</button>` : ''}
           ${pack.status === 'DIRECTOR_APPROVED' && may.approve && holds(view, 'CONTROLLER', 'ACCOUNTANT') ? html`<button class="btn sm" data-fin="pack-ready" data-id="${pack.id}">Mark ready to file</button>` : ''}
-          ${pack.status === 'FILING_READY' && filer && pack.requiredArtifacts.includes('PUBLIC_FILING_EXTRACT') && !pack.submissions.length ? html`<button class="btn quiet sm" data-fin="pack-submission" data-id="${pack.id}">Record the Companies House filing</button>` : ''}
+          ${fileable ? html`<button class="btn sm" data-fin="pack-ch-file" data-id="${pack.id}" data-hash="${pack.manifestHash}">${gateway.some((entry) => entry.state === 'SENDING') ? 'Finish filing with Companies House' : 'File with Companies House'}</button>` : ''}
+          ${asker && waiting ? html`<button class="btn quiet sm" data-fin="pack-ch-outcome" data-id="${pack.id}">Ask Companies House for the outcome</button>` : ''}
+          ${pack.status === 'FILING_READY' && filer && pack.requiredArtifacts.includes('PUBLIC_FILING_EXTRACT') && !pack.submissions.some((entry) => entry.authority === 'COMPANIES_HOUSE' && entry.state !== 'NOT_DELIVERED') ? html`<button class="btn quiet sm" data-fin="pack-submission" data-id="${pack.id}">Record a filing made outside CONSTRUX</button>` : ''}
           ${filer && pack.submissions.some((entry) => entry.state === 'SUBMITTED_EXTERNALLY') ? html`<button class="btn quiet sm" data-fin="pack-outcome" data-id="${pack.id}">Record Companies House’s answer</button>` : ''}
         </p>
-        ${pack.submissions.length ? html`<p class="metric-sub">${pack.submissions.map((entry) => `${AUTHORITY[entry.authority] ?? humanise(entry.authority)}: ${humanise(entry.state).toLowerCase()} ${entry.reference} on ${entry.submittedOn}${entry.outcome ? ` — ${entry.outcome.receiptReference}${entry.outcome.reason ? `: ${entry.outcome.reason}` : ''}` : ''}`).join(' · ')}</p>` : ''}
+        ${pack.submissions.length
+          ? table({
+              headers: ['Authority', 'Through', 'State', 'Reference', 'On', 'Answer'],
+              rows: pack.submissions.map((entry) => [
+                AUTHORITY[entry.authority] ?? humanise(entry.authority),
+                entry.channel === GATEWAY ? 'XML Gateway, from here' : humanise(entry.channel ?? '').toLowerCase(),
+                status(entry.state),
+                entry.reference,
+                entry.submittedOn,
+                html`<span style="font-size:12px">${entry.rejections?.length ? entry.rejections.map((rejection) => `${rejection.code} ${rejection.description}`).join('; ') : entry.error ?? (entry.outcome ? `${entry.outcome.receiptReference}${entry.outcome.reason ? `: ${entry.outcome.reason}` : ''}` : '—')}</span>`,
+              ]),
+            })
+          : ''}
       </div>`;
     })}
     ${data.gates
@@ -563,7 +599,7 @@ function yearendView(data, may, view) {
     </section>
     <section class="card" style="margin-bottom:14px" aria-labelledby="fin-pack-h">
       <h2 id="fin-pack-h">Statutory pack</h2>
-      <p class="metric-sub">Generated from a year whose every period is hard-closed. The full accounts, the iXBRL and the CT600 are produced in recognised software and attached by their fingerprint; the accountant reviews and a director approves that exact pack, and any change withdraws both.</p>
+      <p class="metric-sub">Generated from a year whose every period is hard-closed. A director can generate micro-entity (FRS 105) or small-company (FRS 102 Section 1A) accounts in iXBRL from the pack’s own figures; other accounts and the CT600 are produced elsewhere and attached by their fingerprint. The accountant reviews and a director approves that exact pack, and any change withdraws both.</p>
       ${packSection(data, may, view)}
     </section>`;
 }
@@ -1262,6 +1298,68 @@ export function closeCommands(data, view) {
       ],
       transform: (v) => ({ yearEnd: button.dataset.end, ...(v.averageEmployees === '' || v.averageEmployees === undefined ? {} : { averageEmployees: Number(v.averageEmployees), employeesBasis: v.employeesBasis }) }),
     }),
+    'pack-amend': (button) => ({
+      title: `Prepare amended accounts to ${button.dataset.end}`,
+      intent: 'Companies House accepted accounts for this year. An amended edition replaces them on this record — the accepted edition stays, marked superseded — and is reviewed and approved again. A figure changes only through a reopened period; amended accounts are filed outside CONSTRUX.',
+      path: '/v1/finance/statutory-packs/amend',
+      submitLabel: 'Prepare',
+      fields: [
+        { name: 'reason', label: 'What was wrong with the accounts delivered, and what the amendment corrects', type: 'textarea', rows: 3 },
+        { name: 'averageEmployees', label: 'Average employees (only if no pay runs were posted)', type: 'number', step: '1', required: false },
+        { name: 'employeesBasis', label: 'Where that figure comes from', type: 'text', required: false },
+      ],
+      transform: (v) => ({ yearEnd: button.dataset.end, reason: v.reason, ...(v.averageEmployees === '' || v.averageEmployees === undefined ? {} : { averageEmployees: Number(v.averageEmployees), employeesBasis: v.employeesBasis }) }),
+    }),
+    'pack-accounts': (button) => ({
+      title: `Generate the accounts for ${button.dataset.id}`,
+      intent: 'A director’s. From the pack’s own figures, in iXBRL, with the date the board approved them and the director who signs; the file is checked before it is kept and replaces the iXBRL and public-register attachments. Any review or approval is withdrawn: the accountant reviews and a director approves again.',
+      path: `/v1/finance/statutory-packs/${encodeURIComponent(button.dataset.id)}/accounts`,
+      submitLabel: 'Generate',
+      fields: [
+        { name: 'format', label: 'Accounts', type: 'select', options: Object.entries(packs?.accountsOptions?.formats ?? {}).map(([value, label]) => ({ value, label })) },
+        { name: 'approvedOn', label: 'The board approved them on', type: 'date', value: today() },
+        { name: 'signingDirectorId', label: 'Signed by', type: 'select', options: [...new Map((view.grants ?? []).filter((grant) => grant.function === 'DIRECTOR' && grant.status === 'ACTIVE').map((grant) => [grant.userId, { value: grant.userId, label: grant.name }])).values()] },
+        { name: 'creditorsAfterOneYear', label: 'Creditors falling due after more than one year, £ (part of the borrowings)', type: 'number', step: '0.01', required: false },
+        { name: 'comparatives', label: 'Prior-year figures', type: 'select', options: Object.entries(packs?.accountsOptions?.comparativeSources ?? {}).map(([value, label]) => ({ value, label })) },
+        { name: 'priorAverageEmployees', label: 'Prior-year average employees (unless these are the first accounts)', type: 'number', step: '1', required: false },
+        { name: 'priorCreditorsAfterOneYear', label: 'Prior-year creditors after more than one year, £ (prior year from these books)', type: 'number', step: '0.01', required: false },
+        { name: 'priorReference', label: 'The prior-year accounts entered from (entered only)', type: 'text', required: false, placeholder: 'Accounts to 31 March 2025, filed 12 October 2025' },
+        { name: 'priorLines', label: 'Prior-year lines, entered only: line | amount £', type: 'textarea', rows: 6, required: false, placeholder: Object.entries(packs?.accountsOptions?.enteredLines ?? {}).map(([format, keys]) => `${format}: ${keys.join(', ')}`).join('\n') },
+      ],
+      transform: (v) => ({
+        format: v.format,
+        approvedOn: v.approvedOn,
+        signingDirectorId: v.signingDirectorId,
+        comparatives: v.comparatives,
+        ...(v.creditorsAfterOneYear === '' || v.creditorsAfterOneYear === undefined ? {} : { creditorsAfterOneYearMinor: toMinor(v.creditorsAfterOneYear) }),
+        ...(v.comparatives === 'FIRST_ACCOUNTS' || v.priorAverageEmployees === '' || v.priorAverageEmployees === undefined ? {} : { priorAverageEmployees: Number(v.priorAverageEmployees) }),
+        ...(v.comparatives === 'BOOKS' && v.priorCreditorsAfterOneYear !== '' && v.priorCreditorsAfterOneYear !== undefined ? { priorCreditorsAfterOneYearMinor: toMinor(v.priorCreditorsAfterOneYear) } : {}),
+        ...(v.comparatives === 'ENTERED' ? { priorReference: v.priorReference, priorLines: v.priorLines } : {}),
+      }),
+    }),
+    'pack-ch-code': () => ({
+      title: 'The company’s Companies House authentication code',
+      intent: 'A director’s. The six-character code Companies House issued to the company. It is sealed on the server, sent only inside a filing, and never shown again — not even to you.',
+      path: '/v1/finance/companies-house/authentication-code',
+      submitLabel: 'Keep the code',
+      fields: [{ name: 'code', label: 'Authentication code', type: 'text', voice: false }],
+      transform: (v) => ({ code: v.code.trim().toUpperCase() }),
+    }),
+    'pack-ch-file': (button) => ({
+      title: 'File the accounts with Companies House',
+      intent: `${packs?.companiesHouse?.note ?? ''} The generated accounts of this exact pack go through Companies House’s XML Gateway; Companies House’s examiners decide whether they are accepted, and the answer is asked for afterwards.`,
+      path: `/v1/finance/statutory-packs/${encodeURIComponent(button.dataset.id)}/companies-house`,
+      submitLabel: 'File',
+      fields: [{ name: 'declaration', label: packs?.filingDeclaration ?? 'Declaration', type: 'checkbox', value: false }],
+      transform: (v) => ({ hash: button.dataset.hash, declaration: v.declaration === true }),
+    }),
+    'pack-ch-outcome': (button) => ({
+      title: 'Ask Companies House for the outcome',
+      intent: 'An acceptance, a rejection with its codes, or a submission that never arrived is recorded on the pack. A filing still with an examiner is reported and nothing changes.',
+      path: `/v1/finance/statutory-packs/${encodeURIComponent(button.dataset.id)}/companies-house/outcome`,
+      submitLabel: 'Ask',
+      fields: [],
+    }),
     'pack-attach': (button) => ({
       title: `Attach: ${packs?.artifactKinds[button.dataset.kind] ?? humanise(button.dataset.kind)}`,
       intent: 'By its SHA-256, so the pack’s hash covers the exact file. Any review or approval already given is withdrawn.',
@@ -1514,6 +1612,16 @@ export async function closeClick(event, root, redraw) {
   if (pick('[data-fin-close-cis]', (el) => { cisEnd = el.dataset.finCloseCis; })) return redraw().then(() => true);
   if (pick('[data-fin-close-ct]', (el) => { const [start, end] = el.dataset.finCloseCt.split('|'); ctRange = { start, end }; })) return redraw().then(() => true);
   if (pick('[data-fin-close-gates]', (el) => { gatesFor = el.dataset.finCloseGates; })) return redraw().then(() => true);
+  const accountsButton = event.target.closest('[data-fin-close-accounts]');
+  if (accountsButton) {
+    try {
+      const { filename } = await api.download(`/v1/finance/statutory-packs/${encodeURIComponent(accountsButton.dataset.finCloseAccounts)}/accounts/download`, {});
+      toast('Accounts downloaded', `${filename} — the file kept by its SHA-256`, 'ok');
+    } catch (error) {
+      toast('Could not download the accounts', error.message ?? String(error), error.status === 403 ? 'warn' : 'err');
+    }
+    return true;
+  }
   if (pick('[data-fin-close-consolidation]', (el) => { consolidation = { ...(consolidation ?? {}), selected: el.dataset.finCloseConsolidation }; })) return redraw().then(() => true);
   if (event.target.closest('[data-fin-close-review]')) {
     reviewPeriod = root.querySelector('[data-fin-close-review-period]')?.value || null;

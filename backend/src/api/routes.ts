@@ -409,6 +409,8 @@ import * as finCt from '../domain/finance/corptax.ts';
 import * as finIc from '../domain/finance/intercompany.ts';
 import * as finObligations from '../domain/finance/obligations.ts';
 import * as finPack from '../domain/finance/pack.ts';
+import * as finIxbrl from '../domain/finance/ixbrl.ts';
+import * as finCH from '../domain/finance/companieshouse.ts';
 import * as finPayroll from '../domain/finance/payroll.ts';
 import * as finStock from '../domain/finance/inventory.ts';
 import * as finVat from '../domain/finance/vat.ts';
@@ -14373,7 +14375,79 @@ export const ROUTES: Route[] = [
     pattern: '/v1/finance/statutory-packs',
     readOnly: true,
     description: 'Each financial year: closed or not, its statutory pack, the Companies House filing and the CT600',
-    handler: (platform, ctx) => finPack.packOverview(tenantContext(platform, ctx)),
+    handler: (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      return { ...finPack.packOverview(company), companiesHouse: finCH.filingSetup(company), accountsOptions: finIxbrl.accountsOptions(company), filingDeclaration: finCH.FILING_DECLARATION };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/statutory-packs/amend',
+    description: 'Prepare an amended edition of accounts Companies House has accepted, with the reason; it supersedes the accepted edition’s record without overwriting it',
+    schema: { type: 'object', required: ['yearEnd', 'reason'], properties: { yearEnd: { type: 'string', maxLength: 10 }, reason: { type: 'string', minLength: 20, maxLength: 2000 }, averageEmployees: { type: 'integer', minimum: 0, maximum: 1000000 }, employeesBasis: { type: 'string', minLength: 10, maxLength: 500 } }, additionalProperties: false },
+    handler: (platform, ctx) => finPack.amendPack(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/statutory-packs/:packId/accounts',
+    description: 'A director generates the micro-entity or small-company accounts in iXBRL from the pack, with the board’s approval date and the signing director; the file is checked, kept by its SHA-256 and attached, and any approval is withdrawn',
+    schema: {
+      type: 'object',
+      required: ['format', 'approvedOn', 'signingDirectorId', 'comparatives'],
+      properties: {
+        format: { type: 'string', enum: Object.keys(finIxbrl.ACCOUNTS_FORMATS) },
+        approvedOn: { type: 'string', maxLength: 10 },
+        signingDirectorId: { type: 'string', minLength: 1, maxLength: 100 },
+        creditorsAfterOneYearMinor: { type: 'integer', minimum: 0 },
+        comparatives: { type: 'string', enum: Object.keys(finIxbrl.COMPARATIVE_SOURCES) },
+        priorLines: { type: 'string', maxLength: 4000 },
+        priorReference: { type: 'string', maxLength: 200 },
+        priorAverageEmployees: { type: 'integer', minimum: 0, maximum: 1000000 },
+        priorCreditorsAfterOneYearMinor: { type: 'integer', minimum: 0 },
+      },
+      additionalProperties: false,
+    },
+    handler: async (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      const people = platform.users(company.tenantId).map((user) => ({ id: user.id, name: user.name, roles: user.roles, status: user.status }));
+      const built = finIxbrl.buildAccounts(company, ctx.params.packId as string, body(ctx), people);
+      // The file is held before the pack points at it.
+      await platform.evidence.store(company.tenantId, finIxbrl.evidenceAddress(built.preparation.sha256), built.bytes, 'application/xhtml+xml');
+      return finIxbrl.recordAccounts(company, built);
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/statutory-packs/:packId/accounts/download',
+    binary: true,
+    readOnly: true,
+    description: 'The accounts generated for the pack, as the iXBRL file kept by its SHA-256',
+    schema: { type: 'object', required: [], properties: {}, additionalProperties: false },
+    handler: async (platform, ctx) => {
+      const file = await finIxbrl.accountsIxbrl(tenantContext(platform, ctx), platform.evidence, ctx.params.packId as string);
+      return { contentType: 'application/xhtml+xml', filename: file.filename, bytes: file.bytes, disposition: 'attachment' as const };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/companies-house/authentication-code',
+    description: 'A director enters the company’s authentication code for filing with Companies House. It is sealed and never shown again',
+    schema: { type: 'object', required: ['code'], properties: { code: { type: 'string', minLength: 6, maxLength: 6 } }, additionalProperties: false },
+    handler: (platform, ctx) => finCH.setAuthenticationCode(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/statutory-packs/:packId/companies-house',
+    description: 'The director who approved the pack files its generated accounts with Companies House through the XML Gateway, with the declaration',
+    schema: { type: 'object', required: ['hash', 'declaration'], properties: { hash: { type: 'string', minLength: 10, maxLength: 200 }, declaration: { type: 'boolean' } }, additionalProperties: false },
+    handler: (platform, ctx) => finCH.fileAccounts(tenantContext(platform, ctx), ctx.params.packId as string, body(ctx), finCH.companiesHouseConfigured() ? new finCH.CompaniesHouseGateway(config.companiesHouse) : null, platform.evidence),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/statutory-packs/:packId/companies-house/outcome',
+    description: 'Ask Companies House for the outcome of the filing; an acceptance, a rejection with its codes, or a submission that never arrived is recorded',
+    schema: { type: 'object', required: [], properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => finCH.fetchFilingOutcome(tenantContext(platform, ctx), ctx.params.packId as string, finCH.companiesHouseConfigured() ? new finCH.CompaniesHouseGateway(config.companiesHouse) : null),
   },
   {
     method: 'POST',
