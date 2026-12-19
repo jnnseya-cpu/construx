@@ -669,6 +669,14 @@ try {
     await act(closeBanker.page, '[data-fin="ct-prepare"]', { note: 'First draft for the accountant' });
     await waitFor(closeBanker.page, /revision 1/);
   });
+  await step('the controller records a dollar spot rate with its source, and reads the period’s revaluation', async () => {
+    await tab(closeBanker.page, 'data-fin-tab', 'fx');
+    await waitFor(closeBanker.page, /No rates recorded/);
+    await waitFor(closeBanker.page, /Period-end revaluation/);
+    await act(closeBanker.page, '[data-fin="fx-rate"]', { currency: 'USD', kind: 'SPOT', date: today, rate: '1.27310', sourceReference: 'Bank of England daily spot rate' });
+    await waitFor(closeBanker.page, /1\.2731/);
+    await waitFor(closeBanker.page, /Bank of England daily spot rate/);
+  });
   if (closeBanker.errors.length) fail('no script errors for the controller on the close tabs', closeBanker.errors.join('; '));
   await closeBanker.close();
 

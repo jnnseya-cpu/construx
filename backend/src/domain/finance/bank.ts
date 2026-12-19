@@ -15,13 +15,19 @@
  * (timing). It is signed off by a controller, accountant or director who did
  * not import the statement, only when every statement line is matched and the
  * unexplained difference is nil — and it goes stale if the ledger moves.
+ *
+ * A bank account kept in a foreign currency (`fx.ts`) is imported and
+ * reconciled in that currency: the statement's figures are the currency's
+ * minor units, and the book side is the amount in the currency every line on
+ * the account carries, with its sterling equivalent beside it.
  */
 import { DomainError, NotFoundError } from '../../core/errors.ts';
 import { write, type EngineContext } from '../../engines/context.ts';
 import { invalid, isoDate, optionalText, text } from '../commercialrisk/common.ts';
 import { financeAddDays } from './calc.ts';
 import { entityOf, guard, guardRead, hashOf, independent, nowIso, personOnly, requireFunction, stateOf, states, gbp } from './common.ts';
-import { accountBalance, postedLines, postSource } from './ledger.ts';
+import { foreignLine, inCurrency, movementGbp, position, rateFor } from './fx.ts';
+import { accountBalance, postedLines, postSource, type LineInput } from './ledger.ts';
 import { postingDate } from './p2p.ts';
 import { chart, requireSettings } from './setup.ts';
 
@@ -61,6 +67,8 @@ export type BankStatement = {
   fileHash?: string;
   /** Where a statement came by the bank feed (`bankfeed.ts`): the link and the bank it reads. */
   feed?: { linkId: string; provider: 'GOCARDLESS'; institution: string };
+  /** A foreign-currency account's statement: every figure on it is in this currency. */
+  currency?: string;
   importedBy: string;
   importedAt: string;
 };
@@ -114,9 +122,28 @@ function matchedRefs(ctx: EngineContext, account: string): Set<string> {
   return new Set(statements(ctx, account).flatMap((statement) => statement.lines.flatMap((line) => line.matches.map(keyOf))));
 }
 
-/** Posted lines on the bank account, with their signed amount. */
+/** The currency a cash account is kept in. */
+const currencyOf = (ctx: EngineContext, account: string): string => chart(ctx).find((entry) => entry.code === account)?.currency ?? 'GBP';
+
+/**
+ * Posted lines on the bank account, with their signed amount in the account's
+ * own currency (and, for a foreign one, the sterling beside it). A line that
+ * moves only a foreign account's sterling — a revaluation — is no bank movement.
+ */
 function bookLines(ctx: EngineContext, account: string, to?: string) {
-  return postedLines(ctx, { account, ...(to ? { to } : {}) }).map((line) => ({ journalId: line.journalId, lineNo: line.lineNo, date: line.accountingDate, narrative: `${line.narrative}${line.description ? ` — ${line.description}` : ''}`, amountMinor: line.debitMinor - line.creditMinor }));
+  const foreign = currencyOf(ctx, account) !== 'GBP';
+  return postedLines(ctx, { account, ...(to ? { to } : {}) })
+    .filter((line) => !foreign || (line.foreign?.amountMinor ?? 0) !== 0)
+    .map((line) => {
+      const gbpMinor = line.debitMinor - line.creditMinor;
+      const amountMinor = foreign ? Math.sign(gbpMinor) * line.foreign!.amountMinor : gbpMinor;
+      return { journalId: line.journalId, lineNo: line.lineNo, date: line.accountingDate, narrative: `${line.narrative}${line.description ? ` — ${line.description}` : ''}`, amountMinor, ...(foreign ? { gbpMinor } : {}) };
+    });
+}
+
+/** The book balance of a cash account in its own currency, to a date. */
+function bookBalance(ctx: EngineContext, account: string, asOf?: string): number {
+  return currencyOf(ctx, account) === 'GBP' ? accountBalance(ctx, account, asOf) : position(ctx, account, undefined, asOf).foreignMinor;
 }
 
 // --------------------------------------------------------------------- import
@@ -143,6 +170,8 @@ export function recordStatement(
   requireFunction(ctx, ['CONTROLLER', 'TREASURY'], 'Importing a bank statement');
   requireSettings(ctx);
   const account = cashAccount(ctx, input.account);
+  const kept = account.currency ?? 'GBP';
+  const money = (minor: number) => inCurrency(minor, kept);
   const fromDate = isoDate(input.fromDate, 'fromDate');
   const statementDate = isoDate(input.statementDate, 'statementDate');
   if (statementDate < fromDate) invalid('statementDate', 'On or after the date the statement starts');
@@ -166,7 +195,7 @@ export function recordStatement(
   const previous = earlier.at(-1);
   if (previous) {
     if (fromDate <= previous.statementDate) throw new DomainError('FINANCE_STATEMENT_OVERLAP', `The last statement imported for ${account.code} runs to ${previous.statementDate}. This one must start after it.`, 409, [{ field: 'fromDate', message: `after ${previous.statementDate}` }]);
-    if (opening !== previous.closingBalanceMinor) throw new DomainError('FINANCE_STATEMENT_GAP', `The last statement closed at ${gbp(previous.closingBalanceMinor)}; this one opens at ${gbp(opening)}. A statement is missing between them.`, 409, [{ field: 'openingBalanceMinor', message: `${gbp(previous.closingBalanceMinor)} brought forward` }]);
+    if (opening !== previous.closingBalanceMinor) throw new DomainError('FINANCE_STATEMENT_GAP', `The last statement closed at ${money(previous.closingBalanceMinor)}; this one opens at ${money(opening)}. A statement is missing between them.`, 409, [{ field: 'openingBalanceMinor', message: `${money(previous.closingBalanceMinor)} brought forward` }]);
   }
   const statement: BankStatement = {
     id: `STM-${account.code}-${String(earlier.length + 1).padStart(4, '0')}`,
@@ -179,6 +208,7 @@ export function recordStatement(
     source: feed ? 'BANK_FEED' : fileHash ? 'FILE' : 'MANUAL_ENTRY',
     ...(fileHash ? { fileHash } : {}),
     ...(feed ? { feed } : {}),
+    ...(account.currency ? { currency: account.currency } : {}),
     importedBy: ctx.auth.actorId,
     importedAt: nowIso(),
   };
@@ -241,7 +271,8 @@ export function matchLine(ctx: EngineContext, id: string, input: { lineId: strin
     if (taken.has(keyOf(ref))) invalid(`entries.${index}`, 'Already matched to a statement line');
     total += entry!.amountMinor;
   }
-  if (total !== line!.amountMinor) throw new DomainError('FINANCE_BANK_MATCH_AMOUNT', `The ledger lines come to ${gbp(total)}; the statement line is ${gbp(line!.amountMinor)}.`, 422, [{ field: 'entries', message: `must total ${gbp(line!.amountMinor)}` }]);
+  const money = (minor: number) => inCurrency(minor, currencyOf(ctx, statement.account));
+  if (total !== line!.amountMinor) throw new DomainError('FINANCE_BANK_MATCH_AMOUNT', `The ledger lines come to ${money(total)}; the statement line is ${money(line!.amountMinor)}.`, 422, [{ field: 'entries', message: `must total ${money(line!.amountMinor)}` }]);
   const note = text(input.note, 'note', 3, 500);
   const at = nowIso();
   const lines = statement.lines.map((entry) => (entry.lineId === line!.lineId ? { ...entry, status: 'MATCHED' as const, matches: input.entries.map((ref) => ({ journalId: ref.journalId, lineNo: ref.lineNo })), how: 'MANUAL' as const, by: ctx.auth.actorId, at, note } : entry));
@@ -279,13 +310,24 @@ export function toSuspense(ctx: EngineContext, id: string, input: { lineId: stri
   if (!('date' in when)) throw new DomainError('FINANCE_NO_OPEN_PERIOD', 'hold' in when ? when.hold : 'The line is dated before the books.', 409);
   const amount = Math.abs(line!.amountMinor);
   const description = `${line!.description}${line!.reference ? ` ${line!.reference}` : ''}`.slice(0, 300);
+  const kept = currencyOf(ctx, statement.account);
+  let posting: LineInput[];
+  if (kept === 'GBP') {
+    posting = line!.amountMinor > 0
+      ? [{ account: statement.account, debitMinor: amount, description }, { account: SUSPENSE, creditMinor: amount, description: `${id}/${line!.lineId} ${note}`.slice(0, 300) }]
+      : [{ account: SUSPENSE, debitMinor: amount, description: `${id}/${line!.lineId} ${note}`.slice(0, 300) }, { account: statement.account, creditMinor: amount, description }];
+  } else {
+    // In a foreign account the movement is the currency; suspense holds its sterling at the rate of the line's day.
+    const { rate } = rateFor(ctx, kept, line!.date);
+    const sterling = movementGbp(position(ctx, statement.account), line!.amountMinor, kept, rate);
+    const bankSide = foreignLine(statement.account, sterling, amount, kept, rate, { description });
+    posting = [...bankSide, sterling > 0 ? { account: SUSPENSE, creditMinor: sterling, description: `${id}/${line!.lineId} ${note}`.slice(0, 300) } : { account: SUSPENSE, debitMinor: -sterling, description: `${id}/${line!.lineId} ${note}`.slice(0, 300) }];
+  }
   const journal = postSource(ctx, {
-    source: { type: STATEMENT, id, revision: 1, eventKind: `SUSPENSE:${line!.lineId}`, profile: 'bank-suspense-v1' },
+    source: { type: STATEMENT, id, revision: 1, eventKind: `SUSPENSE:${line!.lineId}`, profile: kept === 'GBP' ? 'bank-suspense-v1' : 'bank-suspense-fx-v1' },
     accountingDate: when.date,
     narrative: `Unidentified bank movement ${line!.date}: ${description}`.slice(0, 300),
-    lines: line!.amountMinor > 0
-      ? [{ account: statement.account, debitMinor: amount, description }, { account: SUSPENSE, creditMinor: amount, description: `${id}/${line!.lineId} ${note}`.slice(0, 300) }]
-      : [{ account: SUSPENSE, debitMinor: amount, description: `${id}/${line!.lineId} ${note}`.slice(0, 300) }, { account: statement.account, creditMinor: amount, description }],
+    lines: posting,
   });
   const bankLine = journal.lines.find((entry) => entry.account === statement.account)!;
   const at = nowIso();
@@ -305,10 +347,11 @@ export function reconciliationWorkpaper(ctx: EngineContext, statementId: string)
   const asOf = statement.statementDate;
   // Only what the statements to this date carry: a later statement clearing a timing item does not rewrite this one.
   const taken = new Set(statements(ctx, statement.account).filter((entry) => entry.statementDate <= asOf).flatMap((entry) => entry.lines.flatMap((line) => line.matches.map(keyOf))));
-  const bookMinor = accountBalance(ctx, statement.account, asOf);
+  const bookMinor = bookBalance(ctx, statement.account, asOf);
   // What the books carried before the first statement is what that statement opened with: it is not a timing item.
   const firstFrom = statements(ctx, statement.account)[0]?.fromDate ?? statement.fromDate;
-  const broughtForwardMinor = accountBalance(ctx, statement.account, financeAddDays(firstFrom, -1));
+  const broughtForwardMinor = bookBalance(ctx, statement.account, financeAddDays(firstFrom, -1));
+  const kept = currencyOf(ctx, statement.account);
   const uncleared = bookLines(ctx, statement.account, asOf).filter((entry) => entry.date >= firstFrom && !taken.has(keyOf(entry)));
   const unclearedMinor = uncleared.reduce((sum, entry) => sum + entry.amountMinor, 0);
   const unmatched = statements(ctx, statement.account)
@@ -322,6 +365,9 @@ export function reconciliationWorkpaper(ctx: EngineContext, statementId: string)
   const hash = hashOf({ statementId, bookMinor, statement: statement.closingBalanceMinor, uncleared: uncleared.map(keyOf), unmatched: unmatched.map((line) => `${line.statementId}/${line.lineId}`) });
   return {
     statement: { id: statement.id, account: statement.account, fromDate: statement.fromDate, statementDate: asOf, closingBalanceMinor: statement.closingBalanceMinor, importedBy: statement.importedBy },
+    /** The currency every figure of this reconciliation is in; for a foreign account, the sterling the books carry it at beside it. */
+    currency: kept,
+    ...(kept !== 'GBP' ? { bookGbpMinor: accountBalance(ctx, statement.account, asOf) } : {}),
     // This statement's own lines, each with how it was matched, so a match can be seen and undone.
     lines: statement.lines,
     bookMinor,
@@ -348,7 +394,7 @@ export function signOff(ctx: EngineContext, statementId: string, input: { hash: 
   independent(ctx, paper.statement.importedBy, 'Signing off a bank reconciliation');
   if (input.hash !== paper.hash) throw new DomainError('FINANCE_STALE_DECISION', 'The ledger or the statement has changed since this reconciliation was read. Read it again.', 409);
   if (paper.unmatched.length > 0) throw new DomainError('FINANCE_RECONCILIATION_OPEN', `${paper.unmatched.length} statement line(s) are not in the books. Match them or post them to suspense first.`, 409);
-  if (paper.unexplainedMinor !== 0) throw new DomainError('FINANCE_RECONCILIATION_DIFFERENCE', `The books and the bank differ by ${gbp(paper.unexplainedMinor)} that no timing item explains.`, 409);
+  if (paper.unexplainedMinor !== 0) throw new DomainError('FINANCE_RECONCILIATION_DIFFERENCE', `The books and the bank differ by ${inCurrency(paper.unexplainedMinor, paper.currency)} that no timing item explains.`, 409);
   const note = text(input.note, 'note', 5, 1000);
   const record: BankReconciliation = {
     id: `REC-${statementId}-${reconciliations(ctx).filter((entry) => entry.statementId === statementId).length + 1}`,
@@ -377,7 +423,7 @@ export function bankOverview(ctx: EngineContext) {
       const own = statements(ctx, account.code);
       const latest = own.at(-1) ?? null;
       const paper = latest ? reconciliationWorkpaper(ctx, latest.id) : null;
-      return { code: account.code, name: account.name, restricted: Boolean(account.restricted), bookMinor: accountBalance(ctx, account.code), statements: own.map(({ lines, ...rest }) => ({ ...rest, lineCount: lines.length, unmatched: lines.filter((line) => line.status === 'UNMATCHED').length })), latest: paper };
+      return { code: account.code, name: account.name, restricted: Boolean(account.restricted), currency: account.currency ?? 'GBP', bookMinor: accountBalance(ctx, account.code), ...(account.currency ? { bookForeignMinor: bookBalance(ctx, account.code) } : {}), statements: own.map(({ lines, ...rest }) => ({ ...rest, lineCount: lines.length, unmatched: lines.filter((line) => line.status === 'UNMATCHED').length })), latest: paper };
     }),
     suspenseMinor: 0 - accountBalance(ctx, SUSPENSE) + 0,
     suspense: postedLines(ctx, { account: SUSPENSE }).map((line) => ({ journalId: line.journalId, date: line.accountingDate, narrative: line.narrative, amountMinor: line.creditMinor - line.debitMinor, description: line.description ?? '' })),

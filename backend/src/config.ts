@@ -482,6 +482,15 @@ export const config = {
   },
 
   /**
+   * HMRC's monthly exchange rates (`domain/finance/fx.ts`), from the Online
+   * Trade Tariff. Public: no key. Changed only to point a test at a stand-in.
+   */
+  hmrcRates: {
+    baseUrl: str('HMRC_EXCHANGE_RATES_BASE_URL', 'https://www.trade-tariff.service.gov.uk'),
+    timeoutMs: num('HMRC_EXCHANGE_RATES_TIMEOUT_MS', 20_000),
+  },
+
+  /**
    * Companies House XML Gateway — filing accounts generated here, under the
    * operator's own presenter account. Off unless the presenter ID, its
    * authentication code and the software package reference Companies House

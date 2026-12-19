@@ -2,6 +2,7 @@ import { DomainError } from '../../core/errors.ts';
 import { write, type EngineContext } from '../../engines/context.ts';
 import { isoDate, oneOf, tenantProject, text } from '../commercialrisk/common.ts';
 import { payloadHash, replayedCreation, requireKey, requireVersion, type CommandKey } from '../purchasing/commands.ts';
+import { currency, CurrencyError } from '../locale.ts';
 import { DIRECT_COST_GROUP, type ControlLedger } from './chart.ts';
 import { guard, guardRead, hashOf, independent, nowIso, personOnly, requireFunction, stateOf, states, entityOf } from './common.ts';
 import { accountOf, periodOn, requireSettings, type FinancePeriod } from './setup.ts';
@@ -53,7 +54,19 @@ export type JournalLine = {
   subledger?: Subledger;
   description?: string;
   taxCode?: string;
+  /** A foreign-currency monetary item's own amount behind the sterling (`fx.ts`): hashed with the line. */
+  foreign?: ForeignAmount;
 };
+
+/**
+ * The currency side of a line on a foreign-currency monetary item — a debtor,
+ * a creditor, goods received not invoiced, or a bank account kept in that
+ * currency. The ledger stays in sterling: debit and credit are pence; this
+ * records how many minor units of the currency the pence stand for, and at
+ * what rate (units of the currency per £1). A line moving only the sterling
+ * carrying amount — a revaluation — carries an amount of nil.
+ */
+export type ForeignAmount = { currency: string; amountMinor: number; rate: string };
 
 export type SourceRef = { type: string; id: string; revision: number; eventKind: string; profile: string };
 
@@ -97,6 +110,7 @@ export type LineInput = {
   subledger?: Subledger;
   description?: string;
   taxCode?: string;
+  foreign?: ForeignAmount;
 };
 
 export function journals(ctx: EngineContext): Array<FinanceJournal & { version: number }> {
@@ -139,6 +153,8 @@ export function normalise(lines: readonly LineInput[]): JournalLine[] {
       ...(type && id ? { subledger: { type, id } } : {}),
       ...(description ? { description } : {}),
       ...(taxCode ? { taxCode } : {}),
+      // Only where present, so a sterling line's canonical form — and its hash — is what it always was.
+      ...(raw?.foreign ? { foreign: { currency: trimmed(raw.foreign.currency, 3).toUpperCase(), amountMinor: raw.foreign.amountMinor, rate: trimmed(raw.foreign.rate, 20) } } : {}),
     };
   });
 }
@@ -190,6 +206,7 @@ export function plan(ctx: EngineContext, input: { kind: JournalKind; accountingD
     } else if (line.subledger) {
       invalid(at('subledger'), `${account.code} is not a control account; it keeps no subledger.`);
     }
+    foreignCheck(account, line, at);
     if (line.projectId) tenantProject(ctx, line.projectId, at('projectId'));
     if (account.reportGroup === DIRECT_COST_GROUP && !line.projectId) {
       invalid(at('projectId'), `${account.code} ${account.name} is a direct cost: name the project it is a cost of. Overhead goes to an overhead account, not a made-up project.`, 'FINANCE_PROJECT_REQUIRED');
@@ -202,6 +219,34 @@ export function plan(ctx: EngineContext, input: { kind: JournalKind; accountingD
     throw new DomainError('FINANCE_JOURNAL_UNBALANCED', `Debits ${debit} and credits ${credit} differ by ${Math.abs(debit - credit)} pence. A journal balances to the penny.`, 422, [{ field: 'lines', message: 'Debits must equal credits' }]);
   }
   return { lines, period, totalMinor: debit, accountingDate };
+}
+
+const RATE_PATTERN = /^[0-9]{1,9}(\.[0-9]{1,6})?$/;
+
+/**
+ * A foreign amount is only ever on a monetary item that can carry one: a
+ * subledger record on a control account, or a cash account kept in that very
+ * currency — and a cash account kept in a currency carries it on every line,
+ * so its balance in the currency is always the bank's own figure.
+ */
+function foreignCheck(account: { code: string; name: string; control?: ControlLedger; cash?: true; currency?: string }, line: JournalLine, at: (name: string) => string): void {
+  const memo = line.foreign;
+  if (account.currency && (!memo || memo.currency !== account.currency)) {
+    invalid(at('foreign'), `${account.code} ${account.name} is kept in ${account.currency}: every line on it carries the ${account.currency} amount it moves.`, 'FINANCE_FOREIGN_REQUIRED');
+  }
+  if (!memo) return;
+  let known = false;
+  try {
+    known = currency(memo.currency).code !== 'GBP';
+  } catch (error) {
+    if (!(error instanceof CurrencyError)) throw error;
+  }
+  if (!known) invalid(at('foreign.currency'), 'A foreign amount is in a currency the platform counts in, other than sterling.');
+  if (!Number.isSafeInteger(memo.amountMinor) || memo.amountMinor < 0) invalid(at('foreign.amountMinor'), 'A whole number of the currency’s minor units, not negative.');
+  if (!RATE_PATTERN.test(memo.rate) || !/[1-9]/.test(memo.rate)) invalid(at('foreign.rate'), 'The rate is units of the currency per £1: a positive number with at most six decimal places.');
+  if (!account.control && !(account.cash && account.currency === memo.currency)) {
+    invalid(at('foreign'), `${account.code} ${account.name} keeps no foreign-currency item. A foreign amount goes on a debtor, a creditor, goods received not invoiced, or a bank account kept in ${memo.currency}.`, 'FINANCE_FOREIGN_NOT_MONETARY');
+  }
 }
 
 function nextJournalId(ctx: EngineContext): string {

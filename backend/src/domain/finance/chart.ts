@@ -40,6 +40,8 @@ export type ChartAccount = {
   cash?: true;
   /** Restricted cash: shown, never counted as available (spec §9.4). */
   restricted?: true;
+  /** A bank account kept in a foreign currency (`fx.ts`): every line on it carries the amount in that currency. */
+  currency?: string;
 };
 
 const a = (code: string, name: string, type: AccountType, reportGroup: string, extra: Partial<ChartAccount> = {}): ChartAccount => ({ code, name, type, reportGroup, ...extra });

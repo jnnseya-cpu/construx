@@ -36,6 +36,7 @@ export const CLOSE_TABS = [
   ['payruns', 'Pay runs and stock'],
   ['yearend', 'Reviews and filing'],
   ['group', 'Intercompany and group'],
+  ['fx', 'Foreign currency'],
 ];
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -70,6 +71,7 @@ let gatesFor = null;
 let fingerprint = null;
 let consolidation = null;
 let consolidationError = null;
+let fxPeriod = null;
 
 /** Read what a tab shows. Each read is settled on its own, so one refusal never hides the rest. */
 export async function loadClose(tab) {
@@ -104,6 +106,10 @@ export async function loadClose(tab) {
     ]);
     return { packs, obligations, review, gates };
   }
+  if (tab === 'fx') {
+    const [fx, reval] = await Promise.all([settle(api.get('/v1/finance/fx')), fxPeriod ? settle(api.get(`/v1/finance/fx/periods/${encodeURIComponent(fxPeriod)}/revaluation`)) : null]);
+    return { fx, reval };
+  }
   if (tab === 'group') {
     const intercompany = await settle(api.get('/v1/finance/intercompany'));
     const groupId = intercompany.error ? null : intercompany.group?.groupId;
@@ -133,8 +139,8 @@ function bankView(data, may, view) {
         align: ['', 'right', '', '', ''],
         empty: 'No cash accounts in the chart',
         rows: bank.accounts.map((account) => [
-          html`${account.code} ${account.name}${account.restricted ? html` ${badge('restricted', 'warn')}` : ''}`,
-          pounds(account.bookMinor),
+          html`${account.code} ${account.name}${account.restricted ? html` ${badge('restricted', 'warn')}` : ''}${account.currency && account.currency !== 'GBP' ? html` ${badge(`kept in ${account.currency}`, 'info')}` : ''}`,
+          account.currency && account.currency !== 'GBP' ? html`${exact(account.bookForeignMinor, account.currency)}<div class="sub">${pounds(account.bookMinor)} at the rates recorded</div>` : pounds(account.bookMinor),
           account.statements.length ? html`<span style="font-size:12px">${account.statements.map((entry) => `${date(entry.fromDate)} – ${date(entry.statementDate)}${entry.unmatched ? ` (${entry.unmatched} unmatched)` : ''}`).join(' · ')}</span>` : 'None imported',
           account.latest
             ? html`${account.latest.reconciled ? badge('reconciled', 'ok') : badge(`${pounds(account.latest.unexplainedMinor)} unexplained`, 'bad')} ${account.latest.signedOff ? (account.latest.signedOff.current ? badge('signed off', 'ok') : badge('signed off, since moved', 'warn')) : badge('not signed off', 'warn')}`
@@ -191,6 +197,8 @@ function feedView(data, may, view) {
 
 function reconciliationView(recon, may, view) {
   if (recon.error) return refused(recon.error);
+  // A foreign-currency account is reconciled in its own currency.
+  const pounds = (minor) => (minor === null || minor === undefined ? '—' : exact(minor, recon.currency ?? 'GBP'));
   const matcher = may.update && holds(view, 'CONTROLLER', 'TREASURY');
   const signer = may.approve && holds(view, 'CONTROLLER', 'ACCOUNTANT', 'DIRECTOR') && recon.statement.importedBy !== view.me;
   const describe = (line) => (line.matches.length ? line.matches.map((match) => `${match.journalId} line ${match.lineNo}`).join(', ') : '—');
@@ -198,6 +206,7 @@ function reconciliationView(recon, may, view) {
     <h2 id="fin-rec-h">Reconciliation of ${recon.statement.account} to ${date(recon.statement.statementDate)} ${recon.reconciled ? badge('reconciled', 'ok') : badge('not reconciled', 'bad')}
       ${matcher ? html`<button class="btn quiet sm" data-fin="bank-auto" data-id="${recon.statement.id}">Match automatically</button>` : ''}
       ${signer && recon.reconciled && !(recon.signedOff && recon.signedOff.current) ? html`<button class="btn sm" data-fin="bank-signoff" data-id="${recon.statement.id}" data-hash="${recon.hash}">Sign off</button>` : ''}</h2>
+    ${recon.currency && recon.currency !== 'GBP' ? html`<p class="metric-sub">Reconciled in ${recon.currency}, the currency the account is kept in. The books carry it at ${exact(recon.bookGbpMinor)} in sterling; the period-end revaluation brings that to the closing rate.</p>` : ''}
     <p class="metric-sub">Imported by ${nameOf(view, recon.statement.importedBy)}. Book balance equals the bank balance plus what the books hold that the bank has not yet shown, less what the bank shows that is not yet in the books.${recon.signedOff ? ` Signed off by ${nameOf(view, recon.signedOff.reviewedBy)} ${date(recon.signedOff.reviewedAt)}${recon.signedOff.current ? '' : ' — the ledger or the statement has moved since'}.` : ''}</p>
     ${table({
       headers: ['In the books', 'On the statement', 'Timing items', 'Not yet in the books', 'Unexplained'],
@@ -233,15 +242,15 @@ function reconciliationView(recon, may, view) {
   </section>`;
 }
 
-/** Statement lines as a person pastes them: `date | description | amount £ | reference`. Money in is positive. */
-function parseStatementLines(text) {
+/** Statement lines as a person pastes them: `date | description | amount | reference`, in the account's currency. Money in is positive. */
+function parseStatementLines(text, currency = 'GBP') {
   return String(text ?? '')
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean)
     .map((line) => {
       const [when = '', description = '', amount = '', reference = ''] = line.split('|').map((part) => part.trim());
-      return { date: when, description, amountMinor: toMinor(amount.replace(/[£,\s]/g, '')), ...(reference ? { reference } : {}) };
+      return { date: when, description, amountMinor: toMinor(amount.replace(/[£$€,\s]/g, ''), currency), ...(reference ? { reference } : {}) };
     });
 }
 
@@ -1004,7 +1013,87 @@ export function closeView(tab, data, may, view) {
   if (tab === 'payruns') return payrunsView(data, may, view);
   if (tab === 'yearend') return yearendView(data, may, view);
   if (tab === 'group') return groupView(data, may, view);
+  if (tab === 'fx') return fxView(data, may, view);
   return '';
+}
+
+// ---------------------------------------------------------- foreign currency
+
+/** Foreign currency: the rate policy and table, the accounts kept in a currency, the open items and the period-end revaluation. */
+function fxView(data, may, view) {
+  if (data.fx.error) return refused(data.fx.error);
+  const fx = data.fx;
+  const recorder = may.create && holds(view, 'CONTROLLER', 'TREASURY');
+  const controller = holds(view, 'CONTROLLER');
+  const describe = (item) => `${item.account}${item.subledger ? ` ${item.subledger.id}` : ''}`;
+  const recent = (view.periods ?? []).filter((period) => period.start <= today()).slice(-6);
+  return html`<section class="card" style="margin-bottom:14px" aria-labelledby="fin-fx-h">
+      <h2 id="fin-fx-h">Foreign currency ${may.update && controller ? html`<button class="btn quiet sm" data-fin="fx-policy">Set the rate policy</button>` : ''}</h2>
+      <p class="metric-sub">The books are kept in sterling (FRS 102 section 30). A debtor, a creditor, goods received not invoiced or a bank account in another currency carries its amount in that currency beside the sterling. A transaction is recorded at ${fx.policy.basis === 'MONTHLY' ? 'the month’s rate, approximating the spot rate (30.8)' : `the spot rate of its date, or of the latest day up to ${fx.spotWindowDays} days before it (30.7)`}; VAT on a foreign-currency invoice is in sterling at the same rate. At each period end the foreign monetary items open are brought to the closing rate and the difference is an unrealised gain or loss, reversed the next day; a settlement realises its difference against the rate it was recorded at. Revenue, cost and every non-monetary item stay at the rate of their day.</p>
+      <p class="metric-sub">Policy: ${fx.policy.basis === 'MONTHLY' ? 'monthly rate' : 'spot rate'} — ${fx.policy.note}</p>
+    </section>
+    <section class="card" style="margin-bottom:14px" aria-labelledby="fin-fx-rates-h">
+      <h2 id="fin-fx-rates-h">Rates ${recorder ? html`<button class="btn sm" data-fin="fx-rate">Record a rate</button> <button class="btn quiet sm" data-fin="fx-hmrc">Draw HMRC’s monthly rates</button>` : ''}</h2>
+      <p class="metric-sub">Units of the currency per £1, each with where it came from. HMRC’s monthly rates are read from ${fx.hmrc.source.replace('YYYY-MM', 'the month')}. A rate already posted from is never changed under the journal: each line records the rate it was translated at.</p>
+      ${table({
+        headers: ['Currency', 'Kind', 'From', 'Rate to £1', 'Source', ''],
+        align: ['', '', '', 'num', '', ''],
+        empty: 'No rates recorded',
+        emptyDetail: 'Record the rate of each foreign-currency transaction’s date, or draw HMRC’s monthly rates, before a foreign-currency document posts.',
+        rows: fx.rates.map((rate) => [
+          rate.currency,
+          humanise(rate.kind).toLowerCase(),
+          date(rate.date),
+          rate.rate,
+          html`${rate.source === 'HMRC' ? 'HMRC' : 'Entered'} <span style="font-size:12px">${rate.sourceReference}${rate.corrections.length ? ` — corrected, ${rate.corrections.length} earlier rate${rate.corrections.length === 1 ? '' : 's'} kept` : ''}</span>`,
+          may.update && controller ? html`<button class="btn quiet sm" data-fin="fx-correct" data-id="${rate.id}">Correct</button>` : '',
+        ]),
+      })}
+    </section>
+    <section class="card" style="margin-bottom:14px" aria-labelledby="fin-fx-open-h">
+      <h2 id="fin-fx-open-h">Open foreign-currency items</h2>
+      ${table({
+        headers: ['Item', 'In the currency', 'Carried at'],
+        align: ['', 'num', 'num'],
+        empty: 'Nothing open in a foreign currency',
+        emptyDetail: fx.accounts.length ? 'Foreign-currency invoices, supplier documents and bank movements appear here while open.' : 'A bank account in a foreign currency is added to the chart with its currency.',
+        rows: fx.open.map((item) => [describe(item), exact(item.foreignMinor, item.currency), pounds(item.carryingMinor)]),
+      })}
+      ${fx.accounts.length ? html`<p class="metric-sub">Bank accounts kept in a currency: ${fx.accounts.map((account) => `${account.code} ${account.name} (${account.currency})`).join(' · ')}</p>` : ''}
+    </section>
+    <section class="card" style="margin-bottom:14px" aria-labelledby="fin-fx-reval-h">
+      <h2 id="fin-fx-reval-h">Period-end revaluation</h2>
+      <p class="metric-sub">Proposed by the controller on the figures read, posted by somebody else, and reversed on the first day of the next period. The close is held until it is posted and current (close check C03-FX).</p>
+      ${recent.length ? html`<p>${recent.map((period) => html`<button class="btn quiet sm" data-fin-close-fx-period="${period.id}">Revalue to ${date(period.end)}</button> `)}</p>` : notice('No period has started yet.', 'info')}
+      ${data.reval ? revaluationView(data.reval, may, view) : ''}
+    </section>`;
+}
+
+function revaluationView(paper, may, view) {
+  if (paper.error) return refused(paper.error);
+  const proposer = may.create && holds(view, 'CONTROLLER');
+  const poster = may.approve && holds(view, 'CONTROLLER', 'ACCOUNTANT', 'DIRECTOR');
+  const pending = paper.pending;
+  return html`<h3 style="margin:14px 0 4px">${paper.period.id} to ${date(paper.period.end)} ${paper.current ? badge('at the closing rate', 'ok') : badge('to revalue', 'warn')}
+      ${proposer && !paper.current && paper.toPost.length && !paper.missingRates.length && !(pending && pending.hash === paper.hash) ? html`<button class="btn sm" data-fin="fx-propose" data-id="${paper.period.id}" data-hash="${paper.hash}">Propose the revaluation</button>` : ''}
+      ${poster && pending && pending.proposedBy !== view.me ? html`<button class="btn sm" data-fin="fx-post" data-id="${pending.id}" data-hash="${pending.hash}">Post ${pending.id}</button>` : ''}</h3>
+    ${paper.missingRates.length ? notice(paper.missingRates.map((entry) => entry.reason).join(' '), 'warn') : ''}
+    ${pending ? html`<p class="metric-sub">${pending.id} proposed by ${nameOf(view, pending.proposedBy)}${pending.hash === paper.hash ? '' : ' — the books or the rates have moved since; propose again'}.</p>` : ''}
+    ${table({
+      headers: ['Item', 'In the currency', 'Carried at', 'Closing rate', 'At the closing rate', 'Posted this period', 'To post'],
+      align: ['', 'num', 'num', 'num', 'num', 'num', 'num'],
+      empty: 'No foreign monetary item at the period end',
+      rows: paper.lines.map((line) => [
+        `${line.account}${line.subledger ? ` ${line.subledger.id}` : ''}`,
+        exact(line.foreignMinor, line.currency),
+        pounds(line.carryingMinor),
+        line.closingRate || '—',
+        pounds(line.carryingMinor + line.requiredMinor),
+        pounds(line.postedMinor),
+        pounds(line.deltaMinor),
+      ]),
+    })}
+    ${paper.revaluations.length ? html`<p class="metric-sub">${paper.revaluations.map((entry) => `${entry.id} ${humanise(entry.status).toLowerCase()}${entry.journalId ? ` (${entry.journalId}, reversed by ${entry.reversalJournalId})` : ''}`).join(' · ')}</p>` : ''}`;
 }
 
 // ------------------------------------------------------------------ commands
@@ -1065,9 +1154,11 @@ export function closeCommands(data, view, accounts = []) {
   const itemOf = (button) => items.find((item) => item.id === button.dataset.id);
   const locationOptions = (item) => [...new Set([item?.receivingLocation, ...(item?.locations ?? [])].filter(Boolean))].map((value) => ({ value, label: value }));
   const ic = data.intercompany && !data.intercompany.error ? data.intercompany : null;
-  const cashOptions = (bank?.accounts ?? []).map((account) => ({ value: account.code, label: `${account.code} ${account.name}` }));
+  const cashOptions = (bank?.accounts ?? []).map((account) => ({ value: account.code, label: `${account.code} ${account.name}${account.currency && account.currency !== 'GBP' ? ` (${account.currency})` : ''}` }));
+  const keptIn = (code) => (bank?.accounts ?? []).find((account) => account.code === code)?.currency ?? 'GBP';
   const cashChoices = cashOptions.length ? cashOptions : [{ value: '1000', label: '1000 Bank — current account' }];
   const packs = data.packs && !data.packs.error ? data.packs : null;
+  const fxCurrencies = (data.fx && !data.fx.error ? data.fx.currencies : []).map((entry) => ({ value: entry.code, label: `${entry.code} ${entry.name}` }));
   const groupId = ic?.group?.groupId;
   const reason = (label = 'Why') => [{ name: 'reason', label, type: 'text' }];
   const note = (label = 'What you checked') => [{ name: 'note', label, type: 'text' }];
@@ -1075,19 +1166,19 @@ export function closeCommands(data, view, accounts = []) {
     // ------------------------------------------------------------ bank
     'bank-import': () => ({
       title: 'Import a bank statement',
-      intent: 'Exactly as the bank issued it: the opening balance and the lines must come to the closing balance. Money in is positive, money out negative. Statements follow on from each other without overlap.',
+      intent: 'Exactly as the bank issued it: the opening balance and the lines must come to the closing balance. Money in is positive, money out negative. Statements follow on from each other without overlap. An account kept in a foreign currency is imported in that currency.',
       path: '/v1/finance/bank/statements',
       submitLabel: 'Import',
       fields: [
         { name: 'account', label: 'Account', type: 'select', options: cashChoices },
         { name: 'fromDate', label: 'Statement starts', type: 'date' },
         { name: 'statementDate', label: 'Statement ends', type: 'date', value: today() },
-        { name: 'opening', label: 'Opening balance, £', type: 'number', step: '0.01' },
-        { name: 'closing', label: 'Closing balance, £', type: 'number', step: '0.01' },
+        { name: 'opening', label: 'Opening balance, in the account’s currency', type: 'number', step: 'any' },
+        { name: 'closing', label: 'Closing balance, in the account’s currency', type: 'number', step: 'any' },
         { name: 'file', label: 'Read lines from a CSV on this device (date, description, amount, reference)', type: 'textfile', accept: '.csv,text/csv', into: 'lines', required: false, parse: (text) => text.split('\n').slice(1).map((row) => row.split(',').map((cell) => cell.trim().replace(/^"|"$/g, '')).join(' | ')).filter((row) => row.replace(/[|\s]/g, '')).join('\n') },
-        { name: 'lines', label: 'Lines: date | description | amount £ | reference', type: 'textarea', rows: 8, required: false, placeholder: '2026-04-03 | Harbour Authority receipt | 12000.00 | BACS-1001' },
+        { name: 'lines', label: 'Lines: date | description | amount | reference', type: 'textarea', rows: 8, required: false, placeholder: '2026-04-03 | Harbour Authority receipt | 12000.00 | BACS-1001' },
       ],
-      transform: (v) => ({ account: v.account, fromDate: v.fromDate, statementDate: v.statementDate, openingBalanceMinor: toMinor(v.opening), closingBalanceMinor: toMinor(v.closing), lines: parseStatementLines(v.lines) }),
+      transform: (v) => ({ account: v.account, fromDate: v.fromDate, statementDate: v.statementDate, openingBalanceMinor: toMinor(v.opening, keptIn(v.account)), closingBalanceMinor: toMinor(v.closing, keptIn(v.account)), lines: parseStatementLines(v.lines, keptIn(v.account)) }),
     }),
     'bank-auto': (button) => ({
       title: 'Match automatically',
@@ -1102,7 +1193,7 @@ export function closeCommands(data, view, accounts = []) {
       path: `/v1/finance/bank/statements/${encodeURIComponent(button.dataset.id)}/match`,
       submitLabel: 'Match',
       fields: [
-        { name: 'entries', label: 'Ledger lines', type: 'multiselect', options: (recon?.uncleared ?? []).map((entry) => ({ value: `${entry.journalId}#${entry.lineNo}`, label: `${entry.date} ${entry.narrative} ${exact(entry.amountMinor)}` })) },
+        { name: 'entries', label: 'Ledger lines', type: 'multiselect', options: (recon?.uncleared ?? []).map((entry) => ({ value: `${entry.journalId}#${entry.lineNo}`, label: `${entry.date} ${entry.narrative} ${exact(entry.amountMinor, recon?.currency ?? 'GBP')}` })) },
         ...note('Why these'),
       ],
       transform: (v) => ({ lineId: button.dataset.line, entries: [].concat(v.entries ?? []).map((value) => ({ journalId: value.split('#')[0], lineNo: Number(value.split('#')[1]) })), note: v.note }),
@@ -1122,6 +1213,64 @@ export function closeCommands(data, view, accounts = []) {
       submitLabel: 'Post to suspense',
       fields: note('What is known about it'),
       transform: (v) => ({ lineId: button.dataset.line, note: v.note }),
+    }),
+    // ------------------------------------------------ foreign currency
+    'fx-rate': () => ({
+      title: 'Record an exchange rate',
+      intent: 'As published: units of the currency per £1. A spot rate is for its day; a monthly rate is dated the first of its month. Say where it came from.',
+      path: '/v1/finance/fx/rates',
+      submitLabel: 'Record',
+      fields: [
+        { name: 'currency', label: 'Currency', type: 'select', options: fxCurrencies },
+        { name: 'kind', label: 'Kind', type: 'select', options: [{ value: 'SPOT', label: 'Spot, for a day' }, { value: 'MONTHLY', label: 'Monthly, for a month' }] },
+        { name: 'date', label: 'Date (a monthly rate: the first of the month)', type: 'date', value: today() },
+        { name: 'rate', label: 'Units of the currency per £1', type: 'text', placeholder: '1.2512' },
+        { name: 'sourceReference', label: 'Where it came from', type: 'text', placeholder: 'Bank of England spot rate, 4pm' },
+      ],
+    }),
+    'fx-correct': (button) => ({
+      title: `Correct ${button.dataset.id}`,
+      intent: 'What already posted keeps the rate it was translated at; the correction applies to what posts after it.',
+      path: `/v1/finance/fx/rates/${encodeURIComponent(button.dataset.id)}/correct`,
+      submitLabel: 'Correct',
+      fields: [
+        { name: 'rate', label: 'Units of the currency per £1', type: 'text' },
+        { name: 'sourceReference', label: 'Where the right rate came from', type: 'text' },
+        { name: 'reason', label: 'What was wrong', type: 'text' },
+      ],
+    }),
+    'fx-hmrc': () => ({
+      title: 'Draw HMRC’s monthly rates',
+      intent: 'HMRC publishes each month’s rates in the month before. Every currency the platform counts in that HMRC lists is recorded; a rate already recorded is never overwritten, and a difference is reported.',
+      path: '/v1/finance/fx/hmrc-rates',
+      submitLabel: 'Draw the rates',
+      fields: [{ name: 'month', label: 'Month (YYYY-MM)', type: 'text', value: today().slice(0, 7) }],
+    }),
+    'fx-policy': () => ({
+      title: 'Set the rate policy',
+      intent: 'The spot rate of each transaction’s date, or a monthly rate approximating it where rates do not move much within the month (FRS 102 30.8). The closing rate at a period end is always the spot rate.',
+      path: '/v1/finance/fx/policy',
+      submitLabel: 'Set',
+      fields: [
+        { name: 'basis', label: 'Rate', type: 'select', options: [{ value: 'SPOT', label: 'Spot rate of the transaction’s date' }, { value: 'MONTHLY', label: 'Monthly rate (e.g. HMRC’s)' }] },
+        { name: 'note', label: 'Why this policy', type: 'text' },
+      ],
+    }),
+    'fx-propose': (button) => ({
+      title: `Propose the revaluation of ${button.dataset.id}`,
+      intent: 'Of what is on screen. Somebody else posts it; it reverses on the first day of the next period.',
+      path: `/v1/finance/fx/periods/${encodeURIComponent(button.dataset.id)}/revaluation`,
+      submitLabel: 'Propose',
+      fields: [],
+      transform: () => ({ hash: button.dataset.hash }),
+    }),
+    'fx-post': (button) => ({
+      title: `Post ${button.dataset.id}`,
+      intent: 'The unrealised difference at the period end, and its reversal the next day. If the books or the rates moved since it was proposed, the platform refuses.',
+      path: `/v1/finance/fx/revaluations/${encodeURIComponent(button.dataset.id)}/post`,
+      submitLabel: 'Post',
+      fields: [],
+      transform: () => ({ hash: button.dataset.hash }),
     }),
     'bank-signoff': (button) => ({
       title: 'Sign off the reconciliation',
@@ -1984,6 +2133,7 @@ export async function closeClick(event, root, redraw) {
   if (pick('[data-fin-close-cis]', (el) => { cisEnd = el.dataset.finCloseCis; })) return redraw().then(() => true);
   if (pick('[data-fin-close-ct]', (el) => { const [start, end] = el.dataset.finCloseCt.split('|'); ctRange = { start, end }; })) return redraw().then(() => true);
   if (pick('[data-fin-close-gates]', (el) => { gatesFor = el.dataset.finCloseGates; })) return redraw().then(() => true);
+  if (pick('[data-fin-close-fx-period]', (el) => { fxPeriod = el.dataset.finCloseFxPeriod; })) return redraw().then(() => true);
   const accountsButton = event.target.closest('[data-fin-close-accounts]');
   if (accountsButton) {
     try {

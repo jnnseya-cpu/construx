@@ -1,6 +1,7 @@
 import { DomainError } from '../../core/errors.ts';
 import { write, type EngineContext } from '../../engines/context.ts';
 import { isoDate, oneOf, text } from '../commercialrisk/common.ts';
+import { CURRENCIES } from '../locale.ts';
 import { mask, seal } from '../purchasing/treasury.ts';
 import { STARTER_CHART, normalBalance, type AccountType, type ChartAccount, type ControlLedger } from './chart.ts';
 import { financeAddDays, financeAddMonths } from './calc.ts';
@@ -212,7 +213,7 @@ export function accountOf(ctx: EngineContext, code: string): (FinanceAccount & {
   return stateOf<FinanceAccount>(ctx, ACCOUNT, code);
 }
 
-export function addAccount(ctx: EngineContext, input: { code: string; name: string; type: AccountType; reportGroup: string; control?: ControlLedger; reason: string }): FinanceAccount {
+export function addAccount(ctx: EngineContext, input: { code: string; name: string; type: AccountType; reportGroup: string; control?: ControlLedger; reason: string; currency?: string }): FinanceAccount {
   guard(ctx, 'U');
   requireFunction(ctx, 'CONTROLLER', 'Adding an account');
   requireSettings(ctx);
@@ -220,7 +221,14 @@ export function addAccount(ctx: EngineContext, input: { code: string; name: stri
   if (!/^[0-9]{4,8}$/.test(code)) throw new DomainError('FIELD_INVALID', 'An account code is four to eight digits', 422, [{ field: 'code', message: 'Digits' }]);
   if (accountOf(ctx, code)) throw new DomainError('FINANCE_ACCOUNT_EXISTS', `Account ${code} already exists. Retire it and use a new code; a posted account is never renamed into something else.`, 409);
   const type = oneOf(input.type, 'type', ['ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE'] as const);
-  return addAccountRecord(ctx, { code, name: text(input.name, 'name', 2, 120), type, reportGroup: text(input.reportGroup, 'reportGroup', 2, 80), ...(input.control ? { control: input.control } : {}) }, text(input.reason, 'reason', 5, 500));
+  // A currency makes it a bank account kept in that currency: an asset, cash, and never a control account.
+  let kept: string | undefined;
+  if (input.currency !== undefined && input.currency !== null && input.currency !== '') {
+    kept = String(input.currency).toUpperCase();
+    if (!(kept in CURRENCIES) || kept === 'GBP') throw new DomainError('FIELD_INVALID', 'A foreign-currency bank account is kept in a currency the platform counts in, other than sterling.', 422, [{ field: 'currency', message: 'not a foreign currency here' }]);
+    if (type !== 'ASSET' || input.control) throw new DomainError('FIELD_INVALID', 'A foreign-currency bank account is an asset and keeps no subledger.', 422, [{ field: 'type', message: 'ASSET' }]);
+  }
+  return addAccountRecord(ctx, { code, name: text(input.name, 'name', 2, 120), type, reportGroup: text(input.reportGroup, 'reportGroup', 2, 80), ...(input.control ? { control: input.control } : {}), ...(kept ? { cash: true as const, currency: kept } : {}) }, text(input.reason, 'reason', 5, 500));
 }
 
 export function retireAccount(ctx: EngineContext, code: string, reason: string, balanceMinor: number): FinanceAccount {

@@ -424,6 +424,7 @@ import * as finCommon from '../domain/finance/common.ts';
 import * as finExpenses from '../domain/finance/expenses.ts';
 import * as finReceipts from '../domain/finance/receiptreading.ts';
 import * as finFleet from '../domain/finance/fleet.ts';
+import * as finFx from '../domain/finance/fx.ts';
 import * as finLedger from '../domain/finance/ledger.ts';
 import * as finMileage from '../domain/finance/mileage.ts';
 import * as finCash from '../domain/finance/cashforecast.ts';
@@ -12710,7 +12711,7 @@ export const ROUTES: Route[] = [
   {
     method: 'POST',
     pattern: '/v1/finance/chart/accounts',
-    description: 'Add an account to the chart',
+    description: 'Add an account to the chart; with a currency, a bank account kept in that foreign currency',
     schema: {
       type: 'object',
       required: ['code', 'name', 'type', 'reportGroup', 'reason'],
@@ -12720,6 +12721,7 @@ export const ROUTES: Route[] = [
         type: { type: 'string', enum: ['ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE'] },
         reportGroup: { type: 'string', minLength: 2, maxLength: 80 },
         reason: { type: 'string', minLength: 5, maxLength: 500 },
+        currency: { type: 'string', minLength: 3, maxLength: 3 },
       },
       additionalProperties: false,
     },
@@ -12778,6 +12780,7 @@ export const ROUTES: Route[] = [
               description: { type: 'string', maxLength: 300 },
               taxCode: { type: 'string', maxLength: 40 },
               subledger: { type: 'object', required: ['type', 'id'], properties: { type: { type: 'string', minLength: 1, maxLength: 60 }, id: { type: 'string', minLength: 1, maxLength: 160 } }, additionalProperties: false },
+              foreign: { type: 'object', required: ['currency', 'amountMinor', 'rate'], properties: { currency: { type: 'string', minLength: 3, maxLength: 3 }, amountMinor: { type: 'integer', minimum: 0 }, rate: { type: 'string', minLength: 1, maxLength: 20 } }, additionalProperties: false },
             },
             additionalProperties: false,
           },
@@ -13712,7 +13715,7 @@ export const ROUTES: Route[] = [
     description: 'What each customer owes and how late, credit limits and group concentration, client certificates not yet invoiced, drafts, write-offs waiting and the days sales outstanding with what it is drawn from',
     handler: (platform, ctx) => {
       const company = tenantContext(platform, ctx);
-      return { ...finReceivables.salesLedger(company), customerRecords: finReceivables.customers(company), taxCodes: finReceivables.SALES_TAX_CODES };
+      return { ...finReceivables.salesLedger(company), customerRecords: finReceivables.customers(company), taxCodes: finReceivables.SALES_TAX_CODES, currencies: Object.values(CURRENCIES).map((entry) => ({ code: entry.code, name: entry.name, exponent: entry.exponent })) };
     },
   },
   {
@@ -13729,6 +13732,7 @@ export const ROUTES: Route[] = [
         paymentTermsDays: { type: 'integer', minimum: 0, maximum: 120 },
         creditLimitMinor: { type: 'integer', minimum: 0 },
         group: { type: 'string', maxLength: 120 },
+        currency: { type: 'string', minLength: 3, maxLength: 3 },
       },
       additionalProperties: false,
     },
@@ -13748,6 +13752,7 @@ export const ROUTES: Route[] = [
         revenueAccount: { type: 'string', maxLength: 8 },
         certificateId: { type: 'string', maxLength: 120 },
         drcConfirmation: { type: 'string', maxLength: 1000 },
+        currency: { type: 'string', minLength: 3, maxLength: 3 },
         lines: {
           type: 'array', minItems: 1, maxItems: 100,
           items: { type: 'object', required: ['description', 'netMinor', 'taxCode'], properties: { description: { type: 'string', minLength: 3, maxLength: 300 }, netMinor: { type: 'integer', minimum: 1 }, taxCode: { type: 'string', enum: [...finReceivables.SALES_TAX_CODES] } }, additionalProperties: false },
@@ -13796,7 +13801,7 @@ export const ROUTES: Route[] = [
     schema: {
       type: 'object',
       required: ['amountMinor', 'receivedOn', 'bankReference'],
-      properties: { amountMinor: { type: 'integer', minimum: 0 }, cisSufferedMinor: { type: 'integer', minimum: 0 }, receivedOn: { type: 'string', maxLength: 10 }, bankReference: { type: 'string', minLength: 3, maxLength: 80 } },
+      properties: { amountMinor: { type: 'integer', minimum: 0 }, cisSufferedMinor: { type: 'integer', minimum: 0 }, receivedOn: { type: 'string', maxLength: 10 }, bankReference: { type: 'string', minLength: 3, maxLength: 80 }, bankAccount: { type: 'string', minLength: 4, maxLength: 8 }, bankAmountMinor: { type: 'integer', minimum: 1 } },
       additionalProperties: false,
     },
     handler: (platform, ctx) => finReceivables.recordReceipt(tenantContext(platform, ctx), ctx.params.invoiceId as string, body(ctx)),
@@ -14127,6 +14132,62 @@ export const ROUTES: Route[] = [
     description: 'File the approved return with HMRC against its open obligation, once HMRC’s declaration is made; a director or tax who did not prepare it',
     schema: { type: 'object', required: ['periodKey', 'declared', 'client'], properties: { periodKey: { type: 'string', minLength: 4, maxLength: 4 }, declared: { type: 'boolean' }, client: { type: 'object', required: ['userAgent', 'deviceId', 'screens', 'windowSize', 'timezone'], properties: { userAgent: { type: 'string', minLength: 8, maxLength: 1000 }, deviceId: { type: 'string', maxLength: 36 }, screens: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'object', required: ['width', 'height', 'scalingFactor', 'colourDepth'], properties: { width: { type: 'integer', minimum: 1 }, height: { type: 'integer', minimum: 1 }, scalingFactor: { type: 'number' }, colourDepth: { type: 'integer', minimum: 1 } }, additionalProperties: false } }, windowSize: { type: 'object', required: ['width', 'height'], properties: { width: { type: 'integer', minimum: 1 }, height: { type: 'integer', minimum: 1 } }, additionalProperties: false }, timezone: { type: 'string', maxLength: 12 } }, additionalProperties: false } }, additionalProperties: false },
     handler: (platform, ctx) => finVatFiling.fileReturn(tenantContext(platform, ctx), ctx.params.returnId as string, body(ctx), ctx.peer),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/fx',
+    readOnly: true,
+    description: 'Foreign currency: the rate policy, the rate table, the bank accounts kept in a currency, the open foreign items and the revaluations',
+    handler: (platform, ctx) => finFx.fxOverview(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/fx/rates',
+    description: 'Record an exchange rate as published — units of the currency per £1, spot for a day or monthly for a month — with where it was taken from',
+    schema: { type: 'object', required: ['currency', 'kind', 'date', 'rate', 'sourceReference'], properties: { currency: { type: 'string', minLength: 3, maxLength: 3 }, kind: { type: 'string', enum: [...finFx.RATE_KINDS] }, date: { type: 'string', maxLength: 10 }, rate: { type: 'string', minLength: 1, maxLength: 20 }, sourceReference: { type: 'string', minLength: 3, maxLength: 300 } }, additionalProperties: false },
+    handler: (platform, ctx) => finFx.recordRate(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/fx/rates/:rateId/correct',
+    description: 'Correct a rate, with the reason; what already posted keeps the rate it was translated at',
+    schema: { type: 'object', required: ['rate', 'sourceReference', 'reason'], properties: { rate: { type: 'string', minLength: 1, maxLength: 20 }, sourceReference: { type: 'string', minLength: 3, maxLength: 300 }, reason: { type: 'string', minLength: 10, maxLength: 500 } }, additionalProperties: false },
+    handler: (platform, ctx) => finFx.correctRate(tenantContext(platform, ctx), ctx.params.rateId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/fx/hmrc-rates',
+    description: 'Draw HMRC’s monthly exchange rates for a month from the Online Trade Tariff into the rate table; a rate already recorded is never overwritten',
+    schema: { type: 'object', required: ['month'], properties: { month: { type: 'string', minLength: 7, maxLength: 7 } }, additionalProperties: false },
+    handler: (platform, ctx) => finFx.fetchHmrcRates(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/fx/policy',
+    description: 'Choose the rate a transaction is recorded at: the spot rate of its date, or the monthly rate approximating it (FRS 102 30.8)',
+    schema: { type: 'object', required: ['basis', 'note'], properties: { basis: { type: 'string', enum: [...finFx.RATE_KINDS] }, note: { type: 'string', minLength: 10, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finFx.setPolicy(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/fx/periods/:periodId/revaluation',
+    readOnly: true,
+    description: 'The period-end revaluation read: each foreign monetary item at the rates it was recorded at and at the closing rate, and what is still to post',
+    handler: (platform, ctx) => finFx.revaluationWorkpaper(tenantContext(platform, ctx), ctx.params.periodId as string),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/fx/periods/:periodId/revaluation',
+    description: 'The controller proposes the period’s revaluation exactly as read (its hash)',
+    schema: { type: 'object', required: ['hash'], properties: { hash: { type: 'string', minLength: 10, maxLength: 200 } }, additionalProperties: false },
+    handler: (platform, ctx) => finFx.proposeRevaluation(tenantContext(platform, ctx), ctx.params.periodId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/fx/revaluations/:revaluationId/post',
+    description: 'Post a proposed revaluation — somebody other than the proposer — and its reversal on the first day of the next period',
+    schema: { type: 'object', required: ['hash'], properties: { hash: { type: 'string', minLength: 10, maxLength: 200 } }, additionalProperties: false },
+    handler: (platform, ctx) => finFx.postRevaluation(tenantContext(platform, ctx), ctx.params.revaluationId as string, body(ctx)),
   },
   {
     method: 'GET',

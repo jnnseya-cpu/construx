@@ -46,8 +46,9 @@
  * imported. Where the opening balance and the booked lines do not come to the
  * booked balance, nothing is imported and the difference is said.
  *
- * Sterling only: foreign currency is not kept in these books, so an account in
- * another currency is refused with that reason.
+ * Sterling only: the feed reads amounts as pence, so an account in another
+ * currency is refused with that reason. A bank account the books keep in a
+ * foreign currency (`fx.ts`) has its statements imported by file instead.
  */
 import { config } from '../../config.ts';
 import { DomainError, NotFoundError } from '../../core/errors.ts';
@@ -331,7 +332,7 @@ function publish(link: BankFeedLink & { version?: number }): PublishedFeed {
     ...rest,
     ...(link.status === 'AWAITING_CONSENT' ? { consentLink } : {}),
     ...(candidates && link.status === 'CHOOSE_ACCOUNT'
-      ? { candidates: candidates.map(({ providerAccountId: _id, ...candidate }) => ({ ...candidate, usable: candidate.currency === 'GBP', ...(candidate.currency === 'GBP' ? {} : { reason: `In ${candidate.currency || 'an unstated currency'}: these books are kept in sterling only, and foreign currency is not yet kept` }) })) }
+      ? { candidates: candidates.map(({ providerAccountId: _id, ...candidate }) => ({ ...candidate, usable: candidate.currency === 'GBP', ...(candidate.currency === 'GBP' ? {} : { reason: `In ${candidate.currency || 'an unstated currency'}: the bank feed takes sterling only; a foreign-currency account's statements are imported by file` }) })) }
       : {}),
   };
 }
@@ -467,7 +468,7 @@ export async function completeConsent(ctx: EngineContext, id: string, client = n
 }
 
 function linkCandidate(ctx: EngineContext, link: BankFeedLink & { version?: number }, candidate: FeedCandidate): BankFeedLink {
-  if (candidate.currency !== 'GBP') throw new DomainError('FINANCE_BANK_FEED_CURRENCY', `That account is in ${candidate.currency || 'an unstated currency'}. These books are kept in sterling only; foreign currency is not yet kept, so it cannot feed them.`, 422);
+  if (candidate.currency !== 'GBP') throw new DomainError('FINANCE_BANK_FEED_CURRENCY', `That account is in ${candidate.currency || 'an unstated currency'}. The bank feed takes sterling only; a foreign-currency account's statements are imported by file.`, 422);
   const clash = feeds(ctx).find((other) => other.id !== link.id && other.status === 'ACTIVE' && other.providerAccountId === candidate.providerAccountId);
   if (clash) throw new DomainError('FINANCE_BANK_FEED_EXISTS', `That bank account already feeds ${clash.account} (${clash.id}).`, 409);
   const { candidates: _c, ...rest } = link;

@@ -24,9 +24,10 @@ import { certificateDirections } from '../../engines/cost.ts';
 import { isoDate, minor, oneOf, optionalText, tenantProject, text } from '../commercialrisk/common.ts';
 import { financeAddDays, vatOnNet } from './calc.ts';
 import { entityOf, guard, guardRead, hashOf, independent, nowIso, personOnly, requireFunction, stateOf, states, gbp } from './common.ts';
+import { differenceLine, foreignCurrency, inCurrency, foreignLine, movementGbp, position, rateFor, sterlingLine, toGbp, type RateKind } from './fx.ts';
 import { postSource, subledgerBalance, type LineInput } from './ledger.ts';
 import { VAT_RATE_BP } from './rules.ts';
-import { accountOf } from './setup.ts';
+import { accountOf, chart } from './setup.ts';
 
 export const CUSTOMER = 'FinanceCustomer';
 export const INVOICE = 'FinanceSalesInvoice';
@@ -53,6 +54,8 @@ export type Customer = {
   creditLimitMinor?: number;
   /** A group of customers under common ownership, for concentration (FIN-013). */
   group?: string;
+  /** The foreign currency it is invoiced in, where not sterling: each new invoice starts in it. */
+  currency?: string;
   createdBy: string;
   createdAt: string;
 };
@@ -86,10 +89,17 @@ export type SalesInvoice = {
   drcConfirmation?: string;
   reverseChargeStatement?: string;
   status: 'DRAFT' | 'ISSUED' | 'PART_PAID' | 'PAID' | 'CANCELLED' | 'WRITTEN_OFF';
+  /**
+   * Where not sterling, the currency it is invoiced in: its lines, VAT and
+   * receipts are in that currency's minor units, and `fx` records the sterling
+   * it posted at (`fx.ts`).
+   */
+  currency?: string;
+  fx?: { rate: string; rateId: string; rateKind: RateKind; rateDate: string; grossGbpMinor: number; netGbpMinor: number; taxGbpMinor: number };
   journalId?: string;
-  receipts: Array<{ bankReference: string; receivedOn: string; amountMinor: number; cisSufferedMinor: number; journalId: string; by: string; at: string }>;
+  receipts: Array<{ bankReference: string; receivedOn: string; amountMinor: number; cisSufferedMinor: number; journalId: string; by: string; at: string; bankAccount?: string; bankAmountMinor?: number; gbpMinor?: number; exchangeDifferenceMinor?: number }>;
   chases: Array<{ on: string; method: string; note: string; nextOn?: string; by: string }>;
-  writeOff?: { amountMinor: number; reason: string; proposedBy: string; proposedAt: string; approvedBy?: string; approvedAt?: string; journalId?: string; declinedBy?: string; declinedReason?: string };
+  writeOff?: { amountMinor: number; reason: string; proposedBy: string; proposedAt: string; approvedBy?: string; approvedAt?: string; journalId?: string; declinedBy?: string; declinedReason?: string; gbpMinor?: number };
   createdBy: string;
   createdAt: string;
   history: Array<{ at: string; by: string; status: string; note?: string }>;
@@ -113,9 +123,15 @@ export function invoiceOf(ctx: EngineContext, id: string): SalesInvoice & { vers
 /** What is still owed on an invoice: its debtor balance. A credit note's balance sits on the invoice it corrects. */
 export const outstanding = (ctx: EngineContext, id: string): number => subledgerBalance(ctx, { type: INVOICE, id }, AR);
 
+/** What is still owed on a foreign-currency invoice, in its currency. */
+export const outstandingForeign = (ctx: EngineContext, id: string): number => position(ctx, AR, { type: INVOICE, id }).foreignMinor;
+
+/** An amount in an invoice's own currency, for a message. */
+const amountIn = (minor: number, code?: string) => inCurrency(minor, code ?? 'GBP');
+
 // ----------------------------------------------------------------- customers
 
-export function createCustomer(ctx: EngineContext, input: { name: string; address: string; vatNumber?: string; paymentTermsDays: number; creditLimitMinor?: number; group?: string }): Customer {
+export function createCustomer(ctx: EngineContext, input: { name: string; address: string; vatNumber?: string; paymentTermsDays: number; creditLimitMinor?: number; group?: string; currency?: string }): Customer {
   guard(ctx, 'C');
   personOnly(ctx, 'Recording a customer');
   requireFunction(ctx, ['AR_CLERK', 'CONTROLLER'], 'Recording a customer');
@@ -135,6 +151,7 @@ export function createCustomer(ctx: EngineContext, input: { name: string; addres
     paymentTermsDays: terms,
     ...(input.creditLimitMinor !== undefined && input.creditLimitMinor !== null ? { creditLimitMinor: minor(input.creditLimitMinor, 'creditLimitMinor') } : {}),
     ...(input.group ? { group: text(input.group, 'group', 2, 120) } : {}),
+    ...(input.currency && String(input.currency).toUpperCase() !== 'GBP' ? { currency: foreignCurrency(input.currency) } : {}),
     createdBy: ctx.auth.actorId,
     createdAt: nowIso(),
   };
@@ -174,7 +191,7 @@ function certificateFor(ctx: EngineContext, projectId: string, certificateId: st
 
 export function draftInvoice(
   ctx: EngineContext,
-  input: { customerId: string; projectId: string; contractId?: string; revenueAccount?: string; certificateId?: string; lines: LineInput_[]; drcConfirmation?: string },
+  input: { customerId: string; projectId: string; contractId?: string; revenueAccount?: string; certificateId?: string; lines: LineInput_[]; drcConfirmation?: string; currency?: string },
 ): SalesInvoice {
   guard(ctx, 'C');
   personOnly(ctx, 'Drafting an invoice');
@@ -183,6 +200,11 @@ export function draftInvoice(
   const projectId = tenantProject(ctx, input.projectId).projectId;
   const lines = linesOf(input.lines);
   const contractId = input.contractId ? String(input.contractId) : undefined;
+  // The customer's own currency unless the draft names one; sterling unless either does.
+  const named = input.currency !== undefined && input.currency !== null && input.currency !== '' ? String(input.currency).toUpperCase() : customer.currency ?? 'GBP';
+  const foreign = named === 'GBP' ? undefined : foreignCurrency(named);
+  if (foreign && contractId) throw new DomainError('FINANCE_FX_CONTRACT', 'A revenue contract is measured in sterling, and its contract asset and liability with it. Bill a contract in sterling, or invoice a foreign-currency sale to a revenue account.', 422, [{ field: 'currency', message: 'sterling on a contract' }]);
+  if (foreign && input.certificateId) throw new DomainError('FINANCE_FX_CERTIFICATE', 'A client certificate is certified in sterling; an invoice on it bills exactly what was certified, in sterling.', 422, [{ field: 'currency', message: 'sterling on a certificate' }]);
   if (contractId) {
     const contract = stateOf<{ projectId: string; customerId: string; status: string }>(ctx, REVENUE_CONTRACT, contractId);
     if (!contract) throw new DomainError('FINANCE_CONTRACT', 'No such revenue contract in these books.', 422, [{ field: 'contractId', message: 'not a revenue contract' }]);
@@ -217,6 +239,7 @@ export function draftInvoice(
     ...(certificateId ? { certificateId } : {}),
     lines,
     ...totals(lines),
+    ...(foreign ? { currency: foreign } : {}),
     ...(drcConfirmation ? { drcConfirmation, reverseChargeStatement: 'Reverse charge: customer to account to HMRC for the VAT (VAT Act 1994 Section 55A applies).' } : {}),
     status: 'DRAFT',
     receipts: [],
@@ -242,7 +265,7 @@ export function draftCreditNote(ctx: EngineContext, invoiceId: string, input: { 
   }
   const credited = invoices(ctx).filter((entry) => entry.creditOf === original.id && entry.status !== 'CANCELLED').reduce((sum, entry) => sum + entry.grossMinor, 0);
   const sums = totals(lines);
-  if (credited + sums.grossMinor > original.grossMinor) throw new DomainError('FINANCE_OVER_CREDIT', `${original.number} is for ${gbp(original.grossMinor)}; ${gbp(credited)} is credited already. A credit note never exceeds what was invoiced.`, 422, [{ field: 'lines', message: 'more than the invoice' }]);
+  if (credited + sums.grossMinor > original.grossMinor) throw new DomainError('FINANCE_OVER_CREDIT', `${original.number} is for ${amountIn(original.grossMinor, original.currency)}; ${amountIn(credited, original.currency)} is credited already. A credit note never exceeds what was invoiced.`, 422, [{ field: 'lines', message: 'more than the invoice' }]);
   const at = nowIso();
   const note: SalesInvoice = {
     id: `SID-${String(invoices(ctx).length + 1).padStart(6, '0')}`,
@@ -255,6 +278,7 @@ export function draftCreditNote(ctx: EngineContext, invoiceId: string, input: { 
     creditOf: original.id,
     lines,
     ...sums,
+    ...(original.currency ? { currency: original.currency } : {}),
     ...(original.drcConfirmation ? { drcConfirmation: original.drcConfirmation, reverseChargeStatement: original.reverseChargeStatement } : {}),
     status: 'DRAFT',
     receipts: [],
@@ -289,35 +313,61 @@ export function cancelDraft(ctx: EngineContext, id: string, input: { reason: str
  * rest is billed in advance (contract liability); a credit note reverses in
  * the opposite order. Off a contract, revenue is recognised as issued.
  */
-function issueLines(ctx: EngineContext, invoice: SalesInvoice, debtorId: string): LineInput[] {
+function issueLines(ctx: EngineContext, invoice: SalesInvoice, debtorId: string, fx?: SterlingOf): LineInput[] {
   const credit = invoice.kind === 'CREDIT_NOTE';
   const dir = credit ? -1 : 1;
   const lines: LineInput[] = [];
   const side = (account: string, amount: number, rest: Omit<LineInput, 'account' | 'debitMinor' | 'creditMinor'>) => {
     if (amount !== 0) lines.push(amount > 0 ? { account, debitMinor: amount, ...rest } : { account, creditMinor: -amount, ...rest });
   };
-  side(AR, dir * invoice.grossMinor, { subledger: { type: INVOICE, id: debtorId }, description: `${invoice.customerName} ${invoice.number}` });
+  const debtor = { subledger: { type: INVOICE, id: debtorId }, description: `${invoice.customerName} ${invoice.number}` };
+  // A foreign-currency debtor carries its amount in the currency; the revenue and the VAT are sterling only.
+  if (fx) lines.push(...foreignLine(AR, dir * fx.grossMinor, invoice.grossMinor, invoice.currency!, fx.rate, debtor));
+  else side(AR, dir * invoice.grossMinor, debtor);
+  const netMinor = fx ? fx.netMinor : invoice.netMinor;
   if (invoice.contractId) {
     const contract = { type: REVENUE_CONTRACT, id: invoice.contractId };
     if (!credit) {
       const unbilled = Math.max(0, subledgerBalance(ctx, contract, CONTRACT_ASSET));
-      const fromAsset = Math.min(unbilled, invoice.netMinor);
+      const fromAsset = Math.min(unbilled, netMinor);
       side(CONTRACT_ASSET, -fromAsset, { subledger: contract, description: 'Billing earned revenue' });
-      side(CONTRACT_LIABILITY, -(invoice.netMinor - fromAsset), { subledger: contract, description: 'Billed ahead of performance' });
+      side(CONTRACT_LIABILITY, -(netMinor - fromAsset), { subledger: contract, description: 'Billed ahead of performance' });
     } else {
       const advance = Math.max(0, -subledgerBalance(ctx, contract, CONTRACT_LIABILITY));
-      const fromLiability = Math.min(advance, invoice.netMinor);
+      const fromLiability = Math.min(advance, netMinor);
       side(CONTRACT_LIABILITY, fromLiability, { subledger: contract, description: 'Credit against billing in advance' });
-      side(CONTRACT_ASSET, invoice.netMinor - fromLiability, { subledger: contract, description: 'Credit: earned and now unbilled again' });
+      side(CONTRACT_ASSET, netMinor - fromLiability, { subledger: contract, description: 'Credit: earned and now unbilled again' });
     }
   } else {
-    side(invoice.revenueAccount!, -dir * invoice.netMinor, { projectId: invoice.projectId, description: invoice.lines.map((line) => line.description).join('; ').slice(0, 200) });
+    side(invoice.revenueAccount!, -dir * netMinor, { projectId: invoice.projectId, description: invoice.lines.map((line) => line.description).join('; ').slice(0, 200) });
   }
   for (const code of SALES_TAX_CODES) {
-    const tax = invoice.lines.filter((line) => line.taxCode === code).reduce((sum, line) => sum + line.taxMinor, 0);
-    side(VAT_OUTPUT, -dir * tax, { subledger: { type: INVOICE, id: invoice.id }, taxCode: code, description: `VAT output ${code.toLowerCase()}` });
+    const tax = fx ? (fx.tax[code] ?? 0) : invoice.lines.filter((line) => line.taxCode === code).reduce((sum, line) => sum + line.taxMinor, 0);
+    side(VAT_OUTPUT, -dir * tax, { subledger: { type: INVOICE, id: invoice.id }, taxCode: code, description: `VAT output ${code.toLowerCase()}${fx ? ` (${invoice.currency} at ${fx.rate} to £1)` : ''}` });
   }
   return lines;
+}
+
+/** A foreign-currency document's sterling: the debtor, the net and the VAT by code. */
+type SterlingOf = { rate: string; grossMinor: number; netMinor: number; tax: Partial<Record<SalesTaxCode, number>> };
+
+/**
+ * Translate a foreign-currency document. VAT by code at the rate on its own
+ * (VAT Notice 700 §7.6), the debtor at its gross; the net is what is left, so
+ * the journal balances to the penny. An invoice is translated at the rate of
+ * its tax point; a credit note at the rate of the invoice it corrects — it
+ * undoes that supply — and takes its share of the debtor's carrying amount.
+ */
+function sterlingOf(ctx: EngineContext, document: SalesInvoice, rate: string, debtorId: string): SterlingOf {
+  const code = document.currency!;
+  const tax: Partial<Record<SalesTaxCode, number>> = {};
+  for (const taxCode of SALES_TAX_CODES) {
+    const amount = document.lines.filter((line) => line.taxCode === taxCode).reduce((sum, line) => sum + line.taxMinor, 0);
+    if (amount) tax[taxCode] = toGbp(amount, code, rate);
+  }
+  const taxTotal = Object.values(tax).reduce((sum, value) => sum + (value ?? 0), 0);
+  const grossMinor = document.kind === 'CREDIT_NOTE' ? -movementGbp(position(ctx, AR, { type: INVOICE, id: debtorId }), -document.grossMinor, code, rate) : toGbp(document.grossMinor, code, rate);
+  return { rate, grossMinor, netMinor: grossMinor - taxTotal, tax };
 }
 
 export function issueInvoice(ctx: EngineContext, id: string, input: { issueDate: string; taxPoint?: string }): SalesInvoice {
@@ -338,13 +388,21 @@ export function issueInvoice(ctx: EngineContext, id: string, input: { issueDate:
   const { version: _version, ...rest } = current;
   const next: SalesInvoice = { ...rest, number, issueDate, taxPoint, dueDate: financeAddDays(issueDate, customer.paymentTermsDays), status: 'ISSUED' };
   const debtorId = current.kind === 'CREDIT_NOTE' ? current.creditOf! : id;
+  let fx: SterlingOf | undefined;
+  let fxRecord: SalesInvoice['fx'];
+  if (current.currency) {
+    const original = current.kind === 'CREDIT_NOTE' ? invoiceOf(ctx, current.creditOf!) : undefined;
+    const used = original?.fx ? { rate: original.fx.rate, rateId: original.fx.rateId, kind: original.fx.rateKind, date: original.fx.rateDate } : rateFor(ctx, current.currency, taxPoint);
+    fx = sterlingOf(ctx, next, used.rate, debtorId);
+    fxRecord = { rate: used.rate, rateId: used.rateId, rateKind: used.kind, rateDate: used.date, grossGbpMinor: fx.grossMinor, netGbpMinor: fx.netMinor, taxGbpMinor: fx.grossMinor - fx.netMinor };
+  }
   const journal = postSource(ctx, {
-    source: { type: INVOICE, id, revision: 1, eventKind: 'ISSUED', profile: current.kind === 'CREDIT_NOTE' ? 'sales-credit-note-v1' : 'sales-invoice-v1' },
+    source: { type: INVOICE, id, revision: 1, eventKind: 'ISSUED', profile: current.currency ? (current.kind === 'CREDIT_NOTE' ? 'sales-credit-note-fx-v1' : 'sales-invoice-fx-v1') : current.kind === 'CREDIT_NOTE' ? 'sales-credit-note-v1' : 'sales-invoice-v1' },
     accountingDate: taxPoint,
-    narrative: `${number} ${customer.name}${current.creditOf ? ` — credit against ${invoiceOf(ctx, current.creditOf).number}` : ''}`,
-    lines: issueLines(ctx, next, debtorId),
+    narrative: `${number} ${customer.name}${current.creditOf ? ` — credit against ${invoiceOf(ctx, current.creditOf).number}` : ''}${current.currency ? ` (${amountIn(current.grossMinor, current.currency)} at ${fx!.rate} to £1)` : ''}`,
+    lines: issueLines(ctx, next, debtorId, fx),
   });
-  const done: SalesInvoice = { ...next, journalId: journal.id, history: [...rest.history, { at: nowIso(), by: ctx.auth.actorId, status: 'ISSUED', note: number }] };
+  const done: SalesInvoice = { ...next, ...(fxRecord ? { fx: fxRecord } : {}), journalId: journal.id, history: [...rest.history, { at: nowIso(), by: ctx.auth.actorId, status: 'ISSUED', note: number }] };
   write(ctx, { eventType: 'FINANCE_SALES_INVOICE_ISSUED', entity: entityOf(ctx, INVOICE, id), nextState: done, reason: number });
   if (current.kind === 'CREDIT_NOTE') settleStatus(ctx, current.creditOf!);
   return done;
@@ -354,7 +412,8 @@ export function issueInvoice(ctx: EngineContext, id: string, input: { issueDate:
 function settleStatus(ctx: EngineContext, id: string): void {
   const invoice = invoiceOf(ctx, id);
   if (invoice.status === 'WRITTEN_OFF' || invoice.status === 'CANCELLED' || invoice.status === 'DRAFT') return;
-  const owed = outstanding(ctx, id);
+  // A foreign-currency invoice is paid when nothing is owed in its currency.
+  const owed = invoice.currency ? outstandingForeign(ctx, id) : outstanding(ctx, id);
   const status: SalesInvoice['status'] = owed <= 0 ? 'PAID' : owed < invoice.grossMinor ? 'PART_PAID' : 'ISSUED';
   if (status === invoice.status) return;
   const { version: _version, ...rest } = invoice;
@@ -368,7 +427,7 @@ function settleStatus(ctx: EngineContext, id: string): void {
  * deduction the customer withheld settles the debt as surely as the cash:
  * it is recoverable from HMRC, never a cost (CIS-03).
  */
-export function recordReceipt(ctx: EngineContext, id: string, input: { amountMinor: number; receivedOn: string; bankReference: string; cisSufferedMinor?: number }): SalesInvoice {
+export function recordReceipt(ctx: EngineContext, id: string, input: { amountMinor: number; receivedOn: string; bankReference: string; cisSufferedMinor?: number; bankAccount?: string; bankAmountMinor?: number }): SalesInvoice {
   guard(ctx, 'U');
   personOnly(ctx, 'Recording a receipt');
   requireFunction(ctx, ['AR_CLERK', 'CONTROLLER', 'TREASURY'], 'Recording a receipt');
@@ -380,11 +439,15 @@ export function recordReceipt(ctx: EngineContext, id: string, input: { amountMin
   const amountMinor = minor(input.amountMinor, 'amountMinor');
   const cisSufferedMinor = minor(input.cisSufferedMinor ?? 0, 'cisSufferedMinor');
   if (amountMinor + cisSufferedMinor === 0) throw new DomainError('FIELD_INVALID', 'A receipt settles something.', 422, [{ field: 'amountMinor', message: 'more than nothing' }]);
+  const bank = receivingAccount(ctx, input.bankAccount);
+  if (current.currency) return foreignReceipt(ctx, current, { amountMinor, cisSufferedMinor, bankReference, receivedOn: isoDate(input.receivedOn, 'receivedOn'), bank, bankAmountMinor: input.bankAmountMinor });
+  if (bank.currency) throw new DomainError('FINANCE_FX_BANK_CURRENCY', `${bank.code} is kept in ${bank.currency}; ${current.number} is a sterling invoice. Record the receipt to the sterling account the bank credited.`, 422, [{ field: 'bankAccount', message: 'a sterling account' }]);
+  if (input.bankAmountMinor !== undefined && input.bankAmountMinor !== null && input.bankAmountMinor !== amountMinor) throw new DomainError('FIELD_INVALID', 'On a sterling invoice the bank credits what was received.', 422, [{ field: 'bankAmountMinor', message: 'the amount received' }]);
   const owed = outstanding(ctx, id);
   if (amountMinor + cisSufferedMinor > owed) throw new DomainError('FINANCE_OVERPAYMENT', `${current.number} has ${gbp(owed)} owed on it; ${gbp(amountMinor + cisSufferedMinor)} would settle more than that. Record the excess as unallocated cash in the bank reconciliation instead.`, 422, [{ field: 'amountMinor', message: `at most ${gbp(owed)}` }]);
   const receivedOn = isoDate(input.receivedOn, 'receivedOn');
   const sub = { type: INVOICE, id };
-  const lines: LineInput[] = [{ account: BANK, debitMinor: amountMinor, description: bankReference }];
+  const lines: LineInput[] = [{ account: bank.code, debitMinor: amountMinor, description: bankReference }];
   if (cisSufferedMinor > 0) lines.push({ account: CIS_SUFFERED, debitMinor: cisSufferedMinor, subledger: sub, description: `CIS withheld by ${current.customerName}: recoverable through the PAYE scheme` });
   lines.push({ account: AR, creditMinor: amountMinor + cisSufferedMinor, subledger: sub, description: `${current.number} received` });
   const journal = postSource(ctx, {
@@ -394,10 +457,69 @@ export function recordReceipt(ctx: EngineContext, id: string, input: { amountMin
     lines: lines.filter((line) => (line.debitMinor ?? 0) + (line.creditMinor ?? 0) > 0),
   });
   const { version: _version, ...rest } = current;
-  const next: SalesInvoice = { ...rest, receipts: [...rest.receipts, { bankReference, receivedOn, amountMinor, cisSufferedMinor, journalId: journal.id, by: ctx.auth.actorId, at: nowIso() }] };
+  const next: SalesInvoice = { ...rest, receipts: [...rest.receipts, { bankReference, receivedOn, amountMinor, cisSufferedMinor, journalId: journal.id, by: ctx.auth.actorId, at: nowIso(), ...(bank.code !== BANK ? { bankAccount: bank.code } : {}) }] };
   write(ctx, { eventType: 'FINANCE_SALES_RECEIPT_RECORDED', entity: entityOf(ctx, INVOICE, id), nextState: next, reason: bankReference });
   settleStatus(ctx, id);
   return invoiceOf(ctx, id);
+}
+
+/** The cash account money came into: the current account unless another is named. */
+function receivingAccount(ctx: EngineContext, code: unknown): { code: string; currency?: string } {
+  if (code === undefined || code === null || code === '') return { code: BANK };
+  const account = chart(ctx).find((entry) => entry.code === String(code));
+  if (!account || !account.cash || !account.active) throw new DomainError('FIELD_INVALID', 'A cash or bank account of this chart.', 422, [{ field: 'bankAccount', message: 'a cash account' }]);
+  return { code: account.code, ...(account.currency ? { currency: account.currency } : {}) };
+}
+
+/**
+ * A receipt on a foreign-currency invoice. The debtor is cleared, in its
+ * currency, at its carrying amount. Into a bank account kept in the same
+ * currency, the money is the same amount, worth its sterling at the rate of
+ * the day; into a sterling account the bank converted it, and what the bank
+ * actually credited is what it was worth. The difference is realised (7010).
+ */
+function foreignReceipt(
+  ctx: EngineContext,
+  current: SalesInvoice & { version: number },
+  input: { amountMinor: number; cisSufferedMinor: number; bankReference: string; receivedOn: string; bank: { code: string; currency?: string }; bankAmountMinor: number | undefined },
+): SalesInvoice {
+  const code = current.currency!;
+  if (input.cisSufferedMinor > 0) throw new DomainError('FINANCE_FX_CIS', 'CIS is deducted and recovered in sterling; a foreign-currency invoice takes none.', 422, [{ field: 'cisSufferedMinor', message: 'nil' }]);
+  const sub = { type: INVOICE, id: current.id };
+  const item = position(ctx, AR, sub);
+  if (input.amountMinor > item.foreignMinor) throw new DomainError('FINANCE_OVERPAYMENT', `${current.number} has ${amountIn(item.foreignMinor, code)} owed on it; ${amountIn(input.amountMinor, code)} would settle more than that. Record the excess as unallocated cash in the bank reconciliation instead.`, 422, [{ field: 'amountMinor', message: `at most ${amountIn(item.foreignMinor, code)}` }]);
+  const carriedAt = current.fx!.rate;
+  const lines: LineInput[] = [];
+  let bankGbp: number;
+  let bankAmountMinor: number;
+  if (input.bank.currency === code) {
+    if (input.bankAmountMinor !== undefined && input.bankAmountMinor !== null && input.bankAmountMinor !== input.amountMinor) throw new DomainError('FIELD_INVALID', `Into a ${code} account the bank credits the ${code} received.`, 422, [{ field: 'bankAmountMinor', message: 'the amount received' }]);
+    const spot = rateFor(ctx, code, input.receivedOn);
+    bankAmountMinor = input.amountMinor;
+    bankGbp = movementGbp(position(ctx, input.bank.code), input.amountMinor, code, spot.rate);
+    lines.push(...foreignLine(input.bank.code, bankGbp, input.amountMinor, code, spot.rate, { description: input.bankReference }));
+  } else if (!input.bank.currency) {
+    if (!Number.isSafeInteger(input.bankAmountMinor) || (input.bankAmountMinor ?? 0) <= 0) throw new DomainError('FIELD_INVALID', `${current.number} is in ${code}: enter the sterling the bank actually credited for it.`, 422, [{ field: 'bankAmountMinor', message: 'the sterling credited, in pence' }]);
+    bankAmountMinor = input.bankAmountMinor!;
+    bankGbp = bankAmountMinor;
+    lines.push(...sterlingLine(input.bank.code, bankGbp, { description: `${input.bankReference}: ${amountIn(input.amountMinor, code)} converted by the bank` }));
+  } else {
+    throw new DomainError('FINANCE_FX_BANK_CURRENCY', `${input.bank.code} is kept in ${input.bank.currency}; ${current.number} is in ${code}.`, 422, [{ field: 'bankAccount', message: `a ${code} or sterling account` }]);
+  }
+  const arGbp = movementGbp(item, -input.amountMinor, code, carriedAt);
+  lines.push(...foreignLine(AR, arGbp, input.amountMinor, code, carriedAt, { subledger: sub, description: `${current.number} received` }));
+  lines.push(...differenceLine(lines, `${current.number} realised exchange difference`));
+  const journal = postSource(ctx, {
+    source: { type: INVOICE, id: current.id, revision: 1, eventKind: `RECEIPT:${input.bankReference}`, profile: 'customer-receipt-fx-v1' },
+    accountingDate: input.receivedOn,
+    narrative: `${current.number} ${current.customerName} — ${input.bankReference} (${amountIn(input.amountMinor, code)})`,
+    lines,
+  });
+  const { version: _version, ...rest } = current;
+  const next: SalesInvoice = { ...rest, receipts: [...rest.receipts, { bankReference: input.bankReference, receivedOn: input.receivedOn, amountMinor: input.amountMinor, cisSufferedMinor: 0, journalId: journal.id, by: ctx.auth.actorId, at: nowIso(), bankAccount: input.bank.code, bankAmountMinor, gbpMinor: bankGbp, exchangeDifferenceMinor: bankGbp + arGbp }] };
+  write(ctx, { eventType: 'FINANCE_SALES_RECEIPT_RECORDED', entity: entityOf(ctx, INVOICE, current.id), nextState: next, reason: input.bankReference });
+  settleStatus(ctx, current.id);
+  return invoiceOf(ctx, current.id);
 }
 
 // ------------------------------------------------------------ credit control
@@ -424,8 +546,9 @@ export function proposeWriteOff(ctx: EngineContext, id: string, input: { amountM
   if (!['ISSUED', 'PART_PAID'].includes(current.status)) throw new DomainError('FINANCE_INVOICE_STATE', 'Only an unpaid invoice is written off.', 409);
   if (current.writeOff && !current.writeOff.approvedBy && !current.writeOff.declinedBy) throw new DomainError('FINANCE_WRITE_OFF_PENDING', 'A write-off is already waiting for a director.', 409);
   const amountMinor = minor(input.amountMinor, 'amountMinor', { positive: true });
-  const owed = outstanding(ctx, id);
-  if (amountMinor > owed) throw new DomainError('FIELD_INVALID', `At most the ${gbp(owed)} still owed.`, 422, [{ field: 'amountMinor', message: `at most ${gbp(owed)}` }]);
+  // In the invoice's own currency.
+  const owed = current.currency ? outstandingForeign(ctx, id) : outstanding(ctx, id);
+  if (amountMinor > owed) throw new DomainError('FIELD_INVALID', `At most the ${amountIn(owed, current.currency)} still owed.`, 422, [{ field: 'amountMinor', message: `at most ${amountIn(owed, current.currency)}` }]);
   const { version: _version, ...rest } = current;
   const next: SalesInvoice = { ...rest, writeOff: { amountMinor, reason: text(input.reason, 'reason', 20, 2000), proposedBy: ctx.auth.actorId, proposedAt: nowIso() } };
   write(ctx, { eventType: 'FINANCE_WRITE_OFF_PROPOSED', entity: entityOf(ctx, INVOICE, id), nextState: next, reason: next.writeOff!.reason });
@@ -449,19 +572,22 @@ export function decideWriteOff(ctx: EngineContext, id: string, input: { decision
     write(ctx, { eventType: 'FINANCE_WRITE_OFF_DECLINED', entity: entityOf(ctx, INVOICE, id), nextState: next, reason: note });
     return next;
   }
-  const owed = outstanding(ctx, id);
-  if (proposal.amountMinor > owed) throw new DomainError('FINANCE_STALE_WRITE_OFF', `Only ${gbp(owed)} is owed now; the proposal was for ${gbp(proposal.amountMinor)}. Propose it again.`, 409);
+  const owed = current.currency ? outstandingForeign(ctx, id) : outstanding(ctx, id);
+  if (proposal.amountMinor > owed) throw new DomainError('FINANCE_STALE_WRITE_OFF', `Only ${amountIn(owed, current.currency)} is owed now; the proposal was for ${amountIn(proposal.amountMinor, current.currency)}. Propose it again.`, 409);
+  // A foreign-currency debt is written off at its carrying amount: the bad debt is what the books carried it at.
+  const sub = { type: INVOICE, id };
+  const writtenGbp = current.currency ? -movementGbp(position(ctx, AR, sub), -proposal.amountMinor, current.currency, current.fx!.rate) : proposal.amountMinor;
   const journal = postSource(ctx, {
-    source: { type: INVOICE, id, revision: 1, eventKind: 'WRITTEN_OFF', profile: 'bad-debt-v1' },
+    source: { type: INVOICE, id, revision: 1, eventKind: 'WRITTEN_OFF', profile: current.currency ? 'bad-debt-fx-v1' : 'bad-debt-v1' },
     accountingDate: isoDate(input.accountingDate, 'accountingDate'),
     narrative: `${current.number} ${current.customerName} written off — ${proposal.reason}`.slice(0, 300),
     lines: [
-      { account: BAD_DEBT, debitMinor: proposal.amountMinor, projectId: current.projectId, description: 'Bad debt. VAT bad debt relief is claimed separately, when its conditions are met.' },
-      { account: AR, creditMinor: proposal.amountMinor, subledger: { type: INVOICE, id }, description: 'Written off' },
+      { account: BAD_DEBT, debitMinor: writtenGbp, projectId: current.projectId, description: 'Bad debt. VAT bad debt relief is claimed separately, when its conditions are met.' },
+      ...(current.currency ? foreignLine(AR, -writtenGbp, proposal.amountMinor, current.currency, current.fx!.rate, { subledger: sub, description: 'Written off' }) : [{ account: AR, creditMinor: proposal.amountMinor, subledger: sub, description: 'Written off' }]),
     ],
   });
   const remaining = owed - proposal.amountMinor;
-  const next: SalesInvoice = { ...rest, status: remaining === 0 ? 'WRITTEN_OFF' : rest.status, writeOff: { ...proposal, approvedBy: ctx.auth.actorId, approvedAt: nowIso(), journalId: journal.id }, history: [...rest.history, { at: nowIso(), by: ctx.auth.actorId, status: 'WRITTEN_OFF', note }] };
+  const next: SalesInvoice = { ...rest, status: remaining === 0 ? 'WRITTEN_OFF' : rest.status, writeOff: { ...proposal, approvedBy: ctx.auth.actorId, approvedAt: nowIso(), journalId: journal.id, ...(current.currency ? { gbpMinor: writtenGbp } : {}) }, history: [...rest.history, { at: nowIso(), by: ctx.auth.actorId, status: 'WRITTEN_OFF', note }] };
   write(ctx, { eventType: 'FINANCE_WRITE_OFF_APPROVED', entity: entityOf(ctx, INVOICE, id), nextState: next, reason: note });
   return next;
 }
@@ -485,9 +611,11 @@ export function salesLedger(ctx: EngineContext, today = nowIso().slice(0, 10)) {
     .map((invoice) => {
       const owed = outstanding(ctx, invoice.id);
       const overdueDays = invoice.dueDate && invoice.dueDate < today ? daysBetween(invoice.dueDate, today) : 0;
-      return { id: invoice.id, number: invoice.number!, customerId: invoice.customerId, customer: invoice.customerName, projectId: invoice.projectId, dueDate: invoice.dueDate!, owedMinor: owed, overdueDays, escalation: overdueDays > 60 ? 'DIRECTOR' : overdueDays > 30 ? 'HIGH' : overdueDays > 0 ? 'CHASE' : null, lastChase: invoice.chases.at(-1) ?? null };
+      // A foreign-currency debt: what is owed in its currency beside the sterling the books carry it at.
+      const foreign = invoice.currency ? { currency: invoice.currency, foreignOwedMinor: outstandingForeign(ctx, invoice.id) } : {};
+      return { id: invoice.id, number: invoice.number!, customerId: invoice.customerId, customer: invoice.customerName, projectId: invoice.projectId, dueDate: invoice.dueDate!, owedMinor: owed, ...foreign, overdueDays, escalation: overdueDays > 60 ? 'DIRECTOR' : overdueDays > 30 ? 'HIGH' : overdueDays > 0 ? 'CHASE' : null, lastChase: invoice.chases.at(-1) ?? null };
     })
-    .filter((row) => row.owedMinor > 0);
+    .filter((row) => ('foreignOwedMinor' in row ? (row.foreignOwedMinor ?? 0) > 0 : row.owedMinor > 0));
   const byCustomer = customers(ctx).map((customer) => {
     const rows = open.filter((row) => row.customerId === customer.id);
     const owed = rows.reduce((sum, row) => sum + row.owedMinor, 0);
