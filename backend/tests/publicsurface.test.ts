@@ -154,15 +154,15 @@ describe('what an anonymous caller can obtain', () => {
       'GET /v1/auth/sso/callback',
       'GET /v1/booking/availability',
       'GET /v1/evidence/:hash',
-      // Where HMRC sends the browser back after a person grants VAT access. It
-      // writes nothing and exchanges nothing: it holds the code, for a state this
-      // server issued in the last ten minutes, until that person finishes signed in.
-      'GET /v1/finance/vat/hmrc/callback',
       // Where Xero returns after a company consents to its payroll being read.
       // It only holds the code against the consent's state for the signed-in
       // person who started it to finish; it issues no token, connects nothing
       // and says nothing about any company to a caller without that state.
       'GET /v1/finance/payroll/providers/xero/callback',
+      // Where HMRC sends the browser back after a person grants VAT access. It
+      // writes nothing and exchanges nothing: it holds the code, for a state this
+      // server issued in the last ten minutes, until that person finishes signed in.
+      'GET /v1/finance/vat/hmrc/callback',
       // The page an organisation's main-address verification link opens. Inert
       // on GET (a mail scanner opens every link) and says nothing but what it
       // asks for; the POST below spends the one-time token. Neither issues a
