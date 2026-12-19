@@ -357,7 +357,7 @@ export async function finance(root) {
   const COMMANDS = {
     ...(ops ? opsCommands(ops, view) : {}),
     ...(commercial ? commercialCommands(commercial, view) : {}),
-    ...(close ? closeCommands(close, view) : {}),
+    ...(close ? closeCommands(close, view, chart.accounts) : {}),
     ...(assist ? assistCommands(assist, view) : {}),
     ...(budget ? budgetCommands(budget, view) : {}),
     ...(corporate ? corporateCommands(corporate, view) : {}),
@@ -660,7 +660,11 @@ export async function finance(root) {
     const make = COMMANDS[finButton.dataset.fin];
     if (!make) return;
     try {
-      if (await command(make(finButton))) await draw();
+      const spec = make(finButton);
+      const response = await command(spec);
+      // A command that leads somewhere else afterwards (HMRC's sign-in) goes there once the platform has accepted it.
+      if (response && spec.after) return spec.after(response);
+      if (response) await draw();
     } catch (error) {
       toast('Not recorded', error.message ?? String(error), 'err');
     }

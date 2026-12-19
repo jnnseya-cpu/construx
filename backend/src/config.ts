@@ -499,6 +499,25 @@ export const config = {
     timeoutMs: num('CH_TIMEOUT_MS', 60_000),
   },
 
+  /**
+   * HMRC's VAT (MTD) API, for filing a company's approved VAT return through
+   * this platform (`domain/finance/hmrcmtd.ts`). Off unless the application
+   * registered at HMRC's Developer Hub is named in full. The sandbox is the
+   * default host; production credentials are granted by HMRC after its own
+   * checks, and only then is `HMRC_API_BASE` pointed at
+   * `https://api.service.hmrc.gov.uk`.
+   */
+  hmrc: {
+    clientId: str('HMRC_CLIENT_ID', ''),
+    clientSecret: str('HMRC_CLIENT_SECRET', ''),
+    apiBase: str('HMRC_API_BASE', 'https://test-api.service.hmrc.gov.uk'),
+    /** Exactly as registered on the application: this deployment's `/v1/finance/vat/hmrc/callback`. */
+    redirectUri: str('HMRC_REDIRECT_URI', ''),
+    /** The public address HMRC sees this deployment's calls come from — a fraud prevention header. */
+    vendorPublicIp: str('HMRC_VENDOR_PUBLIC_IP', ''),
+    timeoutMs: num('HMRC_TIMEOUT_MS', 30_000),
+  },
+
   objectStore: {
     endpoint: str('OBJECT_STORE_ENDPOINT', ''),
     region: str('OBJECT_STORE_REGION', 'us-east-1'),
@@ -2481,6 +2500,12 @@ export function productionSafetyWarnings(): ProductionWarning[] {
           advise('CH_PRESENTER_ID, CH_PRESENTER_AUTH and CH_PACKAGE_REFERENCE are not all set — filing accounts with Companies House from here is off until all three are');
         } else if (ch.every((value) => value !== '') && config.companiesHouse.test) {
           advise('CH_TEST_FLAG is on — accounts filed with Companies House go to its test service and never reach the public register. Set CH_TEST_FLAG=false to file live');
+        }
+      }
+      {
+        const hmrcParts = [config.hmrc.clientId, config.hmrc.clientSecret, config.hmrc.redirectUri, config.hmrc.vendorPublicIp];
+        if (hmrcParts.some((part) => part !== '') && hmrcParts.some((part) => part === '')) {
+          advise('HMRC_CLIENT_ID, HMRC_CLIENT_SECRET, HMRC_REDIRECT_URI and HMRC_VENDOR_PUBLIC_IP are not all set — filing VAT returns with HMRC is off until every one is');
         }
       }
       const raw = (process.env.LEDGER_POSTGRES_MODE ?? '').trim().toLowerCase();

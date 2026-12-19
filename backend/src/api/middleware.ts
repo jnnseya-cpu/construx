@@ -106,6 +106,12 @@ export type RequestContext = {
   routeId?: string;
   /** Truncated source, for the audit stream. Never the full address. */
   remote?: string;
+  /**
+   * The client's own address and source port, whole. Read by one thing: a VAT
+   * filing with HMRC, whose fraud prevention rules require both
+   * (Gov-Client-Public-IP, Gov-Client-Public-Port). Never logged.
+   */
+  peer?: { address: string; port: number | null };
   /** Outcome of authentication, with a reason code when it failed. */
   authResult?: { ok: boolean; reason?: string };
   /** Outcome of authorisation, with the area and code that were checked. */

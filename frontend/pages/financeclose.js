@@ -55,6 +55,7 @@ const nameOf = (view, id) => (!id ? '—' : id === view.me ? 'you' : (view.peopl
 // What the person has opened on each tab: kept across a redraw, never sent anywhere.
 let statementId = null;
 let vatEnd = null;
+let peYear = null;
 let cisEnd = null;
 let ctRange = null;
 let reviewPeriod = null;
@@ -72,15 +73,16 @@ export async function loadClose(tab) {
     return { bank, recon, feeds, institutions };
   }
   if (tab === 'tax') {
-    const [vat, cis, ct, vatPaper, cisPaper, ctPaper] = await Promise.all([
+    const [vat, cis, ct, vatPaper, cisPaper, ctPaper, pePaper] = await Promise.all([
       settle(api.get('/v1/finance/vat')),
       settle(api.get('/v1/finance/cis')),
       settle(api.get('/v1/finance/corporation-tax')),
       vatEnd ? settle(api.get(`/v1/finance/vat/workpaper?periodEnd=${encodeURIComponent(vatEnd)}`)) : null,
       cisEnd ? settle(api.get(`/v1/finance/cis/${encodeURIComponent(cisEnd)}`)) : null,
       ctRange ? settle(api.get(`/v1/finance/corporation-tax/workpaper?periodStart=${encodeURIComponent(ctRange.start)}&periodEnd=${encodeURIComponent(ctRange.end)}`)) : null,
+      peYear ? settle(api.get(`/v1/finance/vat/annual-adjustment?yearEnd=${encodeURIComponent(peYear)}`)) : null,
     ]);
-    return { vat, cis, ct, vatPaper, cisPaper, ctPaper };
+    return { vat, cis, ct, vatPaper, cisPaper, ctPaper, pePaper };
   }
   if (tab === 'payruns') {
     const [payroll, stock] = await Promise.all([settle(api.get('/v1/finance/payroll')), settle(api.get('/v1/finance/stock'))]);
@@ -246,6 +248,8 @@ function vatSection(data, may, view) {
   const approver = may.approve && holds(view, 'DIRECTOR');
   const recorder = may.update && holds(view, 'TAX', 'CONTROLLER');
   const payer = may.update && holds(view, 'TREASURY', 'CONTROLLER');
+  const filer = may.update && holds(view, 'DIRECTOR', 'TAX') && vat.hmrc?.status === 'CONNECTED';
+  const attributor = may.update && holds(view, 'TAX', 'CONTROLLER');
   const paper = data.vatPaper;
   return html`${table({
       headers: ['Period', 'Due', 'Status', 'Owed (repayable negative)', ''],
@@ -257,7 +261,7 @@ function vatSection(data, may, view) {
         pounds(period.owedMinor),
         html`<button class="btn quiet sm" data-fin-close-vat="${period.end}">Workpaper</button>${
           period.return?.status === 'PREPARED' && approver && period.return.preparedBy !== view.me ? html` <button class="btn sm" data-fin="vat-approve" data-id="${period.return.id}">Approve</button>` : ''
-        }${period.return?.status === 'APPROVED' && recorder ? html` <button class="btn quiet sm" data-fin="vat-submission" data-id="${period.return.id}">Record submission</button>` : ''}${
+        }${period.return?.status === 'APPROVED' && filer && period.return.preparedBy !== view.me ? html` <button class="btn sm" data-fin="vat-file" data-id="${period.return.id}">File with HMRC</button>` : ''}${period.return?.status === 'APPROVED' && recorder ? html` <button class="btn quiet sm" data-fin="vat-submission" data-id="${period.return.id}">Record submission</button>` : ''}${
           period.return && period.return.status !== 'PREPARED' && period.return.status !== 'PAID' && period.owedMinor !== 0 && payer ? html` <button class="btn quiet sm" data-fin="vat-payment" data-id="${period.return.id}">Record payment</button>` : ''
         }`,
       ]),
@@ -278,8 +282,128 @@ function vatSection(data, may, view) {
               align: ['', '', '', 'right', 'right', 'right', 'right'],
               empty: 'Nothing in this return',
               rows: paper.lines.map((line) => [line.journalId, html`${date(line.accountingDate)}${line.earlier ? html` ${badge('earlier period', 'info')}` : ''}`, line.document, pounds(line.box1), pounds(line.box4), pounds(line.box6), pounds(line.box7)]),
-            })}`
+            })}
+            ${paper.partialExemption ? peWorking(paper.partialExemption, attributor) : ''}`
+      : ''}
+    ${peSection(vat, data.pePaper, may, view)}
+    ${hmrcSection(vat.hmrc, may, view)}`;
+}
+
+/** The standard method as this return works it: each journal's attribution, the recovery percentage and the de minimis tests. */
+function peWorking(pe, attributor) {
+  const working = pe.working;
+  return html`<h3 style="margin:14px 0 4px">Partial exemption in this return ${status(pe.status)}</h3>
+    <p class="metric-sub">${pe.basis}</p>
+    ${table({
+      headers: ['Journal', 'Date', 'Document', 'Input tax', 'Used for', 'Why', ''],
+      align: ['', '', '', 'right', '', '', ''],
+      empty: 'No input tax in this return',
+      rows: pe.inputs.map((entry) => [
+        entry.journalId,
+        date(entry.accountingDate),
+        entry.document,
+        pounds(entry.inputMinor),
+        entry.attribution ? humanise(entry.attribution) : badge('not attributed', 'warn'),
+        entry.reason ?? '—',
+        attributor ? html`<button class="btn quiet sm" data-fin="vat-attribute" data-journal="${entry.journalId}" data-current="${entry.attribution ?? ''}">${entry.attribution ? 'Change' : 'Attribute'}</button>` : '',
+      ]),
+    })}
+    <p class="metric-sub" style="margin-top:6px">Supplies in the return: taxable ${pounds(pe.supplies.taxableMinor)}, exempt ${pounds(pe.supplies.exemptMinor)}, left out of the calculation ${pounds(pe.supplies.excludedMinor)}.${pe.adjustmentMinor ? ` An annual adjustment of ${pounds(pe.adjustmentMinor)} is in box 4.` : ''}</p>
+    ${working ? peTable(working) : ''}`;
+}
+
+function peTable(working) {
+  return html`${table({
+      headers: ['Wholly taxable', 'Wholly exempt', 'Residual', 'Recovery', 'Residual recovered', 'Exempt input tax', 'De minimis limit', 'Not recovered'],
+      align: ['right', 'right', 'right', 'right', 'right', 'right', 'right', 'right'],
+      rows: [[pounds(working.directTaxableMinor), pounds(working.directExemptMinor), pounds(working.residualMinor), `${working.recoveryPercent}% ${working.rounding === 'TWO_DECIMALS' ? '(two decimal places)' : '(rounded up)'}`, pounds(working.residualRecoverableMinor), pounds(working.exemptInputTaxMinor), pounds(working.deMinimisLimitMinor), pounds(working.irrecoverableMinor)]],
+    })}
+    ${table({
+      headers: ['De minimis test', 'Result', 'Working'],
+      rows: working.tests.map((test) => [humanise(test.test), test.passed ? badge('met', 'ok') : badge('not met', 'neutral'), test.detail]),
+    })}
+    <p class="metric-sub" style="margin-top:6px">${working.deMinimis ? `De minimis under ${humanise(working.deMinimis).toLowerCase()}: all input tax is recovered.` : `Not de minimis: ${exact(working.irrecoverableMinor)} is not recovered, and goes to the cost account when the return is approved.`}</p>`;
+}
+
+/** Whether the company is partly exempt, and each partial exemption year's annual adjustment. */
+function peSection(vat, pePaper, may, view) {
+  const setting = vat.partialExemption;
+  const declarer = may.update && holds(view, 'TAX', 'CONTROLLER');
+  const preparer = may.create && holds(view, 'TAX', 'CONTROLLER');
+  const approver = may.approve && holds(view, 'DIRECTOR');
+  const active = setting?.status === 'ACTIVE';
+  return html`<h3 style="margin:14px 0 4px">Partial exemption ${setting ? status(setting.status) : ''} ${declarer && !active ? html`<button class="btn quiet sm" data-fin="vat-pe-declare">Declare partial exemption</button>` : ''}${declarer && active ? html`<button class="btn quiet sm" data-fin="vat-pe-end">End it</button>` : ''}</h3>
+    <p class="metric-sub">${setting
+      ? `${humanise(setting.method)} method from ${date(setting.effectiveFrom)}${setting.effectiveTo ? ` to ${date(setting.effectiveTo)}` : ''}. Input tax not recovered goes to ${setting.costAccount}. ${setting.reason}${setting.method === 'SPECIAL' ? ` Special method ${setting.specialMethodReference ?? ''}: worked by the adviser who holds it, and its returns are prepared outside CONSTRUX.` : ''}`
+      : 'Not declared. A company that makes exempt supplies declares it here: input tax is then attributed journal by journal, and each return works the standard method of VAT Notice 706.'}</p>
+    ${vat.partialExemptionYears?.length
+      ? table({
+          headers: ['Partial exemption year to', 'Annual adjustment', ''],
+          align: ['', '', ''],
+          rows: vat.partialExemptionYears.map((year) => [
+            date(year.yearEnd),
+            year.adjustment ? html`${status(year.adjustment.status)} ${pounds(year.adjustment.adjustmentMinor)}` : year.ended ? badge('due', 'warn') : badge('year not ended', 'neutral'),
+            html`<button class="btn quiet sm" data-fin-close-pe-year="${year.yearEnd}">Work the year</button>${year.adjustment?.status === 'PREPARED' && approver && year.adjustment.preparedBy !== view.me ? html` <button class="btn sm" data-fin="vat-pe-approve" data-id="${year.adjustment.id}">Approve</button>` : ''}`,
+          ]),
+        })
+      : ''}
+    ${pePaper
+      ? pePaper.error
+        ? refused(pePaper.error)
+        : html`<h3 style="margin:14px 0 4px">Annual adjustment, year ${date(pePaper.yearStart)} – ${date(pePaper.yearEnd)} ${preparer && !(vat.partialExemptionYears ?? []).some((year) => year.yearEnd === pePaper.yearEnd && year.adjustment?.status === 'APPROVED') ? html`<button class="btn sm" data-fin="vat-pe-prepare" data-end="${pePaper.yearEnd}" data-hash="${pePaper.hash}">Prepare from this paper</button>` : ''}</h3>
+            <p class="metric-sub">${pePaper.basis}</p>
+            ${peTable(pePaper.working)}
+            <p class="metric-sub" style="margin-top:6px">The year’s returns did not recover ${exact(pePaper.inYearIrrecoverableMinor)}; worked on the year, ${exact(pePaper.working.irrecoverableMinor)} is not recoverable. Adjustment: ${exact(pePaper.adjustmentMinor)} ${pePaper.adjustmentMinor > 0 ? 'more to pay' : pePaper.adjustmentMinor < 0 ? 'more to recover' : '(none)'}.</p>`
       : ''}`;
+}
+
+/** The company's connection to HMRC's VAT (MTD) API, and HMRC's obligations. */
+function hmrcSection(hmrc, may, view) {
+  if (!hmrc) return '';
+  const connector = may.update && holds(view, 'TAX', 'DIRECTOR');
+  const reader = may.update && holds(view, 'TAX', 'DIRECTOR', 'CONTROLLER');
+  const connected = hmrc.status === 'CONNECTED';
+  const mine = hmrc.pending && hmrc.pending.by === view.me;
+  return html`<h3 style="margin:14px 0 4px">Filing with HMRC ${status(hmrc.status)} ${hmrc.configured ? badge(hmrc.environment === 'SANDBOX' ? 'HMRC sandbox' : 'HMRC production', hmrc.environment === 'SANDBOX' ? 'warn' : 'info') : badge('not set up', 'neutral')}
+      ${hmrc.configured && connector ? html`<button class="btn quiet sm" data-fin="vat-hmrc-connect">${connected ? 'Connect again' : 'Connect to HMRC'}</button>` : ''}${mine && connector ? html` <button class="btn sm" data-fin="vat-hmrc-complete">Finish connecting to HMRC</button>` : ''}${connected && reader ? html` <button class="btn quiet sm" data-fin="vat-hmrc-obligations">Read obligations</button> <button class="btn quiet sm" data-fin="vat-hmrc-disconnect">Disconnect</button>` : ''}</h3>
+    ${notice(
+      hmrc.configured
+        ? hmrc.basis
+        : 'Filing through HMRC’s VAT (MTD) API is not set up on this deployment. It works once the operator registers an application at HMRC’s Developer Hub and configures its credentials; HMRC grants production credentials after its own checks of the software. Until then, file through MTD software or the accountant and record the submission with its receipt.',
+      'info',
+    )}
+    ${hmrc.pending ? html`<p class="metric-sub">Access requested at HMRC by ${nameOf(view, hmrc.pending.by)}, until ${new Date(hmrc.pending.expiresAt).toLocaleTimeString('en-GB')}: ${hmrc.pending.refused ? `HMRC did not grant it (${hmrc.pending.refused}).` : hmrc.pending.returned ? 'HMRC has granted it; finish connecting here.' : 'waiting for the grant at HMRC.'}</p>` : ''}
+    ${connected ? html`<p class="metric-sub">Connected by ${nameOf(view, hmrc.connectedBy)} ${date(hmrc.connectedAt)}${hmrc.scope ? `, granted ${hmrc.scope}` : ''}. Tokens are held sealed on the server and never shown.</p>` : ''}
+    ${hmrc.obligationsFetchedAt
+      ? html`${table({
+          headers: ['HMRC period', 'Due', 'Period key', 'Status', 'Received'],
+          empty: 'HMRC holds no obligation in that range',
+          rows: hmrc.obligations.map((entry) => [`${date(entry.start)} – ${date(entry.end)}`, date(entry.due), entry.periodKey, entry.status === 'O' ? badge('open', 'warn') : badge('fulfilled', 'ok'), entry.received ? date(entry.received) : '—']),
+        })}<p class="metric-sub">Read from HMRC ${date(hmrc.obligationsFetchedAt)} for ${date(hmrc.obligationsRange.from)} – ${date(hmrc.obligationsRange.to)}.</p>`
+      : ''}`;
+}
+
+/** What HMRC's fraud prevention rules ask the browser to report of itself, collected as the person acts. */
+function browserFacts() {
+  let deviceId = '';
+  try {
+    deviceId = localStorage.getItem('construx.hmrcDevice') ?? '';
+    if (!deviceId) {
+      deviceId = crypto.randomUUID();
+      localStorage.setItem('construx.hmrcDevice', deviceId);
+    }
+  } catch {
+    deviceId = deviceId || crypto.randomUUID();
+  }
+  const offset = -new Date().getTimezoneOffset();
+  const two = (value) => String(value).padStart(2, '0');
+  return {
+    userAgent: navigator.userAgent,
+    deviceId,
+    screens: [{ width: Math.round(screen.width), height: Math.round(screen.height), scalingFactor: window.devicePixelRatio || 1, colourDepth: screen.colorDepth || 24 }],
+    windowSize: { width: Math.round(window.innerWidth), height: Math.round(window.innerHeight) },
+    timezone: `UTC${offset >= 0 ? '+' : '-'}${two(Math.floor(Math.abs(offset) / 60))}:${two(Math.abs(offset) % 60)}`,
+  };
 }
 
 function cisSection(data, may, view) {
@@ -376,7 +500,7 @@ function ctSection(data, may, view) {
 function taxView(data, may, view) {
   return html`<section class="card" style="margin-bottom:14px" aria-labelledby="fin-vat-h">
       <h2 id="fin-vat-h">VAT</h2>
-      <p class="metric-sub">The return is drawn from the ledger: every box drills to its journals. Tax prepares it from the workpaper read, a director approves it, and it is submitted through MTD software or by the accountant outside CONSTRUX.</p>
+      <p class="metric-sub">The return is drawn from the ledger: every box drills to its journals. Tax prepares it from the workpaper read, a director approves it, and it is filed with HMRC from here where filing is set up and the company has connected — or submitted through other MTD software or by the accountant, and its receipt recorded.</p>
       ${vatSection(data, may, view)}
     </section>
     <section class="card" style="margin-bottom:14px" aria-labelledby="fin-cis-h">
@@ -849,11 +973,13 @@ function parseAllocations(text) {
     });
 }
 
-export function closeCommands(data, view) {
+export function closeCommands(data, view, accounts = []) {
   const recon = data.recon && !data.recon.error ? data.recon : null;
   const bank = data.bank && !data.bank.error ? data.bank : null;
   const vatPeriods = data.vat && !data.vat.error ? data.vat.periods : [];
   const vatReturnOf = (button) => vatPeriods.map((period) => period.return).find((entry) => entry?.id === button.dataset.id);
+  const vat = data.vat && !data.vat.error ? data.vat : null;
+  const hmrc = vat?.hmrc ?? null;
   const ct = data.ct && !data.ct.error ? data.ct : null;
   const computationOf = (button) => ct?.computations.find((entry) => entry.id === button.dataset.id);
   const ctPaper = data.ctPaper && !data.ctPaper.error ? data.ctPaper : null;
@@ -1022,6 +1148,114 @@ export function closeCommands(data, view) {
     'vat-payment': (button) => {
       const period = vatPeriods.find((entry) => entry.return?.id === button.dataset.id);
       return payment(`/v1/finance/vat/returns/${encodeURIComponent(button.dataset.id)}/payments`, 'Record the VAT payment', 'The payment to HMRC, or the repayment from it, once per bank reference.', Math.abs(period?.owedMinor ?? 0));
+    },
+    'vat-file': (button) => {
+      const entry = vatReturnOf(button);
+      const open = (hmrc?.obligations ?? []).filter((obligation) => obligation.status === 'O' && entry && obligation.start === entry.periodStart && obligation.end === entry.periodEnd);
+      return {
+        title: 'File the VAT return with HMRC',
+        intent: 'Sent to HMRC’s VAT (MTD) API as final, with the fraud prevention data HMRC requires from this browser. HMRC’s receipt is recorded on the return. The period key comes from the obligations last read from HMRC.',
+        path: `/v1/finance/vat/returns/${encodeURIComponent(button.dataset.id)}/file`,
+        submitLabel: 'File with HMRC',
+        brief: entry ? String(html`Box 1 ${exact(entry.boxes.box1)} · Box 2 ${exact(entry.boxes.box2)} · Box 3 ${exact(entry.boxes.box3)} · Box 4 ${exact(entry.boxes.box4)} · Box 5 ${exact(Math.abs(entry.boxes.box5))} · Box 6 ${exact(entry.filed.box6)} · Box 7 ${exact(entry.filed.box7)} · Box 8 ${exact(entry.filed.box8)} · Box 9 ${exact(entry.filed.box9)}`) : '',
+        fields: [
+          { name: 'periodKey', label: 'HMRC obligation', type: 'select', options: open.map((obligation) => ({ value: obligation.periodKey, label: `${obligation.start} to ${obligation.end}, due ${obligation.due} (${obligation.periodKey})` })) },
+          { name: 'declared', label: hmrc?.declaration ?? 'I make HMRC’s declaration', type: 'checkbox' },
+        ],
+        transform: (v) => ({ periodKey: v.periodKey, declared: Boolean(v.declared), client: browserFacts() }),
+      };
+    },
+    'vat-hmrc-connect': () => ({
+      title: 'Connect to HMRC',
+      intent: 'You are taken to HMRC’s own sign-in to grant this software access to the company’s VAT account (read and file VAT). Come back and finish connecting here within ten minutes.',
+      path: '/v1/finance/vat/hmrc/connect',
+      submitLabel: 'Continue to HMRC',
+      fields: [],
+      report: () => ({ title: 'Going to HMRC', message: 'Grant access at HMRC, then press Finish connecting to HMRC here.', tone: 'ok' }),
+      after: (response) => {
+        if (response?.authoriseUrl) window.location.assign(response.authoriseUrl);
+      },
+    }),
+    'vat-hmrc-complete': () => ({
+      title: 'Finish connecting to HMRC',
+      intent: 'HMRC’s grant is exchanged for access, which is kept sealed on the server. Only the person who granted it at HMRC finishes it.',
+      path: '/v1/finance/vat/hmrc/complete',
+      submitLabel: 'Finish',
+      fields: [],
+    }),
+    'vat-hmrc-disconnect': () => ({
+      title: 'Disconnect from HMRC',
+      intent: 'The tokens held here are discarded. The grant itself can also be removed by the person in their HMRC account.',
+      path: '/v1/finance/vat/hmrc/disconnect',
+      submitLabel: 'Disconnect',
+      fields: reason(),
+    }),
+    'vat-hmrc-obligations': () => ({
+      title: 'Read the VAT obligations from HMRC',
+      intent: 'HMRC answers for at most 366 days at a time. What it says is recorded; a return is filed against one of these.',
+      path: '/v1/finance/vat/hmrc/obligations',
+      submitLabel: 'Read',
+      fields: [
+        { name: 'from', label: 'From', type: 'date', value: new Date(Date.now() - 365 * 86_400_000).toISOString().slice(0, 10) },
+        { name: 'to', label: 'To', type: 'date', value: today() },
+      ],
+      transform: (v) => ({ from: v.from, to: v.to, client: browserFacts() }),
+    }),
+    'vat-pe-declare': () => ({
+      title: 'Declare partial exemption',
+      intent: 'From the first day of a VAT period after the last approved return. Input tax is then attributed journal by journal. A special method agreed with HMRC is recorded and worked by the adviser who holds it.',
+      path: '/v1/finance/vat/partial-exemption',
+      submitLabel: 'Declare',
+      fields: [
+        { name: 'method', label: 'Method', type: 'select', options: [{ value: 'STANDARD', label: 'Standard method (VAT Notice 706)' }, { value: 'SPECIAL', label: 'A special method agreed with HMRC' }] },
+        { name: 'effectiveFrom', label: 'From (the first day of a VAT period)', type: 'select', options: vatPeriods.filter((period) => !period.return || period.return.status === 'PREPARED').map((period) => ({ value: period.start, label: `${period.start} (period to ${period.end})` })) },
+        { name: 'costAccount', label: 'Overhead account for VAT not recovered', type: 'select', options: accounts.filter((account) => account.active && account.type === 'EXPENSE' && !account.control && account.reportGroup !== 'Cost of sales').map((account) => ({ value: account.code, label: `${account.code} ${account.name}` })) },
+        { name: 'specialMethodReference', label: 'HMRC’s approval of the special method (special only)', type: 'text', required: false },
+        ...reason('Which exempt supplies the company makes'),
+      ],
+      transform: (v) => ({ method: v.method, effectiveFrom: v.effectiveFrom, costAccount: v.costAccount, reason: v.reason, ...(v.method === 'SPECIAL' && v.specialMethodReference ? { specialMethodReference: v.specialMethodReference } : {}) }),
+    }),
+    'vat-pe-end': () => ({
+      title: 'End partial exemption',
+      intent: 'On the last day of a VAT period: the company no longer makes exempt supplies.',
+      path: '/v1/finance/vat/partial-exemption/end',
+      submitLabel: 'End',
+      fields: [
+        { name: 'effectiveTo', label: 'Ends on (the last day of a VAT period)', type: 'select', options: vatPeriods.filter((period) => !period.return || period.return.status === 'PREPARED').map((period) => ({ value: period.end, label: period.end })) },
+        ...reason(),
+      ],
+    }),
+    'vat-attribute': (button) => ({
+      title: `Attribute the input tax of ${button.dataset.journal}`,
+      intent: 'What the purchase is used for: wholly taxable supplies, wholly exempt supplies, or both (residual). A person decides, with the reason; nothing is inferred. It can be changed until a return with it is approved.',
+      path: `/v1/finance/vat/journals/${encodeURIComponent(button.dataset.journal)}/attribution`,
+      submitLabel: 'Attribute',
+      fields: [
+        { name: 'attribution', label: 'Used for', type: 'select', value: button.dataset.current || undefined, options: [{ value: 'TAXABLE', label: 'Wholly taxable supplies' }, { value: 'EXEMPT', label: 'Wholly exempt supplies' }, { value: 'RESIDUAL', label: 'Both (residual)' }] },
+        ...reason(),
+      ],
+    }),
+    'vat-pe-prepare': (button) => ({
+      title: `Prepare the annual adjustment to ${button.dataset.end}`,
+      intent: 'From the paper on screen. A director who did not prepare it approves; it then posts for the first return of the next year.',
+      path: '/v1/finance/vat/annual-adjustments',
+      submitLabel: 'Prepare',
+      fields: [],
+      transform: () => ({ yearEnd: button.dataset.end, hash: button.dataset.hash }),
+    }),
+    'vat-pe-approve': (button) => {
+      const year = (vat?.partialExemptionYears ?? []).find((entry) => entry.adjustment?.id === button.dataset.id);
+      const adjustment = year?.adjustment;
+      return {
+        title: 'Approve the annual adjustment',
+        intent: 'The difference between the year worked on its own totals and what its returns did not recover posts between input VAT and the cost account, for the next return to carry.',
+        path: `/v1/finance/vat/annual-adjustments/${encodeURIComponent(button.dataset.id)}/approve`,
+        submitLabel: 'Approve',
+        ifMatch: adjustment?.version,
+        brief: adjustment ? String(html`Year to ${date(adjustment.yearEnd)} · recovery ${adjustment.working.recoveryPercent}% · not recoverable ${exact(adjustment.working.irrecoverableMinor)} · returns did not recover ${exact(adjustment.inYearIrrecoverableMinor)} · adjustment ${exact(adjustment.adjustmentMinor)}`) : '',
+        fields: note('What you agreed it to'),
+        transform: (v) => ({ contentHash: adjustment?.contentHash, note: v.note }),
+      };
     },
     // ------------------------------------------------------------- CIS
     'cis-submission': (button) => ({
@@ -1609,6 +1843,7 @@ export async function closeClick(event, root, redraw) {
   };
   if (pick('[data-fin-close-statement]', (el) => { statementId = el.dataset.finCloseStatement; })) return redraw().then(() => true);
   if (pick('[data-fin-close-vat]', (el) => { vatEnd = el.dataset.finCloseVat; })) return redraw().then(() => true);
+  if (pick('[data-fin-close-pe-year]', (el) => { peYear = el.dataset.finClosePeYear; })) return redraw().then(() => true);
   if (pick('[data-fin-close-cis]', (el) => { cisEnd = el.dataset.finCloseCis; })) return redraw().then(() => true);
   if (pick('[data-fin-close-ct]', (el) => { const [start, end] = el.dataset.finCloseCt.split('|'); ctRange = { start, end }; })) return redraw().then(() => true);
   if (pick('[data-fin-close-gates]', (el) => { gatesFor = el.dataset.finCloseGates; })) return redraw().then(() => true);

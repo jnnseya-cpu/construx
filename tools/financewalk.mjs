@@ -110,7 +110,7 @@ const bankDataServer = createServer(async (request, response) => {
 await new Promise((resolve) => bankDataServer.listen(0, '127.0.0.1', resolve));
 Object.assign(process.env, { GOCARDLESS_BAD_SECRET_ID: 'walk-secret-id', GOCARDLESS_BAD_SECRET_KEY: 'walk-secret-key', GOCARDLESS_BAD_BASE_URL: `http://127.0.0.1:${bankDataServer.address().port}`, GOCARDLESS_BAD_REDIRECT_URL: 'https://construx.example/app' });
 const { createGateway } = await import('../backend/src/api/gateway.ts');
-const { financeAddMonths } = await import('../backend/src/domain/finance/calc.ts');
+const { financeAddDays, financeAddMonths } = await import('../backend/src/domain/finance/calc.ts');
 const common = await import('../backend/src/domain/finance/common.ts');
 const setup = await import('../backend/src/domain/finance/setup.ts');
 const { issueTokens } = await import('../backend/src/identity/auth.ts');
@@ -816,6 +816,41 @@ try {
   });
   if (closePaying.errors.length) fail('no script errors for treasury on pay runs and the bank feed', closePaying.errors.join('; '));
   await closePaying.close();
+
+  // VAT: the company registers (recorded by tax, verified by the controller, as
+  // books set-up does it), and turns out to make exempt supplies.
+  const taxManager = make('Tax Manager', 'tax@financewalk.example', ['COMMERCIAL_MANAGER']);
+  grant(taxManager, 'TAX', 'Prepares the VAT returns');
+  const booksStart = financeAddMonths(`${today.slice(0, 7)}-01`, -6);
+  const registration = setup.recordRegistration(company(taxManager), { scheme: 'VAT', reference: 'GB123456789', effectiveFrom: booksStart, vatPeriodMonths: 3, vatFirstPeriodEnd: financeAddDays(financeAddMonths(booksStart, 3), -1), evidenceNote: 'HMRC VAT registration certificate' });
+  setup.verifyRegistration(company(controller), registration.id, { evidenceNote: 'Checked against the HMRC online account' });
+  const vatDesk = await as(taxManager, 'finance');
+  await step('tax reads the VAT tab: partial exemption not declared, and filing with HMRC said plainly not to be set up', async () => {
+    await tab(vatDesk.page, 'data-fin-tab', 'tax');
+    await waitFor(vatDesk.page, /Partial exemption/);
+    const text = await view(vatDesk.page);
+    if (!/Not declared/.test(text)) throw new Error('the partial exemption state is not shown');
+    if (!/not set up on this deployment/.test(text) || !/HMRC grants production credentials after its own checks/.test(text)) throw new Error('the HMRC filing notice does not say what it needs');
+    if (await vatDesk.page.locator('[data-fin="vat-hmrc-connect"]').count()) throw new Error('a connect button is offered with nothing configured');
+  });
+  await step('tax declares partial exemption from the first period, with an overhead account for what is not recovered', async () => {
+    await act(vatDesk.page, '[data-fin="vat-pe-declare"]', { method: 'STANDARD', effectiveFrom: booksStart, costAccount: '6190', reason: 'The company sells completed dwellings, exempt from VAT' });
+    await waitFor(vatDesk.page, /Standard method from/);
+  });
+  await step('the open return shows each journal with input tax waiting to be attributed, and tax attributes one', async () => {
+    await vatDesk.page.locator('[data-fin-close-vat]').last().click();
+    await waitFor(vatDesk.page, /Partial exemption in this return/);
+    const open = await view(vatDesk.page);
+    if (!/not attributed/i.test(open)) throw new Error(`nothing waits to be attributed: ${open.replace(/\s+/g, ' ').slice(open.search(/Partial exemption in this return/), open.search(/Partial exemption in this return/) + 600)}`);
+    if (await vatDesk.page.locator('[data-fin="vat-prepare"]').count()) {
+      const refusal = await act(vatDesk.page, '[data-fin="vat-prepare"]', {}, { expectRefusal: true });
+      if (!/not worked for this return/.test(refusal)) throw new Error(`unexpected refusal: ${refusal}`);
+    }
+    await act(vatDesk.page, '[data-fin="vat-attribute"]', { attribution: 'RESIDUAL', reason: 'Used for both the civils works and the dwellings' });
+    await waitFor(vatDesk.page, /Used for both the civils works and the dwellings/);
+  });
+  if (vatDesk.errors.length) fail('no script errors for tax on the VAT tab', vatDesk.errors.join('; '));
+  await vatDesk.close();
 
   const refused = await as(driver, 'finance', '#view');
   await step('the supervisor does not reach the company’s books, and is told so', async () => {

@@ -414,6 +414,7 @@ import * as finCH from '../domain/finance/companieshouse.ts';
 import * as finPayroll from '../domain/finance/payroll.ts';
 import * as finStock from '../domain/finance/inventory.ts';
 import * as finVat from '../domain/finance/vat.ts';
+import * as finVatFiling from '../domain/finance/vatfiling.ts';
 import * as finCalc from '../domain/finance/calc.ts';
 import * as finClose from '../domain/finance/close.ts';
 import * as finCommon from '../domain/finance/common.ts';
@@ -13983,14 +13984,19 @@ export const ROUTES: Route[] = [
   // ------------------------------------------------ Commercial & Finance: VAT, bank, payroll, stock, CIS, corporation tax, close, filing, group
   //
   // Each command names the finance function it needs in the domain; a group
-  // consolidation needs a group role as well. Submissions to HMRC and Companies
-  // House are recorded as made outside CONSTRUX: nothing here files.
+  // consolidation needs a group role as well. A VAT return is filed with HMRC
+  // through its MTD API where the deployment holds HMRC credentials and the
+  // company has connected (`vatfiling.ts`); every other submission to HMRC or
+  // Companies House is recorded as made outside CONSTRUX.
   {
     method: 'GET',
     pattern: '/v1/finance/vat',
     readOnly: true,
     description: 'Each VAT period of the verified registration with its return, status and what is owed',
-    handler: (platform, ctx) => finVat.vatOverview(tenantContext(platform, ctx)),
+    handler: (platform, ctx) => {
+      const context = tenantContext(platform, ctx);
+      return { ...finVat.vatOverview(context), hmrc: finVatFiling.hmrcOverview(context) };
+    },
   },
   {
     method: 'GET',
@@ -14026,6 +14032,94 @@ export const ROUTES: Route[] = [
     description: 'Record the VAT paid to HMRC or the repayment received, once per bank reference',
     schema: { type: 'object', required: ['paidOn', 'bankReference', 'amountMinor'], properties: { paidOn: { type: 'string', maxLength: 10 }, bankReference: { type: 'string', minLength: 3, maxLength: 120 }, amountMinor: { type: 'integer', minimum: 1 } }, additionalProperties: false },
     handler: (platform, ctx) => finVat.recordVatPayment(tenantContext(platform, ctx), ctx.params.returnId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/vat/partial-exemption',
+    description: 'Declare that the company makes exempt supplies, from the start of a VAT period: the standard method (worked here) or a special method agreed with HMRC (recorded; specialist)',
+    schema: { type: 'object', required: ['method', 'effectiveFrom', 'costAccount', 'reason'], properties: { method: { type: 'string', enum: ['STANDARD', 'SPECIAL'] }, effectiveFrom: { type: 'string', maxLength: 10 }, costAccount: { type: 'string', minLength: 4, maxLength: 8 }, reason: { type: 'string', minLength: 10, maxLength: 1000 }, specialMethodReference: { type: 'string', minLength: 4, maxLength: 200 } }, additionalProperties: false },
+    handler: (platform, ctx) => finVat.declarePartialExemption(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/vat/partial-exemption/end',
+    description: 'End partial exemption on the last day of a VAT period',
+    schema: { type: 'object', required: ['effectiveTo', 'reason'], properties: { effectiveTo: { type: 'string', maxLength: 10 }, reason: { type: 'string', minLength: 10, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finVat.endPartialExemption(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/vat/journals/:journalId/attribution',
+    description: 'Attribute a journal’s input tax to taxable, exempt or residual use, with the reason — changed freely until a return is approved with it',
+    schema: { type: 'object', required: ['attribution', 'reason'], properties: { attribution: { type: 'string', enum: ['TAXABLE', 'EXEMPT', 'RESIDUAL'] }, reason: { type: 'string', minLength: 5, maxLength: 500 } }, additionalProperties: false },
+    handler: (platform, ctx) => finVat.attributeInputTax(tenantContext(platform, ctx), ctx.params.journalId as string, body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/vat/annual-adjustment',
+    readOnly: true,
+    description: 'The partial exemption year worked again on its own totals (?yearEnd=), against what its returns did not recover',
+    handler: (platform, ctx) => finVat.annualAdjustmentPaper(tenantContext(platform, ctx), ctx.query.get('yearEnd') ?? ''),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/vat/annual-adjustments',
+    description: 'Prepare the partial exemption annual adjustment from the paper read, by its hash',
+    schema: { type: 'object', required: ['yearEnd', 'hash'], properties: { yearEnd: { type: 'string', maxLength: 10 }, hash: { type: 'string', minLength: 10, maxLength: 200 } }, additionalProperties: false },
+    handler: (platform, ctx) => finVat.prepareAnnualAdjustment(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/vat/annual-adjustments/:adjustmentId/approve',
+    description: 'Approve the annual adjustment; a director who did not prepare it. It posts for the first return of the next year to carry',
+    schema: { type: 'object', required: ['contentHash', 'note'], properties: { contentHash: { type: 'string', minLength: 10, maxLength: 200 }, note: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => finVat.approveAnnualAdjustment(tenantContext(platform, ctx), ctx.params.adjustmentId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/vat/hmrc/connect',
+    description: 'Start connecting the company’s VAT account at HMRC: returns HMRC’s sign-in, where the person grants read:vat write:vat',
+    schema: { type: 'object', required: [], properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => finVatFiling.startHmrcConnection(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/finance/vat/hmrc/callback',
+    public: true,
+    html: true,
+    description: 'Where HMRC returns after the grant: the code is held for ten minutes for the person to finish signed in. Nothing is written or exchanged here',
+    handler: (_platform, ctx) => {
+      const answer = finVatFiling.receiveHmrcCallback({ code: ctx.query.get('code'), state: ctx.query.get('state'), error: ctx.query.get('error'), errorDescription: ctx.query.get('error_description') });
+      return signInPage(answer.held ? 'HMRC has granted access' : 'Not connected to HMRC', `<p>${escapeHtml(answer.message)}</p><p><a href="/app">Return to CONSTRUX</a></p>`);
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/vat/hmrc/complete',
+    description: 'Finish connecting to HMRC: the person who granted access exchanges HMRC’s code; the tokens are kept sealed and never returned',
+    schema: { type: 'object', required: [], properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => finVatFiling.completeHmrcConnection(tenantContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/vat/hmrc/disconnect',
+    description: 'Discard the HMRC tokens held for the company',
+    schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 5, maxLength: 500 } }, additionalProperties: false },
+    handler: (platform, ctx) => finVatFiling.disconnectHmrc(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/vat/hmrc/obligations',
+    description: 'Read the company’s VAT obligations from HMRC (at most 366 days), with the fraud prevention data HMRC requires, and record what HMRC said',
+    schema: { type: 'object', required: ['from', 'to', 'client'], properties: { from: { type: 'string', maxLength: 10 }, to: { type: 'string', maxLength: 10 }, client: { type: 'object', required: ['userAgent', 'deviceId', 'screens', 'windowSize', 'timezone'], properties: { userAgent: { type: 'string', minLength: 8, maxLength: 1000 }, deviceId: { type: 'string', maxLength: 36 }, screens: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'object', required: ['width', 'height', 'scalingFactor', 'colourDepth'], properties: { width: { type: 'integer', minimum: 1 }, height: { type: 'integer', minimum: 1 }, scalingFactor: { type: 'number' }, colourDepth: { type: 'integer', minimum: 1 } }, additionalProperties: false } }, windowSize: { type: 'object', required: ['width', 'height'], properties: { width: { type: 'integer', minimum: 1 }, height: { type: 'integer', minimum: 1 } }, additionalProperties: false }, timezone: { type: 'string', maxLength: 12 } }, additionalProperties: false } }, additionalProperties: false },
+    handler: (platform, ctx) => finVatFiling.fetchObligations(tenantContext(platform, ctx), body(ctx), ctx.peer),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/vat/returns/:returnId/file',
+    description: 'File the approved return with HMRC against its open obligation, once HMRC’s declaration is made; a director or tax who did not prepare it',
+    schema: { type: 'object', required: ['periodKey', 'declared', 'client'], properties: { periodKey: { type: 'string', minLength: 4, maxLength: 4 }, declared: { type: 'boolean' }, client: { type: 'object', required: ['userAgent', 'deviceId', 'screens', 'windowSize', 'timezone'], properties: { userAgent: { type: 'string', minLength: 8, maxLength: 1000 }, deviceId: { type: 'string', maxLength: 36 }, screens: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'object', required: ['width', 'height', 'scalingFactor', 'colourDepth'], properties: { width: { type: 'integer', minimum: 1 }, height: { type: 'integer', minimum: 1 }, scalingFactor: { type: 'number' }, colourDepth: { type: 'integer', minimum: 1 } }, additionalProperties: false } }, windowSize: { type: 'object', required: ['width', 'height'], properties: { width: { type: 'integer', minimum: 1 }, height: { type: 'integer', minimum: 1 } }, additionalProperties: false }, timezone: { type: 'string', maxLength: 12 } }, additionalProperties: false } }, additionalProperties: false },
+    handler: (platform, ctx) => finVatFiling.fileReturn(tenantContext(platform, ctx), ctx.params.returnId as string, body(ctx), ctx.peer),
   },
   {
     method: 'GET',
