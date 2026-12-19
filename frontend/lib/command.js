@@ -22,7 +22,9 @@ import { esc, exact, toast } from './ui.js';
 // a `date` field cannot express one. Falling back to `text` made the person
 // type `2027-03-12T12:00` by hand into the most consequential field in the
 // stage, which is where the typos that lose bids come from.
-const FIELD_TYPES = new Set(['text', 'number', 'date', 'datetime-local', 'month', 'select', 'textarea', 'hidden']);
+// `password` masks what is typed and is never prefilled: a sign-in the platform
+// holds for a company is entered once and never shown back.
+const FIELD_TYPES = new Set(['text', 'number', 'date', 'datetime-local', 'month', 'select', 'textarea', 'hidden', 'password']);
 
 /**
  * The hash is computed in the browser over the real bytes and becomes the

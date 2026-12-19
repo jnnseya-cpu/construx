@@ -43,7 +43,12 @@
  * (against a stand-in for GoCardless Bank Account Data), finishes linking once
  * the account holder has approved at the bank, and draws the first statement —
  * the booked transaction imported, the pending one shown and left out;
- * and a company outside any group is told so.
+ * a company outside any group is told so;
+ * and the CIS monthly return is filed through a stand-in for HMRC's
+ * Transaction Engine: the controller records the contractor's references and
+ * prepares a nil return, a director enters the company's Government Gateway
+ * sign-in (never shown back) and submits it with the declaration on screen,
+ * and the screen says HMRC's test service accepted it and nothing is filed.
  *
  *   npm install --no-save playwright-core
  *   node tools/financewalk.mjs
@@ -851,6 +856,66 @@ try {
   });
   if (vatDesk.errors.length) fail('no script errors for tax on the VAT tab', vatDesk.errors.join('; '));
   await vatDesk.close();
+  // The CIS return filed through a stand-in for HMRC's Transaction Engine that
+  // answers every submission at once (the protocol itself is tested against a
+  // stricter stand-in in backend/tests/govtalk.test.ts).
+  const { createServer } = await import('node:http');
+  const { config } = await import('../backend/src/config.ts');
+  const cisDomain = await import('../backend/src/domain/cis.ts');
+  const transactionEngine = createServer((request, response) => {
+    const chunks = [];
+    request.on('data', (chunk) => chunks.push(chunk));
+    request.on('end', () => {
+      const xml = Buffer.concat(chunks).toString('utf8');
+      const fn = /<Function>([a-z]+)<\/Function>/.exec(xml)?.[1] ?? '';
+      const messageClass = /<Class>([^<]+)<\/Class>/.exec(xml)?.[1] ?? '';
+      const correlation = fn === 'delete' ? (/<CorrelationID>([^<]*)<\/CorrelationID>/.exec(xml)?.[1] ?? '') : 'CORRWALK0001';
+      const body = fn === 'submit' ? '<SuccessResponse xmlns="http://www.inlandrevenue.gov.uk/SuccessResponse"><Message code="0000">Thank you for your submission</Message><AcceptedTime>2026-12-06T10:15:00</AcceptedTime></SuccessResponse>' : '';
+      response.writeHead(200, { 'content-type': 'text/xml' });
+      response.end(`<?xml version="1.0" encoding="UTF-8"?><GovTalkMessage xmlns="http://www.govtalk.gov.uk/CM/envelope"><EnvelopeVersion>2.0</EnvelopeVersion><Header><MessageDetails><Class>${messageClass}</Class><Qualifier>response</Qualifier><Function>${fn}</Function><CorrelationID>${correlation}</CorrelationID></MessageDetails></Header><GovTalkDetails><Keys/></GovTalkDetails><Body>${body}</Body></GovTalkMessage>`);
+    });
+  });
+  await new Promise((resolve) => transactionEngine.listen(0, '127.0.0.1', resolve));
+  Object.assign(config.hmrcTransactionEngine, { vendorId: 'WALK', environment: 'test', baseUrl: `http://127.0.0.1:${transactionEngine.address().port}` });
+  const cisRegistration = setup.recordRegistration(company(controller), { scheme: 'CIS_CONTRACTOR', reference: '123/AB45678', effectiveFrom: financeAddMonths(`${today.slice(0, 7)}-01`, -6), evidenceNote: 'HMRC contractor registration letter' });
+  setup.verifyRegistration(company(director), cisRegistration.id, { evidenceNote: 'Checked against the HMRC online account' });
+  const literally = (text) => new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const cisMonth = cisDomain.taxMonthOf(new Date(Date.parse(`${cisDomain.taxMonthOf(today).startsOn}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10));
+  const cisPreparer = await as(controller, 'finance');
+  await step('the controller records the contractor’s HMRC references and prepares a nil CIS return for HMRC', async () => {
+    await tab(cisPreparer.page, 'data-fin-tab', 'tax');
+    await waitFor(cisPreparer.page, /Filing with HMRC/);
+    if (!/makes no such listing for CONSTRUX/.test(await view(cisPreparer.page))) throw new Error('the recognition statement is missing');
+    await act(cisPreparer.page, '[data-fin="cis-filing-details"]', { utr: '1234567890', accountsOfficeReference: '123PA00012345', reason: 'HMRC registration letter' });
+    await waitFor(cisPreparer.page, /••••7890/);
+    await cisPreparer.page.click(`[data-fin-close-cis="${cisMonth.endsOn}"]`);
+    await waitFor(cisPreparer.page, literally(`CIS return, ${cisMonth.label}`));
+    await act(cisPreparer.page, '[data-fin="cis-online-prepare"]', { inactivity: true });
+    await waitFor(cisPreparer.page, /A director who did not prepare it submits it/);
+    if (await cisPreparer.page.locator('[data-fin="cis-online-submit"]').count()) throw new Error('the preparer is offered the submission');
+  });
+  if (cisPreparer.errors.length) fail('no script errors for the controller on the CIS filing', cisPreparer.errors.join('; '));
+  await cisPreparer.close();
+  const cisSubmitter = await as(director, 'finance');
+  await step('a director enters the Government Gateway sign-in, never shown back, and submits the return with the declaration', async () => {
+    await tab(cisSubmitter.page, 'data-fin-tab', 'tax');
+    await act(cisSubmitter.page, '[data-fin="hmrc-sender"]', { userId: 'GGUSER123456', password: 'correct horse battery', capacity: 'Company', reason: 'Filing the CIS return' });
+    await waitFor(cisSubmitter.page, /••••3456 as company/);
+    if (/correct horse battery|GGUSER123456/.test(await view(cisSubmitter.page))) throw new Error('the sign-in is on the screen');
+    await cisSubmitter.page.click(`[data-fin-close-cis="${cisMonth.endsOn}"]`);
+    await waitFor(cisSubmitter.page, literally(`CIS return, ${cisMonth.label}`));
+    await cisSubmitter.page.locator('[data-fin="cis-online-submit"]').first().click();
+    await cisSubmitter.page.waitForSelector('form.modal [name="informationCorrectDeclared"]', { timeout: 10_000 });
+    const dialog = await cisSubmitter.page.locator('form.modal').innerText();
+    // Read as rendered (labels are set in capitals by the stylesheet), so what is checked is what is visible.
+    if (!/correct and complete to the best of my knowledge and belief/i.test(dialog) || !/a nil return/i.test(dialog)) throw new Error(`the declaration is not on screen: ${dialog.replace(/\s+/g, ' ').slice(0, 300)}`);
+    await cisSubmitter.page.locator('form.modal [data-close]').first().click();
+    await act(cisSubmitter.page, '[data-fin="cis-online-submit"]', { informationCorrectDeclared: true });
+    await waitFor(cisSubmitter.page, /Accepted by HMRC’s test service\. Nothing is filed/);
+  });
+  if (cisSubmitter.errors.length) fail('no script errors for the director on the CIS filing', cisSubmitter.errors.join('; '));
+  await cisSubmitter.close();
+  transactionEngine.close();
 
   const refused = await as(driver, 'finance', '#view');
   await step('the supervisor does not reach the company’s books, and is told so', async () => {

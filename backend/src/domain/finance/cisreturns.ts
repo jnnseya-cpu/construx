@@ -11,11 +11,16 @@
  * return.
  *
  * A month with no payments still has a return (the nil return) once the
- * company is registered as a contractor. CONSTRUX does not file with HMRC: the
- * return is submitted outside it (an accountant or recognised software) and
- * its receipt recorded here, with the two declarations HMRC asks for. A
- * deduction corrected after submission makes the submitted figures stale, and
- * the month shows that it needs an amended return.
+ * company is registered as a contractor. The return is either filed with HMRC
+ * from here — through HMRC's Transaction Engine (`govtalk.ts`), once the
+ * operator has configured HMRC's vendor ID and a director holds the company's
+ * Government Gateway sign-in — or submitted outside CONSTRUX (an accountant or
+ * other software) and its receipt recorded here, with the two declarations
+ * HMRC asks for. A deduction corrected after submission makes the submitted
+ * figures stale, and the month shows that it needs an amended return; an
+ * amendment is made with HMRC's own amendment service and recorded here, never
+ * sent as a second XML return (HMRC treats two returns for one month as an
+ * error to resolve, CISR66630).
  *
  * Paying HMRC posts against the month's balance (Dr 2220 / Cr bank) and is due
  * by the 22nd after the month ends when paid electronically.
@@ -29,7 +34,10 @@ import { DomainError, NotFoundError } from '../../core/errors.ts';
 import { write, type EngineContext } from '../../engines/context.ts';
 import { isoDate, minor, oneOf, text } from '../commercialrisk/common.ts';
 import { taxMonthOf } from '../cis.ts';
-import { entityOf, guard, guardRead, hashOf, nowIso, personOnly, requireFunction, stateOf, states, gbp } from './common.ts';
+import { mask, seal, unseal } from '../purchasing/treasury.ts';
+import { entityOf, guard, guardRead, hashOf, independent, nowIso, personOnly, requireFunction, stateOf, states, gbp } from './common.ts';
+import { IRMARK_PLACEHOLDER, element, escapeXml, findSubmission, govTalkConfigured, govTalkOptions, GovTalkTransportError, pollDocument, prepareDocument, submitDocument, type GovTalkError, type GovTalkOutcome } from './govtalk.ts';
+import { hmrcFilingView, openHmrcSender, type SenderCapacity } from './hmrcsender.ts';
 import { postedJournals, postSource, subledgerBalance, type LineInput } from './ledger.ts';
 import { CIS_SUB } from './p2p.ts';
 import { PAY_RUN, PAYROLL_LIABILITIES, payRuns } from './payroll.ts';
@@ -79,7 +87,7 @@ export type CisReturn = {
   totals: { grossMinor: number; materialsMinor: number; deductionMinor: number; subcontractors: number };
   lines: CisReturnLine[];
   contentHash: string;
-  channel: 'ACCOUNTANT' | 'COMMERCIAL_SOFTWARE';
+  channel: 'ACCOUNTANT' | 'COMMERCIAL_SOFTWARE' | 'HMRC_ONLINE';
   receiptReference: string;
   submittedOn: string;
   declarations: { employmentStatus: true; verification: true };
@@ -172,7 +180,9 @@ export function cisWorkpaper(ctx: EngineContext, endsOn: string) {
     outsideBooks,
     exceptions,
     contentHash,
-    basis: 'Deductions are payment-based: each is the record the settlement wrote, in the tax month the payment was made. Prepared here; submitted to HMRC outside CONSTRUX.',
+    basis: 'Deductions are payment-based: each is the record the settlement wrote, in the tax month the payment was made. Prepared here; submitted to HMRC from here where this deployment files with HMRC, or outside CONSTRUX and recorded.',
+    /** The return as filed with HMRC from here, if it has been prepared for that. Not part of the hash. */
+    online: cisOnlineFiling(ctx, endsOn),
   };
 }
 
@@ -197,6 +207,10 @@ export function recordCisSubmission(
   const submittedOn = isoDate(input.submittedOn, 'submittedOn');
   if (submittedOn <= endsOn) throw new DomainError('FIELD_INVALID', 'A return is submitted after its tax month ends.', 422, [{ field: 'submittedOn', message: `after ${endsOn}` }]);
   if (submittedOn > nowIso().slice(0, 10)) throw new DomainError('FIELD_INVALID', 'A submission is recorded once it has happened.', 422, [{ field: 'submittedOn', message: 'not in the future' }]);
+  const online = stateOf<CisOnlineFiling>(ctx, CIS_FILING, filingId(endsOn));
+  if (online && (online.status === 'PENDING' || online.status === 'UNANSWERED')) {
+    throw new DomainError('FINANCE_CIS_ONLINE_IN_FLIGHT', 'This month’s return was sent to HMRC from here and HMRC has not answered yet. Check HMRC’s answer before recording another submission, or HMRC will hold two returns for the month.', 409);
+  }
   if (input.contentHash !== paper.contentHash) throw new DomainError('FINANCE_STALE_DECISION', 'The deductions for this month changed after you read them. Reload the return and check it again.', 409);
   if (paper.books.differenceMinor !== 0) throw new DomainError('FINANCE_CIS_MISMATCH', paper.exceptions.find((entry) => entry.code === 'FINANCE_CIS_MISMATCH')!.detail, 409);
   if (input.employmentStatusDeclared !== true) throw new DomainError('FIELD_INVALID', 'Declare that employment status was considered for every subcontractor on the return.', 422, [{ field: 'employmentStatusDeclared', message: 'required' }]);
@@ -225,9 +239,15 @@ export function recordCisSubmission(
     write(ctx, { eventType: 'FINANCE_CIS_RETURN_AMENDED', entity: entityOf(ctx, CIS_RETURN, paper.id), nextState: next, reason });
     return next;
   }
+  return firstFiling(ctx, paper, { channel, receiptReference, submittedOn, at });
+}
+
+/** The month's return as first submitted — recorded from outside, or filed with HMRC from here. */
+function firstFiling(ctx: EngineContext, paper: ReturnType<typeof cisWorkpaper>, input: { channel: CisReturn['channel']; receiptReference: string; submittedOn: string; at: string }): CisReturn {
+  const { channel, receiptReference, submittedOn, at } = input;
   const record: CisReturn = {
     id: paper.id,
-    taxMonthEndsOn: endsOn,
+    taxMonthEndsOn: paper.taxMonth.endsOn,
     label: paper.taxMonth.label,
     nil: paper.nil,
     totals: paper.totals,
@@ -351,6 +371,7 @@ export function cisMonths(ctx: EngineContext, today = nowIso().slice(0, 10)) {
       paymentOverdue: paper.books.owedMinor > 0 && paper.paymentDueBy < today,
       status,
       contentHash: paper.contentHash,
+      online: paper.online?.status ?? null,
       return: filed,
     };
   });
@@ -363,9 +384,433 @@ export function cisOverview(ctx: EngineContext, today = nowIso().slice(0, 10)) {
   const suffered = sufferedBalances(ctx);
   return {
     registered: registrations(ctx).some((entry) => entry.scheme === 'CIS_CONTRACTOR' && entry.status !== 'RECORDED'),
+    filing: cisFilingSetup(ctx),
     months,
     owedMinor: months.reduce((sum, month) => sum + month.owedMinor, 0),
     suffered: { recoverableMinor: suffered.reduce((sum, row) => sum + row.balanceMinor, 0), invoices: suffered },
     payRuns: payRuns(ctx).filter((run) => run.status === 'POSTED').map((run) => ({ id: run.id, providerReference: run.providerReference, payDate: run.payDate, hmrcOwedMinor: 0 - subledgerBalance(ctx, { type: PAY_RUN, id: run.id }, PAYROLL_LIABILITIES.HMRC) })),
   };
+}
+
+// ------------------------------------------------------- filing with HMRC
+
+/**
+ * Filing the monthly return with HMRC from here: the CIS300 in HMRC's CIS
+ * return schema (`http://www.govtalk.gov.uk/taxation/CISreturn`, message class
+ * `IR-CIS-CIS300MR`), sent through the Transaction Engine.
+ *
+ * The document follows the return as HMRC's CIS manual describes it
+ * (CISR61000 onwards), element for element as the open-source php-govtalk CIS
+ * client writes it (github.com/fubralimited/php-govtalk, HMRC/CIS.php,
+ * `CIS300MR`), which states the schema's own limits: an `IRheader` with the employer
+ * reference as TaxOfficeNumber and TaxOfficeReference, the period end (the
+ * 5th), the currency, the IRmark and the sender's capacity; the contractor's
+ * UTR and Accounts Office reference; each subcontractor by name, UTR (or the
+ * unmatched rate with HMRC's verification number), company number where
+ * known, total payments and cost of materials in whole pounds and the
+ * deduction in pounds and pence; or `NilReturn`; and the declarations —
+ * employment status and verification (not on a nil return), information
+ * correct, and inactivity where claimed. HMRC's own schema file could not be
+ * read from where this was built; the first submission to HMRC's External
+ * Test Service is what proves the document against it.
+ *
+ * Three people's acts, as with the VAT return: the tax or finance controller
+ * prepares it against the workpaper's hash with the employment-status and
+ * verification declarations; a director who did not prepare it submits it,
+ * declaring the information correct; HMRC's answer is recorded either way. In
+ * HMRC's test service an accepted return is a test result, never a filing:
+ * the month stays due.
+ */
+
+export const CIS_FILING = 'FinanceCisOnlineFiling';
+export const CIS_FILING_DETAILS = 'FinanceCisFilingDetails';
+export const CIS300_CLASS = 'IR-CIS-CIS300MR';
+const CIS_RETURN_NAMESPACE = 'http://www.govtalk.gov.uk/taxation/CISreturn';
+const DETAILS_ID = 'CONTRACTOR';
+const filingId = (endsOn: string) => `CISF-${endsOn}`;
+
+type CisFilingDetails = { id: string; sealedUtr: string; utrMasked: string; sealedAoRef: string; aoRefMasked: string; setBy: string; setAt: string; reason: string };
+
+export type CisOnlineAttempt = {
+  at: string;
+  by: string;
+  environment: string;
+  status: 'ACCEPTED' | 'TEST_ACCEPTED' | 'REJECTED' | 'PENDING' | 'UNANSWERED' | 'UNSENT' | 'NOT_RECEIVED';
+  transactionId: string;
+  correlationId: string | null;
+  irmark: string;
+  errors?: GovTalkError[];
+  receipt?: { irmarkReceipt: string | null; messages: string[]; acceptedTime: string | null; deleted: boolean };
+  note?: string;
+};
+
+export type CisOnlineFiling = {
+  id: string;
+  taxMonthEndsOn: string;
+  label: string;
+  /** PREPARED → (submitted) PENDING | UNANSWERED → ACCEPTED | TEST_ACCEPTED | REJECTED. */
+  status: 'PREPARED' | 'PENDING' | 'UNANSWERED' | 'ACCEPTED' | 'TEST_ACCEPTED' | 'REJECTED';
+  contentHash: string;
+  nil: boolean;
+  totals: CisReturn['totals'];
+  declarations: { employmentStatus: boolean; verification: boolean; inactivity: boolean };
+  preparedBy: string;
+  preparedAt: string;
+  submittedBy?: string;
+  /** What HMRC is still to answer, and when it said to ask. */
+  inFlight?: { environment: string; messageClass: string; transactionId: string; irmark: string; correlationId: string | null; pollUrl: string | null; pollIntervalSeconds: number | null; nextPollAt: string | null };
+  attempts: CisOnlineAttempt[];
+};
+
+const UTR = /^[0-9]{10}$/;
+const AO_REF = /^[0-9]{3}P[A-Z][A-Z0-9]{8}$/;
+const CRN = /^(?:[A-Z]{2}[0-9]{6}|[0-9]{8})$/;
+/** HMRC's verification number: V, ten digits, and up to two letters for a subcontractor in a partnership or at the unmatched rate. */
+const VERIFICATION = /^V[0-9]{10}[A-HJ-NP-Z]{0,2}$/;
+/** The schema's ceiling on each amount: £99,999,999 (and 99p on the deduction). */
+const AMOUNT_CEILING_MINOR = 99_999_999_00;
+
+function filingDetails(ctx: EngineContext) {
+  return stateOf<CisFilingDetails>(ctx, CIS_FILING_DETAILS, DETAILS_ID);
+}
+
+/** The contractor's UTR and Accounts Office reference, as HMRC's registration letter gives them. */
+export function setCisFilingDetails(ctx: EngineContext, input: { utr: string; accountsOfficeReference: string; reason: string }) {
+  guard(ctx, 'U');
+  personOnly(ctx, 'Recording the contractor’s HMRC references');
+  requireFunction(ctx, ['TAX', 'CONTROLLER', 'DIRECTOR'], 'Recording the contractor’s HMRC references');
+  const utr = String(input.utr ?? '').replace(/\s+/g, '');
+  if (!UTR.test(utr)) throw new DomainError('FIELD_INVALID', 'A Unique Taxpayer Reference is ten digits.', 422, [{ field: 'utr', message: 'Ten digits' }]);
+  const aoRef = String(input.accountsOfficeReference ?? '').replace(/\s+/g, '').toUpperCase();
+  if (!AO_REF.test(aoRef)) throw new DomainError('FIELD_INVALID', 'An Accounts Office reference is thirteen characters: three digits, P, a letter and eight more, e.g. 123PA00012345.', 422, [{ field: 'accountsOfficeReference', message: 'e.g. 123PA00012345' }]);
+  const record: CisFilingDetails = { id: DETAILS_ID, sealedUtr: seal(ctx.tenantId, utr), utrMasked: mask(utr), sealedAoRef: seal(ctx.tenantId, aoRef), aoRefMasked: mask(aoRef), setBy: ctx.auth.actorId, setAt: nowIso(), reason: text(input.reason, 'reason', 5, 500) };
+  write(ctx, { eventType: 'FINANCE_CIS_FILING_DETAILS_SET', entity: entityOf(ctx, CIS_FILING_DETAILS, DETAILS_ID), nextState: record, reason: `UTR ${record.utrMasked}, Accounts Office reference ${record.aoRefMasked}: ${record.reason}` });
+  return { utrMasked: record.utrMasked, aoRefMasked: record.aoRefMasked, setBy: record.setBy, setAt: record.setAt };
+}
+
+export type Cis300Subcontractor = { name: string; unmatchedRate: boolean; utr: string | null; crn: string | null; verificationNumber: string | null; totalPaymentsMinor: number; costOfMaterialsMinor: number; totalDeductedMinor: number };
+
+const wholePounds = (minorValue: number) => `${Math.trunc(minorValue / 100)}.00`;
+const poundsAndPence = (minorValue: number) => `${Math.trunc(minorValue / 100)}.${String(minorValue % 100).padStart(2, '0')}`;
+
+/** The CIS300 document, with the IRmark for the transport to fill. Pure: the same return gives the same document. */
+export function cis300Body(input: {
+  taxOfficeNumber: string;
+  taxOfficeReference: string;
+  periodEnd: string;
+  capacity: SenderCapacity;
+  utr: string;
+  accountsOfficeReference: string;
+  subcontractors: Cis300Subcontractor[];
+  declarations: { employmentStatus: boolean; verification: boolean; inactivity: boolean };
+}): string {
+  const nil = input.subcontractors.length === 0;
+  const subcontractor = (line: Cis300Subcontractor) =>
+    [
+      '<Subcontractor>',
+      element('TradingName', line.name),
+      line.unmatchedRate ? '<UnmatchedRate>yes</UnmatchedRate>' : '',
+      line.utr ? element('UTR', line.utr) : '',
+      line.crn ? element('CRN', line.crn) : '',
+      line.verificationNumber ? element('VerificationNumber', line.verificationNumber) : '',
+      element('TotalPayments', wholePounds(line.totalPaymentsMinor)),
+      element('CostOfMaterials', wholePounds(line.costOfMaterialsMinor)),
+      element('TotalDeducted', poundsAndPence(line.totalDeductedMinor)),
+      '</Subcontractor>',
+    ].join('');
+  return [
+    `<IRenvelope xmlns="${CIS_RETURN_NAMESPACE}">`,
+    '<IRheader>',
+    `<Keys><Key Type="TaxOfficeNumber">${escapeXml(input.taxOfficeNumber)}</Key><Key Type="TaxOfficeReference">${escapeXml(input.taxOfficeReference)}</Key></Keys>`,
+    element('PeriodEnd', input.periodEnd),
+    '<DefaultCurrency>GBP</DefaultCurrency>',
+    IRMARK_PLACEHOLDER,
+    element('Sender', input.capacity),
+    '</IRheader>',
+    '<CISreturn>',
+    `<Contractor>${element('UTR', input.utr)}${element('AOref', input.accountsOfficeReference)}</Contractor>`,
+    nil ? '<NilReturn>yes</NilReturn>' : input.subcontractors.map(subcontractor).join(''),
+    '<Declarations>',
+    nil ? '' : `${element('EmploymentStatus', input.declarations.employmentStatus ? 'yes' : 'no')}${element('Verification', input.declarations.verification ? 'yes' : 'no')}`,
+    '<InformationCorrect>yes</InformationCorrect>',
+    input.declarations.inactivity ? '<Inactivity>yes</Inactivity>' : '',
+    '</Declarations>',
+    '</CISreturn>',
+    '</IRenvelope>',
+  ].join('');
+}
+
+/** A subcontractor's UTR and company number, as given at prequalification (`supplychain.ts`). */
+function subcontractorIdentity(ctx: EngineContext, supplierId: string): { utr: string | null; crn: string | null } {
+  const records = ctx.ledger.listByTenant(ctx.tenantId, 'Supplier');
+  const record = records.find((entry) => entry.state.partyId === supplierId) ?? records.find((entry) => entry.refId === supplierId || entry.state.id === supplierId);
+  if (!record) return { utr: null, crn: null };
+  const identity = (record.state.prequalification as { submitted?: { identity?: { utr?: string; companyNumber?: string } } } | undefined)?.submitted?.identity;
+  const utr = String(identity?.utr ?? '').replace(/\s+/g, '');
+  const crn = String(record.state.companyNumber ?? identity?.companyNumber ?? '').replace(/\s+/g, '').toUpperCase();
+  return { utr: UTR.test(utr) ? utr : null, crn: CRN.test(crn) ? crn : null };
+}
+
+/** The month's subcontractor lines as the CIS300 states them, and anything that stops it being filed. */
+function cis300Lines(ctx: EngineContext, paper: ReturnType<typeof cisWorkpaper>): { subcontractors: Cis300Subcontractor[]; problems: string[] } {
+  const problems: string[] = [];
+  const subcontractors: Cis300Subcontractor[] = [];
+  for (const line of paper.lines) {
+    if (line.grossMinor < 0 || line.materialsMinor < 0 || line.deductionMinor < 0) {
+      problems.push(`${line.supplierName} nets to a negative figure for the month; HMRC’s return takes none. Correct the reversal first.`);
+      continue;
+    }
+    if (line.status === 'UNVERIFIED') {
+      problems.push(`${line.supplierName} was never verified with HMRC, so the verification declaration cannot be made. Verify them first.`);
+      continue;
+    }
+    const unmatchedRate = line.status === 'NET_30' || line.status === 'UNREGISTERED';
+    const identity = subcontractorIdentity(ctx, line.supplierId);
+    const verificationNumber = line.verificationNumber ? line.verificationNumber.replace(/\s+/g, '').toUpperCase() : null;
+    if (unmatchedRate && !verificationNumber) problems.push(`${line.supplierName} was paid at the higher rate with no verification number recorded; HMRC needs the number it gave.`);
+    if (unmatchedRate && verificationNumber && !VERIFICATION.test(verificationNumber)) problems.push(`${line.supplierName}’s verification number ${verificationNumber} is not one HMRC issues (V, ten digits, up to two letters).`);
+    if (line.grossMinor > AMOUNT_CEILING_MINOR + 99 || line.deductionMinor > AMOUNT_CEILING_MINOR + 99) problems.push(`${line.supplierName}’s figures exceed what HMRC’s return can carry.`);
+    if (!unmatchedRate && !identity.utr) problems.push(`${line.supplierName} has no UTR on its prequalification record; HMRC matches each subcontractor by it.`);
+    subcontractors.push({
+      // HMRC's TradingName carries at most 56 characters; HMRC matches on the UTR and verification number.
+      name: line.supplierName.trim().slice(0, 56),
+      unmatchedRate,
+      utr: identity.utr,
+      crn: identity.crn,
+      // HMRC asks for the verification number where a subcontractor is paid at the unmatched rate; a matched one is known by the UTR.
+      verificationNumber: unmatchedRate && verificationNumber && VERIFICATION.test(verificationNumber) ? verificationNumber : null,
+      totalPaymentsMinor: line.grossMinor,
+      costOfMaterialsMinor: line.materialsMinor,
+      totalDeductedMinor: line.deductionMinor,
+    });
+  }
+  return { subcontractors, problems };
+}
+
+function filingView(record: CisOnlineFiling | undefined) {
+  if (!record) return null;
+  const { version: _version, ...rest } = record as CisOnlineFiling & { version?: number };
+  return rest;
+}
+
+/** HMRC's answer (or the channel's failure) on the record, named by what it was. */
+const answered = (what: string, next: CisOnlineFiling, ctx: EngineContext, reason: string) =>
+  write(ctx, { eventType: 'FINANCE_CIS_ONLINE_ANSWERED', entity: entityOf(ctx, CIS_FILING, next.id), nextState: next, reason: `${what}: ${reason}` });
+
+/** Prepare the month's return for filing with HMRC: the tax or finance controller, against the hash read. */
+export function prepareCisOnline(ctx: EngineContext, endsOn: string, input: { contentHash: string; employmentStatusDeclared: boolean; verificationDeclared: boolean; inactivity?: boolean }): CisOnlineFiling {
+  guard(ctx, 'C');
+  personOnly(ctx, 'Preparing a CIS return for HMRC');
+  requireFunction(ctx, ['TAX', 'CONTROLLER'], 'Preparing a CIS return for HMRC');
+  const paper = cisWorkpaper(ctx, endsOn);
+  if (!contractorRegistration(ctx, endsOn)) throw new DomainError('FINANCE_CIS_NOT_REGISTERED', 'No verified CIS contractor registration covers this tax month. Record and verify the registration first.', 409);
+  if (endsOn >= nowIso().slice(0, 10)) throw new DomainError('FINANCE_CIS_MONTH_OPEN', 'A return is filed once its tax month has ended.', 409);
+  if (input.contentHash !== paper.contentHash) throw new DomainError('FINANCE_STALE_DECISION', 'The deductions for this month changed after you read them. Reload the return and check it again.', 409);
+  if (paper.books.differenceMinor !== 0) throw new DomainError('FINANCE_CIS_MISMATCH', paper.exceptions.find((entry) => entry.code === 'FINANCE_CIS_MISMATCH')!.detail, 409);
+  const filed = stateOf<CisReturn>(ctx, CIS_RETURN, paper.id);
+  if (filed) {
+    throw new DomainError(
+      'FINANCE_CIS_ALREADY_FILED',
+      filed.contentHash === paper.contentHash
+        ? 'This month’s return is already submitted.'
+        : 'This month’s return was submitted and its deductions have changed since. Amend it with HMRC’s own CIS amendment service, then record the amendment here; a second XML return for the month is not how HMRC takes a correction.',
+      409,
+    );
+  }
+  const current = stateOf<CisOnlineFiling>(ctx, CIS_FILING, filingId(endsOn));
+  if (current && (current.status === 'PENDING' || current.status === 'UNANSWERED')) throw new DomainError('FINANCE_CIS_ONLINE_IN_FLIGHT', 'This return is with HMRC and HMRC has not answered yet. Check HMRC’s answer first.', 409);
+  // A nil return carries neither declaration (HMRC's schema omits both); any other carries both, made here.
+  if (!paper.nil && input.employmentStatusDeclared !== true) throw new DomainError('FIELD_INVALID', 'Declare that employment status was considered for every subcontractor on the return.', 422, [{ field: 'employmentStatusDeclared', message: 'required' }]);
+  if (!paper.nil && input.verificationDeclared !== true) throw new DomainError('FIELD_INVALID', 'Declare that every subcontractor who needed verifying was verified.', 422, [{ field: 'verificationDeclared', message: 'required' }]);
+  if (!paper.nil && input.inactivity === true) throw new DomainError('FIELD_INVALID', 'Inactivity is declared on a nil return: a month with payments is not one.', 422, [{ field: 'inactivity', message: 'nil returns only' }]);
+  const { problems } = cis300Lines(ctx, paper);
+  if (problems.length) throw new DomainError('FINANCE_CIS_NOT_FILEABLE', problems.join(' '), 409, problems.map((message) => ({ field: 'lines', message })));
+  const next: CisOnlineFiling = {
+    id: filingId(endsOn),
+    taxMonthEndsOn: endsOn,
+    label: paper.taxMonth.label,
+    status: 'PREPARED',
+    contentHash: paper.contentHash,
+    nil: paper.nil,
+    totals: paper.totals,
+    declarations: { employmentStatus: !paper.nil, verification: !paper.nil, inactivity: paper.nil && input.inactivity === true },
+    preparedBy: ctx.auth.actorId,
+    preparedAt: nowIso(),
+    attempts: current?.attempts ?? [],
+  };
+  write(ctx, { eventType: 'FINANCE_CIS_ONLINE_PREPARED', entity: entityOf(ctx, CIS_FILING, next.id), nextState: next, reason: `${paper.taxMonth.label}${paper.nil ? ' (nil)' : ''}: prepared for HMRC` });
+  return next;
+}
+
+function filingOrFail(ctx: EngineContext, endsOn: string): CisOnlineFiling & { version: number } {
+  const current = stateOf<CisOnlineFiling>(ctx, CIS_FILING, filingId(endsOn));
+  if (!current) throw new NotFoundError('This month’s return has not been prepared for HMRC.');
+  return current;
+}
+
+/** Record HMRC's answer on the filing, and — on a live acceptance — the month as submitted. */
+function recordOutcome(ctx: EngineContext, filing: CisOnlineFiling, outcome: GovTalkOutcome, environment: string): CisOnlineFiling {
+  const at = nowIso();
+  const base = { at, by: ctx.auth.actorId, environment, transactionId: outcome.transactionId, irmark: outcome.irmark };
+  const { version: _version, ...rest } = filing as CisOnlineFiling & { version?: number };
+  if (outcome.status === 'PENDING') {
+    const next: CisOnlineFiling = {
+      ...rest,
+      status: 'PENDING',
+      inFlight: { environment, messageClass: outcome.messageClass, transactionId: outcome.transactionId, irmark: outcome.irmark, correlationId: outcome.correlationId, pollUrl: outcome.pollUrl, pollIntervalSeconds: outcome.pollIntervalSeconds, nextPollAt: outcome.nextPollAt },
+      attempts: [...rest.attempts, { ...base, status: 'PENDING', correlationId: outcome.correlationId, note: `HMRC acknowledged it and asked to be asked again after ${outcome.nextPollAt}.` }],
+    };
+    answered('PENDING', next, ctx, `${filing.label}: acknowledged by HMRC (${outcome.correlationId})`);
+    return next;
+  }
+  if (outcome.status === 'REJECTED') {
+    const next: CisOnlineFiling = { ...rest, status: 'REJECTED', attempts: [...rest.attempts, { ...base, status: 'REJECTED', correlationId: outcome.correlationId, errors: outcome.errors }] };
+    const { inFlight: _inFlight, ...settled } = next;
+    answered('REJECTED', settled, ctx, `${filing.label}: refused by HMRC — ${outcome.errors.map((entry) => `${entry.number} ${entry.text}`).join('; ').slice(0, 400)}`);
+    return settled;
+  }
+  const live = environment === 'live';
+  const receipt = { irmarkReceipt: outcome.irmarkReceipt, messages: outcome.messages, acceptedTime: outcome.acceptedTime, deleted: outcome.deleted };
+  const next: CisOnlineFiling = { ...rest, status: live ? 'ACCEPTED' : 'TEST_ACCEPTED', attempts: [...rest.attempts, { ...base, status: live ? 'ACCEPTED' : 'TEST_ACCEPTED', correlationId: outcome.correlationId, receipt }] };
+  const { inFlight: _inFlight, ...settled } = next;
+  answered(live ? 'ACCEPTED' : 'TEST_ACCEPTED', settled, ctx, `${filing.label}: ${live ? 'accepted by HMRC' : 'accepted by HMRC’s test service — nothing is filed'} (${outcome.correlationId})`);
+  if (live) {
+    const paper = cisWorkpaper(ctx, filing.taxMonthEndsOn);
+    const acceptedOn = /^\d{4}-\d{2}-\d{2}/.test(outcome.acceptedTime ?? '') ? outcome.acceptedTime!.slice(0, 10) : at.slice(0, 10);
+    firstFiling(ctx, paper, { channel: 'HMRC_ONLINE', receiptReference: `HMRC ${outcome.correlationId}`, submittedOn: acceptedOn, at });
+  }
+  return settled;
+}
+
+function refuseOutcome(outcome: CisOnlineFiling): never | CisOnlineFiling {
+  const last = outcome.attempts.at(-1);
+  if (outcome.status === 'REJECTED' && last?.errors) {
+    throw new DomainError('HMRC_SUBMISSION_REJECTED', `HMRC refused the return: ${last.errors.map((entry) => `${entry.number ? `${entry.number} ` : ''}${entry.text}${entry.location ? ` (${entry.location})` : ''}`).join('; ')}`, 422, last.errors.map((entry) => ({ field: entry.location || 'return', message: `${entry.number ? `${entry.number}: ` : ''}${entry.text}` })));
+  }
+  return outcome;
+}
+
+/**
+ * Submit the prepared return to HMRC: a director who did not prepare it,
+ * declaring the information correct. HMRC's answer is recorded whatever it
+ * is; a refusal is then returned as one, with HMRC's errors.
+ */
+export async function submitCisOnline(ctx: EngineContext, endsOn: string, input: { contentHash: string; informationCorrectDeclared: boolean }): Promise<CisOnlineFiling> {
+  guard(ctx, 'A');
+  personOnly(ctx, 'Submitting a CIS return to HMRC');
+  requireFunction(ctx, 'DIRECTOR', 'Submitting a CIS return to HMRC');
+  const options = govTalkOptions();
+  if (!govTalkConfigured(options)) throw new DomainError('HMRC_FILING_OFF', hmrcFilingView(ctx).reason ?? 'Filing with HMRC is off on this deployment.', 409);
+  const filing = filingOrFail(ctx, endsOn);
+  if (filing.status !== 'PREPARED') {
+    throw new DomainError(
+      'FINANCE_CIS_ONLINE_STATE',
+      filing.status === 'ACCEPTED'
+        ? 'HMRC has accepted this month’s return.'
+        : filing.status === 'PENDING' || filing.status === 'UNANSWERED'
+          ? 'This return is with HMRC and HMRC has not answered yet. Check HMRC’s answer first.'
+          : 'Prepare the return again before it is sent again: the declarations are made on each preparation.',
+      409,
+    );
+  }
+  independent(ctx, filing.preparedBy, 'Submitting a CIS return to HMRC');
+  const paper = cisWorkpaper(ctx, endsOn);
+  if (input.contentHash !== filing.contentHash || paper.contentHash !== filing.contentHash) throw new DomainError('FINANCE_STALE_DECISION', 'The deductions for this month changed after the return was prepared. It is prepared again on the figures as they are now.', 409);
+  if (paper.books.differenceMinor !== 0) throw new DomainError('FINANCE_CIS_MISMATCH', paper.exceptions.find((entry) => entry.code === 'FINANCE_CIS_MISMATCH')!.detail, 409);
+  if (stateOf<CisReturn>(ctx, CIS_RETURN, paper.id)) throw new DomainError('FINANCE_CIS_ALREADY_FILED', 'This month’s return is already recorded as submitted.', 409);
+  if (input.informationCorrectDeclared !== true) throw new DomainError('FIELD_INVALID', 'Declare that the information on the return is correct and complete to the best of your knowledge and belief.', 422, [{ field: 'informationCorrectDeclared', message: 'required' }]);
+  const registration = contractorRegistration(ctx, endsOn);
+  if (!registration) throw new DomainError('FINANCE_CIS_NOT_REGISTERED', 'No verified CIS contractor registration covers this tax month.', 409);
+  const details = filingDetails(ctx);
+  if (!details) throw new DomainError('FINANCE_CIS_FILING_DETAILS', 'Record the contractor’s UTR and Accounts Office reference first: they are on HMRC’s registration letter.', 409);
+  const sender = openHmrcSender(ctx);
+  const { subcontractors, problems } = cis300Lines(ctx, paper);
+  if (problems.length) throw new DomainError('FINANCE_CIS_NOT_FILEABLE', problems.join(' '), 409, problems.map((message) => ({ field: 'lines', message })));
+  const employerReference = unseal(ctx.tenantId, stateOf<{ sealedReference: string }>(ctx, 'FinanceTaxRegistration', registration.id)!.sealedReference);
+  const [taxOfficeNumber, taxOfficeReference] = employerReference.split('/') as [string, string];
+  const body = cis300Body({
+    taxOfficeNumber,
+    taxOfficeReference,
+    periodEnd: endsOn,
+    capacity: sender.capacity,
+    utr: unseal(ctx.tenantId, details.sealedUtr),
+    accountsOfficeReference: unseal(ctx.tenantId, details.sealedAoRef),
+    subcontractors,
+    declarations: filing.declarations,
+  });
+  const document = { messageClass: CIS300_CLASS, keys: [{ type: 'TaxOfficeNumber', value: taxOfficeNumber }, { type: 'TaxOfficeReference', value: taxOfficeReference }], body, sender: { senderId: sender.senderId, password: sender.password } };
+  // The submission is on the record before anything leaves: if the answer is
+  // lost, the TransactionID is what finds it at HMRC instead of sending twice.
+  const { messageClass, transactionId, irmark } = prepareDocument(document, options);
+  const { version: _version, ...rest } = filing;
+  const sent: CisOnlineFiling = {
+    ...rest,
+    status: 'UNANSWERED',
+    submittedBy: ctx.auth.actorId,
+    inFlight: { environment: options.environment, messageClass, transactionId, irmark, correlationId: null, pollUrl: null, pollIntervalSeconds: null, nextPollAt: null },
+  };
+  write(ctx, { eventType: 'FINANCE_CIS_ONLINE_SENT', entity: entityOf(ctx, CIS_FILING, sent.id), nextState: sent, reason: `${filing.label}: sent to ${options.environment === 'live' ? 'HMRC' : `HMRC (${options.environment})`}, information declared correct` });
+  let outcome: GovTalkOutcome;
+  try {
+    outcome = await submitDocument(document, options, transactionId);
+  } catch (error) {
+    if (error instanceof GovTalkTransportError) {
+      const attempt: CisOnlineAttempt = { at: nowIso(), by: ctx.auth.actorId, environment: options.environment, status: error.maybeReceived ? 'UNANSWERED' : 'UNSENT', transactionId, correlationId: null, irmark, note: error.message };
+      if (error.maybeReceived) {
+        answered('UNANSWERED', { ...sent, attempts: [...sent.attempts, attempt] }, ctx, `${filing.label}: ${error.message}`);
+      } else {
+        const { inFlight: _inFlight, submittedBy: _by, ...back } = sent;
+        answered('UNSENT', { ...back, status: 'PREPARED', attempts: [...back.attempts, attempt] }, ctx, `${filing.label}: not sent — ${error.message}`);
+      }
+    }
+    throw error;
+  }
+  return refuseOutcome(recordOutcome(ctx, stateOf<CisOnlineFiling>(ctx, CIS_FILING, filingId(endsOn))!, outcome, options.environment));
+}
+
+/**
+ * Ask HMRC for its answer to a return sent from here: polled where HMRC
+ * acknowledged it (not before the interval it gave), found by its
+ * TransactionID where the answer to the submission itself was lost.
+ */
+export async function checkCisOnline(ctx: EngineContext, endsOn: string): Promise<CisOnlineFiling> {
+  guard(ctx, 'U');
+  personOnly(ctx, 'Asking HMRC for its answer');
+  requireFunction(ctx, ['DIRECTOR', 'TAX', 'CONTROLLER'], 'Asking HMRC for its answer');
+  const filing = filingOrFail(ctx, endsOn);
+  const flight = filing.inFlight;
+  if ((filing.status !== 'PENDING' && filing.status !== 'UNANSWERED') || !flight) throw new DomainError('FINANCE_CIS_ONLINE_STATE', 'Nothing is waiting for HMRC’s answer on this return.', 409);
+  const options = govTalkOptions();
+  if (!govTalkConfigured(options)) throw new DomainError('HMRC_FILING_OFF', hmrcFilingView(ctx).reason ?? 'Filing with HMRC is off on this deployment.', 409);
+  if (options.environment !== flight.environment) throw new DomainError('FINANCE_CIS_ONLINE_STATE', `This return was sent to HMRC’s ${flight.environment} service and this deployment now files to ${options.environment}; its answer is asked for where it was sent.`, 409);
+  let pending: Omit<Extract<GovTalkOutcome, { status: 'PENDING' }>, 'status'> | null = null;
+  if (filing.status === 'PENDING' && flight.correlationId && flight.pollUrl && flight.nextPollAt) {
+    if (Date.parse(flight.nextPollAt) > Date.now()) return filingView(filing)!;
+    pending = { messageClass: flight.messageClass, transactionId: flight.transactionId, correlationId: flight.correlationId, irmark: flight.irmark, pollUrl: flight.pollUrl, pollIntervalSeconds: flight.pollIntervalSeconds ?? 10, nextPollAt: flight.nextPollAt };
+  } else {
+    const sender = openHmrcSender(ctx);
+    const found = await findSubmission({ messageClass: flight.messageClass, transactionId: flight.transactionId, irmark: flight.irmark, sender: { senderId: sender.senderId, password: sender.password } }, options);
+    if (!found) {
+      const { version: _version, inFlight: _inFlight, submittedBy: _by, ...rest } = filing;
+      const back: CisOnlineFiling = { ...rest, status: 'PREPARED', attempts: [...rest.attempts, { at: nowIso(), by: ctx.auth.actorId, environment: flight.environment, status: 'NOT_RECEIVED', transactionId: flight.transactionId, correlationId: null, irmark: flight.irmark, note: 'HMRC holds no submission under this transaction: it was never received, and the return may be sent again.' }] };
+      answered('NOT_RECEIVED', back, ctx, `${filing.label}: HMRC holds no submission under transaction ${flight.transactionId}`);
+      return back;
+    }
+    pending = found;
+  }
+  const outcome = await pollDocument(pending, options);
+  return refuseOutcome(recordOutcome(ctx, filing, outcome, flight.environment));
+}
+
+/** The contractor's HMRC references as a reader sees them: masked. */
+export function cisFilingSetup(ctx: EngineContext) {
+  const details = filingDetails(ctx);
+  return {
+    ...hmrcFilingView(ctx),
+    contractor: details ? { utrMasked: details.utrMasked, aoRefMasked: details.aoRefMasked, setBy: details.setBy, setAt: details.setAt } : null,
+  };
+}
+
+export function cisOnlineFiling(ctx: EngineContext, endsOn: string) {
+  return filingView(stateOf<CisOnlineFiling>(ctx, CIS_FILING, filingId(endsOn)));
 }
