@@ -23,7 +23,7 @@ import { parseAllocations } from './financeclose.js';
  * lines. Nothing here claims HMRC recognises the platform.
  */
 
-export const PAYROLL_TABS = [['payroll', 'Payroll']];
+export const PAYROLL_TABS = [['paye', 'Payroll']];
 
 const holds = (view, ...fns) => fns.some((fn) => view.myFunctions.includes(fn));
 const settle = (promise) => promise.then((value) => value, (error) => ({ error }));

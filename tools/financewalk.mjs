@@ -944,7 +944,7 @@ try {
 
     const rtiPreparer = await as(payroll, 'finance');
     await step('payroll prepares the approved run’s FPS on the payroll tab, and is told an EPS with nothing to report is not needed', async () => {
-      await tab(rtiPreparer.page, 'data-fin-tab', 'payroll');
+      await tab(rtiPreparer.page, 'data-fin-tab', 'paye');
       await waitFor(rtiPreparer.page, /Filing PAYE with HMRC/);
       const text = await view(rtiPreparer.page);
       if (!/In HMRC’s test service an accepted submission is a test result/.test(text) || !/makes no such listing for CONSTRUX/.test(text)) throw new Error('the test-service and recognition statements are missing');
@@ -960,7 +960,7 @@ try {
 
     const rtiDirector = await as(director, 'finance');
     await step('a director records the Accounts Office reference, claims the Employment Allowance and submits the FPS with the declaration', async () => {
-      await tab(rtiDirector.page, 'data-fin-tab', 'payroll');
+      await tab(rtiDirector.page, 'data-fin-tab', 'paye');
       await waitFor(rtiDirector.page, /Filing PAYE with HMRC/);
       await act(rtiDirector.page, '[data-fin="rti-employer-details"]', { accountsOfficeReference: '123PA00012345', reason: 'HMRC employer registration letter' });
       await waitFor(rtiDirector.page, /••••2345/);
@@ -975,7 +975,7 @@ try {
 
     const epsPreparer = await as(payroll, 'finance');
     await step('payroll prepares the month’s EPS carrying the Employment Allowance, declaring no levy is due', async () => {
-      await tab(epsPreparer.page, 'data-fin-tab', 'payroll');
+      await tab(epsPreparer.page, 'data-fin-tab', 'paye');
       await waitFor(epsPreparer.page, /Filing PAYE with HMRC/);
       await act(epsPreparer.page, epsButton, { levyNotDueDeclared: true });
       await waitFor(epsPreparer.page, /claimed, not yet reported[\s\S]*prepared by you/);
@@ -985,7 +985,7 @@ try {
 
     const epsDirector = await as(director, 'finance');
     await step('a director submits the EPS with the declaration', async () => {
-      await tab(epsDirector.page, 'data-fin-tab', 'payroll');
+      await tab(epsDirector.page, 'data-fin-tab', 'paye');
       await waitFor(epsDirector.page, /Filing PAYE with HMRC/);
       await act(epsDirector.page, `[data-fin="rti-eps-submit"][data-month="${taxMonth}"]`, { informationCorrectDeclared: true });
       await epsDirector.page.waitForFunction(() => (document.querySelector('#view')?.textContent.match(/accepted by HMRC’s test service — nothing is filed/g) ?? []).length >= 2, null, { timeout: 15_000 });

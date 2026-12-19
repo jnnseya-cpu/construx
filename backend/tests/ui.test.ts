@@ -266,3 +266,31 @@ describe('a table a screen reader can read', () => {
     assert.doesNotMatch(markup, /<th[^>]*><\/th>/);
   });
 });
+
+/**
+ * The finance screen's tab bar is assembled from several page modules
+ * (`finance.js` spreads each module's `*_TABS`). Two modules once both named a
+ * tab `payroll`, so one button opened both views at once and the second button
+ * could never be told apart. Every id in the bar has to be unique.
+ */
+describe('the finance tab bar', () => {
+  it('names every tab once, across every module that contributes to it', () => {
+    const pages = join(FRONTEND_DIR, 'pages');
+    const finance = readFileSync(join(pages, 'finance.js'), 'utf8');
+    const bar = finance.match(/const TABS = \[([\s\S]*?)\n\];/);
+    assert.ok(bar, 'finance.js declares its tab bar as `const TABS = [ ... ];`');
+    const ids: string[] = [];
+    const entries = (source: string) => [...source.matchAll(/\[\s*'([a-z0-9-]+)',\s*'[^']*'\s*\]/g)].map((match) => match[1] as string);
+    ids.push(...entries(bar[1] as string));
+    const spread = [...(bar[1] as string).matchAll(/\.\.\.([A-Z_]+_TABS)/g)].map((match) => match[1] as string);
+    assert.ok(spread.length > 0, 'the bar spreads the other modules’ tabs');
+    const modules = readdirSync(pages).filter((file) => file.startsWith('finance') && file.endsWith('.js'));
+    for (const name of spread) {
+      const declaring = modules.map((file) => readFileSync(join(pages, file), 'utf8').match(new RegExp(`export const ${name} = \\[([\\s\\S]*?)\\];`))).find(Boolean);
+      assert.ok(declaring, `${name} is declared in a finance page module`);
+      ids.push(...entries(declaring[1] as string));
+    }
+    const repeated = ids.filter((id, index) => ids.indexOf(id) !== index);
+    assert.deepEqual(repeated, [], `tab ids used more than once: ${repeated.join(', ')}`);
+  });
+});

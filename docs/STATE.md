@@ -1,15 +1,3 @@
-**What that means today.** The size thresholds for financial years beginning
-from 1 January 2016 to 5 April 2025 are now configured beside the current ones
-(`COMPANY_SIZE_THRESHOLDS` in `rules.ts`, chosen by the year's first day), so a
-pack can be generated for a year such as 1 April 2025 – 31 March 2026, and its
-CT600 filed with the 2024 computational taxonomy. A period **ending after
-31 March 2026** is refused at preparation with the taxonomy reason until the
-2025 taxonomy's entry point and namespace are confirmed (vendors report HMRC
-has accepted CT2025 since 13 April 2026, but no published source here gives
-its identifiers); such a return is filed outside CONSTRUX and its receipt
-recorded, as before. The test suite files a year ending 31 March 2026 against
-the stand-in on the real thresholds.
-
 # Project state
 
 **This file is the single source of truth for what exists.** Read it before
@@ -42616,13 +42604,34 @@ corporation tax became cash-forecast lines with the next slice.)
   imports and approves a pay run and pays it, adds a stock item and records a
   management review — in the browser, by the person whose job each step is.
 
-**Not built (and not claimed):** filing with HMRC or Companies House of any
-kind — every submission is recorded as made elsewhere with its receipt; iXBRL
-generation or validation; open banking or a bank feed; receipt or statement
-OCR; a payroll provider integration or any payroll calculation (the
-provider's totals are imported); foreign currency; partial VAT exemption;
-non-controlling interests and acquisition accounting; amended accounts
-filings. **Limitations:** project hours on a pay run are entered from the
+**Built since, each in its own section below:**
+- open banking into the bank reconciliation (GoCardless Bank Account Data);
+- reading a receipt from its image for an expense claim;
+- acquisition accounting and non-controlling interests on consolidation;
+- iXBRL accounts, filing them through the Companies House XML Gateway, and
+  preparing amended accounts;
+- partial VAT exemption and the VAT return through HMRC's MTD VAT API;
+- UK payroll calculation and links to Staffology and Xero Payroll;
+- the CIS monthly return, the CT600 and PAYE RTI (FPS and EPS) through HMRC's
+  Transaction Engine;
+- foreign currency (FRS 102 section 30).
+Every one of these was tested against a stand-in for the outside service;
+none has made a call to the real HMRC, Companies House, GoCardless,
+Staffology or Xero, and nothing claims that HMRC or Companies House
+recognises the platform. Where no live link is configured, a submission is
+still recorded as made elsewhere with its receipt.
+
+**Still not built (and not claimed):**
+- amended accounts filed through the Companies House gateway (Companies House
+  supplies that interface only on request; they are filed outside and the
+  receipt recorded);
+- a CT600 for a period ending after 31 March 2026 (the CT2025 identifiers are
+  unconfirmed);
+- a statement read from an image;
+- the refusals each section lists (for example Plan 5 student loans on the
+  FPS, and consolidating a subsidiary that does not report in sterling).
+
+**Limitations:** project hours on a pay run are entered from the
 timesheets payroll holds, not read from them; stock is weighted average only
 (no FIFO); VAT boxes 2, 8 and 9 are nil (no Northern Ireland goods trade with
 the EU); the only capital allowance suggested is the AIA; corporation tax
@@ -43498,9 +43507,8 @@ provider:
 - Xero reimbursements and earlier-year updates;
 - more than one undergraduate loan plan.
 
-**Not built (and not claimed):** RTI submission to HMRC, meaning FPS and EPS.
-The per-employee lines above are its input; the submission itself is not
-built.
+**RTI submission (FPS and EPS)** is built on these per-employee lines — see
+"PAYE Real Time Information" below, which also lists what it refuses.
 
 **Fixed (found while building payroll): personal and credential-bearing
 finance records no longer reach generic event readers.** The older
@@ -43786,16 +43794,17 @@ sources are:
 - **Marginal relief.** It has no confirmed computation element and is an
   untagged row; the CT600 itself carries it in box 435.
 
-**What that means today.** Companies House size thresholds are configured only
-for periods from 6 April 2025. Financial years here are twelve months. So no
-statutory pack generated here falls in a period the 2024 computational taxonomy
-covers. Until the 2025 taxonomy's entry point is confirmed, or earlier size
-thresholds are configured, **every real CT600 is refused at preparation with
-the taxonomy reason**. It is then filed outside CONSTRUX and its receipt
-recorded, as before.
-
-The test suite sizes its one company's pack with the current thresholds, for
-that company alone, to prove the whole path against the stand-in.
+**What that means today.** The size thresholds for financial years beginning
+from 1 January 2016 to 5 April 2025 are now configured beside the current ones
+(`COMPANY_SIZE_THRESHOLDS` in `rules.ts`, chosen by the year's first day), so a
+pack can be generated for a year such as 1 April 2025 – 31 March 2026, and its
+CT600 filed with the 2024 computational taxonomy. A period **ending after
+31 March 2026** is refused at preparation with the taxonomy reason until the
+2025 taxonomy's entry point and namespace are confirmed (vendors report HMRC
+has accepted CT2025 since 13 April 2026, but no published source here gives
+its identifiers); such a return is filed outside CONSTRUX and its receipt
+recorded, as before. The test suite files a year ending 31 March 2026 against
+the stand-in on the real thresholds.
 
 **Not verified, stated.**
 
@@ -44037,7 +44046,7 @@ The flows tested:
 The FPS figures in the document are asserted against payroll's own lines.
 
 `tools/financewalk.mjs` walks it in a browser against the walk's stand-in, which answers at once:
-- payroll prepares a calculated run's FPS on the payroll tab, and is refused
+- payroll prepares a calculated run's FPS on the Payroll tab, and is refused
   an EPS with nothing to report;
 - a director records the Accounts Office reference, claims the Employment
   Allowance and submits the FPS;
@@ -44046,6 +44055,12 @@ The FPS figures in the document are asserted against payroll's own lines.
 The walk found one defect, which is fixed: the screen's prepare and submit
 buttons had lost their data attributes, because they were escaped as text.
 No unit test could have caught it.
+
+**Fixed: two finance tabs shared the id `payroll`.** The payroll calculation
+tab and the older "Benefits and payroll" tab both used it, so one click drew
+both views and the second button could not be told apart. The calculation tab
+is now `paye`. `ui.test.ts` reads every module that contributes to the
+finance tab bar and refuses a repeated id; it failed before the change.
 
 **Confirmed, with sources:**
 - the message classes and the 2026-27 namespaces;
