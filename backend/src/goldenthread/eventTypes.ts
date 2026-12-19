@@ -3393,6 +3393,15 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('FINANCE_STOCK_ADJUSTMENT_DECLINED', 'FinanceStockItem', 'UPDATE', 'COMMERCIAL'),
   def('FINANCE_CIS_RETURN_SUBMITTED', 'FinanceCisReturn', 'CREATE', 'COMMERCIAL'),
   def('FINANCE_CIS_RETURN_AMENDED', 'FinanceCisReturn', 'UPDATE', 'COMMERCIAL'),
+  // Filing with HMRC through its Transaction Engine (`govtalk.ts`): the
+  // director-held gateway sign-in, the contractor's references, and each CIS300
+  // from preparation to HMRC's answer.
+  def('FINANCE_HMRC_SENDER_SET', 'FinanceHmrcSender', 'UPDATE', 'COMMERCIAL', { creates: true }),
+  def('FINANCE_HMRC_SENDER_REMOVED', 'FinanceHmrcSender', 'UPDATE', 'COMMERCIAL'),
+  def('FINANCE_CIS_FILING_DETAILS_SET', 'FinanceCisFilingDetails', 'UPDATE', 'COMMERCIAL', { creates: true }),
+  def('FINANCE_CIS_ONLINE_PREPARED', 'FinanceCisOnlineFiling', 'UPDATE', 'COMMERCIAL', { creates: true }),
+  def('FINANCE_CIS_ONLINE_SENT', 'FinanceCisOnlineFiling', 'UPDATE', 'COMMERCIAL'),
+  def('FINANCE_CIS_ONLINE_ANSWERED', 'FinanceCisOnlineFiling', 'UPDATE', 'COMMERCIAL'),
   def('FINANCE_CT_COMPUTATION_PREPARED', 'FinanceCtComputation', 'CREATE', 'COMMERCIAL'),
   def('FINANCE_CT_COMPUTATION_REVISED', 'FinanceCtComputation', 'UPDATE', 'COMMERCIAL'),
   def('FINANCE_CT_COMPUTATION_APPROVED', 'FinanceCtComputation', 'UPDATE', 'COMMERCIAL'),

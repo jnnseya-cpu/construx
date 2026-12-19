@@ -15,8 +15,14 @@ import { state } from '../app.js';
  * finance functions reach it; a refusal is the platform's own sentence. A
  * decision is taken on the workpaper the person is looking at — its hash goes
  * with the command — so nobody signs something that moved after they read it.
- * Nothing here files with HMRC or Companies House: a submission is recorded as
- * made outside CONSTRUX, with the authority's receipt.
+ * The CIS monthly return can be filed with HMRC from here, through HMRC's
+ * Transaction Engine, where the deployment is configured for it and a director
+ * holds the company's Government Gateway sign-in (`govtalk.ts`,
+ * `hmrcsender.ts`): the tax function prepares it, a director who did not
+ * submits it with the declaration on screen, and HMRC's answer is shown as
+ * HMRC gave it. Nothing else here files with HMRC or Companies House: those
+ * submissions are recorded as made outside CONSTRUX, with the authority's
+ * receipt. Nothing here claims HMRC recognises the platform.
  */
 
 export const CLOSE_TABS = [
@@ -35,7 +41,7 @@ const TONE = {
   OPEN: 'info', DUE: 'warn', OVERDUE: 'bad', UPCOMING: 'neutral', DONE: 'ok', PREPARED: 'info', APPROVED: 'ok', SUBMITTED: 'ok', PAID: 'ok', AMENDMENT_NEEDED: 'bad',
   DRAFT: 'info', IMPORTED: 'warn', POSTED: 'ok', REJECTED: 'bad', PROPOSED: 'warn', DECLINED: 'neutral', MATCHED: 'ok', UNMATCHED: 'warn', SUSPENSE: 'bad',
   DIFFERENCE: 'bad', AWAITING_COUNTERPARTY: 'warn', DISPUTED: 'bad', WITHDRAWN: 'neutral', GENERATED: 'info', ACCOUNTANT_REVIEWED: 'info', DIRECTOR_APPROVED: 'ok', FILING_READY: 'ok', SUPERSEDED: 'neutral',
-  SUBMITTED_EXTERNALLY: 'info', ACCEPTED: 'ok', PASS: 'ok', BLOCKED: 'bad', STATUTORY_CANDIDATE: 'ok', MANAGEMENT_AGGREGATION: 'warn',
+  SUBMITTED_EXTERNALLY: 'info', ACCEPTED: 'ok', TEST_ACCEPTED: 'info', PENDING: 'warn', UNANSWERED: 'warn', UNSENT: 'neutral', NOT_RECEIVED: 'neutral', PASS: 'ok', BLOCKED: 'bad', STATUTORY_CANDIDATE: 'ok', MANAGEMENT_AGGREGATION: 'warn',
 };
 const AUTHORITY = { HMRC: 'HMRC', COMPANIES_HOUSE: 'Companies House' };
 const status = (value) => badge(humanise(value).toLowerCase(), TONE[value] ?? 'neutral');
@@ -233,6 +239,71 @@ function vatSection(data, may, view) {
       : ''}`;
 }
 
+/** Filing with HMRC from here: whether the deployment can, the sign-in a director holds, and the contractor's references. */
+function cisFilingSetup(cis, may, view) {
+  const filing = cis.filing;
+  if (!filing) return '';
+  const director = may.update && holds(view, 'DIRECTOR');
+  const referencer = may.update && holds(view, 'TAX', 'CONTROLLER', 'DIRECTOR');
+  if (!filing.available) return notice(filing.reason, 'info');
+  return html`<h3 style="margin:0 0 4px">Filing with HMRC ${badge(filing.environmentLabel, filing.environment === 'live' ? 'ok' : 'info')}</h3>
+    <p class="metric-sub">${filing.recognition}${filing.environment === 'live' ? '' : ' In HMRC’s test service an accepted return is a test result: nothing is filed and the month stays due.'}</p>
+    ${table({
+      headers: ['', 'Held', ''],
+      rows: [
+        [
+          'Government Gateway sign-in',
+          filing.sender ? html`${filing.sender.userIdMasked} as ${filing.sender.capacity.toLowerCase()} · set by ${nameOf(view, filing.sender.setBy)} ${date(filing.sender.setAt.slice(0, 10))}` : 'None: nothing is filed from here until a director enters it',
+          director ? html`<button class="btn quiet sm" data-fin="hmrc-sender">${filing.sender ? 'Replace' : 'Enter'}</button>${filing.sender ? html` <button class="btn quiet sm" data-fin="hmrc-sender-remove">Remove</button>` : ''}` : '',
+        ],
+        [
+          'Contractor UTR and Accounts Office reference',
+          filing.contractor ? `${filing.contractor.utrMasked} · ${filing.contractor.aoRefMasked}` : 'Not recorded',
+          referencer ? html`<button class="btn quiet sm" data-fin="cis-filing-details">${filing.contractor ? 'Replace' : 'Record'}</button>` : '',
+        ],
+      ],
+    })}`;
+}
+
+/** The opened month as filed with HMRC from here: its state, what may be done next, and HMRC's own answers. */
+function cisOnline(paper, cis, may, view) {
+  const filing = cis.filing;
+  const online = paper.online;
+  if (!filing?.available && !online) return '';
+  const filed = cis.months.find((month) => month.taxMonthEndsOn === paper.taxMonth.endsOn)?.return;
+  const preparer = may.create && holds(view, 'TAX', 'CONTROLLER');
+  const submitter = may.approve && holds(view, 'DIRECTOR');
+  const checker = may.update && holds(view, 'DIRECTOR', 'TAX', 'CONTROLLER');
+  const inFlight = online && (online.status === 'PENDING' || online.status === 'UNANSWERED');
+  const canPrepare = filing?.available && preparer && cis.registered && !filed && !inFlight && paper.books.differenceMinor === 0;
+  const canSubmit = filing?.available && submitter && online?.status === 'PREPARED' && online.contentHash === paper.contentHash && online.preparedBy !== view.me && filing.sender && filing.contractor;
+  const actions = html`${canPrepare ? html`<button class="btn sm" data-fin="cis-online-prepare" data-end="${paper.taxMonth.endsOn}" data-hash="${paper.contentHash}" data-nil="${paper.nil ? '1' : ''}">${online && online.status !== 'PREPARED' ? 'Prepare again for HMRC' : online ? 'Prepare again on these figures' : 'Prepare for HMRC'}</button>` : ''}${
+    canSubmit ? html` <button class="btn sm" data-fin="cis-online-submit" data-end="${paper.taxMonth.endsOn}" data-hash="${online.contentHash}">Submit to HMRC</button>` : ''
+  }${inFlight && checker ? html` <button class="btn sm" data-fin="cis-online-check" data-end="${paper.taxMonth.endsOn}">Check HMRC’s answer</button>` : ''}`;
+  const last = online?.attempts?.at(-1);
+  return html`<h4 style="margin:12px 0 4px">Filing with HMRC ${online ? status(online.status) : badge('not prepared', 'neutral')} ${actions}</h4>
+    ${filed && filed.contentHash !== paper.contentHash ? notice('This month was submitted and its deductions have changed since. HMRC takes a correction through its own CIS amendment service, not a second return: amend it there, then record the amendment here.', 'warn') : ''}
+    ${online?.status === 'PREPARED' && online.contentHash !== paper.contentHash ? notice('The deductions changed after this was prepared: it is prepared again on the figures as they are now.', 'warn') : ''}
+    ${online?.status === 'PREPARED' ? html`<p class="metric-sub">Prepared by ${nameOf(view, online.preparedBy)} with the employment-status and verification declarations${online.declarations.inactivity ? ', and a declaration of inactivity' : ''}. A director who did not prepare it submits it.${filing?.sender ? '' : ' A director enters the company’s Government Gateway sign-in first.'}${filing?.contractor ? '' : ' The contractor’s UTR and Accounts Office reference are recorded first.'}</p>` : ''}
+    ${online?.status === 'PENDING' ? html`<p class="metric-sub">HMRC acknowledged it and asked to be asked again after ${online.inFlight?.nextPollAt ? new Date(online.inFlight.nextPollAt).toLocaleTimeString('en-GB') : 'a short interval'}.</p>` : ''}
+    ${online?.status === 'UNANSWERED' ? notice('HMRC’s answer to the submission did not arrive. Checking asks HMRC whether it holds the return under its transaction, before anything is sent again.', 'warn') : ''}
+    ${online?.status === 'TEST_ACCEPTED' ? notice('Accepted by HMRC’s test service. Nothing is filed: the month stays due.', 'info') : ''}
+    ${online?.status === 'ACCEPTED' && last?.receipt ? html`<p class="metric-sub">Accepted by HMRC${last.receipt.acceptedTime ? ` at ${last.receipt.acceptedTime}` : ''} under correlation ${last.correlationId}.${last.receipt.irmarkReceipt ? ` HMRC’s receipt: ${last.receipt.irmarkReceipt}` : ''}</p>` : ''}
+    ${online?.attempts?.length
+      ? table({
+          headers: ['When', 'By', 'Service', 'Answer', 'Transaction', 'What HMRC said'],
+          rows: online.attempts.map((attempt) => [
+            new Date(attempt.at).toLocaleString('en-GB'),
+            nameOf(view, attempt.by),
+            humanise(attempt.environment),
+            status(attempt.status),
+            attempt.transactionId,
+            attempt.errors?.length ? attempt.errors.map((entry) => `${entry.number ? `${entry.number}: ` : ''}${entry.text}${entry.location ? ` (${entry.location})` : ''}`).join(' · ') : (attempt.receipt?.messages ?? []).join(' · ') || attempt.note || '—',
+          ]),
+        })
+      : ''}`;
+}
+
 function cisSection(data, may, view) {
   if (data.cis.error) return refused(data.cis.error);
   const cis = data.cis;
@@ -241,6 +312,7 @@ function cisSection(data, may, view) {
   const claimer = may.update && holds(view, 'PAYROLL', 'TAX', 'CONTROLLER');
   const paper = data.cisPaper;
   return html`${cis.registered ? '' : notice('No verified CIS contractor registration: returns are not due, and any deduction recorded is shown so it can be put right.', 'info')}
+    ${cisFilingSetup(cis, may, view)}
     ${table({
       headers: ['Tax month', 'Return due', 'Status', 'Deducted', 'Owed to HMRC', 'Books differ by', ''],
       align: ['', '', '', 'right', 'right', 'right', ''],
@@ -248,7 +320,7 @@ function cisSection(data, may, view) {
       rows: cis.months.map((month) => [
         html`${month.label}${month.nil ? html` ${badge('nil', 'neutral')}` : ''}`,
         date(month.returnDueBy),
-        status(month.status),
+        html`${status(month.status)}${month.online && month.status !== 'SUBMITTED' ? html` ${badge(`HMRC: ${humanise(month.online).toLowerCase()}`, TONE[month.online] ?? 'neutral')}` : ''}`,
         pounds(month.deductionMinor),
         html`${pounds(month.owedMinor)}${month.paymentOverdue ? html` ${badge('payment overdue', 'bad')}` : ''}`,
         month.differenceMinor ? html`${badge(pounds(month.differenceMinor), 'bad')}` : '—',
@@ -258,7 +330,7 @@ function cisSection(data, may, view) {
     ${paper
       ? paper.error
         ? refused(paper.error)
-        : html`<h3 style="margin:14px 0 4px">CIS return, ${paper.taxMonth.label} ${recorder && cis.registered ? html`<button class="btn sm" data-fin="cis-submission" data-end="${paper.taxMonth.endsOn}" data-hash="${paper.contentHash}">Record the return as submitted</button>` : ''}</h3>
+        : html`<h3 style="margin:14px 0 4px">CIS return, ${paper.taxMonth.label} ${recorder && cis.registered && !(paper.online && (paper.online.status === 'PENDING' || paper.online.status === 'UNANSWERED')) ? html`<button class="btn sm" data-fin="cis-submission" data-end="${paper.taxMonth.endsOn}" data-hash="${paper.contentHash}">Record the return as submitted</button>` : ''}</h3>
             <p class="metric-sub">${paper.basis}</p>
             ${paper.exceptions.map((entry) => notice(`${humanise(entry.code)}: ${entry.detail}`, 'warn'))}
             ${table({
@@ -267,7 +339,8 @@ function cisSection(data, may, view) {
               empty: 'A nil return: no payments to subcontractors in the month',
               rows: paper.lines.map((line) => [line.supplierName, humanise(line.status), line.verificationNumber ?? '—', pounds(line.grossMinor), pounds(line.materialsMinor), pounds(line.deductionMinor)]),
             })}
-            <p class="metric-sub" style="margin-top:6px">In the books: ${pounds(paper.books.withheldMinor)} withheld, ${pounds(paper.books.paidMinor)} paid to HMRC. Payment due by ${date(paper.paymentDueBy)}.</p>`
+            <p class="metric-sub" style="margin-top:6px">In the books: ${pounds(paper.books.withheldMinor)} withheld, ${pounds(paper.books.paidMinor)} paid to HMRC. Payment due by ${date(paper.paymentDueBy)}.</p>
+            ${cisOnline(paper, cis, may, view)}`
       : ''}
     <h3 style="margin:14px 0 4px">CIS suffered ${badge(pounds(cis.suffered.recoverableMinor), cis.suffered.recoverableMinor ? 'info' : 'neutral')} ${claimer && cis.suffered.recoverableMinor > 0 && cis.payRuns.length ? html`<button class="btn quiet sm" data-fin="cis-claim">Set against PAYE</button>` : ''}</h3>
     <p class="metric-sub">Deducted by customers from what they paid this company. A company recovers it against the PAYE it owes, on the employer payment summary.</p>`;
@@ -332,7 +405,7 @@ function taxView(data, may, view) {
     </section>
     <section class="card" style="margin-bottom:14px" aria-labelledby="fin-cis-h">
       <h2 id="fin-cis-h">Construction Industry Scheme</h2>
-      <p class="metric-sub">The monthly return to the 5th, reconciled to what the books withheld. Submitted outside CONSTRUX with both declarations; a month that changes after submission needs an amended return.</p>
+      <p class="metric-sub">The monthly return to the 5th, reconciled to what the books withheld. Filed with HMRC from here where this deployment does that, or submitted outside CONSTRUX and recorded, with both declarations. A month that changes after submission is amended with HMRC, and the amendment recorded.</p>
       ${cisSection(data, may, view)}
     </section>
     <section class="card" style="margin-bottom:14px" aria-labelledby="fin-ct-h">
@@ -686,6 +759,7 @@ export function closeCommands(data, view) {
   const computationOf = (button) => ct?.computations.find((entry) => entry.id === button.dataset.id);
   const ctPaper = data.ctPaper && !data.ctPaper.error ? data.ctPaper : null;
   const cis = data.cis && !data.cis.error ? data.cis : null;
+  const cisPaper = data.cisPaper && !data.cisPaper.error ? data.cisPaper : null;
   const runs = data.payroll && !data.payroll.error ? data.payroll : [];
   const runOf = (button) => runs.find((run) => run.id === button.dataset.id);
   const items = data.stock && !data.stock.error ? data.stock : [];
@@ -810,6 +884,68 @@ export function closeCommands(data, view) {
         { name: 'amendmentReason', label: 'If this amends a return already submitted: why', type: 'text', required: false },
       ],
       transform: (v) => ({ contentHash: button.dataset.hash, submittedOn: v.submittedOn, receiptReference: v.receiptReference, channel: v.channel, employmentStatusDeclared: Boolean(v.employmentStatusDeclared), verificationDeclared: Boolean(v.verificationDeclared), ...(v.amendmentReason ? { amendmentReason: v.amendmentReason } : {}) }),
+    }),
+    'cis-online-prepare': (button) => ({
+      title: 'Prepare the CIS return for HMRC',
+      intent: 'From the return on screen, by its hash. The declarations are the contractor’s. A director who did not prepare it submits it to HMRC.',
+      path: `/v1/finance/cis/${encodeURIComponent(button.dataset.end)}/online/preparation`,
+      submitLabel: 'Prepare',
+      fields: [
+        ...(button.dataset.nil
+          ? [{ name: 'inactivity', label: 'Declare inactivity: no payments to subcontractors are expected in the next six months', type: 'checkbox', required: false }]
+          : [
+              { name: 'employmentStatusDeclared', label: 'The employment status of each subcontractor was considered, and payments have not been made under contracts of employment', type: 'checkbox' },
+              { name: 'verificationDeclared', label: 'Every subcontractor was verified with HMRC where required', type: 'checkbox' },
+            ]),
+      ],
+      // A nil return carries neither declaration; the platform asks for them only where there are payments.
+      transform: (v) => ({ contentHash: button.dataset.hash, employmentStatusDeclared: Boolean(v.employmentStatusDeclared), verificationDeclared: Boolean(v.verificationDeclared), ...(v.inactivity ? { inactivity: true } : {}) }),
+    }),
+    'cis-online-submit': (button) => ({
+      title: 'Submit the CIS return to HMRC',
+      intent: `Sent to ${cis?.filing?.environmentLabel ?? 'HMRC'} under the company’s Government Gateway sign-in. HMRC’s answer is recorded whatever it is.`,
+      path: `/v1/finance/cis/${encodeURIComponent(button.dataset.end)}/online/submission`,
+      submitLabel: 'Submit to HMRC',
+      brief: cisPaper ? String(html`${cisPaper.taxMonth.label}: ${cisPaper.nil ? 'a nil return' : `${cisPaper.totals.subcontractors} subcontractor(s), ${exact(cisPaper.totals.grossMinor)} paid, ${exact(cisPaper.totals.materialsMinor)} materials, ${exact(cisPaper.totals.deductionMinor)} deducted`}`) : '',
+      fields: [{ name: 'informationCorrectDeclared', label: 'I declare that the information given on this return is correct and complete to the best of my knowledge and belief', type: 'checkbox' }],
+      transform: (v) => ({ contentHash: button.dataset.hash, informationCorrectDeclared: Boolean(v.informationCorrectDeclared) }),
+    }),
+    'cis-online-check': (button) => ({
+      title: 'Check HMRC’s answer',
+      intent: 'Asks HMRC about the return sent from here — never sooner than HMRC asked — and records what it says.',
+      path: `/v1/finance/cis/${encodeURIComponent(button.dataset.end)}/online/check`,
+      submitLabel: 'Ask HMRC',
+      fields: [],
+    }),
+    'cis-filing-details': () => ({
+      title: 'The contractor’s HMRC references',
+      intent: 'As HMRC’s CIS registration letter gives them. Both are sealed and shown masked.',
+      path: '/v1/finance/cis/filing-details',
+      submitLabel: 'Record',
+      fields: [
+        { name: 'utr', label: 'Unique Taxpayer Reference (ten digits)', type: 'text' },
+        { name: 'accountsOfficeReference', label: 'Accounts Office reference (e.g. 123PA00012345)', type: 'text' },
+        ...reason('Where these come from'),
+      ],
+    }),
+    'hmrc-sender': () => ({
+      title: 'The company’s Government Gateway sign-in',
+      intent: 'The user ID and password HMRC issued for the company’s CIS scheme. The password is sealed and never shown again; it is used only to send a return a director submits. Needs a sign-in with your second factor.',
+      path: '/v1/finance/hmrc/sender',
+      submitLabel: 'Hold the sign-in',
+      fields: [
+        { name: 'userId', label: 'Government Gateway user ID', type: 'text' },
+        { name: 'password', label: 'Password', type: 'password' },
+        { name: 'capacity', label: 'Sending as', type: 'select', options: (cis?.filing?.senderCapacities ?? []).map((value) => ({ value, label: value })) },
+        ...reason(),
+      ],
+    }),
+    'hmrc-sender-remove': () => ({
+      title: 'Remove the Government Gateway sign-in',
+      intent: 'Nothing is filed with HMRC from here until a director enters one again.',
+      path: '/v1/finance/hmrc/sender/removal',
+      submitLabel: 'Remove',
+      fields: reason(),
     }),
     'cis-payment': (button) => payment(`/v1/finance/cis/${encodeURIComponent(button.dataset.end)}/payments`, 'Record the CIS payment', 'The deductions paid to HMRC for the month.', Number(button.dataset.owed)),
     'cis-claim': () => ({

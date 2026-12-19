@@ -464,6 +464,30 @@ export const config = {
     timeoutMs: num('APS_TIMEOUT_MS', 120_000),
   },
 
+  /**
+   * HMRC's Transaction Engine — the XML channel (the GovTalk envelope 2.0 and
+   * HMRC's Document Submission Protocol) that the CIS monthly return is filed
+   * through (`domain/finance/govtalk.ts`). Off unless a vendor ID is set: HMRC
+   * issues one to a software developer who registers with its Software
+   * Developers Support Team, and every submission names it. The company's own
+   * Government Gateway sign-in is entered by one of its directors and kept
+   * sealed on its books — the platform holds no HMRC sign-in of its own.
+   */
+  hmrcTransactionEngine: {
+    vendorId: str('HMRC_TE_VENDOR_ID', ''),
+    /**
+     * `test` — HMRC's External Test Service (GatewayTest 1); `test-in-live` —
+     * the live service, validated and not processed (the class carries -TIL);
+     * `live` — returns HMRC acts on.
+     */
+    environment: str('HMRC_TE_ENVIRONMENT', 'test'),
+    /** Changed only to point a test at a stand-in. Blank: the environment's own host. */
+    baseUrl: str('HMRC_TE_BASE_URL', ''),
+    timeoutMs: num('HMRC_TE_TIMEOUT_MS', 30_000),
+    /** How long one request waits for HMRC's answer before leaving the submission pending. */
+    maxWaitSeconds: num('HMRC_TE_MAX_WAIT_SECONDS', 60),
+  },
+
   objectStore: {
     endpoint: str('OBJECT_STORE_ENDPOINT', ''),
     region: str('OBJECT_STORE_REGION', 'us-east-1'),
@@ -2436,6 +2460,15 @@ export function productionSafetyWarnings(): ProductionWarning[] {
       }
       if ((config.aps.clientId === '') !== (config.aps.clientSecret === '')) {
         advise('APS_CLIENT_ID and APS_CLIENT_SECRET are set one without the other — Revit and Navisworks conversion is off until both are');
+      }
+      const te = config.hmrcTransactionEngine;
+      if (!['test', 'test-in-live', 'live'].includes(te.environment)) {
+        advise(`HMRC_TE_ENVIRONMENT is "${te.environment}", which is not test, test-in-live or live — filing with HMRC is off`);
+      } else if (te.environment !== 'test' && te.vendorId === '') {
+        advise(`HMRC_TE_ENVIRONMENT is ${te.environment} and HMRC_TE_VENDOR_ID is not set — filing with HMRC is off until HMRC's vendor ID is`);
+      }
+      if (te.baseUrl !== '' && !te.baseUrl.startsWith('https://')) {
+        advise('HMRC_TE_BASE_URL is not https — a Government Gateway password would cross the network in the clear');
       }
       const raw = (process.env.LEDGER_POSTGRES_MODE ?? '').trim().toLowerCase();
       if (raw !== '' && raw !== 'off' && raw !== 'mirror' && raw !== 'primary' && raw !== 'follower') {

@@ -43,7 +43,7 @@ import { DomainError } from '../core/errors.ts';
  * would change every key they hold.
  */
 
-export type Purpose = 'session' | 'evidence-link' | 'export-tag' | 'unsubscribe' | 'signup-link' | 'offline-pack' | 'idp-secret' | 'decoy' | 'webhook-secret';
+export type Purpose = 'session' | 'evidence-link' | 'export-tag' | 'unsubscribe' | 'signup-link' | 'offline-pack' | 'idp-secret' | 'decoy' | 'webhook-secret' | 'hmrc-credential';
 
 /**
  * How each purpose signed before keys were derived, so what is out there still

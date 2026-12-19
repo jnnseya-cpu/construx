@@ -42834,3 +42834,154 @@ link where it exists, else the driver's own download (what CI installs).
 matches no sign-in card (the chips read `PM`) — the same stale default once
 fixed in `walk.mjs` — and now defaults to `pm@meridian.example`. Each of the
 five was run here against the installed browser and finished clean.
+
+## 2026-12 HMRC's Transaction Engine, and the CIS monthly return filed through it
+
+**Built: the GovTalk transport** (`backend/src/domain/finance/govtalk.ts`).
+HMRC's XML channel for its GovTalk returns, following the Transaction Engine
+Document Submission Protocol and the GovTalk envelope 2.0. The envelope
+carries Class, Qualifier, Function, TransactionID, CorrelationID (empty on a
+submit), Transformation `XML`, `GatewayTest` (1 on the External Test Service, 0
+on the live host), the company's Government Gateway user ID and password by
+the `clear` method, the Keys, and ChannelRouting with the vendor ID, product
+and version. A submit is followed to HMRC's answer. On HMRC's acknowledgement
+it honours the CorrelationID, ResponseEndPoint and PollInterval, and is never
+polled inside the interval. It polls until a response or an error, then sends
+a delete.
+
+Errors are kept apart:
+- **Business errors** are a refusal, recorded with HMRC's number, text and
+  location.
+- **Transport failures** are a `GovTalkTransportError` (problem+json 502/503).
+  It says whether HMRC may hold the message anyway: a timeout or a dropped
+  answer may have reached HMRC; a connection never made did not. HMRC's
+  `recoverable` errors count as transport failures.
+
+A submission whose answer was lost is found again with the protocol's `list`
+request by the TransactionID it was sent under, never sent twice.
+
+The IRmark is the SHA-1 of the canonical `Body` with the IRmark element
+removed, base64, built on `saml.ts`'s `parseXml` and `canonicalise`.
+
+Endpoints come from `HMRC_TE_ENVIRONMENT`: `test`, `test-in-live` (the live
+host with `-TIL` on the class) or `live`. `HMRC_TE_BASE_URL` overrides the
+host. Filing is off unless `HMRC_TE_VENDOR_ID` is set. Half-set or unsafe
+settings are advised, never treated as unsafe. The names are in `.env.example`.
+
+The exported functions, for RTI (FPS/EPS) and the CT600:
+- `submitDocument(document, options, transactionId?)`
+- `pollDocument`
+- `findSubmission`
+- `prepareDocument`
+- `irmarkOf`
+- `govTalkOptions` and `govTalkConfigured`
+
+**Built: the company's sign-in** (`hmrcsender.ts`, `POST
+/v1/finance/hmrc/sender`, `/sender/removal`). It is entered by a director who
+signed in with a second factor. The password is sealed (`sealValue`, purpose
+`hmrc-credential`) and the user ID is sealed and masked. Neither is returned by
+any read. `FinanceHmrcSender` is credential-bearing, so the generic entity
+route refuses it. A sign-in is held per company, never platform-wide.
+
+**Built: the CIS300 filed from here** (`cisreturns.ts`, `POST
+/v1/finance/cis/filing-details`, `/cis/:endsOn/online/preparation`,
+`/online/submission`, `/online/check`).
+
+The document is built from the month's CIS records:
+- the employer reference as TaxOfficeNumber and TaxOfficeReference, the
+  period end and the sender's capacity;
+- the contractor's UTR and Accounts Office reference (sealed, shown masked);
+- each subcontractor by trading name, UTR from its prequalification record,
+  and company number where it is a valid one;
+- for a subcontractor at the unmatched rate, `UnmatchedRate` and HMRC's
+  verification number;
+- payments and materials in whole pounds (truncated, as the VAT return's
+  filed boxes are), and the deduction in pounds and pence;
+- or `NilReturn`;
+- the declarations: employment status and verification (not on a nil return),
+  information correct, and inactivity on a nil return where claimed.
+
+The roles are separated:
+- The tax function or the controller prepares it against the workpaper's hash,
+  with the declarations.
+- A director who did not prepare it submits it, with the information-correct
+  declaration on screen.
+
+HMRC's answer is recorded whatever it is. A live acceptance becomes the
+month's recorded submission (channel `HMRC_ONLINE`, receipt `HMRC <correlation
+ID>`). An acceptance by the test service or Test in Live files nothing, and
+the month stays due. The submission is written down, with its TransactionID
+and IRmark, before anything leaves.
+
+Several cases are refused:
+- A month already submitted. An amendment is made with HMRC's own CIS
+  amendment service and then recorded through the existing amendment route.
+  HMRC treats a second return for a month as a duplicate (CISR66630).
+- Recording an outside submission while one sent from here is unanswered.
+- A month the books do not agree with.
+- An unverified line, or a negative line.
+- A subcontractor with no UTR, or at the unmatched rate without HMRC's
+  verification number.
+
+**Screen.** The CIS part of `frontend/pages/financeclose.js` gains:
+- the filing status and HMRC's environment;
+- the sign-in and the contractor's references, masked;
+- on the opened month: prepare, submit and check, HMRC's answers as it gave
+  them, and an amendment warning that points to HMRC's service.
+
+`frontend/lib/command.js` gains a `password` field type, which is never
+prefilled. Nothing on the screen claims HMRC recognises CONSTRUX. The screen
+says HMRC lists software only after its own tests and has made no such listing
+for it.
+
+**Tests.** `backend/tests/govtalk.test.ts` runs against a stand-in Transaction
+Engine. The stand-in:
+- checks the envelope;
+- recomputes the IRmark from the bytes it received;
+- refuses an early poll and counts it;
+- requires the delete after every final answer;
+- answers with a real-shaped success (IRmark receipt, messages, accepted
+  time), a business error in the body's ErrorResponse, a recoverable gateway
+  error, an authentication failure, a dropped answer it still holds, and a
+  dropped submission it never recorded.
+
+The CIS flows run end to end:
+- off when unset, and advised when half-set (in a production child process);
+- test-service and live acceptance;
+- a refusal, then pending, then the poll-interval wait, then accepted;
+- a lost answer found by its transaction;
+- a submission never received, back to prepared;
+- the role, second-factor, independence and stale-hash refusals;
+- the unmatched-UTR refusal and the amendment path.
+
+`tools/financewalk.mjs` has the controller record the references and prepare
+a nil return, and a director enter the sign-in and submit it in a browser,
+against a stand-in that answers at once.
+
+**The IRmark.** No published HMRC IRmark test vector could be found from here
+(gov.uk's publications host is blocked by this environment's proxy). The
+IRmark is pinned against libxml2's Canonical XML (Python lxml) on two
+documents: a hand-laid-out nil return with whitespace, and the platform's own
+document with escaped characters. It is also checked against the stand-in's
+recomputation.
+
+**Not verified, stated.** Nothing here has been sent to HMRC. HMRC's CIS
+return schema file was not readable from here either. The element names and
+order follow HMRC's CIS manual and an open-source CIS client (php-govtalk
+`HMRC/CIS.php`). The envelope follows that client and a current RTI client
+(`craigfrancis/hmrc-rti`). What proves both against HMRC is the first
+submission to HMRC's External Test Service, under a vendor ID HMRC issues to
+the operator. Until then this is built and tested against the stand-in and
+libxml2 only.
+
+**Not built:**
+- RTI (FPS/EPS) and the CT600 on this transport;
+- a sign-in by agent credentials for several clients;
+- a subcontractor reported by name (forename/surname) rather than trading
+  name. Every line uses the trading name, at most 56 characters, and HMRC
+  matches it on the UTR or verification number;
+- works references;
+- a NINO for a sole trader, because the prequalification record does not
+  hold one;
+- an automatic poll in the background. A pending return is checked by a
+  person, never sooner than HMRC asked.

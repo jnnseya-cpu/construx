@@ -400,6 +400,7 @@ import * as finAssist from '../domain/finance/assist.ts';
 import * as finBank from '../domain/finance/bank.ts';
 import * as finBudget from '../domain/finance/budget.ts';
 import * as finCis from '../domain/finance/cisreturns.ts';
+import * as finHmrcSender from '../domain/finance/hmrcsender.ts';
 import * as finCorporate from '../domain/finance/corporate.ts';
 import * as finCloseReview from '../domain/finance/closereview.ts';
 import * as finConsolidation from '../domain/finance/consolidation.ts';
@@ -2193,8 +2194,9 @@ const FINANCE_PERSONAL = new Set([
   'FinanceBenefitRule',
   'FinanceBenefitExport',
   'FinanceTaxRegistration',
+  'FinanceCisFilingDetails',
 ]);
-const CREDENTIAL_BEARING = new Set(['WebhookSubscription', 'ApiKey', 'IdentityProvider', 'ScimToken', 'Device', 'Passkey', 'Authenticator', 'BidOnBid', 'BidOnEngagement']);
+const CREDENTIAL_BEARING = new Set(['WebhookSubscription', 'ApiKey', 'IdentityProvider', 'ScimToken', 'Device', 'Passkey', 'Authenticator', 'BidOnBid', 'BidOnEngagement', 'FinanceHmrcSender']);
 
 function entityReadGate(
   platform: Platform,
@@ -14147,6 +14149,48 @@ export const ROUTES: Route[] = [
     description: 'Record the monthly return as submitted outside CONSTRUX, with both declarations; a changed month is an amendment',
     schema: { type: 'object', required: ['contentHash', 'submittedOn', 'receiptReference', 'channel', 'employmentStatusDeclared', 'verificationDeclared'], properties: { contentHash: { type: 'string', minLength: 10, maxLength: 200 }, submittedOn: { type: 'string', maxLength: 10 }, receiptReference: { type: 'string', minLength: 3, maxLength: 120 }, channel: { type: 'string', enum: ['ACCOUNTANT', 'COMMERCIAL_SOFTWARE'] }, employmentStatusDeclared: { type: 'boolean' }, verificationDeclared: { type: 'boolean' }, amendmentReason: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
     handler: (platform, ctx) => finCis.recordCisSubmission(tenantContext(platform, ctx), ctx.params.endsOn as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/hmrc/sender',
+    description: 'Hold the company’s HMRC Government Gateway sign-in for filing from here: a director, signed in strongly; the password is sealed and never shown again',
+    schema: { type: 'object', required: ['userId', 'password', 'capacity', 'reason'], properties: { userId: { type: 'string', minLength: 6, maxLength: 20 }, password: { type: 'string', minLength: 8, maxLength: 128 }, capacity: { type: 'string', enum: [...finHmrcSender.SENDER_CAPACITIES] }, reason: { type: 'string', minLength: 5, maxLength: 500 } }, additionalProperties: false },
+    handler: (platform, ctx) => finHmrcSender.setHmrcSender(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/hmrc/sender/removal',
+    description: 'Stop holding the HMRC Government Gateway sign-in: nothing is filed with HMRC from here until one is held again',
+    schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 5, maxLength: 500 } }, additionalProperties: false },
+    handler: (platform, ctx) => finHmrcSender.removeHmrcSender(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/cis/filing-details',
+    description: 'Record the contractor’s UTR and Accounts Office reference for the CIS return; both are sealed and shown masked',
+    schema: { type: 'object', required: ['utr', 'accountsOfficeReference', 'reason'], properties: { utr: { type: 'string', minLength: 10, maxLength: 14 }, accountsOfficeReference: { type: 'string', minLength: 13, maxLength: 16 }, reason: { type: 'string', minLength: 5, maxLength: 500 } }, additionalProperties: false },
+    handler: (platform, ctx) => finCis.setCisFilingDetails(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/cis/:endsOn/online/preparation',
+    description: 'Prepare the month’s CIS300 for filing with HMRC, against the workpaper read, with the employment-status and verification declarations',
+    schema: { type: 'object', required: ['contentHash', 'employmentStatusDeclared', 'verificationDeclared'], properties: { contentHash: { type: 'string', minLength: 10, maxLength: 200 }, employmentStatusDeclared: { type: 'boolean' }, verificationDeclared: { type: 'boolean' }, inactivity: { type: 'boolean' } }, additionalProperties: false },
+    handler: (platform, ctx) => finCis.prepareCisOnline(tenantContext(platform, ctx), ctx.params.endsOn as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/cis/:endsOn/online/submission',
+    description: 'Submit the prepared CIS300 to HMRC through its Transaction Engine: a director who did not prepare it, declaring the information correct; HMRC’s answer is recorded',
+    schema: { type: 'object', required: ['contentHash', 'informationCorrectDeclared'], properties: { contentHash: { type: 'string', minLength: 10, maxLength: 200 }, informationCorrectDeclared: { type: 'boolean' } }, additionalProperties: false },
+    handler: (platform, ctx) => finCis.submitCisOnline(tenantContext(platform, ctx), ctx.params.endsOn as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/cis/:endsOn/online/check',
+    description: 'Ask HMRC for its answer to a CIS300 sent from here — not before the interval HMRC gave — or find it by its transaction where the answer was lost',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => finCis.checkCisOnline(tenantContext(platform, ctx), ctx.params.endsOn as string),
   },
   {
     method: 'POST',
