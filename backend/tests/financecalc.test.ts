@@ -170,6 +170,15 @@ describe('corporation tax and size', () => {
     const result = companySize({ turnoverMinor: 1_000_000_000, balanceSheetTotalMinor: 900_000_000, averageEmployees: 40, periodStart: '2026-01-01' });
     assert.equal(result.size, 'SMALL');
     assert.equal(result.auditExemptionDetermined, false);
+    // The thresholds go by the first day of the financial year: £800,000 turnover
+    // and a £400,000 balance sheet are micro from 6 April 2025, small before.
+    const figures = { turnoverMinor: 80_000_000, balanceSheetTotalMinor: 40_000_000, averageEmployees: 3 };
+    assert.deepEqual([companySize({ ...figures, periodStart: '2025-04-06' }).size, companySize({ ...figures, periodStart: '2025-04-06' }).ruleVersion], ['MICRO', 'CH-SIZE-2025-04']);
+    assert.deepEqual([companySize({ ...figures, periodStart: '2025-04-01' }).size, companySize({ ...figures, periodStart: '2025-04-01' }).ruleVersion], ['SMALL', 'CH-SIZE-2016-01']);
+    // £12m turnover and £6m balance sheet: medium on the old limits, small on the new.
+    assert.equal(companySize({ turnoverMinor: 1_200_000_000, balanceSheetTotalMinor: 600_000_000, averageEmployees: 60, periodStart: '2024-01-01' }).size, 'MEDIUM');
+    assert.equal(companySize({ turnoverMinor: 1_200_000_000, balanceSheetTotalMinor: 600_000_000, averageEmployees: 60, periodStart: '2026-01-01' }).size, 'SMALL');
+    assert.throws(() => companySize({ ...figures, periodStart: '2015-12-31' }), /before 1 January 2016/);
   });
 
   it('TAX-02: accounts, CT payment and CT return are separate dates', () => {

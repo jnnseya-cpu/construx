@@ -1,3 +1,15 @@
+**What that means today.** The size thresholds for financial years beginning
+from 1 January 2016 to 5 April 2025 are now configured beside the current ones
+(`COMPANY_SIZE_THRESHOLDS` in `rules.ts`, chosen by the year's first day), so a
+pack can be generated for a year such as 1 April 2025 – 31 March 2026, and its
+CT600 filed with the 2024 computational taxonomy. A period **ending after
+31 March 2026** is refused at preparation with the taxonomy reason until the
+2025 taxonomy's entry point and namespace are confirmed (vendors report HMRC
+has accepted CT2025 since 13 April 2026, but no published source here gives
+its identifiers); such a return is filed outside CONSTRUX and its receipt
+recorded, as before. The test suite files a year ending 31 March 2026 against
+the stand-in on the real thresholds.
+
 # Project state
 
 **This file is the single source of truth for what exists.** Read it before
@@ -42552,7 +42564,7 @@ corporation tax became cash-forecast lines with the next slice.)
   accountant states — CONSTRUX never decides an audit exemption).
 - **Statutory pack** (`pack.ts`): generated only from a year whose every
   period is hard-closed and which has its year-end review: the manifest
-  carries the entity, size by two of three (from 6 April 2025 thresholds), the
+  carries the entity, size by two of three (on the thresholds for the year's first day: 2016 or 6 April 2025), the
   audit status, the ledger watermark, the close snapshots, trial balance, P&L,
   balance sheet, comparatives where these books hold them, tax and register
   totals. The full accounts, iXBRL, the CT600, any audit report and the public

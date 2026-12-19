@@ -155,21 +155,44 @@ export const VAT_RULE: RuleVersion = {
 // ------------------------------------------------------------- company size
 
 /**
- * Companies House size thresholds for periods beginning on or after 6 April
- * 2025 (R2): a company is small when it meets two of the three. Meeting them is
- * not, alone, audit exemption — group membership, excluded activities, member
- * demand and prior-year conditions decide that, so the classifier never prints
- * an exemption.
+ * Companies House size thresholds (R2), by the first day of the financial year
+ * they apply to: a company is micro, small or medium when it meets two of the
+ * three. Meeting them is not, alone, audit exemption — group membership,
+ * excluded activities, member demand and prior-year conditions decide that, so
+ * the classifier never prints an exemption.
+ *
+ * The 2016 row is the Companies Act 2006 ss.382 and 465 limits as amended by
+ * SI 2015/980 (small and medium) and SI 2013/3008 (micro, s.384A), for
+ * financial years beginning on or after 1 January 2016; the 2025 row is SI
+ * 2024/1303, for financial years beginning on or after 6 April 2025. Employee
+ * limits did not change. A year beginning before 2016 is refused.
  */
-export const COMPANY_SIZE_THRESHOLDS = {
-  version: 'CH-SIZE-2025-04',
-  validFrom: '2025-04-06',
-  validTo: null,
-  source: 'https://www.gov.uk/government/publications/filing-your-companies-house-accounts/life-of-a-company-part-1-accounts',
-  micro: { turnoverMinor: 100_000_000, balanceSheetMinor: 50_000_000, employees: 10 },
-  small: { turnoverMinor: 1_500_000_000, balanceSheetMinor: 750_000_000, employees: 50 },
-  medium: { turnoverMinor: 5_400_000_000, balanceSheetMinor: 2_700_000_000, employees: 250 },
-} as const;
+export type SizeThresholds = RuleVersion & {
+  micro: { turnoverMinor: number; balanceSheetMinor: number; employees: number };
+  small: { turnoverMinor: number; balanceSheetMinor: number; employees: number };
+  medium: { turnoverMinor: number; balanceSheetMinor: number; employees: number };
+};
+
+export const COMPANY_SIZE_THRESHOLDS: readonly SizeThresholds[] = [
+  {
+    version: 'CH-SIZE-2016-01',
+    validFrom: '2016-01-01',
+    validTo: '2025-04-05',
+    source: 'https://www.icaew.com/technical/financial-reporting/uk-regulation-for-company-accounts/size-of-a-company (Companies Act 2006 ss.382, 384A, 465; SI 2015/980, SI 2013/3008)',
+    micro: { turnoverMinor: 63_200_000, balanceSheetMinor: 31_600_000, employees: 10 },
+    small: { turnoverMinor: 1_020_000_000, balanceSheetMinor: 510_000_000, employees: 50 },
+    medium: { turnoverMinor: 3_600_000_000, balanceSheetMinor: 1_800_000_000, employees: 250 },
+  },
+  {
+    version: 'CH-SIZE-2025-04',
+    validFrom: '2025-04-06',
+    validTo: null,
+    source: 'https://www.gov.uk/government/publications/filing-your-companies-house-accounts/life-of-a-company-part-1-accounts',
+    micro: { turnoverMinor: 100_000_000, balanceSheetMinor: 50_000_000, employees: 10 },
+    small: { turnoverMinor: 1_500_000_000, balanceSheetMinor: 750_000_000, employees: 50 },
+    medium: { turnoverMinor: 5_400_000_000, balanceSheetMinor: 2_700_000_000, employees: 250 },
+  },
+];
 
 /** The row in force on `date`, or undefined where nothing is configured. */
 export function ruleOn<T extends RuleVersion>(rows: readonly T[], date: string): T | undefined {

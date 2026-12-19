@@ -350,11 +350,12 @@ export function companySize(input: { turnoverMinor: number; balanceSheetTotalMin
   ruleVersion: string;
   auditExemptionDetermined: false;
 } {
-  if (input.periodStart < COMPANY_SIZE_THRESHOLDS.validFrom) throw new DomainError('FIN_RATE_NOT_CONFIGURED', 'Size thresholds for periods before 6 April 2025 are not configured');
+  const thresholds = ruleOn(COMPANY_SIZE_THRESHOLDS, input.periodStart);
+  if (!thresholds) throw new DomainError('FIN_RATE_NOT_CONFIGURED', 'Size thresholds for financial years beginning before 1 January 2016 are not configured');
   const meets = (band: { turnoverMinor: number; balanceSheetMinor: number; employees: number }) =>
     [input.turnoverMinor <= band.turnoverMinor, input.balanceSheetTotalMinor <= band.balanceSheetMinor, input.averageEmployees <= band.employees].filter(Boolean).length >= 2;
-  const size = meets(COMPANY_SIZE_THRESHOLDS.micro) ? 'MICRO' : meets(COMPANY_SIZE_THRESHOLDS.small) ? 'SMALL' : meets(COMPANY_SIZE_THRESHOLDS.medium) ? 'MEDIUM' : 'LARGE';
-  return { size, ruleVersion: COMPANY_SIZE_THRESHOLDS.version, auditExemptionDetermined: false };
+  const size = meets(thresholds.micro) ? 'MICRO' : meets(thresholds.small) ? 'SMALL' : meets(thresholds.medium) ? 'MEDIUM' : 'LARGE';
+  return { size, ruleVersion: thresholds.version, auditExemptionDetermined: false };
 }
 
 // ------------------------------------------------------------------- deadlines

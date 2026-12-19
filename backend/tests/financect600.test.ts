@@ -19,7 +19,6 @@ import * as sender from '../src/domain/finance/hmrcsender.ts';
 import * as ixbrl from '../src/domain/finance/ixbrl.ts';
 import * as ledger from '../src/domain/finance/ledger.ts';
 import * as pack from '../src/domain/finance/pack.ts';
-import * as rules from '../src/domain/finance/rules.ts';
 import * as setup from '../src/domain/finance/setup.ts';
 import type { EngineContext } from '../src/engines/context.ts';
 import { EvidenceStore } from '../src/evidence/store.ts';
@@ -273,7 +272,6 @@ let taxer: PlatformUser;
 let taxDirector: PlatformUser;
 let computationId = '';
 let packId = '';
-let thresholdsFrom = '';
 const books = (user: PlatformUser, version?: number): EngineContext =>
   platform.context(authOf(platform, user.id), `${seed.tenantId}-governance`, { source: 'WEB', ...(version === undefined ? {} : { expectedVersion: version }) });
 const people = () => platform.users(seed.tenantId).map((person) => ({ id: person.id, name: person.name, roles: person.roles, status: person.status }));
@@ -371,20 +369,14 @@ before(async () => {
   review('FY202504-P12');
   shut('FY202504-P12');
   // HMRC accepts the 2024 computational taxonomy only for periods ending by
-  // 31 March 2026, and Companies House's size thresholds here are configured
-  // only for periods from 6 April 2025: no twelve-month year satisfies both.
-  // The stand-in run needs a fileable period, so the pack is sized with the
-  // current thresholds for this test company alone (a micro-entity under the
-  // earlier thresholds as well); the platform itself is unchanged.
-  thresholdsFrom = rules.COMPANY_SIZE_THRESHOLDS.validFrom;
-  (rules.COMPANY_SIZE_THRESHOLDS as { validFrom: string }).validFrom = FIRST;
+  // 31 March 2026; a year beginning 1 April 2025 is sized on the thresholds for
+  // years beginning before 6 April 2025 (CH-SIZE-2016-01).
   packId = pack.generatePack(books(controller), { yearEnd: YEAR_END, averageEmployees: 2, employeesBasis: 'Two directors; no payroll is run through these books' }).id;
 });
 
 after(async () => {
   Object.assign(config.hmrcTransactionEngine, { vendorId: '', environment: 'test', baseUrl: '', timeoutMs: 30_000, maxWaitSeconds: 60 });
   (config.evidence as { masterKey?: string }).masterKey = heldKey;
-  if (thresholdsFrom) (rules.COMPANY_SIZE_THRESHOLDS as { validFrom: string }).validFrom = thresholdsFrom;
   rmSync(directory, { recursive: true, force: true });
   await new Promise<void>((resolve) => server.close(() => resolve()));
 });
