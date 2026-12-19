@@ -321,7 +321,8 @@ export function ageing(ctx: EngineContext, input: { side: string }) {
   const side = oneOf(input.side, 'side', ['AR', 'AP'] as const);
   const today = nowIso().slice(0, 10);
   const empty = () => Object.fromEntries(AGE_BUCKETS.map((bucket) => [bucket, 0])) as Record<(typeof AGE_BUCKETS)[number], number>;
-  type Row = { id: string; reference: string; party: string; projectId: string | null; dueDate: string; bucket: (typeof AGE_BUCKETS)[number]; owedMinor: number; notice: string };
+  /** A foreign-currency item carries what is owed in its currency beside the sterling it is aged in. */
+  type Row = { id: string; reference: string; party: string; projectId: string | null; dueDate: string; bucket: (typeof AGE_BUCKETS)[number]; owedMinor: number; notice: string; currency?: string; foreignMinor?: number };
   let items: Row[];
   let controlMinor: number;
   let controlAccounts: string[];
@@ -334,6 +335,7 @@ export function ageing(ctx: EngineContext, input: { side: string }) {
       dueDate: row.dueDate,
       bucket: ageBucket(row.dueDate, today),
       owedMinor: row.owedMinor,
+      ...(row.currency ? { currency: row.currency, foreignMinor: row.foreignOwedMinor ?? 0 } : {}),
       notice: row.lastChase ? `Chased ${row.lastChase.on} by ${String(row.lastChase.method).toLowerCase()}` : row.overdueDays > 0 ? 'Overdue and not chased' : 'Not yet due',
     }));
     controlAccounts = ['1100'];
@@ -347,6 +349,7 @@ export function ageing(ctx: EngineContext, input: { side: string }) {
       dueDate: row.dueDate,
       bucket: ageBucket(row.dueDate, today),
       owedMinor: row.balanceMinor,
+      ...(row.currency ? { currency: row.currency, foreignMinor: row.foreignMinor ?? 0 } : {}),
       notice: row.notice ? `Payment notice served ${row.notice.servedOn}${row.notice.outcome === 'FAILED' ? ' — delivery failed' : ''}; final date ${row.finalDate}` : `No payment notice on file; final date ${row.finalDate}`,
     }));
     controlAccounts = ['2000', '2010'];

@@ -22,6 +22,14 @@ export const COMMERCIAL_TABS = [
 
 const today = () => new Date().toISOString().slice(0, 10);
 const pounds = (minor) => (minor === null || minor === undefined ? '—' : exact(minor));
+/** A foreign-currency amount with the sterling the books carry it at beside it; sterling alone otherwise. */
+const both = (foreignMinor, currency, sterlingMinor) => (currency && currency !== 'GBP' ? html`${exact(foreignMinor, currency)}<div class="sub">${pounds(sterlingMinor)}</div>` : pounds(sterlingMinor));
+/** Minor units as the major figure a form starts from, by the exponent the platform publishes for the currency. */
+const inMajor = (minor, currency, currencies) => {
+  if (minor === null || minor === undefined) return '';
+  const exponent = (currencies ?? []).find((entry) => entry.code === currency)?.exponent ?? 2;
+  return (minor / 10 ** exponent).toFixed(exponent);
+};
 const major = (minor) => (minor === null || minor === undefined ? '' : (minor / 100).toFixed(2));
 const percent = (bp) => (bp === null || bp === undefined ? '—' : `${(bp / 100).toFixed(2)}%`);
 const TONE = { DRAFT: 'info', ISSUED: 'info', PART_PAID: 'warn', PAID: 'ok', CANCELLED: 'neutral', WRITTEN_OFF: 'neutral', PROPOSED: 'warn', APPROVED: 'ok', RETURNED: 'neutral', CRITICAL: 'bad', AMBER: 'warn', HIGH: 'warn', DIRECTOR: 'bad', CHASE: 'info' };
@@ -95,12 +103,12 @@ function purchasesView(data, may, view) {
         align: ['', '', '', '', '', 'num'],
         empty: 'Nobody is owed',
         emptyDetail: 'A cleared invoice appears here once it posts, until the bank proves it paid.',
-        rows: ledger.creditors.map((row) => [row.supplier, html`${row.reference}<div class="sub">${row.document}</div>`, projectName(row.projectId), date(row.dueDate), humanise(row.age).toLowerCase(), pounds(row.balanceMinor)]),
+        rows: ledger.creditors.map((row) => [row.supplier, html`${row.reference}<div class="sub">${row.document}</div>`, projectName(row.projectId), date(row.dueDate), humanise(row.age).toLowerCase(), both(row.foreignMinor, row.currency, row.balanceMinor)]),
       })}
     </section>
     <section class="card" style="margin-bottom:14px" aria-labelledby="fin-ap-grni-h">
       <h2 id="fin-ap-grni-h">Received, retention and CIS</h2>
-      ${table({ headers: ['Order', 'Supplier', 'Project', 'Received, not invoiced'], align: ['', '', '', 'num'], empty: 'Nothing received and not invoiced', emptyDetail: 'Goods accepted on site appear here until their invoice clears them.', rows: ledger.grni.map((row) => [row.number, row.supplier, projectName(row.projectId), pounds(row.balanceMinor)]) })}
+      ${table({ headers: ['Order', 'Supplier', 'Project', 'Received, not invoiced'], align: ['', '', '', 'num'], empty: 'Nothing received and not invoiced', emptyDetail: 'Goods accepted on site appear here until their invoice clears them.', rows: ledger.grni.map((row) => [row.number, row.supplier, projectName(row.projectId), both(row.foreignMinor, row.currency, row.balanceMinor)]) })}
       ${table({ headers: ['Subcontract', 'Retention held'], align: ['', 'num'], empty: 'No retention held', emptyDetail: 'Retention a certificate holds back appears here until it is released.', rows: ledger.retention.map((row) => [row.reference, pounds(row.balanceMinor)]) })}
       ${table({ headers: ['Tax month', 'CIS owed'], align: ['', 'num'], empty: 'No CIS owed', emptyDetail: 'CIS withheld from a subcontractor is owed to HMRC for the tax month it was paid in.', rows: ledger.cis.map((row) => [row.label, pounds(row.owedMinor)]) })}
     </section>
@@ -130,7 +138,7 @@ function salesView(data, may, view) {
       <h2 id="fin-ar-h">Sales ledger
         ${may.create && clerk ? html`<button class="btn quiet sm" data-fin="customer">Record a customer</button>` : ''}
         ${may.create && clerk && ledger.customerRecords.length ? html`<button class="btn sm" data-fin="invoice">Draft an invoice</button>` : ''}</h2>
-      <p class="metric-sub">An invoice takes its number only when it is issued, and the number is never reused. On a revenue contract, billing first clears revenue already earned; anything billed beyond it is billed in advance until it is earned. CIS a customer withholds is recoverable from HMRC, never a cost.</p>
+      <p class="metric-sub">An invoice takes its number only when it is issued, and the number is never reused. On a revenue contract, billing first clears revenue already earned; anything billed beyond it is billed in advance until it is earned. CIS a customer withholds is recoverable from HMRC, never a cost. An invoice in a foreign currency posts in sterling at the rate of its tax point, VAT included; what is owed is shown in its currency with the sterling the books carry it at beneath.</p>
       ${table({
         headers: ['Owed', 'Overdue', 'CIS suffered', 'Days sales outstanding'],
         rows: [[pounds(ledger.totals.owedMinor), pounds(ledger.totals.overdueMinor), pounds(ledger.totals.cisSufferedMinor), html`${ledger.dso.days === null ? '—' : String(ledger.dso.days) + ' days'}<div class="sub">${ledger.dso.numerator} ÷ ${ledger.dso.denominator.toLowerCase()} × 90${ledger.dso.reason ? ` — ${ledger.dso.reason.toLowerCase()}` : ''}</div>`]],
@@ -144,12 +152,12 @@ function salesView(data, may, view) {
               headers: ['Draft', 'Customer', 'Project', 'Net', 'VAT', 'Gross', ''],
               align: ['', '', '', 'num', 'num', 'num', ''],
               rows: ledger.drafts.map((invoice) => [
-                html`${invoice.kind === 'CREDIT_NOTE' ? 'Credit note' : 'Invoice'} ${invoice.id}${invoice.reverseChargeStatement ? html`<div class="sub">${invoice.reverseChargeStatement}</div>` : ''}`,
+                html`${invoice.kind === 'CREDIT_NOTE' ? 'Credit note' : 'Invoice'} ${invoice.id}${invoice.currency ? html` ${badge(invoice.currency, 'info')}` : ''}${invoice.reverseChargeStatement ? html`<div class="sub">${invoice.reverseChargeStatement}</div>` : ''}`,
                 invoice.customerName,
                 projectName(invoice.projectId),
-                pounds(invoice.netMinor),
-                pounds(invoice.taxMinor),
-                pounds(invoice.grossMinor),
+                exact(invoice.netMinor, invoice.currency ?? 'GBP'),
+                exact(invoice.taxMinor, invoice.currency ?? 'GBP'),
+                exact(invoice.grossMinor, invoice.currency ?? 'GBP'),
                 may.approve && clerk && !(invoice.kind === 'CREDIT_NOTE' && invoice.createdBy === view.me)
                   ? html`<button class="btn quiet sm" data-fin="issue-invoice" data-id="${invoice.id}">Issue</button> ${may.update ? html`<button class="btn quiet sm" data-fin="cancel-invoice" data-id="${invoice.id}">Cancel</button>` : ''}`
                   : may.update && clerk ? html`<button class="btn quiet sm" data-fin="cancel-invoice" data-id="${invoice.id}">Cancel</button>` : '',
@@ -170,7 +178,7 @@ function salesView(data, may, view) {
           row.customer,
           date(row.dueDate),
           row.overdueDays > 0 ? html`${row.overdueDays} days ${status(row.escalation)}${row.lastChase ? html`<div class="sub">chased ${date(row.lastChase.on)} by ${humanise(row.lastChase.method).toLowerCase()}${row.lastChase.nextOn ? `; next ${date(row.lastChase.nextOn)}` : ''}</div>` : ''}` : 'not yet due',
-          pounds(row.owedMinor),
+          both(row.foreignOwedMinor, row.currency, row.owedMinor),
           html`${may.update && cashier ? html`<button class="btn quiet sm" data-fin="receipt" data-id="${row.id}">Record a receipt</button>` : ''}
             ${may.update && clerk ? html`<button class="btn quiet sm" data-fin="chase" data-id="${row.id}">Chase</button>` : ''}
             ${may.create && clerk ? html`<button class="btn quiet sm" data-fin="credit-note" data-id="${row.id}">Credit note</button>` : ''}
@@ -186,7 +194,7 @@ function salesView(data, may, view) {
               headers: ['Invoice', 'Amount', 'Why', 'Proposed by', ''],
               rows: ledger.writeOffs.map((invoice) => [
                 `${invoice.number} ${invoice.customerName}`,
-                pounds(invoice.writeOff.amountMinor),
+                exact(invoice.writeOff.amountMinor, invoice.currency ?? 'GBP'),
                 invoice.writeOff.reason,
                 nameOf(view, invoice.writeOff.proposedBy),
                 may.approve && holds(view, 'DIRECTOR') && invoice.writeOff.proposedBy !== view.me ? html`<button class="btn quiet sm" data-fin="write-off-decide" data-id="${invoice.id}">Decide</button>` : '',
@@ -223,7 +231,7 @@ function salesView(data, may, view) {
         align: ['mono', '', '', 'num', ''],
         empty: 'Nothing issued yet',
         emptyDetail: 'Issued invoices and credit notes are listed here with their status.',
-        rows: [...ledger.issued].reverse().map((invoice) => [invoice.number, invoice.customerName, date(invoice.issueDate), pounds(invoice.kind === 'CREDIT_NOTE' ? -invoice.grossMinor : invoice.grossMinor), status(invoice.status)]),
+        rows: [...ledger.issued].reverse().map((invoice) => [invoice.number, invoice.customerName, date(invoice.issueDate), invoice.currency ? html`${exact(invoice.kind === 'CREDIT_NOTE' ? -invoice.grossMinor : invoice.grossMinor, invoice.currency)}<div class="sub">${pounds(invoice.kind === 'CREDIT_NOTE' ? -invoice.fx?.grossGbpMinor : invoice.fx?.grossGbpMinor)} at ${invoice.fx?.rate ?? '—'} to £1</div>` : pounds(invoice.kind === 'CREDIT_NOTE' ? -invoice.grossMinor : invoice.grossMinor), status(invoice.status)]),
       })}
     </section>`;
 }
@@ -402,15 +410,15 @@ export function commercialView(tab, data, may, view) {
 // ------------------------------------------------------------------ commands
 
 /** Invoice lines as a person types them: `description | net £ | tax code`. */
-function parseInvoiceLines(text) {
+function parseInvoiceLines(text, currency = 'GBP') {
   return String(text ?? '')
     .split('\n')
     .map((row) => row.trim())
     .filter(Boolean)
     .map((row, index) => {
       const [description, net, code] = row.split('|').map((cell) => cell.trim());
-      if (!description || !net || Number.isNaN(Number(net)) || !code) throw new Error(`Row ${index + 1}: description | net £ | tax code`);
-      return { description, netMinor: toMinor(net), taxCode: code.toUpperCase() };
+      if (!description || !net || Number.isNaN(Number(net)) || !code) throw new Error(`Row ${index + 1}: description | net | tax code`);
+      return { description, netMinor: toMinor(net, currency), taxCode: code.toUpperCase() };
     });
 }
 
@@ -463,6 +471,8 @@ export function commercialCommands(data, view) {
   const revenue = data.revenue && !data.revenue.error ? data.revenue : { contracts: [], recognitions: [] };
   const chartAccounts = data.chart && !data.chart.error ? data.chart.accounts : [];
   const customers = ar ? ar.customerRecords : [];
+  const currencyOptions = (ar?.currencies ?? []).map((entry) => ({ value: entry.code, label: `${entry.code} ${entry.name}` }));
+  const cashAccounts = chartAccounts.filter((account) => account.cash && account.active);
   const invoiceOf = (button) => [...(ar?.open ?? []), ...(ar?.drafts ?? []), ...(ar?.writeOffs ?? []), ...(ar?.issued ?? [])].find((entry) => entry.id === button.dataset.id);
   const contractOf = (button) => revenue.contracts.find((row) => row.contract.id === button.dataset.id)?.contract;
   const cvr = data.detail && !data.detail.error ? data.detail : null;
@@ -515,14 +525,15 @@ export function commercialCommands(data, view) {
         { name: 'paymentTermsDays', label: 'Payment terms, days', type: 'number', step: '1', min: '0', value: 30 },
         { name: 'creditLimit', label: 'Credit limit, £', type: 'number', step: '0.01', min: '0', required: false },
         { name: 'group', label: 'Group', type: 'text', required: false },
+        { name: 'currency', label: 'Invoiced in', type: 'select', required: false, options: currencyOptions },
       ],
-      transform: (v) => ({ name: v.name, address: v.address, ...(v.vatNumber ? { vatNumber: v.vatNumber } : {}), paymentTermsDays: Number(v.paymentTermsDays), ...(v.creditLimit !== '' && v.creditLimit !== undefined ? { creditLimitMinor: toMinor(v.creditLimit) } : {}), ...(v.group ? { group: v.group } : {}) }),
+      transform: (v) => ({ name: v.name, address: v.address, ...(v.vatNumber ? { vatNumber: v.vatNumber } : {}), paymentTermsDays: Number(v.paymentTermsDays), ...(v.creditLimit !== '' && v.creditLimit !== undefined ? { creditLimitMinor: toMinor(v.creditLimit) } : {}), ...(v.group ? { group: v.group } : {}), ...(v.currency && v.currency !== 'GBP' ? { currency: v.currency } : {}) }),
     }),
     invoice: (button) => {
       const certificateId = button.dataset.certificate;
       return {
         title: certificateId ? 'Invoice a client certificate' : 'Draft an invoice',
-        intent: `One line per row: description | net £ | tax code (${(ar?.taxCodes ?? []).join(', ')}). On a revenue contract billing clears earned revenue first; otherwise name the revenue account. The reverse charge needs the customer’s written confirmation.${certificateId ? ' The net must equal what was certified.' : ''}`,
+        intent: `One line per row: description | net | tax code (${(ar?.taxCodes ?? []).join(', ')}), the net in the invoice’s currency. On a revenue contract billing clears earned revenue first; otherwise name the revenue account. The reverse charge needs the customer’s written confirmation. A foreign-currency invoice goes to a revenue account, not a contract or a certificate, and posts at the rate of its tax point.${certificateId ? ' The net must equal what was certified.' : ''}`,
         path: '/v1/finance/sales-invoices',
         submitLabel: 'Draft',
         fields: [
@@ -532,16 +543,20 @@ export function commercialCommands(data, view) {
           { name: 'revenueAccount', label: 'Revenue account (not on a contract)', type: 'select', required: false, options: [{ value: '', label: '—' }, ...chartAccounts.filter((account) => account.type === 'REVENUE' && account.active).map((account) => ({ value: account.code, label: `${account.code} ${account.name}` }))] },
           { name: 'lines', label: 'Lines', type: 'textarea', rows: 4, value: certificateId ? `Payment certificate | ${major(Number(button.dataset.amount))} | STANDARD` : '', placeholder: 'Valuation 4: groundworks | 10000.00 | STANDARD' },
           { name: 'drcConfirmation', label: 'Reverse charge: the customer’s confirmation', type: 'textarea', rows: 2, required: false },
+          ...(certificateId ? [] : [{ name: 'currency', label: 'Currency (blank: the customer’s own)', type: 'select', required: false, options: [{ value: '', label: '—' }, ...currencyOptions] }]),
         ],
         validate: tryParse(parseInvoiceLines, 'lines'),
-        transform: (v) => ({ customerId: v.customerId, projectId: v.projectId, ...(v.contractId ? { contractId: v.contractId } : {}), ...(v.revenueAccount && !v.contractId ? { revenueAccount: v.revenueAccount } : {}), ...(certificateId ? { certificateId } : {}), lines: parseInvoiceLines(v.lines), ...(v.drcConfirmation ? { drcConfirmation: v.drcConfirmation } : {}) }),
+        transform: (v) => {
+          const currency = v.currency || customers.find((customer) => customer.id === v.customerId)?.currency || 'GBP';
+          return { customerId: v.customerId, projectId: v.projectId, ...(v.contractId ? { contractId: v.contractId } : {}), ...(v.revenueAccount && !v.contractId ? { revenueAccount: v.revenueAccount } : {}), ...(certificateId ? { certificateId } : {}), lines: parseInvoiceLines(v.lines, currency), ...(v.drcConfirmation ? { drcConfirmation: v.drcConfirmation } : {}), ...(v.currency ? { currency: v.currency } : {}) };
+        },
       };
     },
     'issue-invoice': (button) => {
       const invoice = invoiceOf(button);
       return {
         title: `Issue ${invoice?.kind === 'CREDIT_NOTE' ? 'credit note' : 'invoice'} ${button.dataset.id}`,
-        intent: `${invoice?.customerName ?? ''} — ${pounds(invoice?.grossMinor)}. It takes the next number and posts; an issued document is never edited, only credited.`,
+        intent: `${invoice?.customerName ?? ''} — ${exact(invoice?.grossMinor ?? 0, invoice?.currency ?? 'GBP')}. It takes the next number and posts; an issued document is never edited, only credited.${invoice?.currency ? ` In ${invoice.currency} it posts at the rate of its tax point${invoice.kind === 'CREDIT_NOTE' ? ' — a credit note at the rate of the invoice it corrects' : ''}; that rate must be in the rate table.` : ''}`,
         path: `/v1/finance/sales-invoices/${button.dataset.id}/issue`,
         submitLabel: 'Issue',
         ifMatch: invoice?.version,
@@ -562,6 +577,23 @@ export function commercialCommands(data, view) {
     }),
     receipt: (button) => {
       const row = invoiceOf(button);
+      if (row?.currency) {
+        const code = row.currency;
+        return {
+          title: `Record a receipt on ${row.number}`,
+          intent: `${exact(row.foreignOwedMinor, code)} is owed. Into a ${code} account the bank credits the ${code}; into a sterling account, enter the sterling the bank actually credited. The difference from what the debt was carried at is a realised exchange gain or loss.`,
+          path: `/v1/finance/sales-invoices/${button.dataset.id}/receipts`,
+          submitLabel: 'Record',
+          fields: [
+            { name: 'amount', label: `Settled, ${code}`, type: 'number', step: 'any', min: '0', value: inMajor(row.foreignOwedMinor, code, ar?.currencies) },
+            { name: 'bankAccount', label: 'Into', type: 'select', options: cashAccounts.filter((account) => !account.currency || account.currency === code).map((account) => ({ value: account.code, label: `${account.code} ${account.name}${account.currency ? ` (${account.currency})` : ''}` })) },
+            { name: 'sterling', label: 'Into a sterling account: what the bank credited, £', type: 'number', step: '0.01', min: '0', required: false },
+            { name: 'receivedOn', label: 'Received on', type: 'date', value: today() },
+            { name: 'bankReference', label: 'Bank reference', type: 'text' },
+          ],
+          transform: (v) => ({ amountMinor: toMinor(v.amount, code), bankAccount: v.bankAccount, ...(v.sterling !== '' && v.sterling !== undefined && !cashAccounts.find((account) => account.code === v.bankAccount)?.currency ? { bankAmountMinor: toMinor(v.sterling) } : {}), receivedOn: v.receivedOn, bankReference: v.bankReference }),
+        };
+      }
       return {
         title: `Record a receipt on ${row?.number ?? button.dataset.id}`,
         intent: `${pounds(row?.owedMinor)} is owed. Once per bank reference. Where the customer withheld CIS, enter it: it is recoverable from HMRC.`,
@@ -591,7 +623,7 @@ export function commercialCommands(data, view) {
     }),
     'credit-note': (button) => ({
       title: `Credit note against ${invoiceOf(button)?.number ?? button.dataset.id}`,
-      intent: 'One line per row: description | net £ | tax code, as on the invoice. Never more than the invoice; somebody other than you issues it.',
+      intent: `One line per row: description | net | tax code, as on the invoice${invoiceOf(button)?.currency ? `, in ${invoiceOf(button).currency}` : ''}. Never more than the invoice; somebody other than you issues it.`,
       path: `/v1/finance/sales-invoices/${button.dataset.id}/credit-note`,
       submitLabel: 'Draft',
       fields: [
@@ -599,21 +631,21 @@ export function commercialCommands(data, view) {
         { name: 'reason', label: 'Why', type: 'text' },
       ],
       validate: tryParse(parseInvoiceLines, 'lines'),
-      transform: (v) => ({ lines: parseInvoiceLines(v.lines), reason: v.reason }),
+      transform: (v) => ({ lines: parseInvoiceLines(v.lines, invoiceOf(button)?.currency ?? 'GBP'), reason: v.reason }),
     }),
     'write-off': (button) => {
       const row = invoiceOf(button);
       return {
         title: `Propose writing off ${row?.number ?? button.dataset.id}`,
-        intent: `${pounds(row?.owedMinor)} is owed. A director who did not propose it decides. VAT bad debt relief is claimed separately, when its conditions are met.`,
+        intent: `${row?.currency ? exact(row.foreignOwedMinor, row.currency) : pounds(row?.owedMinor)} is owed. A director who did not propose it decides. VAT bad debt relief is claimed separately, when its conditions are met.${row?.currency ? ' A foreign-currency debt is written off at the sterling it is carried at.' : ''}`,
         path: `/v1/finance/sales-invoices/${button.dataset.id}/write-off`,
         submitLabel: 'Propose',
         ifMatch: row?.version,
         fields: [
-          { name: 'amount', label: 'Amount, £', type: 'number', step: '0.01', min: '0.01', value: major(row?.owedMinor) },
+          { name: 'amount', label: `Amount, ${row?.currency ?? '£'}`, type: 'number', step: 'any', min: '0', value: row?.currency ? inMajor(row.foreignOwedMinor, row.currency, ar?.currencies) : major(row?.owedMinor) },
           { name: 'reason', label: 'Why it will not be paid', type: 'textarea', rows: 3 },
         ],
-        transform: (v) => ({ amountMinor: toMinor(v.amount), reason: v.reason }),
+        transform: (v) => ({ amountMinor: toMinor(v.amount, row?.currency ?? 'GBP'), reason: v.reason }),
       };
     },
     'write-off-decide': (button) => {

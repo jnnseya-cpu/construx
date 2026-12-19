@@ -10,6 +10,7 @@ import { reviewOf } from './closereview.ts';
 import { guard, guardRead, hashOf, independent, nowIso, personOnly, requireFunction, stateOf, entityOf, gbp } from './common.ts';
 import { ctComputations } from './corptax.ts';
 import { vehicleCosts } from './fleet.ts';
+import { revaluationGate } from './fx.ts';
 import { intercompanyReconciliation } from './intercompany.ts';
 import { stockItems } from './inventory.ts';
 import { accountBalance, journals, postedLines, verifyChain, watermark } from './ledger.ts';
@@ -34,7 +35,8 @@ import { vatPeriods, vatWorkpaper } from './vat.ts';
  * hard-closed period, so a later close is never left resting on figures that
  * have moved under it.
  *
- * The close checks are the gates C01–C11 (C12 is the statutory pack's own).
+ * The close checks are the gates C01–C11 (C12 is the statutory pack's own),
+ * and C03-FX where the books keep a foreign currency.
  * Each is a fact computed from the books, a blocker cannot be waived, and the
  * screen shows the same list the command enforces.
  */
@@ -178,11 +180,11 @@ function taxGate(ctx: EngineContext, period: FinancePeriod): Gate {
   return gate('C07', 'Tax controls', problems, 'Registrations verified, VAT classified, CIS agreed, no obligation overdue at the period end');
 }
 
-/** C09: every intercompany pair agrees with the other company's books. Foreign currency is not handled in these books. */
+/** C09: every intercompany pair agrees with the other company's books. Intercompany is agreed in sterling. */
 function intercompanyGate(ctx: EngineContext, period: FinancePeriod): Gate {
   const recon = intercompanyReconciliation(ctx, period.end);
   const open = recon.pairs.filter((pair) => pair.accountingDate <= period.end && pair.status !== 'MATCHED' && pair.status !== 'WITHDRAWN');
-  return gate('C09', 'Intercompany agreed', open.map((pair) => `${pair.id} with ${pair.counterpartyName}: ${pair.status.toLowerCase().replace('_', ' ')}${pair.differenceMinor ? ` (${gbp(pair.differenceMinor)})` : ''}`), recon.pairs.length ? `${recon.pairs.length} pair(s) agreed or withdrawn; sterling only — no foreign currency in these books` : 'No intercompany pairs; sterling only');
+  return gate('C09', 'Intercompany agreed', open.map((pair) => `${pair.id} with ${pair.counterpartyName}: ${pair.status.toLowerCase().replace('_', ' ')}${pair.differenceMinor ? ` (${gbp(pair.differenceMinor)})` : ''}`), recon.pairs.length ? `${recon.pairs.length} pair(s) agreed or withdrawn, in sterling` : 'No intercompany pairs');
 }
 
 /** C10: a director or finance review of these exact figures. */
@@ -215,7 +217,9 @@ export function periodGates(ctx: EngineContext, periodId: string): { period: Fin
   guardRead(ctx);
   const period = requirePeriod(ctx, periodId);
   const [c08, c08s] = journalGates(ctx, period);
-  const gates = [completenessGate(ctx, period), bankGate(ctx, period), controlGate(ctx, period), contractsGate(ctx, period), payrollGate(ctx, period), assetsGate(ctx, period), taxGate(ctx, period), c08!, c08s!, intercompanyGate(ctx, period), managementGate(ctx, period), yearEndGate(ctx, period)];
+  // Only where the books keep a foreign currency: the period's revaluation to the closing rate (fx.ts).
+  const fx = revaluationGate(ctx, period);
+  const gates = [completenessGate(ctx, period), bankGate(ctx, period), controlGate(ctx, period), ...(fx ? [fx] : []), contractsGate(ctx, period), payrollGate(ctx, period), assetsGate(ctx, period), taxGate(ctx, period), c08!, c08s!, intercompanyGate(ctx, period), managementGate(ctx, period), yearEndGate(ctx, period)];
   return { period, gates, blocked: gates.some((gate) => gate.status === 'BLOCKED') };
 }
 

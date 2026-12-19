@@ -577,7 +577,7 @@ export async function finance(root) {
     }),
     'add-account': () => ({
       title: 'Add an account',
-      intent: 'Four to eight digits. An account once used is retired, never renamed into something else.',
+      intent: 'Four to eight digits. An account once used is retired, never renamed into something else. With a currency, it is a bank account kept in that currency: an asset, imported and reconciled in the currency.',
       path: '/v1/finance/chart/accounts',
       submitLabel: 'Add',
       fields: [
@@ -585,8 +585,10 @@ export async function finance(root) {
         { name: 'name', label: 'Name', type: 'text' },
         { name: 'type', label: 'Type', type: 'select', options: ['ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE'].map((value) => ({ value, label: humanise(value) })) },
         { name: 'reportGroup', label: 'Report group', type: 'text', placeholder: 'Administrative expenses' },
+        { name: 'currency', label: 'A bank account kept in a foreign currency: its currency code', type: 'text', required: false, placeholder: 'USD' },
         { name: 'reason', label: 'Why', type: 'text' },
       ],
+      transform: (v) => ({ code: v.code, name: v.name, type: v.type, reportGroup: v.reportGroup, reason: v.reason, ...(v.currency ? { currency: String(v.currency).trim().toUpperCase() } : {}) }),
     }),
     retire: (button) => ({
       title: `Retire ${button.dataset.code}`,

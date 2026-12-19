@@ -43808,6 +43808,128 @@ that company alone, to prove the whole path against the stand-in.
 **Also:** the Companies House authentication code field is now a password
 field, never prefilled.
 
+## 2026-12 Foreign currency in the company's books (FRS 102 section 30)
+
+The functional and presentation currency is sterling. The ledger stays sterling:
+every journal line is whole pence. A line on a foreign **monetary** item — a
+debtor, a creditor, goods received not invoiced, or a bank account kept in that
+currency — also carries `foreign: { currency, amountMinor, rate }`. The memo is
+part of the line's hashed content; a sterling line hashes exactly as before.
+`ledger.ts` checks the memo. It may sit only on a control-account line or on a
+cash account kept in that currency (`FINANCE_FOREIGN_NOT_MONETARY`), and every
+line on such an account must carry one (`FINANCE_FOREIGN_REQUIRED`). Revenue,
+cost and VAT lines never carry one, so they are never revalued.
+
+**Rates** (`domain/finance/fx.ts`). A rate table (units per £1) is entered by
+the controller or treasury with its source, once per currency, kind and date. A
+wrong rate is corrected by the controller with the reason, and the old rate is
+kept. The policy is spot (the rate of the transaction's date, or of the latest
+day in the seven before) or monthly, if the controller chooses it (30.8). The
+closing rate is always the spot rate. A missing rate refuses
+(`FINANCE_FX_RATE_MISSING`); no rate is ever assumed.
+
+**HMRC monthly rates.** `HmrcRatesClient` draws HMRC's monthly rates from the
+Online Trade Tariff (`HMRC_EXCHANGE_RATES_BASE_URL`, default
+`https://www.trade-tariff.service.gov.uk`). It reads
+`/api/v2/exchange_rates/files/monthly_csv_YYYY-MM.csv` by column heading.
+Each rate is recorded with the file as its source, and a rate already recorded
+is never overwritten (a different one is reported instead).
+
+**Translation and pennies.** Amount ÷ rate, rounded to the nearest penny, a half
+away from zero, in the currency's own minor units. On an invoice:
+- VAT is translated per tax code, in sterling at the invoice's rate (a permitted
+  rate under VAT Notice 700 §7);
+- the debtor or creditor is translated at its gross;
+- the net is what is left, so the journal balances without a rounding line.
+
+A movement that reduces an item takes its share of the sterling the item is
+carried at, and the last of it takes exactly what remains. The difference from
+what was actually received or paid is realised to 7010. A residue worth less
+than half a penny refuses (`FINANCE_FX_BELOW_PENNY`).
+
+**Sales.**
+- A customer and an invoice can be in a currency, translated at the tax point's
+  rate.
+- A credit note uses its invoice's rate and the debtor's carrying share.
+- A receipt goes either into the account kept in that currency, at the day's
+  rate, or into a sterling account at what the bank actually credited.
+- The realised difference posts to 7010.
+- The sales ledger and the debtors ageing show the foreign amount beside the
+  sterling.
+
+**Purchases.**
+- A foreign-currency order now posts as goods are received, at that day's rate
+  (it was held before).
+- The invoice clears GRNI at its carrying amount and posts the creditor and VAT
+  at the invoice's rate; the difference posts to 7010.
+- Payment comes from the one bank account kept in that currency, and the
+  creditor is cleared at its carrying amount. The bank side uses the average
+  carrying amount, and the realised difference posts to 7010.
+- The purchase ledger and the creditors ageing show the foreign amount.
+
+**Bank.**
+- The controller can designate a cash account in a currency (`addAccount`
+  `currency`).
+- Its statements are imported, matched and reconciled in that currency, with
+  the sterling the books carry it at beside them.
+- Suspense postings are made at the line date's rate.
+
+**Period end.**
+- The controller reads the revaluation workpaper (each open foreign monetary
+  item at its carrying amount and at the closing rate) and proposes it.
+- Someone else posts it at the period end, as an unrealised difference to 7010.
+- It reverses on the first day of the next period. A later revaluation of the
+  same period posts only the delta.
+- A proposal whose figures have moved is stale, and proposing again withdraws
+  it.
+- Close gate `C03-FX` appears only in books that keep a foreign currency. It is
+  blocked until the period's revaluation is posted and current. Non-monetary
+  items carry no memo, so they stay at historical rates.
+- The trial balance, P&L and balance sheet are unchanged.
+
+**Screens.**
+- Close → Foreign currency: the rates, HMRC draw, policy and revaluation.
+- Bank: the currency badge and the foreign balance.
+- Customers, invoices, receipts, credit notes and write-offs are currency-aware.
+- Chart: the currency of a bank account.
+
+**Tests.** `backend/tests/financefx.test.ts` has 35 tests with hand-computed
+figures. HMRC is tested against a local stand-in only.
+
+**Sources.**
+- FRS 102 30.7 (spot rate at the transaction date), 30.8 (an average rate if
+  rates do not fluctuate significantly) and 30.9–30.10 (closing rate for
+  monetary items; differences in profit or loss), as summarised by ICAEW, ACCA,
+  RSM and HMRC's Company Taxation Manual CFM23080.
+- HMRC VAT Notice 700 §7.6: VAT stated in sterling, at the UK market selling
+  rate at the time of supply or at HMRC's period rate.
+
+**Not verified, stated.** The Trade Tariff host and gov.uk were unreachable from
+this session. The monthly table's column headings (currency code, currency units
+per £1, start date, end date) are taken from HMRC's published table. The CSV
+file path comes from a third-party client, and its exact header text has not
+been seen. A file without those headings is refused (`FINANCE_FX_HMRC_FORMAT`)
+rather than read by guesswork, and the rates can always be entered by hand.
+
+**Not built:**
+- A foreign-currency subcontract application (contract basis) is held
+  (`FINANCE_CURRENCY`). Retention, advances and CIS on it are worked in sterling.
+- A foreign-currency invoice on a revenue contract or a client certificate is
+  refused (`FINANCE_FX_CONTRACT`, `FINANCE_FX_CERTIFICATE`). Contracts are
+  measured in sterling.
+- CIS with a foreign currency is refused on sales and held on purchases.
+- A foreign supplier payment needs exactly one active bank account in that
+  currency.
+- The bank feed stays sterling-only (`bankfeed.ts` refuses a foreign account).
+  A foreign account's statements are imported by file. Lifting this needs the
+  feed's balance and amount fields proven in the account currency, which a
+  stand-in cannot prove.
+- Receipt reading is unchanged. It still flags a foreign-currency receipt and
+  takes the sterling charged.
+- Consolidation of a non-GBP subsidiary stays refused (no translation reserve
+  or net investment hedging). Intercompany stays in sterling.
+- No forward contracts or hedge accounting.
+
 ## 2026-12 PAYE Real Time Information: the FPS and the EPS filed through the Transaction Engine
 
 The CIS section's "not built: RTI (FPS/EPS) on this transport" is now built,

@@ -42,6 +42,7 @@ import type { ContractAssessment, PaymentRequest } from '../purchasing/payments.
 import type { Receipt } from '../purchasing/receipts.ts';
 import type { Instruction, PaymentBatch } from '../purchasing/treasury.ts';
 import { vatOnNet } from './calc.ts';
+import { cashAccountIn, differenceLine, foreignLine, movementGbp, position, rateFor, spread, sterlingLine, toGbp } from './fx.ts';
 import { entityOf, guard, guardRead, nowIso, personOnly, requireFunction, stateOf, states } from './common.ts';
 import { journalsForSource, postSource, reverseSource, sourceJournal, subledgerBalance, type FinanceJournal, type LineInput, type SourceRef } from './ledger.ts';
 import { VAT_RATE_BP } from './rules.ts';
@@ -262,7 +263,8 @@ function receiptCandidates(ctx: EngineContext, orders: Map<string, Rec<PurchaseO
       source: { type: 'Receipt', id: receipt.id, revision: 1, eventKind: kind, profile: 'grni-v1' },
       build: () => {
         if (!order) return hold('FINANCE_ORDER_MISSING', `${receipt.reference}: its order is not on the company's record.`);
-        if (order.currency !== 'GBP') return hold('FINANCE_CURRENCY', `${order.number ?? order.id} is in ${order.currency}; these books are kept in GBP and foreign-currency purchases are not posted here.`);
+        // A foreign-currency order posts at the rate of the day the goods were received (FRS 102 30.7).
+        const fx = order.currency !== 'GBP' ? rateFor(ctx, order.currency, receipt.receivedOn) : undefined;
         const revision = order.revisions.find((entry) => entry.revision === receipt.revision) ?? order.revisions.filter((entry) => entry.status === 'ISSUED').at(-1);
         if (!revision) return hold('FINANCE_ORDER_MISSING', `${receipt.reference}: revision ${receipt.revision} of ${order.number} is not on the record.`);
         const account = codingOf(ctx, order.id)?.account ?? defaultAccount(order, 'ORDER');
@@ -270,6 +272,7 @@ function receiptCandidates(ctx: EngineContext, orders: Map<string, Rec<PurchaseO
         const quantities = receipt.kind === 'RETURN' ? (receipt.returned ?? []).map((line) => ({ lineId: line.lineId, quantity: line.quantity })) : receipt.lines.map((line) => ({ lineId: line.lineId, quantity: line.acceptedQuantity }));
         const sign = receipt.kind === 'RETURN' ? -1 : 1;
         const lines: LineInput[] = [];
+        const parts: Array<{ amountMinor: number; rest: Omit<LineInput, 'account' | 'debitMinor' | 'creditMinor'> }> = [];
         let total = 0;
         for (const entry of quantities) {
           const orderLine = revision.lines.find((line) => line.lineId === entry.lineId);
@@ -277,13 +280,22 @@ function receiptCandidates(ctx: EngineContext, orders: Map<string, Rec<PurchaseO
           const value = amountMinor(entry.quantity, orderLine.rate, minorPerMajor(order.currency));
           if (value === 0) continue;
           for (const part of allocateByCode(value, orderLine.allocations).parts) {
-            lines.push(...signed(account, sign * part.amountMinor, { ...costTarget(ctx, order, part.costCode), description: `${orderLine.lineId} ${orderLine.description}`.slice(0, 200) }));
+            parts.push({ amountMinor: part.amountMinor, rest: { ...costTarget(ctx, order, part.costCode), description: `${orderLine.lineId} ${orderLine.description}`.slice(0, 200) } });
           }
           total += value;
         }
         if (total === 0) return hold('FINANCE_NOTHING_TO_POST', `${receipt.reference} accepted nothing of value.`);
-        lines.push(...signed(GRNI, -sign * total, { subledger: { type: GRNI_SUB, id: order.id }, description: receipt.kind === 'RETURN' ? 'Returned — no longer received' : 'Received, not yet invoiced' }));
-        return { lines, narrative: `${receipt.reference} ${receipt.kind === 'RETURN' ? 'returned to' : 'received from'} ${order.supplierName} on ${order.number}` };
+        const grniSub = { subledger: { type: GRNI_SUB, id: order.id }, description: receipt.kind === 'RETURN' ? 'Returned — no longer received' : 'Received, not yet invoiced' };
+        if (fx) {
+          // Goods received not invoiced is owed in the currency: it carries the amount. A return takes back its share of what was carried.
+          const grniGbp = movementGbp(position(ctx, GRNI, grniSub.subledger), sign * -total, order.currency, fx.rate);
+          spread(-grniGbp, parts.map((part) => part.amountMinor)).forEach((value, index) => lines.push(...signed(account, value, parts[index]!.rest)));
+          lines.push(...foreignLine(GRNI, grniGbp, total, order.currency, fx.rate, grniSub));
+        } else {
+          for (const part of parts) lines.push(...signed(account, sign * part.amountMinor, part.rest));
+          lines.push(...signed(GRNI, -sign * total, grniSub));
+        }
+        return { lines, narrative: `${receipt.reference} ${receipt.kind === 'RETURN' ? 'returned to' : 'received from'} ${order.supplierName} on ${order.number}${fx ? ` (${order.currency} at ${fx.rate} to £1)` : ''}` };
       },
     };
   });
@@ -358,6 +370,55 @@ function orderPayableLines(ctx: EngineContext, review: PayableReview, request: P
   // Owed to the supplier: the net and the VAT they charged; a credit note the other way.
   lines.push(...signed(TRADE_AP, credit ? -net + vat.supplierVat : -(net + vat.supplierVat), { subledger: { type: AP_SUB, id: review.id }, description: `${request.supplierName} ${request.documentReference}` }));
   return { lines, narrative: `${request.reference} ${request.supplierName} ${request.documentReference}${credit ? ' (credit note)' : ''}` };
+}
+
+/**
+ * A supplier's invoice or credit note in a foreign currency, against its
+ * orders. The creditor is recognised at the rate of the invoice's date; goods
+ * received not invoiced is cleared, in the currency, at what it was carried
+ * at; an invoice beyond what was received is cost at the invoice's rate; VAT
+ * is sterling at the same rate. What the goods received were carried at and
+ * what the same currency is owed at now differ by an exchange difference (7010).
+ */
+function foreignOrderPayableLines(ctx: EngineContext, review: PayableReview, request: PaymentRequest, orders: Map<string, Rec<PurchaseOrder>>, date: string): Built {
+  const code = review.currency;
+  const orderIds = [...new Set((request.orderLines ?? []).map((line) => line.orderId))];
+  const linked = orderIds.map((id) => orders.get(id));
+  if (linked.some((order) => !order)) return hold('FINANCE_ORDER_MISSING', `${request.reference}: an order it is matched to is not on the company's record.`);
+  const first = linked[0]!;
+  if (linked.some((order) => order!.currency !== code)) return hold('FINANCE_CURRENCY', `${request.reference} is in ${code} but an order it is matched to is not; the two are reconciled by purchasing first.`);
+  const account = codingOf(ctx, first.id)?.account ?? defaultAccount(first, 'ORDER');
+  if (!account) return hold('FINANCE_UNCODED', `${first.number} is a ${first.orderType.toLowerCase().replace('_', ' ')} order: finance codes it to a cost account before its invoices post.`);
+  const { rate } = rateFor(ctx, code, date);
+  const net = review.obligationMinor;
+  const credit = net < 0;
+  const vat = vatLines(ctx, { review, request, order: first, codingId: first.id, netMinor: net, credit });
+  if ('hold' in vat) return { hold: vat.hold };
+  const lines: LineInput[] = [];
+  let remaining = Math.abs(net);
+  for (const order of linked as PurchaseOrder[]) {
+    if (remaining === 0) break;
+    const sub = { type: GRNI_SUB, id: order.id };
+    const item = position(ctx, GRNI, sub);
+    // An invoice clears a credit balance (received, not invoiced); a credit note clears a debit balance (returned after invoicing).
+    const available = credit ? Math.max(0, item.foreignMinor) : Math.max(0, -item.foreignMinor);
+    const clear = Math.min(available, remaining);
+    if (clear > 0) lines.push(...foreignLine(GRNI, movementGbp(item, credit ? -clear : clear, code, rate), clear, code, rate, { subledger: sub, description: credit ? `Credit against goods returned on ${order.number}` : `Invoiced: clears goods received on ${order.number}` }));
+    remaining -= clear;
+  }
+  if (remaining > 0) {
+    const costCode = first.revisions.filter((entry) => entry.status === 'ISSUED').at(-1)?.lines[0]?.allocations[0]?.costCode;
+    lines.push(...signed(account, toGbp(credit ? -remaining : remaining, code, rate), { ...costTarget(ctx, first, costCode), description: credit ? 'Credited beyond goods returned' : 'Invoiced beyond goods received at the order rate (price variance)' }));
+  }
+  // The VAT the supplier charged, or self-accounted, in sterling at the invoice's rate.
+  for (const line of vat.lines) {
+    const amount = (line.debitMinor ?? 0) - (line.creditMinor ?? 0);
+    lines.push(...sterlingLine(line.account, toGbp(amount, code, rate), { ...(line.subledger ? { subledger: line.subledger } : {}), ...(line.taxCode ? { taxCode: line.taxCode } : {}), description: `${line.description ?? 'VAT'} (${code} at ${rate} to £1)` }));
+  }
+  const owed = Math.abs(net) + vat.supplierVat;
+  lines.push(...foreignLine(TRADE_AP, toGbp(credit ? owed : -owed, code, rate), owed, code, rate, { subledger: { type: AP_SUB, id: review.id }, description: `${request.supplierName} ${request.documentReference}` }));
+  lines.push(...differenceLine(lines, `${request.reference} exchange difference on goods received`));
+  return { lines, narrative: `${request.reference} ${request.supplierName} ${request.documentReference}${credit ? ' (credit note)' : ''} (${code} at ${rate} to £1)` };
 }
 
 type ContractPosition = { gross: number; retentionHeld: number; retentionReleased: number; advance: number; deductions: number; withheld: number };
@@ -461,12 +522,47 @@ function payableCandidates(ctx: EngineContext, orders: Map<string, Rec<PurchaseO
       source: { type: AP_SUB, id: review.id, revision: review.round, eventKind: 'CLEARED', profile: review.basis === 'CONTRACT' ? 'subcontract-certificate-v1' : 'purchase-invoice-v1' },
       build: () => {
         if (!request) return hold('FINANCE_REQUEST_MISSING', `${review.requestReference}: the invoice or application is not on the record.`);
-        if (review.currency !== 'GBP') return hold('FINANCE_CURRENCY', `${review.requestReference} is in ${review.currency}; these books are kept in GBP.`);
+        if (review.currency !== 'GBP') {
+          if (review.basis === 'CONTRACT') return hold('FINANCE_CURRENCY', `${review.requestReference} is a subcontract application in ${review.currency}. Its cumulative valuation, retention, advance recovery and CIS are kept in sterling here; a foreign-currency subcontract is not posted by the run.`);
+          return foreignOrderPayableLines(ctx, review, request, orders, request.documentDate ? request.documentDate.slice(0, 10) : review.reviewedAt.slice(0, 10));
+        }
         return review.basis === 'CONTRACT' ? contractPayableLines(ctx, review, request) : orderPayableLines(ctx, review, request, orders);
       },
     });
   }
   return out;
+}
+
+/**
+ * A payment in a foreign currency, out of the company's bank account kept in
+ * it. Each creditor is cleared, in the currency, at what it was carried at;
+ * the cash leaves the bank at what that currency was carried at there; the
+ * two differ by the realised exchange difference (7010). CIS is worked in
+ * sterling, so a foreign-currency payment under it waits.
+ */
+function foreignSettlement(ctx: EngineContext, input: { reference: string; date: string; settlementRef: string; allocations: Array<{ payableId: string; amountMinor: number }> }, reviews: Map<string, PayableReview>, currencies: string[]): Built {
+  if (currencies.length !== 1) return hold('FINANCE_CURRENCY', `${input.reference} pays payables in more than one currency (${currencies.join(', ')}).`);
+  const code = currencies[0]!;
+  const bank = cashAccountIn(ctx, code);
+  if ('hold' in bank) return hold('FINANCE_FX_BANK_ACCOUNT', `${input.reference} paid in ${code}: ${bank.hold}`);
+  const { rate } = rateFor(ctx, code, input.date);
+  const lines: LineInput[] = [];
+  let cash = 0;
+  for (const allocation of input.allocations) {
+    const review = reviews.get(allocation.payableId);
+    if (!review) return hold('FINANCE_PAYABLE_MISSING', `${input.reference} pays ${allocation.payableId}, which is not on the record.`);
+    if (!sourceJournal(ctx, { type: AP_SUB, id: review.id, revision: review.round, eventKind: 'CLEARED' })) {
+      return hold('FINANCE_PAYABLE_UNPOSTED', `${input.reference} pays ${review.requestReference}, which has not posted yet — it posts first.`);
+    }
+    if (review.cis.applies) return hold('FINANCE_FX_CIS', `${input.reference} pays ${review.requestReference} under the CIS, which is worked and paid to HMRC in sterling; a foreign-currency payment under it is not posted here.`);
+    const apAccount = review.basis === 'CONTRACT' ? SUBCONTRACT_AP : TRADE_AP;
+    const sub = { type: AP_SUB, id: review.id };
+    lines.push(...foreignLine(apAccount, movementGbp(position(ctx, apAccount, sub), allocation.amountMinor, code, rate), Math.abs(allocation.amountMinor), code, rate, { subledger: sub, description: `${review.requestReference} paid` }));
+    cash += allocation.amountMinor;
+  }
+  lines.push(...foreignLine(bank.account, movementGbp(position(ctx, bank.account), -cash, code, rate), Math.abs(cash), code, rate, { description: input.settlementRef }));
+  lines.push(...differenceLine(lines, `${input.reference} realised exchange difference`));
+  return { lines, narrative: `${input.reference} — ${input.settlementRef} (${code})` };
 }
 
 /** Each payment the bank or the ERP proved, and each that came back. */
@@ -488,6 +584,8 @@ function settlementCandidates(ctx: EngineContext): Candidate[] {
         const lines: LineInput[] = [];
         let cash = 0;
         const month = taxMonthOf(input.date);
+        const currencies = new Set(input.allocations.map((allocation) => reviews.get(allocation.payableId)?.currency ?? 'GBP'));
+        if ([...currencies].some((code) => code !== 'GBP')) return foreignSettlement(ctx, input, reviews, [...currencies]);
         for (const allocation of input.allocations) {
           const review = reviews.get(allocation.payableId);
           if (!review) return hold('FINANCE_PAYABLE_MISSING', `${input.reference} pays ${allocation.payableId}, which is not on the record.`);
@@ -640,13 +738,15 @@ export function purchaseLedger(ctx: EngineContext, today = nowIso().slice(0, 10)
       // The payment notice purchasing served on the request, as served: the date and whether it was delivered.
       const served = requestsById.get(review.requestId)?.notice;
       const notice = served ? { servedOn: served.servedOn, outcome: served.outcome } : null;
-      return { payableId: review.id, reference: review.requestReference, supplier: review.supplierName, document: review.documentReference, projectId: review.projectId, dueDate: review.dueDate, finalDate: review.finalDate, balanceMinor: balance, age: ageBucket(review.dueDate, today), notice };
+      // A foreign-currency creditor: what is owed in its currency beside the sterling it is carried at.
+      const foreign = review.currency !== 'GBP' ? { currency: review.currency, foreignMinor: -position(ctx, ap, { type: AP_SUB, id: review.id }).foreignMinor } : {};
+      return { payableId: review.id, reference: review.requestReference, supplier: review.supplierName, document: review.documentReference, projectId: review.projectId, dueDate: review.dueDate, finalDate: review.finalDate, balanceMinor: balance, ...foreign, age: ageBucket(review.dueDate, today), notice };
     })
     .filter((row) => row.balanceMinor !== 0)
     .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
   const grni = [...orders.values()]
-    .map((order) => ({ orderId: order.id, number: String(order.number ?? order.id), supplier: order.supplierName, projectId: order.projectId, balanceMinor: -subledgerBalance(ctx, { type: GRNI_SUB, id: order.id }, GRNI) }))
-    .filter((row) => row.balanceMinor !== 0);
+    .map((order) => ({ orderId: order.id, number: String(order.number ?? order.id), supplier: order.supplierName, projectId: order.projectId, balanceMinor: -subledgerBalance(ctx, { type: GRNI_SUB, id: order.id }, GRNI), ...(order.currency !== 'GBP' ? { currency: order.currency, foreignMinor: -position(ctx, GRNI, { type: GRNI_SUB, id: order.id }).foreignMinor } : {}) }))
+    .filter((row) => row.balanceMinor !== 0 || ('foreignMinor' in row && row.foreignMinor !== 0));
   const retentionIds = new Set(
     tenantList<PaymentRequest>(ctx, 'PaymentRequest')
       .map((request) => request.contract?.contractId)

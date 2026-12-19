@@ -90,7 +90,7 @@ function ageingView(aged) {
       ? table({
           headers: ['Reference', who, 'Due', 'Column', 'Owed', aged.side === 'AR' ? 'Chasing' : 'Payment notice'],
           align: ['', '', '', '', 'right', ''],
-          rows: aged.items.map((item) => [item.reference, item.party, date(item.dueDate), item.bucket, exact(item.owedMinor), item.notice]),
+          rows: aged.items.map((item) => [item.reference, item.party, date(item.dueDate), item.bucket, item.currency ? html`${exact(item.owedMinor)}<div class="sub">${exact(item.foreignMinor, item.currency)}</div>` : exact(item.owedMinor), item.notice]),
         })
       : ''}`;
 }

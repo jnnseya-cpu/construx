@@ -39,8 +39,8 @@ import { vehicleCosts } from './fleet.ts';
  * the rate's share of the total; the rate is a UK rate; the VAT number passes
  * HMRC's check-digit test; the date is not in the future (and one older than
  * the policy's submission window is said to be); an amount in another currency
- * is never converted — foreign currency is not handled here, and the claimant
- * is told to enter what their card or bank charged in pounds. A field that
+ * is never converted — an expense is what the claimant's card or bank charged
+ * in pounds, so the claimant is told to enter that. A field that
  * fails is dropped with the reason, never proposed.
  *
  * **A receipt is claimed once.** The duplicate rules stay where they are
@@ -215,7 +215,7 @@ export function checkReading(raw: Raw, context: { today: string; submissionDays:
   }
 
   if (foreign) {
-    if (gross !== null || tax !== null) dropped.push(`amounts: the receipt is in ${currency}, and an amount in another currency is never converted here. Enter the sterling amount your card or bank charged; foreign currency is not handled by the books yet.`);
+    if (gross !== null || tax !== null) dropped.push(`amounts: the receipt is in ${currency}, and an amount in another currency is never converted here. Enter the sterling amount your card or bank charged.`);
     checks.push({ field: 'currency', status: 'WARN', message: `In ${currency}, not pounds: enter what you were charged in pounds.` });
     gross = null;
     tax = null;
