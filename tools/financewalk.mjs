@@ -915,6 +915,78 @@ try {
   });
   if (cisSubmitter.errors.length) fail('no script errors for the director on the CIS filing', cisSubmitter.errors.join('; '));
   await cisSubmitter.close();
+
+  // PAYE Real Time Information through the same stand-in: a run calculated and
+  // approved here; payroll prepares its FPS and the month's EPS on screen, and a
+  // director records the Accounts Office reference, claims the Employment
+  // Allowance and submits both. HMRC's rates and RTI schema exist for 2026-27
+  // only, so in another tax year this part says it was not walked.
+  const paye = await import('../backend/src/domain/finance/paye.ts');
+  const payrollDomain = await import('../backend/src/domain/finance/payroll.ts');
+  const { payeYearFor } = await import('../backend/src/domain/finance/payrollrules.ts');
+  const { payPeriodOf, taxYearOf } = await import('../backend/src/domain/finance/payrollcalc.ts');
+  if (payeYearFor(today) && taxYearOf(today) === '2026-27') {
+    const payeRegistration = setup.recordRegistration(company(taxManager), { scheme: 'PAYE', reference: '123/AB45678', effectiveFrom: booksStart, evidenceNote: 'HMRC employer registration letter' });
+    setup.verifyRegistration(company(controller), payeRegistration.id, { evidenceNote: 'Checked against the HMRC online account' });
+    const employee = paye.addEmployee(company(payroll), { payrollId: 'W001', forename: 'Ruth', surname: 'Ellis', nino: 'AB123456C', dateOfBirth: '1990-01-01', gender: 'F', address: { lines: ['1 Yard Lane', 'Leeds'], postcode: 'LS1 1AA' }, startDate: `${today.slice(0, 8)}01`, frequency: 'MONTHLY', hoursBand: 'D', niCategory: 'A', starter: { statement: 'A' } }, people());
+    const { payRun } = paye.prepareCalculatedRun(company(payroll), { frequency: 'MONTHLY', payDate: today, periodStart: `${today.slice(0, 8)}01`, periodEnd: today, allocationBasis: 'Approved timesheets for the month', lines: [{ employeeId: employee.id, pay: [{ kind: 'BASIC', amountMinor: 2_800_00 }], hours: [{ projectId: null, hours: 150 }] }] });
+    payrollDomain.decidePayRun(company(controller), payRun.id, { decision: 'APPROVE', contentHash: payRun.contentHash, note: 'Agreed to the timesheets' });
+    const taxMonth = payPeriodOf('MONTHLY', today).period;
+    const epsButton = `[data-fin="rti-eps-prepare"][data-month="${taxMonth}"]`;
+
+    const rtiPreparer = await as(payroll, 'finance');
+    await step('payroll prepares the approved run’s FPS on the payroll tab, and is told an EPS with nothing to report is not needed', async () => {
+      await tab(rtiPreparer.page, 'data-fin-tab', 'payroll');
+      await waitFor(rtiPreparer.page, /Filing PAYE with HMRC/);
+      const text = await view(rtiPreparer.page);
+      if (!/In HMRC’s test service an accepted submission is a test result/.test(text) || !/makes no such listing for CONSTRUX/.test(text)) throw new Error('the test-service and recognition statements are missing');
+      if (!(await rtiPreparer.page.locator(`[data-fin="rti-fps-prepare"][data-id="${payRun.id}"]`).count())) throw new Error(`no FPS to prepare: ${(await rtiPreparer.page.locator('[aria-labelledby="fin-rti-h"]').allTextContents()).join(' ||| ').replace(/\s+/g, ' ').slice(0, 3000)}`);
+      await act(rtiPreparer.page, `[data-fin="rti-fps-prepare"][data-id="${payRun.id}"]`, {});
+      await waitFor(rtiPreparer.page, /prepared by you; a director who did not prepare it submits it/);
+      if (await rtiPreparer.page.locator('[data-fin="rti-fps-submit"]').count()) throw new Error('the preparer is offered the submission');
+      const refusal = await act(rtiPreparer.page, epsButton, { levyNotDueDeclared: true }, { expectRefusal: true });
+      if (!/would report nothing/.test(refusal)) throw new Error(`unexpected refusal: ${refusal}`);
+    });
+    if (rtiPreparer.errors.length) fail('no script errors for payroll on PAYE filing', rtiPreparer.errors.join('; '));
+    await rtiPreparer.close();
+
+    const rtiDirector = await as(director, 'finance');
+    await step('a director records the Accounts Office reference, claims the Employment Allowance and submits the FPS with the declaration', async () => {
+      await tab(rtiDirector.page, 'data-fin-tab', 'payroll');
+      await waitFor(rtiDirector.page, /Filing PAYE with HMRC/);
+      await act(rtiDirector.page, '[data-fin="rti-employer-details"]', { accountsOfficeReference: '123PA00012345', reason: 'HMRC employer registration letter' });
+      await waitFor(rtiDirector.page, /••••2345/);
+      if (/123PA00012345/.test(await view(rtiDirector.page))) throw new Error('the Accounts Office reference is on the screen');
+      await act(rtiDirector.page, '[data-fin="rti-allowance"]', { eligibilityDeclared: true, reason: 'First year as an employer' });
+      await waitFor(rtiDirector.page, /Claimed by you/);
+      await act(rtiDirector.page, `[data-fin="rti-fps-submit"][data-id="${payRun.id}"]`, { informationCorrectDeclared: true });
+      await waitFor(rtiDirector.page, /accepted by HMRC’s test service — nothing is filed/);
+    });
+    if (rtiDirector.errors.length) fail('no script errors for the director on PAYE filing', rtiDirector.errors.join('; '));
+    await rtiDirector.close();
+
+    const epsPreparer = await as(payroll, 'finance');
+    await step('payroll prepares the month’s EPS carrying the Employment Allowance, declaring no levy is due', async () => {
+      await tab(epsPreparer.page, 'data-fin-tab', 'payroll');
+      await waitFor(epsPreparer.page, /Filing PAYE with HMRC/);
+      await act(epsPreparer.page, epsButton, { levyNotDueDeclared: true });
+      await waitFor(epsPreparer.page, /claimed, not yet reported[\s\S]*prepared by you/);
+    });
+    if (epsPreparer.errors.length) fail('no script errors for payroll on the EPS', epsPreparer.errors.join('; '));
+    await epsPreparer.close();
+
+    const epsDirector = await as(director, 'finance');
+    await step('a director submits the EPS with the declaration', async () => {
+      await tab(epsDirector.page, 'data-fin-tab', 'payroll');
+      await waitFor(epsDirector.page, /Filing PAYE with HMRC/);
+      await act(epsDirector.page, `[data-fin="rti-eps-submit"][data-month="${taxMonth}"]`, { informationCorrectDeclared: true });
+      await epsDirector.page.waitForFunction(() => (document.querySelector('#view')?.textContent.match(/accepted by HMRC’s test service — nothing is filed/g) ?? []).length >= 2, null, { timeout: 15_000 });
+    });
+    if (epsDirector.errors.length) fail('no script errors for the director on the EPS', epsDirector.errors.join('; '));
+    await epsDirector.close();
+  } else {
+    process.stdout.write('skip    PAYE filing: HMRC’s rates and RTI schema are configured for 2026-27 only\n');
+  }
   transactionEngine.close();
 
   const refused = await as(driver, 'finance', '#view');

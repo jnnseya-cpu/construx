@@ -3,6 +3,8 @@ import type { EngineContext } from '../../engines/context.ts';
 import { nowIso } from './common.ts';
 import {
   findSubmission,
+  govTalkConfigured,
+  govTalkOptions,
   GovTalkTransportError,
   pollDocument,
   prepareDocument,
@@ -13,6 +15,7 @@ import {
   type GovTalkOutcome,
   type GovTalkSender,
 } from './govtalk.ts';
+import { hmrcFilingView } from './hmrcsender.ts';
 
 /**
  * One return's life with HMRC's Transaction Engine, the same for every return
@@ -49,6 +52,18 @@ export type OnlineAttempt = {
 export type InFlight = { environment: string; messageClass: string; transactionId: string; irmark: string; correlationId: string | null; pollUrl: string | null; pollIntervalSeconds: number | null; nextPollAt: string | null };
 
 export type OnlineFiling = { id: string; label: string; status: OnlineStatus; submittedBy?: string; inFlight?: InFlight; attempts: OnlineAttempt[] };
+
+/** The deployment's Transaction Engine settings, or the refusal that filing with HMRC is off. */
+export function filingOptions(ctx: EngineContext): GovTalkOptions {
+  const options = govTalkOptions();
+  if (!govTalkConfigured(options)) throw new DomainError('HMRC_FILING_OFF', hmrcFilingView(ctx).reason ?? 'Filing with HMRC is off on this deployment.', 409);
+  return options;
+}
+
+/** A filing as a reader sees it: without its ledger version. */
+export function filingView<F extends OnlineFiling>(record: F | undefined): F | null {
+  return record ? withoutVersion(record) : null;
+}
 
 /** Records the filing with HMRC's answer (or the channel's failure) on it, under the caller's event. */
 export type Answered<F> = (what: string, next: F, reason: string) => void;

@@ -327,6 +327,16 @@ export function claimCisSuffered(ctx: EngineContext, input: { payRunId: string; 
   return postSource(ctx, { source: { type: PAY_RUN, id: run.id, revision: 1, eventKind, profile: 'cis-suffered-offset-v1' }, accountingDate: isoDate(input.claimedOn, 'claimedOn'), narrative: `CIS suffered set against ${run.providerReference} PAYE (EPS ${epsReference})`, lines });
 }
 
+/** CIS suffered set against PAYE by claims (`claimCisSuffered`) dated between two days: what the EPS reports as recovered. */
+export function cisSufferedClaimed(ctx: EngineContext, from: string, to: string): number {
+  let total = 0;
+  for (const journal of postedJournals(ctx)) {
+    if (journal.source?.profile !== 'cis-suffered-offset-v1' || journal.accountingDate < from || journal.accountingDate > to) continue;
+    for (const line of journal.lines) if (line.account === PAYROLL_LIABILITIES.HMRC) total += line.debitMinor - line.creditMinor;
+  }
+  return total;
+}
+
 /** CIS withheld by customers and not yet recovered, by invoice, oldest first. */
 function sufferedBalances(ctx: EngineContext): Array<{ invoiceId: string; balanceMinor: number; firstDate: string }> {
   const balances = new Map<string, { balanceMinor: number; firstDate: string }>();
@@ -453,7 +463,8 @@ export type CisOnlineFiling = {
 };
 
 const UTR = /^[0-9]{10}$/;
-const AO_REF = /^[0-9]{3}P[A-Z][A-Z0-9]{8}$/;
+/** An Accounts Office reference: three digits, P, a letter and eight more (the PAYE scheme's, used by CIS and RTI alike). */
+export const AO_REF = /^[0-9]{3}P[A-Z][A-Z0-9]{8}$/;
 const CRN = /^(?:[A-Z]{2}[0-9]{6}|[0-9]{8})$/;
 /** HMRC's verification number: V, ten digits, and up to two letters for a subcontractor in a partnership or at the unmatched rate. */
 const VERIFICATION = /^V[0-9]{10}[A-HJ-NP-Z]{0,2}$/;

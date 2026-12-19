@@ -177,7 +177,7 @@ function requirePayroll(ctx: EngineContext, code: 'R' | 'C' | 'U') {
 }
 
 export const payrollEmployees = (ctx: EngineContext) => states<PayrollEmployee>(ctx, PAYROLL_EMPLOYEE).sort((a, b) => a.payrollId.localeCompare(b.payrollId));
-const calculations = (ctx: EngineContext) => states<PayrollCalculation>(ctx, PAYROLL_CALCULATION);
+export const calculations = (ctx: EngineContext) => states<PayrollCalculation>(ctx, PAYROLL_CALCULATION);
 
 function requireEmployee(ctx: EngineContext, id: string) {
   const found = stateOf<PayrollEmployee>(ctx, PAYROLL_EMPLOYEE, id);
@@ -675,6 +675,15 @@ export function p32(ctx: EngineContext, taxYear: string) {
   guardRead(ctx);
   requireFunction(ctx, [...P32_READERS], 'Reading the PAYE summary');
   if (!/^\d{4}-\d{2}$/.test(taxYear)) invalid('taxYear', 'A tax year, for example 2026-27');
+  return {
+    taxYear,
+    months: p32Months(ctx, taxYear),
+    note: 'Employment Allowance and recoveries of statutory payments are claimed on the EPS and are not deducted here.',
+  };
+}
+
+/** The P32's months, for the callers that have already checked who is reading (the P32 itself and the EPS that ties to it). */
+export function p32Months(ctx: EngineContext, taxYear: string) {
   const months = new Map<string, { taxMonth: number; startsOn: string; endsOn: string; dueOn: string; taxMinor: number; studentLoanMinor: number; postgraduateLoanMinor: number; employeeNicMinor: number; employerNicMinor: number; runs: string[] }>();
   for (const calc of calculations(ctx).filter((entry) => entry.taxYear === taxYear && stateOf<PayRun>(ctx, PAY_RUN, entry.payRunId)?.status === 'POSTED')) {
     const month = taxMonthOf(calc.payDate);
@@ -690,11 +699,7 @@ export function p32(ctx: EngineContext, taxYear: string) {
     row.runs.push(calc.payRunId);
     months.set(key, row);
   }
-  return {
-    taxYear,
-    months: [...months.values()].sort((a, b) => a.startsOn.localeCompare(b.startsOn)).map((row) => ({ ...row, dueToHmrcMinor: row.taxMinor + row.studentLoanMinor + row.postgraduateLoanMinor + row.employeeNicMinor + row.employerNicMinor })),
-    note: 'Employment Allowance and recoveries of statutory payments are claimed on the EPS and are not deducted here.',
-  };
+  return [...months.values()].sort((a, b) => a.startsOn.localeCompare(b.startsOn)).map((row) => ({ ...row, dueToHmrcMinor: row.taxMinor + row.studentLoanMinor + row.postgraduateLoanMinor + row.employeeNicMinor + row.employerNicMinor }));
 }
 
 // ------------------------------------------------------------------ payslips

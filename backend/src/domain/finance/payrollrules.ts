@@ -69,8 +69,12 @@ export type PayeYear = {
   studentLoans: Record<StudentLoanPlan, { annualThresholdMinor: number }> & { rateBp: number };
   postgraduateLoan: { annualThresholdMinor: number; rateBp: number };
   pension: Record<PayFrequency, PensionBand>;
+  /** The most Employment Allowance HMRC sets against the year's employer Class 1 NIC (claimed on the EPS). */
+  employmentAllowanceMinor: number;
+  /** The annual pay bill above which Apprenticeship Levy is due, reported on the EPS. */
+  apprenticeshipLevyPayBillMinor: number;
   /** Where each family of figures was read. */
-  sources: Record<'incomeTax' | 'scotland' | 'wales' | 'nic' | 'studentLoans' | 'pension' | 'overridingLimit', string>;
+  sources: Record<'incomeTax' | 'scotland' | 'wales' | 'nic' | 'studentLoans' | 'pension' | 'overridingLimit' | 'employmentAllowance' | 'apprenticeshipLevy', string>;
 };
 
 const weekly2627: NicThresholds = { lel: 129_00, pt: 242_00, st: 96_00, uel: 967_00, ust: 967_00, aust: 967_00, vust: 967_00 };
@@ -133,6 +137,8 @@ export const PAYE_YEARS: readonly PayeYear[] = [
       FOUR_WEEKLY: { lower: 480_00, upper: 3_867_00, trigger: 768_00 },
       MONTHLY: { lower: 520_00, upper: 4_189_00, trigger: 833_00 },
     },
+    employmentAllowanceMinor: 10_500_00,
+    apprenticeshipLevyPayBillMinor: 3_000_000_00,
     sources: {
       incomeTax: 'https://www.gov.uk/guidance/rates-and-thresholds-for-employers-2026-to-2027',
       scotland: 'https://www.gov.uk/scottish-income-tax and https://www.gov.scot/publications/scottish-rate-resolution-2026-2027-draft-motion-explanatory-note/pages/3/',
@@ -141,6 +147,8 @@ export const PAYE_YEARS: readonly PayeYear[] = [
       studentLoans: 'https://www.gov.uk/guidance/rates-and-thresholds-for-employers-2026-to-2027 (Plan 1 £26,900, Plan 2 £29,385, Plan 4 £33,795, Plan 5 £25,000, postgraduate £21,000; 9% and 6%)',
       pension: 'https://www.gov.uk/government/publications/review-of-the-automatic-enrolment-earnings-trigger-and-qualifying-earnings-band-for-202627 and The Pensions Regulator, earnings thresholds',
       overridingLimit: 'Income Tax (PAYE) Regulations 2003 reg. 23(5) as amended by SI 2014/2689: tax deducted from a payment never exceeds 50% of it, whatever the code',
+      employmentAllowance: 'https://www.gov.uk/claim-employment-allowance/eligibility (£10,500 for 2025-26 onward; not where a company’s only employee paid above the secondary threshold is its sole director)',
+      apprenticeshipLevy: 'https://www.gov.uk/guidance/pay-apprenticeship-levy (0.5% of an annual pay bill over £3 million, connected companies and charities counted together, reported and paid monthly through the EPS)',
     },
   },
 ];

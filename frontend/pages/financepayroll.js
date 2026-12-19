@@ -13,7 +13,14 @@ import { parseAllocations } from './financeclose.js';
  * figures map onto the books. Individual pay is the payroll function's alone,
  * so a person without it is shown the platform's refusal and nothing else. A
  * calculated or pulled run goes to the Pay runs tab for the controller to
- * approve. Nothing here submits anything to HMRC.
+ * approve.
+ *
+ * An approved calculated run's Full Payment Submission, and a tax month's
+ * Employer Payment Summary, are filed with HMRC from here (`rti.ts`) where
+ * the deployment files through HMRC's Transaction Engine: payroll prepares, a
+ * director who did not prepare it submits with the declaration on screen, and
+ * HMRC's answer is shown as HMRC gave it. The director sees totals, never the
+ * lines. Nothing here claims HMRC recognises the platform.
  */
 
 export const PAYROLL_TABS = [['payroll', 'Payroll']];
@@ -23,7 +30,8 @@ const settle = (promise) => promise.then((value) => value, (error) => ({ error }
 const refused = (error) => notice(error.message ?? String(error), error.status === 403 ? 'warn' : 'err');
 const pounds = (minor) => (minor === null || minor === undefined ? '—' : exact(minor));
 const today = () => new Date().toISOString().slice(0, 10);
-const TONE = { ACTIVE: 'ok', LEFT: 'neutral', IMPORTED: 'warn', POSTED: 'ok', REJECTED: 'bad', FETCHED: 'warn', CONFIRMED: 'ok', DISCARDED: 'neutral', CONNECTED: 'ok', DISCONNECTED: 'neutral' };
+const TONE = { ACTIVE: 'ok', LEFT: 'neutral', IMPORTED: 'warn', POSTED: 'ok', REJECTED: 'bad', FETCHED: 'warn', CONFIRMED: 'ok', DISCARDED: 'neutral', CONNECTED: 'ok', DISCONNECTED: 'neutral', PREPARED: 'warn', PENDING: 'warn', UNANSWERED: 'warn', ACCEPTED: 'ok', TEST_ACCEPTED: 'info', UNSENT: 'neutral', NOT_RECEIVED: 'neutral' };
+const nameOf = (view, id) => (!id ? '—' : id === view.me ? 'you' : (view.people.find((person) => person.id === id)?.name ?? 'another person'));
 const status = (value) => badge(humanise(value).toLowerCase(), TONE[value] ?? 'neutral');
 const FREQUENCIES = ['WEEKLY', 'FORTNIGHTLY', 'FOUR_WEEKLY', 'MONTHLY'];
 const NIC_LETTERS = { A: 'A — standard', B: 'B — married woman’s reduced rate', C: 'C — over State Pension age', H: 'H — apprentice under 25', J: 'J — deferred', M: 'M — under 21', V: 'V — veteran, first job since service', X: 'X — no NIC due', Z: 'Z — under 21, deferred' };
@@ -43,13 +51,14 @@ let xeroRuns = null;
 let xeroChoice = null;
 
 export async function loadPayroll() {
-  const [employees, providers, p32, fps] = await Promise.all([
+  const [employees, providers, p32, fps, rti] = await Promise.all([
     settle(api.get('/v1/finance/payroll/employees')),
     settle(api.get('/v1/finance/payroll/providers')),
     settle(api.get(`/v1/finance/payroll/p32?taxYear=${encodeURIComponent(p32Year)}`)),
     fpsRun ? settle(api.get(`/v1/finance/pay-runs/${encodeURIComponent(fpsRun)}/employee-lines`)) : null,
+    settle(api.get(`/v1/finance/payroll/rti?taxYear=${encodeURIComponent(p32Year)}`)),
   ]);
-  return { employees, providers, p32, fps };
+  return { employees, providers, p32, fps, rti };
 }
 
 function employeesSection(data, may, view) {
@@ -113,7 +122,7 @@ function runsSection(data) {
 function fpsSection(fps) {
   if (fps.error) return refused(fps.error);
   return html`<h3 style="margin:14px 0 4px">Lines for the Full Payment Submission — ${fpsRun}</h3>
-    <p class="metric-sub">What an FPS reports for each employee, as calculated. Submitting it to HMRC is not done here.</p>
+    <p class="metric-sub">What the FPS reports for each employee, as calculated. It is filed with HMRC from “Filing PAYE with HMRC” below.</p>
     ${table({
       headers: ['Employee', 'Identity', 'Period', 'Code and NIC', 'Earnings bands', 'Year to date'],
       rows: fps.lines.map((line) => [
@@ -202,8 +211,89 @@ function providersSection(data, may, view) {
   </section>`;
 }
 
+/** HMRC's answers to one FPS or EPS, as HMRC gave them. */
+function attemptsTable(filing, view) {
+  if (!filing?.attempts?.length) return '';
+  return table({
+    headers: ['When', 'By', 'Service', 'Answer', 'Transaction', 'What HMRC said'],
+    rows: filing.attempts.map((attempt) => [
+      new Date(attempt.at).toLocaleString('en-GB'),
+      nameOf(view, attempt.by),
+      humanise(attempt.environment),
+      status(attempt.status),
+      attempt.transactionId,
+      attempt.errors?.length ? attempt.errors.map((entry) => `${entry.number ? `${entry.number}: ` : ''}${entry.text}${entry.location ? ` (${entry.location})` : ''}`).join(' · ') : (attempt.receipt?.messages ?? []).join(' · ') || attempt.note || '—',
+    ]),
+  });
+}
+
+/** What the person may do next with one FPS or EPS, and what it is waiting for. */
+function filingState(filing, view) {
+  if (!filing) return badge('not prepared', 'neutral');
+  return html`${status(filing.status)}${filing.status === 'PREPARED' ? html`<div class="sub">prepared by ${nameOf(view, filing.preparedBy)}; a director who did not prepare it submits it</div>` : ''}${filing.status === 'PENDING' ? html`<div class="sub">HMRC asked to be asked again after ${filing.inFlight?.nextPollAt ? new Date(filing.inFlight.nextPollAt).toLocaleTimeString('en-GB') : 'a short interval'}</div>` : ''}${filing.status === 'UNANSWERED' ? html`<div class="sub">HMRC’s answer did not arrive: checking asks HMRC whether it holds it, before anything is sent again</div>` : ''}${filing.status === 'TEST_ACCEPTED' ? html`<div class="sub">accepted by HMRC’s test service — nothing is filed</div>` : ''}`;
+}
+
+function rtiSection(data, may, view) {
+  const rti = data.rti;
+  if (!rti) return '';
+  if (rti.error) return html`<section class="card" style="margin-bottom:14px" aria-labelledby="fin-rti-h"><h2 id="fin-rti-h">Filing PAYE with HMRC</h2>${refused(rti.error)}</section>`;
+  const preparer = may.create && holds(view, 'PAYROLL');
+  const submitter = may.approve && holds(view, 'DIRECTOR');
+  const checker = may.update && holds(view, 'DIRECTOR', 'PAYROLL');
+  const referencer = may.update && holds(view, 'TAX', 'DIRECTOR');
+  const ready = rti.available && rti.schemaKnown && rti.payeRegistered && rti.employer && rti.sender;
+  const inFlight = (filing) => filing && (filing.status === 'PENDING' || filing.status === 'UNANSWERED');
+  const actions = (filing, kind, attrs, canPrepare) => html`${canPrepare && preparer && rti.available && !inFlight(filing) && filing?.status !== 'ACCEPTED' ? html`<button class="btn sm" data-fin="rti-${kind}-prepare" ${attrs}>${filing ? 'Prepare again' : 'Prepare for HMRC'}</button>` : ''}${
+    submitter && ready && filing?.status === 'PREPARED' && filing.preparedBy !== view.me ? html` <button class="btn sm" data-fin="rti-${kind}-submit" ${attrs} data-hash="${filing.contentHash}">Submit to HMRC</button>` : ''
+  }${checker && rti.available && inFlight(filing) ? html` <button class="btn sm" data-fin="rti-${kind}-check" ${attrs}>Check HMRC’s answer</button>` : ''}`;
+  return html`<section class="card" style="margin-bottom:14px" aria-labelledby="fin-rti-h">
+    <h2 id="fin-rti-h">Filing PAYE with HMRC — ${rti.taxYear} ${rti.available ? badge(rti.environmentLabel, rti.environment === 'live' ? 'ok' : 'info') : badge('off', 'neutral')}</h2>
+    <p class="metric-sub">${rti.available ? `${rti.recognition}${rti.environment === 'live' ? '' : ' In HMRC’s test service an accepted submission is a test result: nothing is filed.'}` : rti.reason} Each approved run calculated here has a Full Payment Submission, due on or before its pay date; a run imported from a provider is reported by that provider. The Employer Payment Summary reports a month with no payment, a period of inactivity, the Employment Allowance claim, CIS suffered and the final submission for the year. Statutory payments are not paid through payroll here, so nothing is recovered and no NIC compensation is claimed. Apprenticeship Levy is not calculated: an EPS is refused once the pay bill passes ${pounds(rti.months[0]?.levy.thresholdMinor ?? null)}.</p>
+    ${rti.schemaKnown ? '' : notice(`HMRC’s RTI schema for ${rti.taxYear} is not configured here, so nothing for that year is filed from CONSTRUX.`, 'warn')}
+    ${table({
+      headers: ['', 'Held', ''],
+      rows: [
+        ['PAYE employer reference', rti.payeRegistered ? 'Recorded and verified (Tax registrations)' : 'Not verified: record it under tax registrations and have a second person verify it', ''],
+        ['Accounts Office reference', rti.employer ? html`${rti.employer.aoRefMasked}<div class="sub">set by ${nameOf(view, rti.employer.setBy)} ${date(rti.employer.setAt.slice(0, 10))}</div>` : 'Not recorded', referencer ? html`<button class="btn quiet sm" data-fin="rti-employer-details">${rti.employer ? 'Replace' : 'Record'}</button>` : ''],
+        ['Government Gateway sign-in', rti.sender ? `${rti.sender.userIdMasked} as ${rti.sender.capacity.toLowerCase()}` : 'None: a director enters it on the CIS tab’s filing panel', ''],
+        ['Employment Allowance', rti.allowance ? html`Claimed by ${nameOf(view, rti.allowance.claimedBy)} ${date(rti.allowance.claimedAt.slice(0, 10))}<div class="sub">${rti.allowance.declaration}</div>` : 'Not claimed for this tax year', !rti.allowance && submitter && rti.ratesConfigured ? html`<button class="btn quiet sm" data-fin="rti-allowance">Claim</button>` : ''],
+      ],
+    })}
+    <h3 style="margin:14px 0 4px">Full Payment Submissions</h3>
+    ${table({
+      headers: ['Run', 'Paid', 'People', 'Run status', 'FPS', ''],
+      empty: 'No run calculated here in this tax year',
+      rows: rti.runs.map((run) => [
+        html`${run.payRunId}<div class="sub">${humanise(run.frequency).toLowerCase()} period ${run.taxPeriod}</div>`,
+        html`${date(run.payDate)}${run.late && !(run.fps && (run.fps.status === 'ACCEPTED' || run.fps.status === 'TEST_ACCEPTED')) ? html`<div class="sub">after the pay date: a late reporting reason is needed</div>` : ''}`,
+        String(run.headcount),
+        status(run.runStatus),
+        html`${filingState(run.fps, view)}${run.fps?.lateReason ? html`<div class="sub">late reason ${run.fps.lateReason}: ${rti.lateReasons[run.fps.lateReason]}</div>` : ''}${run.fps ? html`<div class="sub">tax ${pounds(run.fps.totals.taxMinor)} · employee NIC ${pounds(run.fps.totals.employeeNicMinor)} · employer NIC ${pounds(run.fps.totals.employerNicMinor)}</div>` : ''}`,
+        actions(run.fps, 'fps', html`data-id="${run.payRunId}" data-lines="${run.linesHash}" data-late="${run.late ? '1' : ''}"`, run.runStatus === 'POSTED'),
+      ]),
+    })}
+    ${rti.runs.filter((run) => run.fps?.attempts?.length).map((run) => html`<h4 style="margin:10px 0 4px">HMRC’s answers — FPS for ${run.payRunId}</h4>${attemptsTable(run.fps, view)}`)}
+    <h3 style="margin:14px 0 4px">Employer Payment Summaries</h3>
+    ${table({
+      headers: ['Tax month', 'P32 due', 'Paid in month', 'CIS suffered to date', 'Employment Allowance', 'EPS', ''],
+      align: ['', 'right', '', 'right', '', '', ''],
+      empty: rti.ratesConfigured ? 'No tax month of this year has begun' : 'HMRC’s rates for this tax year are not configured here',
+      rows: rti.months.map((month) => [
+        html`${month.taxMonth}<div class="sub">${date(month.startsOn)} – ${date(month.endsOn)}</div>`,
+        pounds(month.p32.dueToHmrcMinor),
+        month.paidInMonth.length ? month.paidInMonth.map((run) => date(run.payDate)).join(', ') : 'No payment',
+        pounds(month.cisSufferedYtdMinor),
+        month.employmentAllowance ? html`${month.employmentAllowance.reported ? 'reported to HMRC' : 'claimed, not yet reported'}<div class="sub">at most ${pounds(month.employmentAllowance.setAgainstSoFarAtMostMinor)} of ${pounds(month.employmentAllowance.maximumMinor)} against employer NIC so far</div>` : '—',
+        html`${filingState(month.eps, view)}${month.eps ? html`<div class="sub">${[month.eps.noPayment ? 'no payment' : '', month.eps.inactivity ? `inactive ${date(month.eps.inactivity.from)} – ${date(month.eps.inactivity.to)}` : '', month.eps.employmentAllowance ? 'Employment Allowance' : '', month.eps.cisSufferedYtdMinor ? `CIS suffered ${pounds(month.eps.cisSufferedYtdMinor)}` : '', month.eps.finalForYear ? 'final for the year' : ''].filter(Boolean).join(' · ')}</div>` : ''}${month.levy.over ? html`<div class="sub">pay bill over the levy threshold: not filed from here</div>` : ''}`,
+        actions(month.eps, 'eps', html`data-year="${month.taxYear}" data-month="${month.taxMonth}" data-nopay="${month.paidInMonth.length ? '' : '1'}"`, !month.levy.over),
+      ]),
+    })}
+    ${rti.months.filter((month) => month.eps?.attempts?.length).map((month) => html`<h4 style="margin:10px 0 4px">HMRC’s answers — EPS for month ${month.taxMonth}</h4>${attemptsTable(month.eps, view)}`)}
+  </section>`;
+}
+
 export function payrollView(data, may, view) {
-  return html`${employeesSection(data, may, view)}${runsSection(data)}${p32Section(data)}${providersSection(data, may, view)}`;
+  return html`${employeesSection(data, may, view)}${runsSection(data)}${p32Section(data)}${rtiSection(data, may, view)}${providersSection(data, may, view)}`;
 }
 
 /** Pay lines as typed: `payroll id | pay | hours`; pay `2500` or `basic 2500; overtime 120.50`; hours `Project A 120; office 40`. */
@@ -248,7 +338,102 @@ export function payrollCommands(data, view) {
   const drafts = data.providers && !data.providers.error ? data.providers.drafts : [];
   const draftOf = (button) => drafts.find((draft) => draft.id === button.dataset.id);
   const people = (view.people ?? []).map((person) => ({ value: person.id, label: person.name }));
+  const rti = data.rti && !data.rti.error ? data.rti : null;
+  const runOf = (button) => rti?.runs.find((run) => run.payRunId === button.dataset.id);
+  const monthOf = (button) => rti?.months.find((month) => String(month.taxMonth) === button.dataset.month);
   return {
+    'rti-employer-details': () => ({
+      title: 'The PAYE scheme’s Accounts Office reference',
+      intent: 'As HMRC’s letter registering the company as an employer gives it. It is sealed and shown masked; the FPS and EPS carry it.',
+      path: '/v1/finance/payroll/rti/employer-details',
+      submitLabel: 'Record',
+      fields: [
+        { name: 'accountsOfficeReference', label: 'Accounts Office reference (e.g. 123PA00012345)', type: 'text' },
+        { name: 'reason', label: 'Where it comes from', type: 'text' },
+      ],
+    }),
+    'rti-allowance': () => ({
+      title: `Claim the Employment Allowance for ${rti?.taxYear ?? ''}`,
+      intent: 'Claimed once a tax year by a director. HMRC sets it against the employer NIC; the next EPS carries the claim.',
+      path: '/v1/finance/payroll/rti/employment-allowance',
+      submitLabel: 'Claim',
+      fields: [
+        { name: 'eligibilityDeclared', label: 'I declare the company is eligible this tax year: it is not a company whose only employee paid above the secondary threshold is its sole director, it does not do more than half its work in the public sector (unless a charity), and no connected company claims the allowance', type: 'checkbox' },
+        { name: 'reason', label: 'Why', type: 'text' },
+      ],
+      transform: (v) => ({ taxYear: rti?.taxYear, eligibilityDeclared: Boolean(v.eligibilityDeclared), reason: v.reason }),
+    }),
+    'rti-fps-prepare': (button) => ({
+      title: `Prepare the FPS for ${button.dataset.id}`,
+      intent: 'From the run’s lines as calculated and approved. A director who did not prepare it submits it to HMRC.',
+      path: `/v1/finance/pay-runs/${encodeURIComponent(button.dataset.id)}/fps/preparation`,
+      submitLabel: 'Prepare',
+      fields: [
+        ...(button.dataset.late
+          ? [{ name: 'lateReason', label: 'Late reporting reason (the pay date has passed)', type: 'select', options: Object.entries(rti?.lateReasons ?? {}).map(([value, label]) => ({ value, label: `${value} — ${label}` })) }]
+          : []),
+        { name: 'irregular', label: 'Employees paid irregularly (payroll ids, comma separated; blank for none)', type: 'text', required: false },
+      ],
+      transform: (v) => ({
+        linesHash: button.dataset.lines,
+        ...(v.lateReason ? { lateReason: v.lateReason } : {}),
+        irregularEmployeeIds: String(v.irregular ?? '').split(',').map((entry) => entry.trim()).filter(Boolean).map((entry) => employees.find((employee) => employee.payrollId === entry)?.id ?? entry),
+      }),
+    }),
+    'rti-fps-submit': (button) => {
+      const run = runOf(button);
+      return {
+        title: `Submit the FPS for ${button.dataset.id} to HMRC`,
+        intent: `Sent to ${rti?.environmentLabel ?? 'HMRC'} under the company’s Government Gateway sign-in. HMRC’s answer is recorded whatever it is.`,
+        path: `/v1/finance/pay-runs/${encodeURIComponent(button.dataset.id)}/fps/submission`,
+        submitLabel: 'Submit to HMRC',
+        brief: run?.fps ? String(html`Paid ${run.payDate} · ${run.fps.headcount} employee(s) · taxable pay ${exact(run.fps.totals.taxablePayMinor)} · tax ${exact(run.fps.totals.taxMinor)} · employee NIC ${exact(run.fps.totals.employeeNicMinor)} · employer NIC ${exact(run.fps.totals.employerNicMinor)}${run.fps.lateReason ? ` · late reason ${run.fps.lateReason}` : ''}`) : '',
+        fields: [{ name: 'informationCorrectDeclared', label: 'I declare that the information given on this FPS is correct and complete to the best of my knowledge and belief', type: 'checkbox' }],
+        transform: (v) => ({ contentHash: button.dataset.hash, informationCorrectDeclared: Boolean(v.informationCorrectDeclared) }),
+      };
+    },
+    'rti-fps-check': (button) => ({
+      title: 'Check HMRC’s answer',
+      intent: 'Asks HMRC about the FPS sent from here — never sooner than HMRC asked — and records what it says.',
+      path: `/v1/finance/pay-runs/${encodeURIComponent(button.dataset.id)}/fps/check`,
+      submitLabel: 'Ask HMRC',
+      fields: [],
+    }),
+    'rti-eps-prepare': (button) => {
+      const month = monthOf(button);
+      return {
+        title: `Prepare the EPS for ${button.dataset.year} month ${button.dataset.month}`,
+        intent: `CIS suffered to date (${pounds(month?.cisSufferedYtdMinor ?? 0)}) and an Employment Allowance claim not yet reported are carried as recorded. A director who did not prepare it submits it to HMRC.`,
+        path: `/v1/finance/payroll/rti/eps/${encodeURIComponent(button.dataset.year)}/${encodeURIComponent(button.dataset.month)}/preparation`,
+        submitLabel: 'Prepare',
+        fields: [
+          ...(button.dataset.nopay ? [{ name: 'noPayment', label: 'No employees were paid in this tax month', type: 'checkbox', required: false }] : []),
+          { name: 'inactivityMonths', label: 'Months ahead with no employees paid (0 for none, up to 6)', type: 'number', step: '1', required: false, value: '0' },
+          ...(button.dataset.month === '12' ? [{ name: 'finalForYear', label: 'This is the final submission for the tax year', type: 'checkbox', required: false }] : []),
+          { name: 'levyNotDueDeclared', label: `The company, with any company or charity connected with it, has an annual pay bill of no more than ${pounds(month?.levy.thresholdMinor ?? null)}: no Apprenticeship Levy is due`, type: 'checkbox' },
+        ],
+        transform: (v) => ({ noPayment: Boolean(v.noPayment), inactivityMonths: Number(v.inactivityMonths || 0), finalForYear: Boolean(v.finalForYear), levyNotDueDeclared: Boolean(v.levyNotDueDeclared) }),
+      };
+    },
+    'rti-eps-submit': (button) => {
+      const eps = monthOf(button)?.eps;
+      return {
+        title: `Submit the EPS for ${button.dataset.year} month ${button.dataset.month} to HMRC`,
+        intent: `Sent to ${rti?.environmentLabel ?? 'HMRC'} under the company’s Government Gateway sign-in. HMRC’s answer is recorded whatever it is.`,
+        path: `/v1/finance/payroll/rti/eps/${encodeURIComponent(button.dataset.year)}/${encodeURIComponent(button.dataset.month)}/submission`,
+        submitLabel: 'Submit to HMRC',
+        brief: eps ? String(html`${[eps.noPayment ? 'No payment this month' : '', eps.inactivity ? `Inactive ${eps.inactivity.from} to ${eps.inactivity.to}` : '', eps.employmentAllowance ? 'Employment Allowance claimed' : '', eps.cisSufferedYtdMinor ? `CIS suffered to date ${exact(eps.cisSufferedYtdMinor)}` : '', eps.finalForYear ? 'Final submission for the year' : ''].filter(Boolean).join(' · ')} · P32 due ${exact(eps.p32.dueToHmrcMinor)}`) : '',
+        fields: [{ name: 'informationCorrectDeclared', label: 'I declare that the information given on this EPS is correct and complete to the best of my knowledge and belief', type: 'checkbox' }],
+        transform: (v) => ({ contentHash: button.dataset.hash, informationCorrectDeclared: Boolean(v.informationCorrectDeclared) }),
+      };
+    },
+    'rti-eps-check': (button) => ({
+      title: 'Check HMRC’s answer',
+      intent: 'Asks HMRC about the EPS sent from here — never sooner than HMRC asked — and records what it says.',
+      path: `/v1/finance/payroll/rti/eps/${encodeURIComponent(button.dataset.year)}/${encodeURIComponent(button.dataset.month)}/check`,
+      submitLabel: 'Ask HMRC',
+      fields: [],
+    }),
     'payroll-employee-add': () => ({
       title: 'Add an employee to payroll',
       intent: 'As HMRC holds them. The starting code comes from the P45 of this tax year or the starter checklist statement: A the emergency code, B the emergency code week 1/month 1, C BR, none 0T week 1/month 1.',

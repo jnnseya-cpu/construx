@@ -1123,6 +1123,13 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   // a pulled run's draft holds the provider's figures before payroll confirms.
   FinancePayrollProvider: { area: 'FINANCE', sensitivity: 'LEGAL_L4', ownRoutesOnly: true },
   FinancePayrollProviderDraft: { area: 'FINANCE', sensitivity: 'LEGAL_L4', ownRoutesOnly: true },
+  // PAYE filing with HMRC: the scheme's sealed Accounts Office reference, the
+  // Employment Allowance claim and each FPS and EPS with HMRC's answers — read
+  // through the RTI routes by payroll, the directors, the controller and tax.
+  FinanceRtiEmployerDetails: { area: 'FINANCE', sensitivity: 'LEGAL_L4', ownRoutesOnly: true },
+  FinanceRtiAllowanceClaim: { area: 'FINANCE', sensitivity: 'LEGAL_L4', ownRoutesOnly: true },
+  FinanceRtiFps: { area: 'FINANCE', sensitivity: 'LEGAL_L4', ownRoutesOnly: true },
+  FinanceRtiEps: { area: 'FINANCE', sensitivity: 'LEGAL_L4', ownRoutesOnly: true },
 };
 
 export function classifyEntity(refType: string): EntityClassification | undefined {

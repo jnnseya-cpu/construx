@@ -433,6 +433,7 @@ import * as finP2p from '../domain/finance/p2p.ts';
 import * as finReceivables from '../domain/finance/receivables.ts';
 import * as finRevenue from '../domain/finance/revenue.ts';
 import * as finReports from '../domain/finance/reports.ts';
+import * as finRti from '../domain/finance/rti.ts';
 import * as finSetup from '../domain/finance/setup.ts';
 import * as riskOverrides from '../domain/commercialrisk/overrides.ts';
 import * as riskPricing from '../domain/commercialrisk/pricing.ts';
@@ -2208,6 +2209,10 @@ const FINANCE_PERSONAL = new Set([
   'FinancePayrollCalculation',
   'FinancePayrollProviderDraft',
   'FinanceCisFilingDetails',
+  'FinanceRtiEmployerDetails',
+  'FinanceRtiAllowanceClaim',
+  'FinanceRtiFps',
+  'FinanceRtiEps',
 ]);
 const CREDENTIAL_BEARING = new Set(['WebhookSubscription', 'ApiKey', 'IdentityProvider', 'ScimToken', 'Device', 'Passkey', 'Authenticator', 'BidOnBid', 'BidOnEngagement', 'FinancePayrollProvider', 'FinanceHmrcSender']);
 
@@ -14328,6 +14333,74 @@ export const ROUTES: Route[] = [
     readOnly: true,
     description: 'The employer’s PAYE summary for a tax year by tax month, from posted calculated runs: tax, loans, employee and employer NIC, and what is due to HMRC by the 22nd',
     handler: (platform, ctx) => finPaye.p32(tenantContext(platform, ctx), ctx.query.get('taxYear') ?? ''),
+  },
+  // ------------------------------------- PAYE filed with HMRC (rti.ts, RTI)
+  //
+  // The FPS and EPS through HMRC's Transaction Engine. Payroll prepares; a
+  // director who did not prepare it submits; the director never reads the
+  // lines, which the document is built from server-side.
+  {
+    method: 'GET',
+    pattern: '/v1/finance/payroll/rti',
+    readOnly: true,
+    description: 'PAYE filing with HMRC for a tax year: each calculated run’s FPS and each tax month’s EPS with HMRC’s answers, the P32 each EPS adjusts, the Employment Allowance claim and the Accounts Office reference (masked) — totals only, never anybody’s pay',
+    handler: (platform, ctx) => finRti.rtiOverview(tenantContext(platform, ctx), ctx.query.get('taxYear') ?? ''),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/payroll/rti/employer-details',
+    description: 'Record the PAYE scheme’s Accounts Office reference for the FPS and EPS; it is sealed and shown masked',
+    schema: { type: 'object', required: ['accountsOfficeReference', 'reason'], properties: { accountsOfficeReference: { type: 'string', minLength: 13, maxLength: 16 }, reason: { type: 'string', minLength: 5, maxLength: 500 } }, additionalProperties: false },
+    handler: (platform, ctx) => finRti.setRtiEmployerDetails(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/payroll/rti/employment-allowance',
+    description: 'Claim the Employment Allowance for a tax year: a director, with the eligibility declaration; the next EPS carries the claim to HMRC',
+    schema: { type: 'object', required: ['taxYear', 'eligibilityDeclared', 'reason'], properties: { taxYear: { type: 'string', minLength: 7, maxLength: 7 }, eligibilityDeclared: { type: 'boolean' }, reason: { type: 'string', minLength: 5, maxLength: 500 } }, additionalProperties: false },
+    handler: (platform, ctx) => finRti.claimEmploymentAllowance(tenantContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/pay-runs/:payRunId/fps/preparation',
+    description: 'Prepare an approved calculated run’s Full Payment Submission against the lines read, with HMRC’s late reporting reason if it is after the pay date (payroll only)',
+    schema: { type: 'object', required: ['linesHash'], properties: { linesHash: { type: 'string', minLength: 10, maxLength: 200 }, lateReason: { type: ['string', 'null'], maxLength: 1 }, irregularEmployeeIds: { type: 'array', maxItems: 500, items: { type: 'string', minLength: 1, maxLength: 40 } } }, additionalProperties: false },
+    handler: (platform, ctx) => finRti.prepareFps(tenantContext(platform, ctx), ctx.params.payRunId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/pay-runs/:payRunId/fps/submission',
+    description: 'Submit the prepared FPS to HMRC through its Transaction Engine: a director who did not prepare it, declaring the information correct; HMRC’s answer is recorded',
+    schema: { type: 'object', required: ['contentHash', 'informationCorrectDeclared'], properties: { contentHash: { type: 'string', minLength: 10, maxLength: 200 }, informationCorrectDeclared: { type: 'boolean' } }, additionalProperties: false },
+    handler: (platform, ctx) => finRti.submitFps(tenantContext(platform, ctx), ctx.params.payRunId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/pay-runs/:payRunId/fps/check',
+    description: 'Ask HMRC for its answer to an FPS sent from here — not before the interval HMRC gave — or find it by its transaction where the answer was lost',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => finRti.checkFps(tenantContext(platform, ctx), ctx.params.payRunId as string),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/payroll/rti/eps/:taxYear/:taxMonth/preparation',
+    description: 'Prepare a tax month’s Employer Payment Summary: no payment for the month, a period of inactivity, the Employment Allowance claim, CIS suffered to date and the final submission for the year, with the declaration that no Apprenticeship Levy is due (payroll only)',
+    schema: { type: 'object', required: ['levyNotDueDeclared'], properties: { noPayment: { type: 'boolean' }, inactivityMonths: { type: 'integer', minimum: 0, maximum: 6 }, finalForYear: { type: 'boolean' }, levyNotDueDeclared: { type: 'boolean' } }, additionalProperties: false },
+    handler: (platform, ctx) => finRti.prepareEps(tenantContext(platform, ctx), ctx.params.taxYear as string, Number(ctx.params.taxMonth), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/payroll/rti/eps/:taxYear/:taxMonth/submission',
+    description: 'Submit the prepared EPS to HMRC through its Transaction Engine: a director who did not prepare it, declaring the information correct; HMRC’s answer is recorded',
+    schema: { type: 'object', required: ['contentHash', 'informationCorrectDeclared'], properties: { contentHash: { type: 'string', minLength: 10, maxLength: 200 }, informationCorrectDeclared: { type: 'boolean' } }, additionalProperties: false },
+    handler: (platform, ctx) => finRti.submitEps(tenantContext(platform, ctx), ctx.params.taxYear as string, Number(ctx.params.taxMonth), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/payroll/rti/eps/:taxYear/:taxMonth/check',
+    description: 'Ask HMRC for its answer to an EPS sent from here — not before the interval HMRC gave — or find it by its transaction where the answer was lost',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => finRti.checkEps(tenantContext(platform, ctx), ctx.params.taxYear as string, Number(ctx.params.taxMonth)),
   },
   {
     method: 'POST',

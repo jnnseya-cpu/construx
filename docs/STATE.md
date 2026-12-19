@@ -43807,3 +43807,169 @@ that company alone, to prove the whole path against the stand-in.
 
 **Also:** the Companies House authentication code field is now a password
 field, never prefilled.
+
+## 2026-12 PAYE Real Time Information: the FPS and the EPS filed through the Transaction Engine
+
+The CIS section's "not built: RTI (FPS/EPS) on this transport" is now built,
+for runs calculated here, as follows.
+
+**One state machine.** The FPS and the EPS are filed through the same shared
+submission life as the CIS return and the CT600: `hmrcfiling.ts` (sent once
+under a TransactionID on the record before anything leaves, HMRC's answer
+recorded whatever it is, polled no sooner than HMRC said, a lost answer found
+by its TransactionID, TEST_ACCEPTED vs ACCEPTED). No second state machine is
+added. Two helpers the RTI module needed are added there rather than beside
+it: `filingOptions` (the Transaction Engine settings, or HMRC_FILING_OFF) and
+`filingView` (a filing without its ledger version). The FPS and EPS keep
+their own record types and their own literal event types.
+
+**What is built** (`backend/src/domain/finance/rti.ts`, routes under
+`/v1/finance/payroll/rti` and `/v1/finance/pay-runs/:payRunId/fps/*`, the
+"Filing with HMRC" part of `frontend/pages/financepayroll.js`):
+
+- **Employer references.** The PAYE reference (office number and PAYE
+  reference) is the verified `PAYE` registration in `setup.ts`. The Accounts
+  Office reference is entered by TAX or a director, sealed and shown masked.
+  It is stored apart from the CIS contractor's AO reference, which is a
+  known duplication. A company with both schemes types it twice. The schemes
+  can differ, so neither is copied into the other silently.
+- **FPS, per approved calculated run.** PAYROLL prepares against the hash of
+  the run's lines. It is refused, in this order, for:
+  - a run imported from a provider (that provider files it);
+  - a run not approved;
+  - stale lines;
+  - a tax year with no known schema;
+  - no verified PAYE registration;
+  - an FPS in flight, or one already accepted;
+  - an earlier posted run of the year with no FPS accepted (each FPS carries
+    the year to date);
+  - anything payroll refuses: Plan 5 (below) and a director appointed in the
+    year.
+  The document carries each employee as payroll calculated them: NINO (left
+  out when there is none, never sent empty), name, address, date of birth,
+  gender, the director's annual earnings period (`DirectorsNIC` `AN`), the
+  starter block with the starter declaration A/B/C (none for a P45 starter),
+  PayId, the irregular-payment indicator (chosen by payroll on preparation),
+  the leaving date, figures to date, the period's payment and the NIC letter
+  and values.
+- **On or before the pay date.** After the pay date an FPS needs a late
+  reporting reason. Only F, G and H are offered. A–D are notional payments
+  and P11D cases this payroll refuses, and E was withdrawn; each is refused
+  with that reason. A reason on an FPS that is on time is refused. A director
+  cannot send an on-time FPS after its pay date has passed; payroll prepares
+  it again with a reason.
+- **EPS, per tax month.** PAYROLL prepares; the workpaper shows the month's
+  P32 row (due to HMRC, employer NIC, employer NIC to date), which the EPS
+  ties to through `p32Months`. It carries:
+  - no payment for the month (refused when anybody was paid in it);
+  - a period of inactivity of one to six months ahead within the year
+    (refused when anybody is paid in it);
+  - the Employment Allowance once claimed, until a live-accepted EPS has
+    carried it;
+  - CIS deductions suffered year to date: the claims set against PAYE by
+    `claimCisSuffered`, dated in the year up to the month's end;
+  - the final submission for the year, on month 12 only, and refused while
+    any FPS of the year has not been accepted.
+  An EPS that would report nothing is refused as not needed. Statutory
+  payments are not paid through payroll here, so the EPS recovers none and
+  claims no NIC compensation, and the workpaper says so.
+- **Employment Allowance.** A director claims it once a tax year with the
+  eligibility declaration on screen. £10,500 for 2026-27 is in
+  `payrollrules.ts` with its source. The one ineligibility the books can see
+  (the only employee above the secondary threshold is a director) is refused.
+- **Apprenticeship Levy** is not calculated. Every EPS carries PAYROLL's
+  declaration that the connected pay bill is at most £3 million. Once the
+  year's pay bill (NIC earnings on calculated runs, gross on imported ones)
+  passes £3 million, the EPS is refused, and the person is told to send it
+  from payroll software.
+- **Roles.** PAYROLL prepares. A director who did not prepare it submits,
+  person-only, declaring the information correct and complete. HMRC's answer
+  is recorded whatever it is. In HMRC's test services an acceptance is
+  `TEST_ACCEPTED` and files nothing. Readers are PAYROLL, DIRECTOR,
+  CONTROLLER and TAX, who see totals and HMRC's answers, never anybody's pay.
+- **Data protection.** The four record types (`FinanceRtiFps`,
+  `FinanceRtiEps`, `FinanceRtiEmployerDetails`, `FinanceRtiAllowanceClaim`)
+  are `LEGAL_L4`, `ownRoutesOnly`, and in `FINANCE_PERSONAL` in `routes.ts`:
+  the generic entity read refuses them and their events are withheld from the
+  generic feed.
+
+**Tests.** `backend/tests/financerti.test.ts` (21 tests) runs against its own
+stand-in Transaction Engine. The stand-in:
+- recomputes the IRmark;
+- refuses an early poll;
+- requires the delete after every final answer;
+- checks the class (`-TIL` in test-in-live), the keys and the RTI namespace;
+- checks the IRheader (PeriodEnd 5 April of the year's end, Sender
+  `Employer`), the EmpRefs and RelatedTaxYear;
+- checks every block's children against the order the document is built in.
+The flows tested:
+- test, test-in-live and live;
+- a business error recorded as REJECTED, then prepared again;
+- pending, then the poll interval, then accepted;
+- a lost answer found by its transaction and sent once;
+- the role, independence, stale-hash, out-of-order, late-reason and Plan 5
+  refusals;
+- the EPS refusals, the allowance (ineligible, then claimed once), CIS
+  suffered, the P32 tie and the levy refusal;
+- classification and the generic read refused over HTTP.
+The FPS figures in the document are asserted against payroll's own lines.
+
+`tools/financewalk.mjs` walks it in a browser against the walk's stand-in, which answers at once:
+- payroll prepares a calculated run's FPS on the payroll tab, and is refused
+  an EPS with nothing to report;
+- a director records the Accounts Office reference, claims the Employment
+  Allowance and submits the FPS;
+- payroll prepares the month's EPS carrying the allowance, and a director
+  submits it.
+The walk found one defect, which is fixed: the screen's prepare and submit
+buttons had lost their data attributes, because they were escaped as text.
+No unit test could have caught it.
+
+**Confirmed, with sources:**
+- the message classes and the 2026-27 namespaces;
+- the IRheader, EmpRefs and RelatedTaxYear;
+- the employee and employment elements the open-source client
+  `craigfrancis/hmrc-rti` writes;
+- the EPS order RecoverableAmountsYTD → ApprenticeshipLevy → RelatedTaxYear
+  → FinalSubmission;
+- the late reasons A–H;
+- the Employment Allowance (£10,500, the sole-director rule);
+- the levy (0.5% over £3 million).
+The sources are the client's code and HMRC's "RTI schema changes 2025-26 to
+2026-27", seen through search. Employment's and Payment's field order follow
+Staffology's published FPS model.
+
+**Inferred, not confirmed.** All of these are proven only by the first
+submission to HMRC's External Test Service:
+- the pay-frequency codes W1/W2/W4/M1;
+- student-loan plan types 01/02/04;
+- the positions of the student-loan, postgraduate-loan and pension elements
+  in FiguresToDate and Payment;
+- the TaxCode carried without its S/C prefix, which goes in `TaxRegime`;
+- the EPS's NoPaymentDates, PeriodOfInactivity and EmpAllceInd placed before
+  RecoverableAmountsYTD, with TaxMonth first in RecoverableAmountsYTD;
+- `PeriodsCovered` 1, since payroll refuses supplementary and advance
+  payments.
+HMRC's schema files could not be read from here (gov.uk is blocked by this
+environment's proxy).
+
+**Refused, stated:**
+- **Plan 5.** Its FPS plan type could not be confirmed, so a run with a
+  Plan 5 loan is filed from payroll software. Because later runs must follow
+  it, such a run also holds back the FPS of every later run of the year.
+- Apprenticeship Levy above the threshold.
+- Late reasons A–E.
+- Statutory payments and NIC compensation.
+- Imported runs.
+- A starter's student-loan indicators in the starter block, which are not
+  sent.
+- A leaving date reaches HMRC only on the FPS of a run calculated after the
+  leaver was recorded. A leaver recorded after their last run is never
+  reported from here: payroll refuses to pay anyone after their leaving date,
+  so no later run carries them, and no zero-pay leaver FPS is built. Record
+  the leaver before their last run is calculated, or report it from payroll
+  software.
+
+**Not verified, stated.** Nothing has been sent to HMRC. Nothing on the
+screen claims HMRC recognises CONSTRUX; the screen repeats that HMRC lists
+software only after its own tests.
