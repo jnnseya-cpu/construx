@@ -42834,3 +42834,89 @@ link where it exists, else the driver's own download (what CI installs).
 matches no sign-in card (the chips read `PM`) — the same stale default once
 fixed in `walk.mjs` — and now defaults to `pm@meridian.example`. Each of the
 five was run here against the installed browser and finished clean.
+
+## 2026-12 Group consolidation: acquisition accounting and non-controlling interests
+
+The group consolidation (`backend/src/domain/finance/consolidation.ts`) now
+consolidates a partly owned or acquired subsidiary by acquisition accounting
+under FRS 102 sections 9 and 19, from records group finance keeps in
+`backend/src/domain/finance/acquisitions.ts` (entity `FinanceGroupAcquisition`,
+events `FINANCE_GROUP_ACQUISITION_*` and `FINANCE_GROUP_HOLDING_CHANGE_*`).
+Each rule is cited where it is applied: FRS 102 9.13–9.20A and 19.6–19.24, the
+ICAEW helpsheets on groups under FRS 102 and the FRC staff education note.
+
+- **The record.** One per subsidiary: who holds it, bought or formed by the
+  parent, the date, the holding (more than 50%, or control by other means
+  stated), the evidence. Bought: the acquisition date is a period end the
+  subsidiary has released to the group, and its book figures are read from
+  that release; cost is the consideration at fair value **plus directly
+  attributable costs** (19.11); each asset or liability taken at other than
+  book value, and each intangible or contingent liability not on its books, is
+  listed with its basis and whether it is held or released straight-line over
+  stated months to a stated account; a statement covers everything left at
+  book value. Goodwill is cost less the parent's share of net assets at fair
+  value; its life is stated, and at most 120 months where it cannot be
+  estimated reliably (19.23). Negative goodwill is shown below goodwill and
+  released over the recovery of the non-monetary assets up to their fair value
+  and the rest over the periods expected to benefit (19.24) — the recorder is
+  asked for both. The non-controlling interest is its share of net assets at
+  fair value (19.14A; there is no full-goodwill option). Formed: the
+  subscription must be the parent's share of the capital issued. Recorded by
+  one member of group finance and approved or returned by another against the
+  record's hash; approval re-checks the release it was read from.
+- **A change in the holding that keeps control** (purchase or sale, still
+  above 50%) is recorded the same way, at a released period end, and treated
+  as a transaction between equity holders (9.19C–9.19D): the non-controlling
+  interest moves to its new share of net assets then, the difference — and on
+  a sale the parent's own gain — goes to an other reserve, no goodwill, no
+  gain or loss in the group.
+- **In the consolidation.** The investment, pre-acquisition equity and (for an
+  acquisition this year) pre-acquisition results are eliminated; fair-value
+  adjustments carried and released; goodwill amortised and negative goodwill
+  released by month; the non-controlling interest's share of profit since
+  acquisition and of its dividends; intragroup dividends eliminated against
+  the parent's income account. A subsidiary bought mid-year is consolidated
+  only from its acquisition date — which is a period end, because releases are
+  period-end only. Each elimination carries its basis. The workpaper shows
+  profit and equity attributable to owners of the parent and to
+  non-controlling interests, each subsidiary's net assets, interest, profit,
+  net goodwill and the investment eliminated, and every elimination line.
+  A self-check rebuilds the interest from the journals and compares it with
+  its share of net assets. Blocking exceptions: a holding entered other than
+  the one recorded; a subsidiary not yet acquired at the period end; the
+  parent's investment (1400) not explained by the records; a release changed
+  after the record was approved; equity other than results moving in a
+  subsidiary; the parent not recording the dividend it received; an
+  intercompany item dated on or before the acquisition; an indirect holding;
+  the parent outside the perimeter. A changed record makes a prepared
+  consolidation out of date.
+- **Statutory vs management.** The management-aggregation rules are unchanged;
+  a partly owned group whose holdings and investments are explained by
+  approved records is no longer a management aggregation *for that reason*.
+  The test group's periods are not hard-closed, so a statutory candidate with
+  partly owned subsidiaries has **not** been demonstrated end to end.
+- **Screen.** The group tab of *Close and tax* (`frontend/pages/financeclose.js`)
+  has a *Subsidiaries and holdings* card — record, decide, change a holding,
+  decide the change, with fair values and changes listed — and the workpaper
+  now shows the attribution, subsidiaries and eliminations. The consolidation's
+  members are prefilled from the approved holdings.
+- Tests: `financeacquisitions.test.ts` (refusals; the bargain-purchase prompt;
+  a worked 80% purchase — book £70,000, fair £86,000, cost £76,200, goodwill
+  £7,400, interest £17,200 — consolidated four months later to the penny,
+  including amortisation, fair-value releases, the interest's share of profit
+  and dividends and the intragroup dividend; segregation and stale hashes; a
+  company formed by the parent; not before acquisition; a wrong holding; an
+  unrecorded dividend; buying 10% more and selling 15% while keeping control,
+  each balancing and agreeing the self-check). The page was rendered with the
+  real records and workpaper from that test; `tools/financewalk.mjs` does not
+  yet walk a group.
+- **Not built (and refused as specialist work where it would arise):** loss of
+  control and disposal of a subsidiary (9.18–9.19); control achieved in stages
+  (19.11A — a previously held interest is refused); partly owned intermediate
+  parents and effective-interest chains (an indirect holding is refused);
+  measurement-period adjustments to provisional fair values (19.19 — return
+  and re-record instead); acquisition dates inside a period; fair-value
+  adjustments realised on a date rather than held or released straight-line,
+  and the disposal of an asset whose fair-value adjustment is held; associates
+  and joint ventures (section 14/15); the cash-flow statement's acquisition
+  lines.

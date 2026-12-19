@@ -1069,6 +1069,7 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   FinanceIntercompanyPair: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceGroupRelease: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceConsolidation: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  FinanceGroupAcquisition: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceObligationDate: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceCloseReview: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceStatutoryPack: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },

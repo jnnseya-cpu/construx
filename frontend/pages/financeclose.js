@@ -35,7 +35,7 @@ const TONE = {
   OPEN: 'info', DUE: 'warn', OVERDUE: 'bad', UPCOMING: 'neutral', DONE: 'ok', PREPARED: 'info', APPROVED: 'ok', SUBMITTED: 'ok', PAID: 'ok', AMENDMENT_NEEDED: 'bad',
   DRAFT: 'info', IMPORTED: 'warn', POSTED: 'ok', REJECTED: 'bad', PROPOSED: 'warn', DECLINED: 'neutral', MATCHED: 'ok', UNMATCHED: 'warn', SUSPENSE: 'bad',
   DIFFERENCE: 'bad', AWAITING_COUNTERPARTY: 'warn', DISPUTED: 'bad', WITHDRAWN: 'neutral', GENERATED: 'info', ACCOUNTANT_REVIEWED: 'info', DIRECTOR_APPROVED: 'ok', FILING_READY: 'ok', SUPERSEDED: 'neutral',
-  SUBMITTED_EXTERNALLY: 'info', ACCEPTED: 'ok', PASS: 'ok', BLOCKED: 'bad', STATUTORY_CANDIDATE: 'ok', MANAGEMENT_AGGREGATION: 'warn',
+  SUBMITTED_EXTERNALLY: 'info', ACCEPTED: 'ok', PASS: 'ok', BLOCKED: 'bad', STATUTORY_CANDIDATE: 'ok', MANAGEMENT_AGGREGATION: 'warn', RETURNED: 'bad',
 };
 const AUTHORITY = { HMRC: 'HMRC', COMPANIES_HOUSE: 'Companies House' };
 const status = (value) => badge(humanise(value).toLowerCase(), TONE[value] ?? 'neutral');
@@ -91,10 +91,14 @@ export async function loadClose(tab) {
   if (tab === 'group') {
     const intercompany = await settle(api.get('/v1/finance/intercompany'));
     const groupId = intercompany.error ? null : intercompany.group?.groupId;
-    const [consolidations, selected] = groupId
-      ? await Promise.all([settle(api.get(`/v1/groups/${encodeURIComponent(groupId)}/finance/consolidations`)), consolidation?.selected ? settle(api.get(`/v1/groups/${encodeURIComponent(groupId)}/finance/consolidations/${encodeURIComponent(consolidation.selected)}`)) : null])
-      : [null, null];
-    return { intercompany, consolidations, selected };
+    const [consolidations, selected, acquisitions] = groupId
+      ? await Promise.all([
+          settle(api.get(`/v1/groups/${encodeURIComponent(groupId)}/finance/consolidations`)),
+          consolidation?.selected ? settle(api.get(`/v1/groups/${encodeURIComponent(groupId)}/finance/consolidations/${encodeURIComponent(consolidation.selected)}`)) : null,
+          settle(api.get(`/v1/groups/${encodeURIComponent(groupId)}/finance/acquisitions`)),
+        ])
+      : [null, null, null];
+    return { intercompany, consolidations, selected, acquisitions };
   }
   return {};
 }
@@ -568,7 +572,67 @@ function groupView(data, may, view) {
       <p class="metric-sub">The trial balance at a period end, handed to the group for consolidation. A later posting on or before that date makes the release out of date until it is released again.</p>
       ${table({ headers: ['Period end', 'Revision', 'Period then', 'By'], empty: 'Nothing released', rows: ic.releases.map((entry) => [date(entry.periodEnd), String(entry.revision), humanise(entry.periodStatus).toLowerCase(), `${nameOf(view, entry.releasedBy)} ${date(entry.releasedAt)}`]) })}
     </section>
+    ${acquisitionsCard(data, ic, view)}
     ${consolidationCard(data, ic)}`;
+}
+
+/** How each subsidiary came into the group, its holding and what the records give: goodwill, fair values, the non-controlling interest. */
+function acquisitionsCard(data, ic, view) {
+  if (!data.acquisitions) return '';
+  if (data.acquisitions.error) {
+    return html`<section class="card" style="margin-bottom:14px" aria-labelledby="fin-acq-h"><h2 id="fin-acq-h">Subsidiaries and holdings</h2>${notice(data.acquisitions.error.status === 403 ? 'Acquisitions are recorded by the group’s finance: your address holds neither group administration nor group finance in this group.' : data.acquisitions.error.message, data.acquisitions.error.status === 403 ? 'info' : 'err')}</section>`;
+  }
+  const list = data.acquisitions.acquisitions;
+  const held = (entry) => entry.changes.filter((change) => change.status === 'APPROVED').reduce((_last, change) => change.toPercent, entry.percent);
+  return html`<section class="card" style="margin-bottom:14px" aria-labelledby="fin-acq-h">
+    <h2 id="fin-acq-h">Subsidiaries and holdings <button class="btn sm" data-fin="acq-propose">Record an acquisition</button></h2>
+    <p class="metric-sub">How each company became the group’s subsidiary — bought (FRS 102 section 19: cost with its directly attributable costs, assets and liabilities at fair value, goodwill the parent’s alone, the non-controlling interest its share of net assets) or formed by the parent. The figures at acquisition are read from the company’s release at that period end. Recorded by one member of group finance and decided by another; a later change in a holding that keeps control goes through equity, never profit.</p>
+    ${table({
+      headers: ['Subsidiary', 'How', 'Date', 'Holding', 'Net assets at fair value', 'Goodwill', 'Non-controlling at acquisition', 'Status', ''],
+      align: ['', '', '', 'right', 'right', 'right', 'right', '', ''],
+      empty: 'No acquisition recorded',
+      rows: list.map((entry) => [
+        html`${entry.subsidiaryName}<div class="sub">held by ${entry.parentName} · ${entry.controlBasis}</div>`,
+        entry.kind === 'ACQUIRED' ? 'Acquired' : 'Formed by the parent',
+        date(entry.acquisitionDate),
+        `${held(entry)}%`,
+        pounds(entry.netAssetsMinor),
+        entry.negativeGoodwillMinor ? html`${pounds(-entry.negativeGoodwillMinor)}<div class="sub">negative</div>` : html`${pounds(entry.goodwillMinor)}${entry.goodwillLife ? html`<div class="sub">${entry.goodwillLife.months} months</div>` : ''}`,
+        pounds(entry.nciMinor),
+        html`${status(entry.status)}${entry.note ? html`<div class="sub">${nameOf(view, entry.decidedBy)}: ${entry.note}</div>` : html`<div class="sub">recorded by ${nameOf(view, entry.proposedBy)}</div>`}`,
+        html`${entry.status === 'PROPOSED' && entry.proposedBy !== view.me ? html`<button class="btn sm" data-fin="acq-decide" data-id="${entry.id}">Decide</button> ` : ''}${
+          entry.status === 'APPROVED' && !entry.changes.some((change) => change.status === 'PROPOSED') ? html`<button class="btn quiet sm" data-fin="acq-change" data-id="${entry.id}">Change the holding</button>` : ''
+        }`,
+      ]),
+    })}
+    ${list.some((entry) => entry.fairValueLines.length || entry.recognised.length)
+      ? html`<h3 style="margin:10px 0 4px">Fair values at acquisition</h3>${table({
+          headers: ['Subsidiary', 'Item', 'Book', 'Fair value', 'Adjustment', 'Released', 'Basis'],
+          align: ['', '', 'right', 'right', 'right', '', ''],
+          rows: list.flatMap((entry) => [
+            ...entry.fairValueLines.map((line) => [entry.subsidiaryName, `${line.code} ${line.name}`, pounds(Math.abs(line.bookMinor)), pounds(line.fairValueMinor), pounds(line.adjustmentMinor), line.pattern === 'HELD' ? 'Held' : `Over ${line.months} months to ${line.releaseAccount}`, line.basis]),
+            ...entry.recognised.map((item) => [entry.subsidiaryName, `${humanise(item.kind)}: ${item.label}`, '—', pounds(item.fairValueMinor), pounds(item.adjustmentMinor), item.pattern === 'HELD' ? 'Held' : `Over ${item.months} months to ${item.releaseAccount}`, item.basis]),
+          ]),
+        })}`
+      : ''}
+    ${list.some((entry) => entry.changes.length)
+      ? html`<h3 style="margin:10px 0 4px">Changes in holdings</h3>${table({
+          headers: ['Subsidiary', 'Date', 'Holding', 'Consideration', 'Net assets then', 'Change in non-controlling interest', 'Change in the parent’s equity', 'Status', ''],
+          align: ['', '', '', 'right', 'right', 'right', 'right', '', ''],
+          rows: list.flatMap((entry) => entry.changes.map((change) => [
+            entry.subsidiaryName,
+            date(change.date),
+            `${change.fromPercent}% → ${change.toPercent}%`,
+            pounds(change.considerationMinor),
+            pounds(change.netAssetsMinor),
+            pounds(-change.nciAdjustmentMinor),
+            pounds(change.toPercent > change.fromPercent ? -change.equityDifferenceMinor : change.equityDifferenceMinor),
+            html`${status(change.status)}${change.note ? html`<div class="sub">${change.note}</div>` : ''}`,
+            change.status === 'PROPOSED' && change.proposedBy !== view.me ? html`<button class="btn sm" data-fin="acq-change-decide" data-id="${entry.id}" data-change="${change.id}">Decide</button>` : '',
+          ])),
+        })}`
+      : ''}
+  </section>`;
 }
 
 function consolidationCard(data, ic) {
@@ -578,10 +642,17 @@ function consolidationCard(data, ic) {
   }
   const list = data.consolidations;
   const paper = consolidation?.paper;
-  const membersText = consolidation?.membersText ?? list.companies.map((company) => `${company.tenantId} | 100 | Wholly owned: ${company.name}`).join('\n');
+  const approved = data.acquisitions && !data.acquisitions.error ? data.acquisitions.acquisitions.filter((entry) => entry.status === 'APPROVED') : [];
+  const holdingOf = (tenantId) => {
+    const entry = approved.find((candidate) => candidate.subsidiaryTenantId === tenantId);
+    if (!entry) return `${tenantId} | 100 | Wholly owned`;
+    const percent = entry.changes.filter((change) => change.status === 'APPROVED').reduce((_last, change) => change.toPercent, entry.percent);
+    return `${tenantId} | ${percent} | ${entry.controlBasis}`;
+  };
+  const membersText = consolidation?.membersText ?? list.companies.map((company) => `${holdingOf(company.tenantId)}: ${company.name}`).join('\n');
   return html`<section class="card" style="margin-bottom:14px" aria-labelledby="fin-con-h">
     <h2 id="fin-con-h">Consolidation of ${ic.group.groupName}</h2>
-    <p class="metric-sub">From each company’s release at the period end: intercompany balances and trading eliminated, with the bridge from the sum of the companies to the group. Anything short of hard-closed, wholly owned and the same year end is a management aggregation, not statutory consolidated accounts.</p>
+    <p class="metric-sub">From each company’s release at the period end: intercompany balances and trading eliminated, and each subsidiary with an approved acquisition consolidated by acquisition accounting — its results only from the date it joined, goodwill, the non-controlling interest — with the bridge from the sum of the companies to the group. Anything short of hard-closed and the same year end, or a holding or investment with no approved acquisition behind it, is a management aggregation, not statutory consolidated accounts.</p>
     ${table({
       headers: ['Period end', 'Revision', 'Basis', 'Status', ''],
       empty: 'No consolidation prepared',
@@ -611,7 +682,31 @@ function consolidationCard(data, ic) {
               ['Cost of sales', pounds(paper.bridge.costOfSales.entitiesMinor), pounds(paper.bridge.costOfSales.eliminatedMinor), pounds(paper.bridge.costOfSales.groupMinor)],
               ['Gross profit', pounds(paper.bridge.grossProfit.entitiesMinor), pounds(paper.bridge.grossProfit.groupMinor - paper.bridge.grossProfit.entitiesMinor), pounds(paper.bridge.grossProfit.groupMinor)],
             ],
-          })}`
+          })}
+          ${paper.attribution
+            ? table({
+                headers: ['', 'Owners of the parent', 'Non-controlling interests', 'Group'],
+                align: ['', 'right', 'right', 'right'],
+                rows: [
+                  ['Profit for the year', pounds(paper.attribution.ownersOfParentMinor), pounds(paper.attribution.nonControllingMinor), pounds(paper.attribution.profitForYearMinor)],
+                  ['Equity', pounds(paper.attribution.equityOwnersMinor), pounds(paper.attribution.equityNonControllingMinor), pounds(paper.attribution.equityMinor)],
+                ],
+              })
+            : ''}
+          ${paper.subsidiaries?.length
+            ? table({
+                headers: ['Subsidiary', 'Holding', 'Net assets', 'Non-controlling interest', 'Profit this year', 'Goodwill, net', 'Investment eliminated'],
+                align: ['', 'right', 'right', 'right', 'right', 'right', 'right'],
+                rows: paper.subsidiaries.map((entry) => [entry.name, `${entry.percent}%`, pounds(entry.netAssetsMinor), pounds(entry.nciMinor), pounds(entry.profitForYearMinor), pounds(entry.goodwill.netMinor - entry.negativeGoodwill.netMinor), pounds(entry.investmentCarryingMinor)]),
+              })
+            : ''}
+          ${paper.eliminations.length
+            ? html`<h3 style="margin:10px 0 4px">Eliminations</h3>${table({
+                headers: ['What', 'Account', 'Debit', 'Credit'],
+                align: ['', '', 'right', 'right'],
+                rows: paper.eliminations.flatMap((entry) => entry.lines.map((line, index) => [index === 0 ? html`${entry.description}${entry.basis ? html`<div class="sub">${entry.basis}</div>` : ''}` : '', `${line.code} ${paper.rows.find((row) => row.code === line.code)?.name ?? ''}`, line.debitMinor ? pounds(line.debitMinor) : '', line.creditMinor ? pounds(line.creditMinor) : ''])),
+              })}`
+            : ''}`
       : ''}
   </section>`;
 }
@@ -1192,6 +1287,104 @@ export function closeCommands(data, view) {
         ...note('What the group should know'),
       ],
     }),
+    'acq-propose': () => {
+      const companies = (ic?.group?.companies ?? []).map((company) => ({ value: company.tenantId, label: company.name }));
+      const parseRows = (text) => String(text ?? '').split('\n').map((line) => line.trim()).filter(Boolean).map((line) => line.split('|').map((part) => part.trim()));
+      const releaseOf = (pattern = '', account = '') => (/^\d+$/.test(pattern) ? { pattern: 'STRAIGHT_LINE', months: Number(pattern), releaseAccount: account } : { pattern: 'HELD' });
+      return {
+        title: 'Record an acquisition',
+        intent: 'How a company became the group’s subsidiary. Bought: the cost is the consideration at fair value plus the costs directly attributable to the deal; the figures at the acquisition date are read from the company’s release at that period end, and each asset or liability you take at other than book value is listed with its basis. Formed: the parent subscribed for its shares. Somebody else in group finance decides it.',
+        path: `/v1/groups/${encodeURIComponent(String(groupId))}/finance/acquisitions`,
+        submitLabel: 'Record',
+        fields: [
+          { name: 'subsidiaryTenantId', label: 'Subsidiary', type: 'select', options: companies },
+          { name: 'parentTenantId', label: 'Held by', type: 'select', options: companies },
+          { name: 'kind', label: 'How it came into the group', type: 'select', options: [{ value: 'ACQUIRED', label: 'Bought' }, { value: 'INCORPORATED', label: 'Formed by the parent' }] },
+          { name: 'acquisitionDate', label: 'Date control passed (bought: the last day of one of its periods, released to the group) or it was formed', type: 'date' },
+          { name: 'percent', label: 'Holding, %', type: 'number', step: '0.0001', min: '0' },
+          { name: 'controlBasis', label: 'Basis of control', type: 'text', placeholder: 'Holds 80% of the ordinary voting shares' },
+          { name: 'controlByOtherMeans', label: 'At 50% or less: how the parent controls it otherwise', type: 'text', required: false },
+          { name: 'evidenceReference', label: 'Evidence', type: 'text', placeholder: 'SPA dated at completion; register of members' },
+          { name: 'consideration', label: 'Consideration: what was given | amount £ | basis of its fair value', type: 'textarea', rows: 2, placeholder: 'Cash at completion | 75000.00 | Paid by CHAPS at completion' },
+          { name: 'attributableCosts', label: 'Bought: costs directly attributable to the deal, £', type: 'number', step: '0.01', min: '0', required: false },
+          { name: 'shareCapital', label: 'Formed: share capital issued to every holder at formation, £', type: 'number', step: '0.01', min: '0', required: false },
+          { name: 'fairValues', label: 'Bought — taken at other than book value: account | fair value £ | basis | months to release over, or HELD | release account', type: 'textarea', rows: 3, required: false, placeholder: '1160 | 32000.00 | Revalued to the recoverable amount | 24 | 6110' },
+          { name: 'recognised', label: 'Bought — not on its books: INTANGIBLE_ASSET or CONTINGENT_LIABILITY | what | fair value £ | basis | months, or HELD | release account', type: 'textarea', rows: 2, required: false, placeholder: 'INTANGIBLE_ASSET | Customer contracts | 6000.00 | Excess earnings on the order book | 12 | 6110' },
+          { name: 'bookValuesStatement', label: 'Bought: why everything else is at book value', type: 'text', required: false, placeholder: 'Every other asset and liability is at book value, assessed as its fair value' },
+          { name: 'goodwillMonths', label: 'Goodwill: useful life in months', type: 'number', step: '1', min: '1', required: false },
+          { name: 'goodwillReliable', label: 'Can that life be estimated reliably?', type: 'select', required: false, options: [{ value: 'no', label: 'No — then at most 120 months (FRS 102 19.23)' }, { value: 'yes', label: 'Yes' }] },
+          { name: 'goodwillBasis', label: 'Goodwill: basis of the life', type: 'text', required: false },
+          { name: 'negativeNonMonetary', label: 'Negative goodwill only: fair value of the non-monetary assets acquired, £', type: 'number', step: '0.01', min: '0', required: false },
+          { name: 'negativeRecovery', label: 'Negative goodwill: months over which those assets are recovered', type: 'number', step: '1', min: '1', required: false },
+          { name: 'negativeBenefit', label: 'Negative goodwill: months over which the rest benefits', type: 'number', step: '1', min: '1', required: false },
+          { name: 'negativeBasis', label: 'Negative goodwill: basis', type: 'text', required: false },
+          { name: 'dividendIncomeAccount', label: 'The parent’s income account for dividends from it', type: 'text', value: '4900' },
+        ],
+        transform: (v) => ({
+          parentTenantId: v.parentTenantId,
+          subsidiaryTenantId: v.subsidiaryTenantId,
+          kind: v.kind,
+          acquisitionDate: v.acquisitionDate,
+          percent: Number(v.percent),
+          controlBasis: v.controlBasis,
+          ...(v.controlByOtherMeans ? { controlByOtherMeans: v.controlByOtherMeans } : {}),
+          evidenceReference: v.evidenceReference,
+          consideration: parseRows(v.consideration).map(([description = '', amount = '', basis = '']) => ({ description, amountMinor: toMinor(amount.replace(/[£,\s]/g, '')), basis })),
+          ...(v.kind === 'INCORPORATED'
+            ? { shareCapitalMinor: toMinor(v.shareCapital || 0) }
+            : {
+                attributableCostsMinor: toMinor(v.attributableCosts || 0),
+                fairValues: parseRows(v.fairValues).map(([code = '', amount = '', basis = '', pattern = '', account = '']) => ({ code, fairValueMinor: toMinor(amount.replace(/[£,\s]/g, '')), basis, ...releaseOf(pattern, account) })),
+                recognised: parseRows(v.recognised).map(([kind = '', label = '', amount = '', basis = '', pattern = '', account = '']) => ({ kind: kind.toUpperCase(), label, fairValueMinor: toMinor(amount.replace(/[£,\s]/g, '')), basis, ...releaseOf(pattern, account) })),
+                bookValuesStatement: v.bookValuesStatement ?? '',
+                ...(v.goodwillMonths ? { goodwillLife: { months: Number(v.goodwillMonths), reliable: v.goodwillReliable === 'yes', basis: v.goodwillBasis ?? '' } } : {}),
+                ...(v.negativeRecovery ? { negativeGoodwill: { nonMonetaryFairValueMinor: toMinor(v.negativeNonMonetary || 0), recoveryMonths: Number(v.negativeRecovery), benefitMonths: Number(v.negativeBenefit), basis: v.negativeBasis ?? '' } } : {}),
+              }),
+          dividendIncomeAccount: v.dividendIncomeAccount,
+        }),
+      };
+    },
+    'acq-decide': (button) => {
+      const entry = (data.acquisitions?.acquisitions ?? []).find((candidate) => candidate.id === button.dataset.id);
+      return {
+        title: `Decide ${entry?.subsidiaryName ?? 'the acquisition'}`,
+        intent: entry ? `${entry.percent}% from ${entry.acquisitionDate}: cost ${pounds(entry.costMinor)}, net assets at fair value ${pounds(entry.netAssetsMinor)}, goodwill ${pounds(entry.goodwillMinor)}${entry.negativeGoodwillMinor ? `, negative goodwill ${pounds(entry.negativeGoodwillMinor)}` : ''}, non-controlling interest ${pounds(entry.nciMinor)}. Approved against these figures; never by the person who recorded them.` : '',
+        path: `/v1/groups/${encodeURIComponent(String(groupId))}/finance/acquisitions/${encodeURIComponent(button.dataset.id)}/decision`,
+        submitLabel: 'Decide',
+        fields: [{ name: 'decision', label: 'Decision', type: 'select', options: [{ value: 'APPROVE', label: 'Approve' }, { value: 'RETURN', label: 'Return it to be recorded again' }] }, ...note('What you checked, or why it goes back')],
+        transform: (v) => ({ decision: v.decision, hash: entry?.hash, note: v.note }),
+      };
+    },
+    'acq-change': (button) => {
+      const entry = (data.acquisitions?.acquisitions ?? []).find((candidate) => candidate.id === button.dataset.id);
+      return {
+        title: `Change the holding in ${entry?.subsidiaryName ?? 'the subsidiary'}`,
+        intent: 'A purchase or sale of shares that keeps control (more than 50%): the non-controlling interest moves to its new share of net assets at the date, and the rest of the consideration goes to the parent’s equity — no goodwill, no gain or loss (FRS 102 9.19C–9.19D). The date is a period end the subsidiary released. Losing control is not recorded here.',
+        path: `/v1/groups/${encodeURIComponent(String(groupId))}/finance/acquisitions/${encodeURIComponent(button.dataset.id)}/holding-changes`,
+        submitLabel: 'Record',
+        fields: [
+          { name: 'date', label: 'Date', type: 'date' },
+          { name: 'toPercent', label: 'Holding after it, %', type: 'number', step: '0.0001', min: '0' },
+          { name: 'consideration', label: 'Consideration paid or received, £', type: 'number', step: '0.01', min: '0' },
+          { name: 'carrying', label: 'A sale: what the parent took out of its investment, £', type: 'number', step: '0.01', min: '0', required: false },
+          { name: 'gainAccount', label: 'A sale: the parent’s account for its own gain or loss on it', type: 'text', required: false, value: '7020' },
+          { name: 'evidenceReference', label: 'Evidence', type: 'text' },
+        ],
+        transform: (v) => ({ date: v.date, toPercent: Number(v.toPercent), considerationMinor: toMinor(v.consideration), ...(v.carrying ? { carryingDerecognisedMinor: toMinor(v.carrying), gainAccount: v.gainAccount } : {}), evidenceReference: v.evidenceReference }),
+      };
+    },
+    'acq-change-decide': (button) => {
+      const entry = (data.acquisitions?.acquisitions ?? []).find((candidate) => candidate.id === button.dataset.id);
+      const change = entry?.changes.find((candidate) => candidate.id === button.dataset.change);
+      return {
+        title: `Decide the change in ${entry?.subsidiaryName ?? 'the holding'}`,
+        intent: change ? `${change.fromPercent}% → ${change.toPercent}% on ${change.date} for ${pounds(change.considerationMinor)}, against net assets of ${pounds(change.netAssetsMinor)} then. Never by the person who recorded it.` : '',
+        path: `/v1/groups/${encodeURIComponent(String(groupId))}/finance/acquisitions/${encodeURIComponent(button.dataset.id)}/holding-changes/${encodeURIComponent(button.dataset.change)}/decision`,
+        submitLabel: 'Decide',
+        fields: [{ name: 'decision', label: 'Decision', type: 'select', options: [{ value: 'APPROVE', label: 'Approve' }, { value: 'RETURN', label: 'Return it' }] }, ...note('What you checked, or why it goes back')],
+        transform: (v) => ({ decision: v.decision, hash: change?.hash, note: v.note }),
+      };
+    },
     'con-prepare': () => ({
       title: 'Prepare the consolidation',
       intent: 'From the workpaper on screen, by its hash. Approved by somebody else with group finance.',

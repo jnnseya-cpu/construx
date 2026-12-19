@@ -15,11 +15,21 @@
  * asset needs assessing — and blocks approval until it is resolved, as does a
  * pair only one side has posted or whose two sides disagree.
  *
+ * A subsidiary whose acquisition (or formation by the parent) group finance
+ * recorded and another member approved is consolidated by acquisition
+ * accounting (`acquisitions.ts`, FRS 102 sections 9 and 19): the parent's
+ * investment eliminated against the pre-acquisition equity, goodwill or
+ * negative goodwill and its amortisation or release, fair-value adjustments
+ * and their release, the non-controlling interest in equity and in the year's
+ * profit, changes in the holding through equity, and dividends paid within
+ * the group. Results before the acquisition date are eliminated, so the group
+ * carries the subsidiary's results only from that date.
+ *
  * What is not supported makes the result a management aggregation rather than
- * a statutory consolidation, and it says why: ownership below 100% (non-
- * controlling interests), investments held (acquisition accounting and
- * goodwill), a member whose period is not hard-closed, members with different
- * financial years. Books are kept in GBP only, so no translation arises.
+ * a statutory consolidation, and it says why: ownership below 100% or
+ * investments held without an approved acquisition record, a member whose
+ * period is not hard-closed, members with different financial years. Books
+ * are kept in GBP only, so no translation arises.
  *
  * Approval is by a second person with group finance, against the hash of the
  * perimeter, the releases and the eliminations. A release revised, or a
@@ -31,15 +41,17 @@ import { ulid } from '../../core/ids.ts';
 import type { AuthContext } from '../../identity/auth.ts';
 import type { Platform } from '../../platform.ts';
 import { invalid, isoDate, text } from '../commercialrisk/common.ts';
-import { DIRECT_COST_GROUP, type AccountType } from './chart.ts';
-import { hashOf, nowIso } from './common.ts';
-import { fingerprintThrough, foreignJournals, GROUP_RELEASE, IC_PAIR, pairBalance, type GroupRelease, type IcSide } from './intercompany.ts';
+import { acquisitionFor, groupReleaseOf, GROUP_ROWS, holdingAt, rowNet, subsidiaryEliminations, type Acquisition, type SubsidiaryResult } from './acquisitions.ts';
+import { DIRECT_COST_GROUP, STARTER_CHART, type AccountType } from './chart.ts';
+import { gbp, hashOf, nowIso } from './common.ts';
+import { fingerprintThrough, foreignJournals, IC_PAIR, pairBalance, type GroupRelease, type IcSide } from './intercompany.ts';
 
 export const CONSOLIDATION = 'FinanceConsolidation';
 
 export type Member = { tenantId: string; name: string; ownershipPercent: number; controlBasis: string };
 type Row = { code: string; name: string; type: AccountType; reportGroup: string; entities: Record<string, number>; eliminationMinor: number; groupMinor: number };
-type Elimination = { pairId: string; kind: string; description: string; lines: Array<{ code: string; debitMinor: number; creditMinor: number }> };
+type Elimination = { pairId: string; kind: string; description: string; basis?: string; lines: Array<{ code: string; debitMinor: number; creditMinor: number }> };
+type AppliedAcquisition = { id: string; hash: string; changes: string[] };
 type Exception = { code: string; detail: string; blocking: boolean };
 
 export type Consolidation = {
@@ -53,6 +65,10 @@ export type Consolidation = {
   eliminations: Elimination[];
   exceptions: Exception[];
   bridge: { turnover: { entitiesMinor: number; eliminatedMinor: number; groupMinor: number }; costOfSales: { entitiesMinor: number; eliminatedMinor: number; groupMinor: number }; grossProfit: { entitiesMinor: number; groupMinor: number } };
+  /** Absent on consolidations prepared before acquisition accounting existed. */
+  acquisitions?: AppliedAcquisition[];
+  subsidiaries?: SubsidiaryResult[];
+  attribution?: Attribution;
   basis: 'STATUTORY_CANDIDATE' | 'MANAGEMENT_AGGREGATION';
   basisReasons: string[];
   balanced: boolean;
@@ -65,13 +81,26 @@ export type Consolidation = {
   approvalNote?: string;
 };
 
+export type Attribution = {
+  profitForYearMinor: number;
+  ownersOfParentMinor: number;
+  nonControllingMinor: number;
+  equityMinor: number;
+  equityOwnersMinor: number;
+  equityNonControllingMinor: number;
+  goodwillNetMinor: number;
+  negativeGoodwillNetMinor: number;
+};
+
 const governance = (groupId: string) => `${groupId}-governance`;
 const idOf = (periodEnd: string) => `CON-${periodEnd}`;
+const releaseOf = groupReleaseOf;
 
-function releaseOf(platform: Platform, groupId: string, tenantId: string, periodEnd: string): GroupRelease | undefined {
-  const record = platform.ledger.get({ refType: GROUP_RELEASE, refId: `${tenantId}/REL-${groupId}-${periodEnd}` });
-  return record && record.tenantId === tenantId ? (record.state as unknown as GroupRelease) : undefined;
+/** The acquisitions that apply at a period end: approved, and dated on or before it. */
+function appliedAt(acquisition: Acquisition | undefined, periodEnd: string): Acquisition | undefined {
+  return acquisition !== undefined && acquisition.status === 'APPROVED' && acquisition.acquisitionDate <= periodEnd ? acquisition : undefined;
 }
+const appliedRef = (acquisition: Acquisition, periodEnd: string): AppliedAcquisition => ({ id: acquisition.id, hash: acquisition.hash, changes: acquisition.changes.filter((change) => change.status === 'APPROVED' && change.date <= periodEnd).map((change) => change.hash) });
 
 /** Each release still stands on the books as they are now. */
 function staleReleases(platform: Platform, releases: Consolidation['releases'], periodEnd: string): string[] {
@@ -112,8 +141,16 @@ export function consolidationWorkpaper(platform: Platform, group: { groupId: str
     found.set(member.tenantId, release);
     releases.push({ tenantId: member.tenantId, releaseId: release.id, revision: release.revision, trialBalanceHash: release.trialBalanceHash, fingerprint: release.fingerprint, periodStatus: release.periodStatus, yearStart: release.yearStart });
     if (release.periodStatus !== 'HARD_CLOSED') basisReasons.push(`${member.name}: the period ending ${periodEnd} is ${release.periodStatus.toLowerCase().replace('_', ' ')}, not hard-closed.`);
-    if (member.ownershipPercent < 100) basisReasons.push(`${member.name} is ${member.ownershipPercent}% owned: non-controlling interests are not supported here.`);
-    if (release.rows.some((row) => row.code === '1400' && row.netMinor !== 0)) basisReasons.push(`${member.name} holds investments (1400): investment against equity and goodwill need acquisition accounting, which is not built.`);
+    const acquisition = acquisitionFor(platform, group.groupId, member.tenantId);
+    const applies = appliedAt(acquisition, periodEnd);
+    if (applies) {
+      const held = holdingAt(applies, periodEnd);
+      if (member.ownershipPercent !== held) exceptions.push({ code: 'OWNERSHIP_DIFFERS', detail: `${member.name} is entered as ${member.ownershipPercent}% owned; its recorded holding at ${periodEnd} is ${held}%.`, blocking: true });
+    } else {
+      if (acquisition?.status === 'APPROVED') exceptions.push({ code: 'NOT_YET_ACQUIRED', detail: `${member.name} became a subsidiary on ${acquisition.acquisitionDate}, after ${periodEnd}: it is not consolidated before then.`, blocking: true });
+      if (acquisition?.status === 'PROPOSED') basisReasons.push(`${member.name}: its acquisition is recorded but not yet approved.`);
+      if (member.ownershipPercent < 100) basisReasons.push(`${member.name} is ${member.ownershipPercent}% owned: the non-controlling interest needs its acquisition — holding, fair values, goodwill — recorded and approved.`);
+    }
   }
   for (const stale of staleReleases(platform, releases, periodEnd)) {
     exceptions.push({ code: 'RELEASE_STALE', detail: `${members.find((member) => member.tenantId === stale)!.name}'s books changed on or before ${periodEnd} after it released them. It releases again.`, blocking: true });
@@ -158,6 +195,13 @@ export function consolidationWorkpaper(platform: Platform, group: { groupId: str
       }
       const yearStart = found.get(origin.originatorTenantId)?.yearStart ?? periodEnd;
       if (origin.kind !== 'RECHARGE' || origin.accountingDate < yearStart) continue;
+      const joined = [origin.originatorTenantId, origin.counterpartyTenantId]
+        .map((tenantId) => appliedAt(acquisitionFor(platform, group.groupId, tenantId), periodEnd))
+        .find((acquisition) => acquisition && origin.accountingDate <= acquisition.acquisitionDate);
+      if (joined) {
+        exceptions.push({ code: 'IC_BEFORE_ACQUISITION', detail: `${label} — dated on or before ${joined.subsidiaryName} became a subsidiary (${joined.acquisitionDate}): its results then are pre-acquisition and already eliminated, so the trading is not eliminated twice. Withdraw the pair or correct its date.`, blocking: true });
+        continue;
+      }
       const costRow = rows.get(counter.account);
       if (!costRow || costRow.type !== 'EXPENSE') {
         exceptions.push({ code: 'IC_CAPITALISED', detail: `${label} — ${origin.counterpartyName} holds it as ${counter.account} ${costRow?.name ?? ''}: the unrealised profit in the asset needs assessing before it is eliminated.`.trim(), blocking: true });
@@ -166,16 +210,63 @@ export function consolidationWorkpaper(platform: Platform, group: { groupId: str
       eliminations.push({ pairId: origin.id, kind: 'REVENUE_COST', description: `Internal revenue and cost ${label}`, lines: [{ code: origin.account, debitMinor: origin.netMinor, creditMinor: 0 }, { code: counter.account, debitMinor: 0, creditMinor: origin.netMinor }] });
     }
   }
+  // Acquisition accounting, subsidiary by subsidiary.
+  const subsidiaries: SubsidiaryResult[] = [];
+  const applied: AppliedAcquisition[] = [];
+  const carryingByParent = new Map<string, number>();
+  for (const member of members) {
+    const acquisition = appliedAt(acquisitionFor(platform, group.groupId, member.tenantId), periodEnd);
+    if (!acquisition || !found.has(member.tenantId)) continue;
+    applied.push(appliedRef(acquisition, periodEnd));
+    if (!memberIds.has(acquisition.parentTenantId)) {
+      exceptions.push({ code: 'PARENT_NOT_IN_PERIMETER', detail: `${member.name}’s parent, ${acquisition.parentName}, is not a member of this consolidation: its investment cannot be eliminated.`, blocking: true });
+      continue;
+    }
+    const parentAcquisition = appliedAt(acquisitionFor(platform, group.groupId, acquisition.parentTenantId), periodEnd);
+    if (parentAcquisition && holdingAt(parentAcquisition, periodEnd) < 100) {
+      exceptions.push({ code: 'INDIRECT_HOLDING', detail: `${member.name} is held through ${acquisition.parentName}, which is itself ${holdingAt(parentAcquisition, periodEnd)}% owned: the non-controlling interest then rests on effective interests through the chain, which is specialist and not built.`, blocking: true });
+      continue;
+    }
+    const outcome = subsidiaryEliminations(platform, group.groupId, acquisition, periodEnd);
+    exceptions.push(...outcome.exceptions);
+    eliminations.push(...outcome.eliminations);
+    if (outcome.result) {
+      subsidiaries.push(outcome.result);
+      carryingByParent.set(acquisition.parentTenantId, (carryingByParent.get(acquisition.parentTenantId) ?? 0) + outcome.result.investmentCarryingMinor);
+    }
+  }
+  // Every investment a member holds is a subsidiary's whose acquisition is recorded, at the amount the records give.
+  for (const [tenantId, release] of found) {
+    const name = members.find((member) => member.tenantId === tenantId)!.name;
+    const held = rowNet(release, '1400');
+    const explained = carryingByParent.get(tenantId);
+    if (explained === undefined) {
+      if (held !== 0) basisReasons.push(`${name} holds investments (1400) with no approved acquisition of a member behind them: the investment cannot be eliminated against equity.`);
+    } else if (explained !== held) {
+      exceptions.push({ code: 'INVESTMENT_UNEXPLAINED', detail: `${name}’s investments (1400) stand at ${gbp(held)}; its recorded subsidiaries account for ${gbp(explained)}. The difference — another investment, or costs of an acquisition not capitalised — is resolved in its books or its records first.`, blocking: true });
+    }
+  }
+
+  const known = (code: string): { name: string; type: AccountType; reportGroup: string } | undefined =>
+    GROUP_ROWS[code] ?? STARTER_CHART.find((account) => account.code === code) ?? [...found.values()].flatMap((release) => release.rows).find((row) => row.code === code);
   for (const elimination of eliminations) {
     for (const line of elimination.lines) {
-      const row = rows.get(line.code);
-      if (!row) continue;
+      let row = rows.get(line.code);
+      if (!row) {
+        const meta = known(line.code);
+        if (!meta) {
+          exceptions.push({ code: 'UNKNOWN_ACCOUNT', detail: `${elimination.description}: account ${line.code} is in no member’s books.`, blocking: true });
+          continue;
+        }
+        row = { code: line.code, name: meta.name, type: meta.type, reportGroup: meta.reportGroup, entities: {}, eliminationMinor: 0, groupMinor: 0 };
+        rows.set(line.code, row);
+      }
       row.eliminationMinor += line.debitMinor - line.creditMinor;
     }
   }
   const finalRows = [...rows.values()]
     .map((row) => ({ ...row, groupMinor: Object.values(row.entities).reduce((sum, value) => sum + value, 0) + row.eliminationMinor }))
-    .sort((a, b) => a.code.localeCompare(b.code));
+    .sort((a, b) => a.code.replace(/^G/, '').localeCompare(b.code.replace(/^G/, '')) || a.code.localeCompare(b.code));
   const total = (pick: (row: Row) => number, keep: (row: Row) => boolean) => finalRows.filter(keep).reduce((sum, row) => sum + pick(row), 0);
   const entitiesOf = (row: Row) => Object.values(row.entities).reduce((sum, value) => sum + value, 0);
   const isTurnover = (row: Row) => row.type === 'REVENUE' && row.reportGroup === 'Turnover';
@@ -186,8 +277,24 @@ export function consolidationWorkpaper(platform: Platform, group: { groupId: str
   const balanced = finalRows.reduce((sum, row) => sum + row.groupMinor, 0) === 0;
   if (!balanced) exceptions.push({ code: 'UNBALANCED', detail: 'The consolidated trial balance does not balance.', blocking: true });
   const basis: Consolidation['basis'] = basisReasons.length ? 'MANAGEMENT_AGGREGATION' : 'STATUTORY_CANDIDATE';
-  const hash = hashOf({ groupId: group.groupId, periodEnd, members, releases, eliminations });
-  return { periodEnd, members, releases, rows: finalRows, eliminations, exceptions, bridge, basis, basisReasons, balanced, hash };
+  // Who the profit and the equity belong to (FRS 102 9.20–9.21).
+  const sumWhere = (keep: (row: Row) => boolean) => finalRows.filter(keep).reduce((sum, row) => sum + row.groupMinor, 0);
+  const profitForYearMinor = -sumWhere((row) => row.type === 'REVENUE' || row.type === 'EXPENSE');
+  const nonControllingMinor = sumWhere((row) => row.code === 'G3910');
+  const equityMinor = -sumWhere((row) => row.type === 'EQUITY' || row.type === 'REVENUE' || row.type === 'EXPENSE');
+  const equityNonControllingMinor = -sumWhere((row) => row.code === 'G3900');
+  const attribution: Attribution = {
+    profitForYearMinor,
+    ownersOfParentMinor: profitForYearMinor - nonControllingMinor,
+    nonControllingMinor,
+    equityMinor,
+    equityOwnersMinor: equityMinor - equityNonControllingMinor,
+    equityNonControllingMinor,
+    goodwillNetMinor: sumWhere((row) => row.code === 'G1450' || row.code === 'G1451'),
+    negativeGoodwillNetMinor: -sumWhere((row) => row.code === 'G1452'),
+  };
+  const hash = hashOf(applied.length ? { groupId: group.groupId, periodEnd, members, releases, eliminations, acquisitions: applied } : { groupId: group.groupId, periodEnd, members, releases, eliminations });
+  return { periodEnd, members, releases, rows: finalRows, eliminations, exceptions, bridge, basis, basisReasons, balanced, hash, acquisitions: applied, subsidiaries, attribution };
 }
 
 function commit(platform: Platform, actor: AuthContext, groupId: string, { eventType }: { eventType: string }, record: Consolidation): void {
@@ -209,7 +316,18 @@ export function consolidationOf(platform: Platform, groupId: string, periodEnd: 
   const state = record.state as unknown as Consolidation;
   const staleMembers = staleReleases(platform, state.releases, state.periodEnd);
   const revised = state.releases.filter((entry) => releaseOf(platform, groupId, entry.tenantId, state.periodEnd)?.revision !== entry.revision).map((entry) => entry.tenantId);
-  const changed = [...new Set([...staleMembers, ...revised])];
+  // An acquisition or a change in a holding approved, for any member, after it was prepared.
+  const recorded = new Map((state.acquisitions ?? []).map((entry) => [entry.id, entry]));
+  const regrouped = state.members
+    .filter((member) => {
+      const acquisition = acquisitionFor(platform, groupId, member.tenantId);
+      const applies = appliedAt(acquisition, state.periodEnd);
+      const now = applies ? appliedRef(applies, state.periodEnd) : undefined;
+      const then = acquisition ? recorded.get(acquisition.id) : undefined;
+      return hashOf(now ?? null) !== hashOf(then ?? null);
+    })
+    .map((member) => member.tenantId);
+  const changed = [...new Set([...staleMembers, ...revised, ...regrouped])];
   return { ...state, current: changed.length === 0, staleMembers: changed };
 }
 

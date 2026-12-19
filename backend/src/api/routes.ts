@@ -402,6 +402,7 @@ import * as finBudget from '../domain/finance/budget.ts';
 import * as finCis from '../domain/finance/cisreturns.ts';
 import * as finCorporate from '../domain/finance/corporate.ts';
 import * as finCloseReview from '../domain/finance/closereview.ts';
+import * as finAcquisitions from '../domain/finance/acquisitions.ts';
 import * as finConsolidation from '../domain/finance/consolidation.ts';
 import * as finCt from '../domain/finance/corptax.ts';
 import * as finIc from '../domain/finance/intercompany.ts';
@@ -14428,6 +14429,65 @@ export const ROUTES: Route[] = [
     description: 'Approve the prepared consolidation, by its hash; never its preparer (group finance)',
     schema: { type: 'object', required: ['hash', 'note'], properties: { hash: { type: 'string', minLength: 10, maxLength: 200 }, note: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
     handler: (platform, ctx) => (() => { const { actor, groupId } = consolidationScope(platform, ctx, ['GROUP_FINANCE']); return finConsolidation.approveConsolidation(platform, actor, groupId, ctx.params.periodEnd as string, body(ctx)); })(),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/groups/:groupId/finance/acquisitions',
+    readOnly: true,
+    description: 'How each subsidiary came into the group — acquired or formed — with its holding, fair values, goodwill and non-controlling interest (group admin or finance)',
+    handler: (platform, ctx) => (() => { const { groupId, scope } = consolidationScope(platform, ctx, ['GROUP_ADMIN', 'GROUP_FINANCE']); return { companies: scope.companies, acquisitions: finAcquisitions.acquisitions(platform, groupId) }; })(),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/groups/:groupId/finance/acquisitions',
+    description: 'Record how a company became a subsidiary: acquired (purchase method, FRS 102 s19) or formed by the parent; another member of group finance decides it (group finance)',
+    schema: {
+      type: 'object',
+      required: ['parentTenantId', 'subsidiaryTenantId', 'kind', 'acquisitionDate', 'percent', 'controlBasis', 'evidenceReference', 'consideration', 'dividendIncomeAccount'],
+      properties: {
+        parentTenantId: { type: 'string', minLength: 2, maxLength: 80 },
+        subsidiaryTenantId: { type: 'string', minLength: 2, maxLength: 80 },
+        kind: { type: 'string', enum: ['ACQUIRED', 'INCORPORATED'] },
+        acquisitionDate: { type: 'string', maxLength: 10 },
+        percent: { type: 'number', minimum: 0, maximum: 100 },
+        previouslyHeldPercent: { type: 'number', minimum: 0, maximum: 100 },
+        controlBasis: { type: 'string', minLength: 5, maxLength: 500 },
+        controlByOtherMeans: { type: 'string', maxLength: 1000 },
+        evidenceReference: { type: 'string', minLength: 3, maxLength: 300 },
+        consideration: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'object', required: ['description', 'amountMinor', 'basis'], properties: { description: { type: 'string', minLength: 3, maxLength: 200 }, amountMinor: { type: 'integer', minimum: 1 }, basis: { type: 'string', minLength: 5, maxLength: 500 } }, additionalProperties: false } },
+        attributableCostsMinor: { type: 'integer', minimum: 0 },
+        shareCapitalMinor: { type: 'integer', minimum: 0 },
+        fairValues: { type: 'array', maxItems: 200, items: { type: 'object', required: ['code', 'fairValueMinor', 'basis'], properties: { code: { type: 'string', minLength: 4, maxLength: 8 }, fairValueMinor: { type: 'integer', minimum: 0 }, basis: { type: 'string', minLength: 5, maxLength: 500 }, pattern: { type: 'string', enum: ['HELD', 'STRAIGHT_LINE'] }, months: { type: 'integer', minimum: 1, maximum: 600 }, releaseAccount: { type: 'string', minLength: 4, maxLength: 8 } }, additionalProperties: false } },
+        recognised: { type: 'array', maxItems: 50, items: { type: 'object', required: ['kind', 'label', 'fairValueMinor', 'basis'], properties: { kind: { type: 'string', enum: ['INTANGIBLE_ASSET', 'CONTINGENT_LIABILITY'] }, label: { type: 'string', minLength: 3, maxLength: 200 }, fairValueMinor: { type: 'integer', minimum: 1 }, basis: { type: 'string', minLength: 5, maxLength: 500 }, pattern: { type: 'string', enum: ['HELD', 'STRAIGHT_LINE'] }, months: { type: 'integer', minimum: 1, maximum: 600 }, releaseAccount: { type: 'string', minLength: 4, maxLength: 8 } }, additionalProperties: false } },
+        bookValuesStatement: { type: 'string', maxLength: 1000 },
+        goodwillLife: { type: 'object', required: ['months', 'reliable', 'basis'], properties: { months: { type: 'integer', minimum: 1, maximum: 600 }, reliable: { type: 'boolean' }, basis: { type: 'string', minLength: 10, maxLength: 1000 } }, additionalProperties: false },
+        negativeGoodwill: { type: 'object', required: ['nonMonetaryFairValueMinor', 'recoveryMonths', 'benefitMonths', 'basis'], properties: { nonMonetaryFairValueMinor: { type: 'integer', minimum: 0 }, recoveryMonths: { type: 'integer', minimum: 1, maximum: 600 }, benefitMonths: { type: 'integer', minimum: 1, maximum: 600 }, basis: { type: 'string', minLength: 10, maxLength: 1000 } }, additionalProperties: false },
+        dividendIncomeAccount: { type: 'string', minLength: 4, maxLength: 8 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => (() => { const { actor, scope } = consolidationScope(platform, ctx, ['GROUP_FINANCE']); return finAcquisitions.proposeAcquisition(platform, actor, scope, body(ctx)); })(),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/groups/:groupId/finance/acquisitions/:acquisitionId/decision',
+    description: 'Approve a recorded acquisition by its hash, or return it with the reason; never the person who recorded it (group finance)',
+    schema: { type: 'object', required: ['decision', 'hash', 'note'], properties: { decision: { type: 'string', enum: ['APPROVE', 'RETURN'] }, hash: { type: 'string', minLength: 10, maxLength: 200 }, note: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => (() => { const { actor, groupId } = consolidationScope(platform, ctx, ['GROUP_FINANCE']); return finAcquisitions.decideAcquisition(platform, actor, groupId, ctx.params.acquisitionId as string, body(ctx)); })(),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/groups/:groupId/finance/acquisitions/:acquisitionId/holding-changes',
+    description: 'Record a change in the parent’s holding that keeps control — a transaction between equity holders (FRS 102 9.19C–9.19D) (group finance)',
+    schema: { type: 'object', required: ['date', 'toPercent', 'considerationMinor', 'evidenceReference'], properties: { date: { type: 'string', maxLength: 10 }, toPercent: { type: 'number', minimum: 0, maximum: 100 }, considerationMinor: { type: 'integer', minimum: 1 }, carryingDerecognisedMinor: { type: 'integer', minimum: 0 }, gainAccount: { type: 'string', minLength: 4, maxLength: 8 }, evidenceReference: { type: 'string', minLength: 3, maxLength: 300 } }, additionalProperties: false },
+    handler: (platform, ctx) => (() => { const { actor, groupId } = consolidationScope(platform, ctx, ['GROUP_FINANCE']); return finAcquisitions.proposeHoldingChange(platform, actor, groupId, ctx.params.acquisitionId as string, body(ctx)); })(),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/groups/:groupId/finance/acquisitions/:acquisitionId/holding-changes/:changeId/decision',
+    description: 'Approve a recorded change in a holding by its hash, or return it; never the person who recorded it (group finance)',
+    schema: { type: 'object', required: ['decision', 'hash', 'note'], properties: { decision: { type: 'string', enum: ['APPROVE', 'RETURN'] }, hash: { type: 'string', minLength: 10, maxLength: 200 }, note: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => (() => { const { actor, groupId } = consolidationScope(platform, ctx, ['GROUP_FINANCE']); return finAcquisitions.decideHoldingChange(platform, actor, groupId, ctx.params.acquisitionId as string, ctx.params.changeId as string, body(ctx)); })(),
   },
   // ------------------------------------------------ commercial risk and financial control
   //
