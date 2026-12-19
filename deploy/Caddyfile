@@ -58,6 +58,9 @@ www.{$CONSTRUX_DOMAIN} {
 		header_up X-Forwarded-For {remote_host}
 		header_up X-Forwarded-Proto {scheme}
 		header_up X-Real-IP {remote_host}
+		# The client's source port: HMRC's fraud prevention rules ask for it with
+		# the address on every VAT filing (Gov-Client-Public-Port).
+		header_up X-Client-Port {remote_port}
 
 		# A journal replay on a large record takes longer than a default
 		# gateway will wait. The platform's readiness probe is what decides

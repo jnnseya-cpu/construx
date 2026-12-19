@@ -42834,3 +42834,108 @@ link where it exists, else the driver's own download (what CI installs).
 matches no sign-in card (the chips read `PM`) — the same stale default once
 fixed in `walk.mjs` — and now defaults to `pm@meridian.example`. Each of the
 five was run here against the installed browser and finished clean.
+
+### Partial VAT exemption and filing the VAT return with HMRC (MTD VAT API v1.0)
+
+This supersedes, for these two items only, "partial VAT exemption" and "filing
+with HMRC … of any kind" in the *Not built* paragraph of the bank/VAT/close
+section above: the VAT return can now be filed with HMRC from here, and a
+partly exempt company's return is worked. Every other HMRC and Companies House
+submission is still recorded as made elsewhere.
+
+- **Partial exemption** (`domain/finance/vat.ts`; HMRC VAT Notice 706, VAT
+  Regulations 1995 regs 99–107). Tax or the controller declares it from the
+  first day of a VAT period after the last approved return, naming the
+  overhead expense account what is not recovered goes to (a cost-of-sales
+  account is refused: residual input tax belongs to no project, and the direct
+  irrecoverable VAT account 5090 requires one). Until it is declared nothing
+  changes: existing returns hash and post exactly as before, and a return with
+  exempt sales says so (`EXEMPT_SUPPLIES`). Once declared, each journal that
+  moves input tax is attributed by a person — taxable, exempt or residual —
+  with a reason; nothing is inferred, and a return is not prepared while any
+  is unattributed. The attribution can change until a return with it is
+  approved, which makes a prepared return stale.
+  - **Standard method, per return:** residual input tax recovered at taxable
+    over all supplies (values from each sales document's own lines by tax code;
+    outside-the-scope lines, VAT-group recharges and assets sold left out),
+    rounded up to the next whole per cent, or to two decimal places where
+    residual input tax averages more than £400,000 a month. The de minimis
+    tests in HMRC's order — simplified test 1, simplified test 2, the standard
+    £625-a-month-and-not-more-than-half test — each with its working on screen.
+    Box 4 is only what is recovered; approval credits input VAT with the whole
+    input tax and debits the declared cost account with what is not recovered.
+  - **Annual adjustment:** at the partial exemption year end (31 March, 30
+    April or 31 May by the return stagger; 31 March for monthly returns) the
+    year is worked again on its own totals once all its returns are approved.
+    Tax prepares it by hash; a director who did not prepare it approves; the
+    difference posts between input VAT and the cost account on the first day
+    of the next year, so the next return carries it in box 4. That return is
+    refused until the adjustment is approved.
+  - **Special method:** recorded with HMRC's approval reference, never worked:
+    its returns are refused as specialist (`FINANCE_VAT_SPECIALIST`). So are a
+    residual amount with no supplies to apportion it by, and credit notes
+    exceeding a period's supplies.
+- **Filing with HMRC** (`domain/finance/hmrcmtd.ts` the transport,
+  `domain/finance/vatfiling.ts` the company's side), from HMRC's published API
+  definition (`hmrc/vat-api`, `resources/public/api/conf/1.0/application.yaml`)
+  and the fraud prevention specification v3.3 for `WEB_APP_VIA_SERVER`.
+  - **Connecting:** tax or a director starts it and is sent to HMRC's sign-in
+    to grant `read:vat write:vat`. HMRC returns the browser to the public
+    `GET /v1/finance/vat/hmrc/callback`, which writes and exchanges nothing: it
+    holds the code for ten minutes, and only for a state this process issued.
+    The same person, signed in, finishes it; the code is exchanged and the
+    access and refresh tokens are kept sealed (AES-256-GCM, purpose
+    `hmrc-token`). No read returns a token. Access is renewed before it lapses;
+    disconnecting discards the tokens.
+  - **Obligations** are read from HMRC (at most 366 days a call) and recorded.
+  - **Filing:** only an approved return, only against an open obligation whose
+    dates are exactly the return's, by a director or tax who did not prepare
+    it, after ticking HMRC's declaration; sent `finalised: true`, boxes 1–5 in
+    pounds and pence (box 5 the absolute difference), 6–9 whole pounds. HMRC's
+    processing date, form bundle number, payment indicator, charge reference,
+    receipt id and correlation id are recorded on the return
+    (`FINANCE_VAT_RETURN_FILED`, channel `HMRC_API`). HMRC's refusals come back
+    in its own words (a duplicate submission says to record the return filed
+    elsewhere). Recording a submission made elsewhere is unchanged.
+  - **Fraud prevention data:** all sixteen headers, none a placeholder. The
+    browser reports its user agent, a device id kept in its storage, screens,
+    window and time zone; the server adds the client's public address and
+    source port (`RequestContext.peer`: the socket's, or `X-Client-Port` from a
+    proxy named in `TRUSTED_PROXY_CIDRS` — the Caddy edge now sends it), the
+    second factor of the sign-in (filing needs one), and the vendor's address.
+    A private client address, an unknown port or no second factor is refused
+    before anything is sent.
+  - **Configuration:** `HMRC_CLIENT_ID`, `HMRC_CLIENT_SECRET`,
+    `HMRC_REDIRECT_URI`, `HMRC_VENDOR_PUBLIC_IP`, `HMRC_API_BASE` (default the
+    sandbox `https://test-api.service.hmrc.gov.uk`), `HMRC_TIMEOUT_MS`. Off
+    unless the first four are all set; a boot advisory when some are.
+- **Screen:** the VAT section of *VAT, CIS and corporation tax*
+  (`frontend/pages/financeclose.js`): declaring and ending partial exemption,
+  each journal's attribution in the workpaper, the working and the tests, each
+  year's annual adjustment, and *Filing with HMRC* — which says plainly that
+  filing works once the operator's application is registered at HMRC's
+  Developer Hub and its credentials configured, that HMRC grants production
+  credentials after its own checks, and shows whether the sandbox or
+  production is reached.
+- **Tests:** `financevatmtd.test.ts` — rounding up and the £400,000 line, the
+  three de minimis tests, attribution gating and staleness, the posting to the
+  cost account, the annual adjustment and its gate on the next return, the
+  special method refused; and against a stand-in HMRC that insists on the
+  versioned Accept header, the bearer token and its scope (403 without
+  `write:vat`), each fraud header in its form and the body's arithmetic, and
+  answers 201 or 403 `DUPLICATE_SUBMISSION`: connecting (refused grant, stale
+  grant, unknown state, another person finishing), token renewal, obligations,
+  filing and disconnecting. `tools/financewalk.mjs` has tax read the VAT tab
+  with filing not set up, declare partial exemption, be refused preparing an
+  unattributed return, and attribute a journal.
+- **Not built (and not claimed):** no HMRC-recognised status — HMRC has not
+  checked this software, and production credentials are HMRC's to grant after
+  its own checks; nothing here has called HMRC's live or sandbox service,
+  only a stand-in built from the published definition. Not filed through the
+  API: amending a return already filed (corrected through the next return or
+  HMRC's error correction process), reading liabilities, payments or a filed
+  return back from HMRC, agent (on behalf of a client) access. Partial
+  exemption: no special method computation, no capital goods scheme
+  adjustments, no use-based or other override of the standard method
+  (Notice 706 §6), and the business/non-business apportionment of input tax is
+  not modelled.

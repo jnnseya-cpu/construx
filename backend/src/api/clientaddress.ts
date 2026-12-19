@@ -250,6 +250,24 @@ export function clientAddress(
 }
 
 /**
+ * The client's source port, read the same way as its address: the socket's own,
+ * unless the socket is a configured proxy, which then says it in
+ * `X-Client-Port`. Null where nobody trustworthy said.
+ */
+export function clientPort(
+  socketAddress: string | undefined,
+  socketPort: number | undefined,
+  forwardedPort: string | undefined,
+  blocks: readonly Block[] = trustedProxyBlocks(),
+): number | null {
+  if (blocks.length > 0 && isTrustedProxy(socketAddress ?? '', blocks)) {
+    const port = /^\d{1,5}$/.test((forwardedPort ?? '').trim()) ? Number(forwardedPort!.trim()) : 0;
+    return port >= 1 && port <= 65535 ? port : null;
+  }
+  return socketPort && socketPort >= 1 && socketPort <= 65535 ? socketPort : null;
+}
+
+/**
  * The configured blocks, parsed once per process.
  *
  * Read through a function rather than a module constant so a test can change

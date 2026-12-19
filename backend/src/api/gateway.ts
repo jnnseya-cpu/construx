@@ -30,7 +30,7 @@ import { requiredScope, scopesForRoles } from '../identity/scopes.ts';
 import { deviceMayKeep, recordingDisclosure } from '../identity/disclosure.ts';
 import { resolveLocale } from '../domain/locale.ts';
 import { recordSecurityEvent, truncateAddress } from './telemetry.ts';
-import { clientAddress } from './clientaddress.ts';
+import { clientAddress, clientPort } from './clientaddress.ts';
 import { matchRoute, ROUTES, tenantScoped } from './routes.ts';
 import { onFieldSurface, webOnlyRefusal } from '../field/modules.ts';
 import { renderLanding } from '../site/index.ts';
@@ -425,6 +425,7 @@ async function handle(platform: Platform, req: IncomingMessage, res: ServerRespo
     // as it was before `clientaddress.ts` existed.
     const remote = clientAddress(req.socket.remoteAddress, header(req, 'x-forwarded-for'));
     ctx.remote = truncateAddress(remote);
+    ctx.peer = { address: remote, port: clientPort(req.socket.remoteAddress, req.socket.remotePort, header(req, 'x-client-port')) };
     // Metrics group by route pattern, never by path: a path carries ids and
     // would produce one series per project.
     ctx.routeId = `${matched.route.method} ${matched.route.pattern}`;

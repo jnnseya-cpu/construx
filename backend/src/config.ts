@@ -464,6 +464,25 @@ export const config = {
     timeoutMs: num('APS_TIMEOUT_MS', 120_000),
   },
 
+  /**
+   * HMRC's VAT (MTD) API, for filing a company's approved VAT return through
+   * this platform (`domain/finance/hmrcmtd.ts`). Off unless the application
+   * registered at HMRC's Developer Hub is named in full. The sandbox is the
+   * default host; production credentials are granted by HMRC after its own
+   * checks, and only then is `HMRC_API_BASE` pointed at
+   * `https://api.service.hmrc.gov.uk`.
+   */
+  hmrc: {
+    clientId: str('HMRC_CLIENT_ID', ''),
+    clientSecret: str('HMRC_CLIENT_SECRET', ''),
+    apiBase: str('HMRC_API_BASE', 'https://test-api.service.hmrc.gov.uk'),
+    /** Exactly as registered on the application: this deployment's `/v1/finance/vat/hmrc/callback`. */
+    redirectUri: str('HMRC_REDIRECT_URI', ''),
+    /** The public address HMRC sees this deployment's calls come from — a fraud prevention header. */
+    vendorPublicIp: str('HMRC_VENDOR_PUBLIC_IP', ''),
+    timeoutMs: num('HMRC_TIMEOUT_MS', 30_000),
+  },
+
   objectStore: {
     endpoint: str('OBJECT_STORE_ENDPOINT', ''),
     region: str('OBJECT_STORE_REGION', 'us-east-1'),
@@ -2436,6 +2455,12 @@ export function productionSafetyWarnings(): ProductionWarning[] {
       }
       if ((config.aps.clientId === '') !== (config.aps.clientSecret === '')) {
         advise('APS_CLIENT_ID and APS_CLIENT_SECRET are set one without the other — Revit and Navisworks conversion is off until both are');
+      }
+      {
+        const hmrcParts = [config.hmrc.clientId, config.hmrc.clientSecret, config.hmrc.redirectUri, config.hmrc.vendorPublicIp];
+        if (hmrcParts.some((part) => part !== '') && hmrcParts.some((part) => part === '')) {
+          advise('HMRC_CLIENT_ID, HMRC_CLIENT_SECRET, HMRC_REDIRECT_URI and HMRC_VENDOR_PUBLIC_IP are not all set — filing VAT returns with HMRC is off until every one is');
+        }
       }
       const raw = (process.env.LEDGER_POSTGRES_MODE ?? '').trim().toLowerCase();
       if (raw !== '' && raw !== 'off' && raw !== 'mirror' && raw !== 'primary' && raw !== 'follower') {
