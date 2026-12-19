@@ -43654,3 +43654,10 @@ libxml2 only.
   hold one;
 - an automatic poll in the background. A pending return is checked by a
   person, never sooner than HMRC asked.
+
+**Fixed (test only): the level-2 recovery plan test was a Christmas time-bomb.**
+`commercialcontrols.test.ts` bounded the recovery plan's due date at nine
+calendar days, but the platform counts five working days on the England and
+Wales calendar, so from 19 December 2026 the due date (29 December, past the
+25 December and 28 December holidays) fell outside it. The product was right;
+the test now asserts the rule itself (`addBusinessDays(today, 5)`).
