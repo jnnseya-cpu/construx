@@ -1,3 +1,15 @@
+**What that means today.** The size thresholds for financial years beginning
+from 1 January 2016 to 5 April 2025 are now configured beside the current ones
+(`COMPANY_SIZE_THRESHOLDS` in `rules.ts`, chosen by the year's first day), so a
+pack can be generated for a year such as 1 April 2025 – 31 March 2026, and its
+CT600 filed with the 2024 computational taxonomy. A period **ending after
+31 March 2026** is refused at preparation with the taxonomy reason until the
+2025 taxonomy's entry point and namespace are confirmed (vendors report HMRC
+has accepted CT2025 since 13 April 2026, but no published source here gives
+its identifiers); such a return is filed outside CONSTRUX and its receipt
+recorded, as before. The test suite files a year ending 31 March 2026 against
+the stand-in on the real thresholds.
+
 # Project state
 
 **This file is the single source of truth for what exists.** Read it before
@@ -42552,7 +42564,7 @@ corporation tax became cash-forecast lines with the next slice.)
   accountant states — CONSTRUX never decides an audit exemption).
 - **Statutory pack** (`pack.ts`): generated only from a year whose every
   period is hard-closed and which has its year-end review: the manifest
-  carries the entity, size by two of three (from 6 April 2025 thresholds), the
+  carries the entity, size by two of three (on the thresholds for the year's first day: 2016 or 6 April 2025), the
   audit status, the ledger watermark, the close snapshots, trial balance, P&L,
   balance sheet, comparatives where these books hold them, tax and register
   totals. The full accounts, iXBRL, the CT600, any audit report and the public
@@ -43654,6 +43666,147 @@ libxml2 only.
   hold one;
 - an automatic poll in the background. A pending return is checked by a
   person, never sooner than HMRC asked.
+
+**Fixed (test only): the level-2 recovery plan test was a Christmas time-bomb.**
+`commercialcontrols.test.ts` bounded the recovery plan's due date at nine
+calendar days, but the platform counts five working days on the England and
+Wales calendar, so from 19 December 2026 the due date (29 December, past the
+25 December and 28 December holidays) fell outside it. The product was right;
+the test now asserts the rule itself (`addBusinessDays(today, 5)`).
+
+## The Company Tax Return (CT600) filed with HMRC through the Transaction Engine
+
+**Built.** A CT600 can now be filed with HMRC from an **approved** corporation
+tax computation (`backend/src/domain/finance/ct600.ts`), on the same GovTalk
+transport as the CIS300 (`govtalk.ts`, class `HMRC-CT-CT600`, `-TIL` in Test in
+Live). The document is a CT/5 `IRenvelope` (`SchemaVersion` 2025-v1.994) carrying:
+
+- the company, the period, turnover, trading profits, profits chargeable;
+- the tax for each financial year at the rate the computation charged it,
+  with marginal relief as computed;
+- the associated companies, the tax payable and the declaration;
+- the two iXBRL attachments: the computation first, then the accounts.
+
+Who does what:
+
+1. **The tax function or controller prepares it.** They prepare it against the
+   computation's hash, stating the trade and that the company is not a partner
+   in a firm. At this point:
+   - the computation is generated in HMRC's computational taxonomy, checked
+     (`validateComputation`, built on `validateIxbrl`) and kept by its SHA-256
+     as evidence;
+   - the accounts are the iXBRL generated here for the director-approved
+     statutory pack of the same period.
+2. **A director who did not prepare it submits it.** They accept HMRC's
+   declaration (box N092, `CT600_DECLARATION`, published in the overview) in
+   their own name. Everything it was prepared from is checked again first: the
+   computation, the pack and its hash, the accounts file, the kept computation
+   file, the registration and the company.
+3. **HMRC's answer is recorded whatever it is.**
+   - A live acceptance becomes the computation's submission
+     (`FINANCE_CT_RETURN_SUBMITTED`, channel `HMRC_ONLINE`, receipt
+     `HMRC <correlation>`).
+   - In HMRC's test services an acceptance is a test result, and the return
+     stays due.
+   - A business error is recorded with HMRC's number, text and location, and
+     returned as a refusal.
+
+The UTR is the company's existing verified `CORPORATION_TAX` tax registration,
+unsealed only to send. Only the masked form is on the record or the screen.
+
+While a return is in flight with HMRC, the computation cannot be revised and
+no outside submission can be recorded.
+
+The **corporation tax section** of the finance close screen shows:
+
+- the sign-in, the UTR status and the environment;
+- for each computation, the CT600 state, its figures and HMRC's answers;
+- the generated computation, which can be downloaded.
+
+New:
+
+- events `FINANCE_CT600_PREPARED`, `FINANCE_CT600_SENT` and
+  `FINANCE_CT600_ANSWERED`;
+- the entity `FinanceCt600Filing`;
+- four routes under `/v1/finance/corporation-tax/computations/:id/ct600/`.
+
+The prepare → send → poll → record shape the CIS300 had is now one shared
+helper (`hmrcfiling.ts`), used by both.
+
+**Whole pounds.** Taxable profits are now stated in whole pounds, rounded down,
+and the tax is worked on them as the return works it. `calc.ts`
+`corporationTax({ wholePounds })` records each financial year's rate and band.
+The approved computation is therefore the return's own figures, and HMRC's
+arithmetic rules hold exactly. Rules 9151, 9186, 9204, 9214, 9234, 9248, 9339
+and 9347 are checked by the stand-in in `tests/financect600.test.ts`.
+
+A computation approved before this change, with pence or without per-year
+rates, is refused at preparation with "prepare a revision".
+
+**Refused, each with its reason:**
+
+- **A computation with these items:**
+  - specialist items;
+  - a trading loss;
+  - a company that is a partner in a firm;
+  - an LLP or non-company.
+- **The company's details:**
+  - a name outside the schema's 2 to 56 characters;
+  - no verified UTR.
+- **The accounts:** no director-approved pack whose accounts were generated
+  here.
+- **Adjustments with no confirmed element** in the computational taxonomy:
+  - a book gain on disposal deducted;
+  - non-taxable income.
+- **An amended return.** It is amended with HMRC and recorded.
+
+**Sources.** HMRC's pages are blocked by this environment's proxy, so the
+sources are:
+
+- **The CT600 itself:** element names, order and rules come from HMRC's CT600
+  XSD, box map and business rules v1.995 as mirrored in
+  `github.com/DJRHails/open-ct600` (MIT, `specs/hmrc`). They were
+  cross-checked against HMRC's sample "CT600 for inserting iXBRL computations
+  attachments" (the CT/5 namespace).
+- **The computation iXBRL:** element names, contexts and dimensions follow
+  that project's ct-comp 2024 generator and its example, which was checked
+  with Arelle.
+- **The taxonomy for each period:** the 2024 computational taxonomy
+  (`http://www.hmrc.gov.uk/schemas/ct/comp/2024-01-01/ct-comp-2024.xsd`) is
+  accepted for periods ending on or before 31 March 2026 (gov.uk,
+  "Corporation Tax: taxonomies accepted by HMRC").
+
+**Not confirmed, so refused rather than guessed:**
+
+- **The 2025 computational taxonomy.** HMRC lists it, but neither its entry
+  point nor its namespace could be confirmed from any published source.
+  open-ct600 records it as unpublished, and a search on 2026-12-19 found
+  nothing more. A period ending after 31 March 2026 is refused with
+  `FINANCE_CT600_TAXONOMY_UNCONFIRMED`.
+- **Marginal relief.** It has no confirmed computation element and is an
+  untagged row; the CT600 itself carries it in box 435.
+
+**What that means today.** Companies House size thresholds are configured only
+for periods from 6 April 2025. Financial years here are twelve months. So no
+statutory pack generated here falls in a period the 2024 computational taxonomy
+covers. Until the 2025 taxonomy's entry point is confirmed, or earlier size
+thresholds are configured, **every real CT600 is refused at preparation with
+the taxonomy reason**. It is then filed outside CONSTRUX and its receipt
+recorded, as before.
+
+The test suite sizes its one company's pack with the current thresholds, for
+that company alone, to prove the whole path against the stand-in.
+
+**Not verified, stated.**
+
+- Nothing has been sent to HMRC. What proves the document against HMRC is the
+  first submission to HMRC's External Test Service under the operator's vendor
+  ID.
+- The GovTalk envelope is unchanged from the CIS300 (no `Role` or
+  `TargetDetails`).
+
+**Also:** the Companies House authentication code field is now a password
+field, never prefilled.
 
 ## 2026-12 Foreign currency in the company's books (FRS 102 section 30)
 

@@ -1090,6 +1090,7 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   FinanceCisFilingDetails: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3', ownRoutesOnly: true },
   FinanceCisOnlineFiling: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceCtComputation: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  FinanceCt600Filing: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceIntercompanyPair: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceGroupRelease: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceConsolidation: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },

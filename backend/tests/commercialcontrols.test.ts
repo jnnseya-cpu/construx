@@ -8,6 +8,7 @@ import * as dashboard from '../src/domain/commercialrisk/dashboard.ts';
 import * as forecasts from '../src/domain/commercialrisk/forecasts.ts';
 import * as intervention from '../src/domain/commercialrisk/intervention.ts';
 import * as issues from '../src/domain/commercialrisk/issues.ts';
+import { addBusinessDays } from '../src/engines/maths/constructionAct.ts';
 import * as liquidity from '../src/domain/commercialrisk/liquidity.ts';
 import * as metrics from '../src/domain/commercialrisk/metrics.ts';
 import * as opportunity from '../src/domain/commercialrisk/opportunity.ts';
@@ -173,7 +174,10 @@ describe('intervention levels', () => {
     const { intervention: declared, issues: raised } = intervention.declareIntervention(company(director), { level: 2, projectId, reason: 'Margin down three points on the ground works package.', ownerId: pm.id, amountAtRiskMinor: gbp(60_000) }, people());
     assert.equal(raised.length, 1);
     assert.equal(raised[0]!.title, 'Recovery plan');
-    assert.ok(raised[0]!.dueDate > day(4) && raised[0]!.dueDate <= day(9), `due ${raised[0]!.dueDate}`);
+    // Five working days on the England and Wales calendar the platform keeps —
+    // over Christmas that is more than nine calendar days, so the bound is the rule itself.
+    assert.equal(raised[0]!.dueDate, addBusinessDays(day(0), 5), `due ${raised[0]!.dueDate}`);
+    assert.ok(raised[0]!.dueDate > day(4), `due ${raised[0]!.dueDate}`);
     assert.equal(declared.freeze, null);
     throwsCode(() => intervention.declareIntervention(company(qs), { level: 2, reason: 'A QS cannot declare an intervention.', ownerId: pm.id, amountAtRiskMinor: 0 }, people()), 'ACCESS_DENIED');
   });

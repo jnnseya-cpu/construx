@@ -25,7 +25,9 @@ import { state } from '../app.js';
  * holds the company's Government Gateway sign-in (`govtalk.ts`,
  * `hmrcsender.ts`): the tax function prepares it, a director who did not
  * submits it with the declaration on screen, and HMRC's answer is shown as
- * HMRC gave it. Anything else — accounts from other software, an amended
+ * HMRC gave it. The CT600 goes the same way (`ct600.ts`), from the approved
+ * computation, with the director-approved accounts and the computation in
+ * iXBRL attached. Anything else — accounts from other software, an amended
  * edition — is filed outside CONSTRUX and recorded with the authority's
  * receipt. Nothing here claims HMRC or Companies House recognises the platform.
  */
@@ -529,6 +531,69 @@ function cisSection(data, may, view) {
     <p class="metric-sub">Deducted by customers from what they paid this company. A company recovers it against the PAYE it owes, on the employer payment summary.</p>`;
 }
 
+/** Filing the CT600 with HMRC from here: whether the deployment can, the sign-in a director holds, and the UTR it goes under. */
+function ct600Setup(ct, may, view) {
+  const filing = ct.filing;
+  if (!filing) return '';
+  if (!filing.available) return notice(filing.reason, 'info');
+  const director = may.update && holds(view, 'DIRECTOR');
+  return html`<h3 style="margin:14px 0 4px">Filing the CT600 with HMRC ${badge(filing.environmentLabel, filing.environment === 'live' ? 'ok' : 'info')}</h3>
+    <p class="metric-sub">${filing.recognition}${filing.environment === 'live' ? '' : ' In HMRC’s test service an accepted return is a test result: nothing is filed and the return stays due.'} The return goes with the director-approved accounts of the same period and the computation in iXBRL, generated here from the approved computation.</p>
+    ${table({
+      headers: ['', 'Held', ''],
+      rows: [
+        [
+          'Government Gateway sign-in',
+          filing.sender ? html`${filing.sender.userIdMasked} as ${filing.sender.capacity.toLowerCase()} · set by ${nameOf(view, filing.sender.setBy)} ${date(filing.sender.setAt.slice(0, 10))}` : 'None: nothing is filed from here until a director enters it',
+          director ? html`<button class="btn quiet sm" data-fin="hmrc-sender">${filing.sender ? 'Replace' : 'Enter'}</button>${filing.sender ? html` <button class="btn quiet sm" data-fin="hmrc-sender-remove">Remove</button>` : ''}` : '',
+        ],
+        ['Corporation tax UTR', filing.utr ? html`${filing.utr.masked} ${status(filing.utr.status)}` : 'Not recorded: record it as the company’s corporation tax registration in setup, and have a second person verify it', ''],
+      ],
+    })}`;
+}
+
+/** One computation's CT600 as filed with HMRC from here: its state, what may be done next, and HMRC's own answers. */
+function ct600Online(entry, ct, may, view) {
+  const filing = ct.filing;
+  const online = entry.ct600;
+  if (!online && !(filing?.available && entry.status === 'APPROVED')) return '';
+  const preparer = may.create && holds(view, 'TAX', 'CONTROLLER');
+  const submitter = may.approve && holds(view, 'DIRECTOR');
+  const checker = may.update && holds(view, 'DIRECTOR', 'TAX', 'CONTROLLER');
+  const inFlight = online && (online.status === 'PENDING' || online.status === 'UNANSWERED');
+  const current = online && online.computationId === entry.id && online.computationHash === entry.contentHash;
+  const canPrepare = filing?.available && preparer && entry.status === 'APPROVED' && !inFlight && online?.status !== 'ACCEPTED';
+  const canSubmit = filing?.available && submitter && entry.status === 'APPROVED' && online?.status === 'PREPARED' && current && online.preparedBy !== view.me && filing.sender && filing.utr?.status === 'VERIFIED';
+  const actions = html`${canPrepare ? html`<button class="btn sm" data-fin="ct600-prepare" data-id="${entry.id}">${online ? 'Prepare again for HMRC' : 'Prepare the CT600 for HMRC'}</button>` : ''}${
+    canSubmit ? html` <button class="btn sm" data-fin="ct600-submit" data-id="${entry.id}">Submit to HMRC</button>` : ''
+  }${inFlight && checker ? html` <button class="btn sm" data-fin="ct600-check" data-id="${entry.id}">Check HMRC’s answer</button>` : ''}${online ? html` <button class="btn quiet sm" data-fin-close-ct600="${entry.id}">Download the computation</button>` : ''}`;
+  const last = online?.attempts?.at(-1);
+  const figures = online?.figures;
+  return html`<h4 style="margin:12px 0 4px">CT600 ${date(entry.periodStart)} – ${date(entry.periodEnd)} ${online ? status(online.status) : badge('not prepared', 'neutral')} ${actions}</h4>
+    ${online?.status === 'PREPARED' && !current ? notice('The computation changed after this was prepared: it is prepared again on the approved computation as it is now.', 'warn') : ''}
+    ${online && figures
+      ? html`<p class="metric-sub">Turnover ${pounds(figures.turnoverMinor)} · profits chargeable ${pounds(figures.chargeableMinor)} · ${figures.years.map((year) => `FY${year.financialYear} ${pounds(year.profitMinor)} at ${year.ratePercent}%`).join(' · ')}${figures.marginalReliefMinor ? ` · marginal relief ${pounds(figures.marginalReliefMinor)}` : ''} · tax payable ${pounds(figures.taxPayableMinor)}. UTR ${online.utrMasked}; accounts ${online.accounts.filename}; computation ${online.computationIxbrl.filename} (${online.computationIxbrl.taxonomy}).</p>`
+      : ''}
+    ${online?.status === 'PREPARED' ? html`<p class="metric-sub">Prepared by ${nameOf(view, online.preparedBy)} for the trade “${online.tradeDescription}”. A director who did not prepare it submits it, accepting HMRC’s declaration in their own name.${filing?.sender ? '' : ' A director enters the company’s Government Gateway sign-in first.'}</p>` : ''}
+    ${online?.status === 'PENDING' ? html`<p class="metric-sub">HMRC acknowledged it and asked to be asked again after ${online.inFlight?.nextPollAt ? new Date(online.inFlight.nextPollAt).toLocaleTimeString('en-GB') : 'a short interval'}.</p>` : ''}
+    ${online?.status === 'UNANSWERED' ? notice('HMRC’s answer to the submission did not arrive. Checking asks HMRC whether it holds the return under its transaction, before anything is sent again.', 'warn') : ''}
+    ${online?.status === 'TEST_ACCEPTED' ? notice('Accepted by HMRC’s test service. Nothing is filed: the return stays due.', 'info') : ''}
+    ${online?.status === 'ACCEPTED' && last?.receipt ? html`<p class="metric-sub">Accepted by HMRC${last.receipt.acceptedTime ? ` at ${last.receipt.acceptedTime}` : ''} under correlation ${last.correlationId}.${last.receipt.irmarkReceipt ? ` HMRC’s receipt: ${last.receipt.irmarkReceipt}` : ''}</p>` : ''}
+    ${online?.attempts?.length
+      ? table({
+          headers: ['When', 'By', 'Service', 'Answer', 'Transaction', 'What HMRC said'],
+          rows: online.attempts.map((attempt) => [
+            new Date(attempt.at).toLocaleString('en-GB'),
+            nameOf(view, attempt.by),
+            humanise(attempt.environment),
+            status(attempt.status),
+            attempt.transactionId,
+            attempt.errors?.length ? attempt.errors.map((error) => `${error.number ? `${error.number}: ` : ''}${error.text}${error.location ? ` (${error.location})` : ''}`).join(' · ') : (attempt.receipt?.messages ?? []).join(' · ') || attempt.note || '—',
+          ]),
+        })
+      : ''}`;
+}
+
 function ctSection(data, may, view) {
   if (data.ct.error) return refused(data.ct.error);
   const ct = data.ct;
@@ -556,16 +621,18 @@ function ctSection(data, may, view) {
       empty: 'No computation prepared',
       rows: ct.computations.map((entry) => [
         html`${date(entry.periodStart)} – ${date(entry.periodEnd)} <span class="sub">revision ${entry.revision}</span>${entry.specialist.length ? html` ${badge('specialist items', 'warn')}` : ''}${entry.stale ? html` ${badge('profit changed', 'bad')}` : ''}`,
-        html`${status(entry.status)}${entry.returnOverdue ? html` ${badge('return overdue', 'bad')}` : ''}`,
+        html`${status(entry.status)}${entry.returnOverdue ? html` ${badge('return overdue', 'bad')}` : ''}${entry.ct600 && entry.status !== 'SUBMITTED' ? html` ${badge(`HMRC: ${humanise(entry.ct600.status).toLowerCase()}`, TONE[entry.ct600.status] ?? 'neutral')}` : ''}`,
         pounds(entry.taxMinor),
         pounds(entry.providedMinor),
         pounds(entry.paidMinor),
         html`${pounds(entry.outstandingMinor)}${entry.paymentOverdue ? html` ${badge('payment overdue', 'bad')}` : ''}`,
         html`${entry.status === 'DRAFT' && approver && entry.preparedBy !== view.me ? html`<button class="btn sm" data-fin="ct-approve" data-id="${entry.id}">Approve</button> ` : ''}${
-          entry.status === 'APPROVED' && recorder ? html`<button class="btn quiet sm" data-fin="ct-submission" data-id="${entry.id}">Record CT600</button> ` : ''
+          entry.status === 'APPROVED' && recorder && !(entry.ct600 && (entry.ct600.status === 'PENDING' || entry.ct600.status === 'UNANSWERED')) ? html`<button class="btn quiet sm" data-fin="ct-submission" data-id="${entry.id}">Record CT600 filed outside</button> ` : ''
         }${entry.status !== 'DRAFT' && entry.outstandingMinor > 0 && payer ? html`<button class="btn quiet sm" data-fin="ct-payment" data-id="${entry.id}">Record payment</button>` : ''}`,
       ]),
     })}
+    ${ct600Setup(ct, may, view)}
+    ${ct.computations.map((entry) => ct600Online(entry, ct, may, view)).join('')}
     ${paper
       ? paper.error
         ? refused(paper.error)
@@ -593,7 +660,7 @@ function taxView(data, may, view) {
     </section>
     <section class="card" style="margin-bottom:14px" aria-labelledby="fin-ct-h">
       <h2 id="fin-ct-h">Corporation tax</h2>
-      <p class="metric-sub">Computed with the configured rates on taxable profits, never book profit times a rate. Losses, R&D, group relief, transfer pricing, interest restriction, chargeable gains and cross-border items are recorded but need a specialist: a computation with any of them is not approved here.</p>
+      <p class="metric-sub">Computed with the configured rates on taxable profits, never book profit times a rate. Losses, R&D, group relief, transfer pricing, interest restriction, chargeable gains and cross-border items are recorded but need a specialist: a computation with any of them is not approved here. The CT600 is filed with HMRC from here, from the approved computation, where this deployment does that — or filed outside CONSTRUX and its receipt recorded.</p>
       ${ctSection(data, may, view)}
     </section>`;
 }
@@ -1542,13 +1609,13 @@ export function closeCommands(data, view, accounts = []) {
     }),
     'hmrc-sender': () => ({
       title: 'The company’s Government Gateway sign-in',
-      intent: 'The user ID and password HMRC issued for the company’s CIS scheme. The password is sealed and never shown again; it is used only to send a return a director submits. Needs a sign-in with your second factor.',
+      intent: 'The user ID and password HMRC issued for the company’s online tax services (CIS, corporation tax). The password is sealed and never shown again; it is used only to send a return a director submits. Needs a sign-in with your second factor.',
       path: '/v1/finance/hmrc/sender',
       submitLabel: 'Hold the sign-in',
       fields: [
         { name: 'userId', label: 'Government Gateway user ID', type: 'text' },
         { name: 'password', label: 'Password', type: 'password' },
-        { name: 'capacity', label: 'Sending as', type: 'select', options: (cis?.filing?.senderCapacities ?? []).map((value) => ({ value, label: value })) },
+        { name: 'capacity', label: 'Sending as', type: 'select', options: (cis?.filing?.senderCapacities ?? ct?.filing?.senderCapacities ?? []).map((value) => ({ value, label: value })) },
         ...reason(),
       ],
     }),
@@ -1621,6 +1688,41 @@ export function closeCommands(data, view, accounts = []) {
         { name: 'receiptReference', label: 'HMRC receipt reference', type: 'text' },
         { name: 'channel', label: 'Submitted by', type: 'select', options: [{ value: 'COMMERCIAL_SOFTWARE', label: 'Commercial software' }, { value: 'ACCOUNTANT', label: 'The accountant' }] },
       ],
+    }),
+    'ct600-prepare': (button) => {
+      const entry = computationOf(button);
+      return {
+        title: 'Prepare the CT600 for HMRC',
+        intent: 'From the approved computation on screen, by its hash. The computation is generated in iXBRL and checked; the accounts are those a director approved for the same period. A director who did not prepare it submits it.',
+        path: `/v1/finance/corporation-tax/computations/${encodeURIComponent(button.dataset.id)}/ct600/preparation`,
+        submitLabel: 'Prepare',
+        brief: entry ? String(html`${date(entry.periodStart)} – ${date(entry.periodEnd)} · taxable profits ${exact(entry.taxableProfitsMinor)} · tax ${exact(entry.taxMinor)}`) : '',
+        fields: [
+          { name: 'tradeDescription', label: 'The trade, as the computation describes it (e.g. Building contractor)', type: 'text' },
+          { name: 'partnerInFirm', label: 'The company is a partner in a firm', type: 'checkbox', required: false },
+        ],
+        transform: (v) => ({ contentHash: entry?.contentHash, tradeDescription: v.tradeDescription, partnerInFirm: Boolean(v.partnerInFirm) }),
+      };
+    },
+    'ct600-submit': (button) => {
+      const entry = computationOf(button);
+      const figures = entry?.ct600?.figures;
+      return {
+        title: 'Submit the CT600 to HMRC',
+        intent: `Sent to ${ct?.filing?.environmentLabel ?? 'HMRC'} under the company’s Government Gateway sign-in, with the accounts and the computation attached. The declaration is made in your name. HMRC’s answer is recorded whatever it is.`,
+        path: `/v1/finance/corporation-tax/computations/${encodeURIComponent(button.dataset.id)}/ct600/submission`,
+        submitLabel: 'Submit to HMRC',
+        brief: figures ? String(html`${date(entry.periodStart)} – ${date(entry.periodEnd)} · turnover ${exact(figures.turnoverMinor)} · profits chargeable ${exact(figures.chargeableMinor)} · tax payable ${exact(figures.taxPayableMinor)} · UTR ${entry.ct600.utrMasked}`) : '',
+        fields: [{ name: 'declarationAccepted', label: ct?.filing?.declaration ?? 'HMRC’s declaration', type: 'checkbox' }],
+        transform: (v) => ({ contentHash: entry?.ct600?.computationHash, declarationAccepted: Boolean(v.declarationAccepted) }),
+      };
+    },
+    'ct600-check': (button) => ({
+      title: 'Check HMRC’s answer',
+      intent: 'Asks HMRC about the return sent from here — never sooner than HMRC asked — and records what it says.',
+      path: `/v1/finance/corporation-tax/computations/${encodeURIComponent(button.dataset.id)}/ct600/check`,
+      submitLabel: 'Ask HMRC',
+      fields: [],
     }),
     'ct-payment': (button) => payment(`/v1/finance/corporation-tax/computations/${encodeURIComponent(button.dataset.id)}/payments`, 'Record a corporation tax payment', 'Never more than the provision outstanding.', computationOf(button)?.outstandingMinor),
     // ---------------------------------------------------------------- payroll
@@ -1862,7 +1964,7 @@ export function closeCommands(data, view, accounts = []) {
       intent: 'A director’s. The six-character code Companies House issued to the company. It is sealed on the server, sent only inside a filing, and never shown again — not even to you.',
       path: '/v1/finance/companies-house/authentication-code',
       submitLabel: 'Keep the code',
-      fields: [{ name: 'code', label: 'Authentication code', type: 'text', voice: false }],
+      fields: [{ name: 'code', label: 'Authentication code', type: 'password', voice: false }],
       transform: (v) => ({ code: v.code.trim().toUpperCase() }),
     }),
     'pack-ch-file': (button) => ({
@@ -2141,6 +2243,16 @@ export async function closeClick(event, root, redraw) {
       toast('Accounts downloaded', `${filename} — the file kept by its SHA-256`, 'ok');
     } catch (error) {
       toast('Could not download the accounts', error.message ?? String(error), error.status === 403 ? 'warn' : 'err');
+    }
+    return true;
+  }
+  const ct600Button = event.target.closest('[data-fin-close-ct600]');
+  if (ct600Button) {
+    try {
+      const { filename } = await api.download(`/v1/finance/corporation-tax/computations/${encodeURIComponent(ct600Button.dataset.finCloseCt600)}/ct600/computation/download`, {});
+      toast('Computation downloaded', `${filename} — the file kept by its SHA-256`, 'ok');
+    } catch (error) {
+      toast('Could not download the computation', error.message ?? String(error), error.status === 403 ? 'warn' : 'err');
     }
     return true;
   }

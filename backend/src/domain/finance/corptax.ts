@@ -20,25 +20,42 @@
  * any of them is recorded but cannot be approved here. Its tax is worked by
  * the specialist and posted as a reviewed manual journal.
  *
+ * Taxable profits are stated in whole pounds, rounded down, as HMRC's Company
+ * Tax Return states them, and the tax is worked on them as the return works
+ * it, so the approved computation is the return's own figures.
+ *
  * Tax prepares; an accountant or director who did not prepare it approves
  * against its content hash, which posts the current tax provision (Dr 8000 /
- * Cr 2250) — on a revision, only the difference. The CT600 and the iXBRL
- * accounts and computation are produced and filed outside CONSTRUX; their
- * receipt is recorded here. Payments clear the liability.
+ * Cr 2250) — on a revision, only the difference. The CT600 is filed with HMRC
+ * from here where the deployment is set up for it (`ct600.ts`), with the iXBRL
+ * accounts and a computation tagged in HMRC's taxonomy; otherwise it is filed
+ * outside CONSTRUX and its receipt recorded here. Either way HMRC's receipt is
+ * what makes the computation submitted. Payments clear the liability.
  */
 import { DomainError, NotFoundError } from '../../core/errors.ts';
 import { assertAggregateVersion, write, type EngineContext } from '../../engines/context.ts';
 import { invalid, isoDate, minor, oneOf, optionalText, text } from '../commercialrisk/common.ts';
 import { fixedAssets } from './assets.ts';
 import { corporationTax, privateCompanyDeadlines } from './calc.ts';
+import { hmrcFilingView } from './hmrcsender.ts';
 import { entityOf, guard, guardRead, hashOf, independent, nowIso, personOnly, requireFunction, stateOf, states, gbp } from './common.ts';
 import { postedJournals, postedLines, postSource, type LineInput } from './ledger.ts';
 import { postingDate } from './p2p.ts';
 import { profitAndLoss } from './reports.ts';
 import { ANNUAL_INVESTMENT_ALLOWANCE, ruleOn } from './rules.ts';
-import { periods, requireSettings } from './setup.ts';
+import { periods, registrationOn, requireSettings } from './setup.ts';
 
 export const CT_COMPUTATION = 'FinanceCtComputation';
+/** The CT600 filed with HMRC from here (`ct600.ts`), one for each computation's period. */
+export const CT600_FILING = 'FinanceCt600Filing';
+export const ct600Id = (periodEnd: string) => `CT600-${periodEnd}`;
+/** HMRC's declaration on the Company Tax Return (box N092), shown to the director who submits it and accepted in their name. */
+export const CT600_DECLARATION =
+  'I declare that the information I have given on this Company Tax Return and any supplementary pages is correct and complete to the best of my knowledge and belief. I understand that giving false information in the return, or concealing any part of the company’s profits or tax payable, can lead to both the company and me being prosecuted.';
+const ct600InFlight = (ctx: EngineContext, periodEnd: string) => {
+  const filing = stateOf<{ status: string }>(ctx, CT600_FILING, ct600Id(periodEnd));
+  return filing?.status === 'PENDING' || filing?.status === 'UNANSWERED';
+};
 const TAX_EXPENSE = '8000';
 const TAX_PAYABLE = '2250';
 const BANK = '1000';
@@ -89,7 +106,7 @@ export type CtComputation = {
   approvalNote?: string;
   /** The tax provision this computation has posted, across its revisions. */
   providedMinor: number;
-  submission?: { submittedOn: string; receiptReference: string; channel: 'ACCOUNTANT' | 'COMMERCIAL_SOFTWARE'; by: string; at: string; contentHash: string };
+  submission?: { submittedOn: string; receiptReference: string; channel: 'ACCOUNTANT' | 'COMMERCIAL_SOFTWARE' | 'HMRC_ONLINE'; by: string; at: string; contentHash: string };
   history: Array<{ at: string; by: string; status: string; revision: number; note?: string }>;
 };
 
@@ -167,8 +184,9 @@ function compute(input: { periodStart: string; periodEnd: string; profitBeforeTa
   const adds = input.adjustments.filter((entry) => entry.direction === 'ADD').reduce((sum, entry) => sum + entry.amountMinor, 0);
   const deducts = input.adjustments.filter((entry) => entry.direction === 'DEDUCT').reduce((sum, entry) => sum + entry.amountMinor, 0);
   const adjusted = input.profitBeforeTaxMinor + adds - deducts;
-  const taxable = Math.max(0, adjusted);
-  const result = corporationTax({ periodStart: input.periodStart, periodEnd: input.periodEnd, taxableProfitsMinor: taxable, associatedCompanies: input.associatedCompanies });
+  // HMRC's return states profits in whole pounds, rounded down; the tax is worked on them as the return works it.
+  const taxable = Math.max(0, Math.floor(adjusted / 100) * 100);
+  const result = corporationTax({ periodStart: input.periodStart, periodEnd: input.periodEnd, taxableProfitsMinor: taxable, associatedCompanies: input.associatedCompanies, wholePounds: true });
   // Large companies pay by quarterly instalments: profits above £1.5m divided by one plus associates (pro-rated by days).
   const days = (Date.parse(`${input.periodEnd}T00:00:00Z`) - Date.parse(`${input.periodStart}T00:00:00Z`)) / 86_400_000 + 1;
   const threshold = Math.round((1_500_000_00 / (input.associatedCompanies + 1)) * Math.min(1, days / 365));
@@ -230,6 +248,7 @@ export function prepareCt(ctx: EngineContext, input: { periodStart: string; peri
   const current = stateOf<CtComputation>(ctx, CT_COMPUTATION, id);
   if (current && current.periodStart !== paper.periodStart) throw new DomainError('FINANCE_CT_PERIOD', `The computation ending ${paper.periodEnd} starts on ${current.periodStart}.`, 409);
   if (current) assertAggregateVersion(ctx, entityOf(ctx, CT_COMPUTATION, id));
+  if (ct600InFlight(ctx, paper.periodEnd)) throw new DomainError('FINANCE_CT600_IN_FLIGHT', 'The CT600 for this period is with HMRC and HMRC has not answered yet. Check HMRC’s answer before the computation is revised.', 409);
   const at = nowIso();
   const revision = current ? current.revision + 1 : 1;
   const body = { periodStart: paper.periodStart, periodEnd: paper.periodEnd, revision, profitBeforeTaxMinor: paper.profitBeforeTaxMinor, adjustments, associates, associatedCompanies: associates.length, ...worked, specialist };
@@ -298,6 +317,7 @@ export function recordCtSubmission(ctx: EngineContext, id: string, input: { subm
   const current = requireComputation(ctx, id);
   assertAggregateVersion(ctx, entityOf(ctx, CT_COMPUTATION, id));
   if (current.status !== 'APPROVED') throw new DomainError('FINANCE_CT_STATE', 'Only an approved computation is filed.', 409);
+  if (ct600InFlight(ctx, current.periodEnd)) throw new DomainError('FINANCE_CT600_IN_FLIGHT', 'The CT600 for this period was sent to HMRC from here and HMRC has not answered yet. Check HMRC’s answer before recording another submission, or HMRC will hold two returns for the period.', 409);
   const submittedOn = isoDate(input.submittedOn, 'submittedOn');
   if (submittedOn <= current.periodEnd) invalid('submittedOn', `After the period ends (${current.periodEnd})`);
   if (submittedOn > nowIso().slice(0, 10)) invalid('submittedOn', 'Not in the future');
@@ -306,6 +326,21 @@ export function recordCtSubmission(ctx: EngineContext, id: string, input: { subm
   const submission = { submittedOn, receiptReference: text(input.receiptReference, 'receiptReference', 3, 80), channel: oneOf(input.channel, 'channel', ['ACCOUNTANT', 'COMMERCIAL_SOFTWARE'] as const), by: ctx.auth.actorId, at, contentHash: rest.contentHash };
   const next: CtComputation = { ...rest, status: 'SUBMITTED', submission, history: [...rest.history, { at, by: ctx.auth.actorId, status: 'SUBMITTED', revision: rest.revision, note: submission.receiptReference }] };
   write(ctx, { eventType: 'FINANCE_CT_RETURN_SUBMITTED', entity: entityOf(ctx, CT_COMPUTATION, id), nextState: next, reason: submission.receiptReference });
+  return next;
+}
+
+/**
+ * HMRC accepted the CT600 filed from here: the computation is submitted, with
+ * HMRC's receipt. Called only by `ct600.ts` on a live acceptance, inside the
+ * act that received it, whose person and functions were checked there.
+ */
+export function recordCtFiledOnline(ctx: EngineContext, id: string, input: { submittedOn: string; receiptReference: string; at: string }): CtComputation {
+  const current = requireComputation(ctx, id);
+  if (current.status !== 'APPROVED') throw new DomainError('FINANCE_CT_STATE', 'Only an approved computation is filed.', 409);
+  const { version: _version, ...rest } = current;
+  const submission = { submittedOn: input.submittedOn, receiptReference: input.receiptReference, channel: 'HMRC_ONLINE' as const, by: ctx.auth.actorId, at: input.at, contentHash: rest.contentHash };
+  const next: CtComputation = { ...rest, status: 'SUBMITTED', submission, history: [...rest.history, { at: input.at, by: ctx.auth.actorId, status: 'SUBMITTED', revision: rest.revision, note: input.receiptReference }] };
+  write(ctx, { eventType: 'FINANCE_CT_RETURN_SUBMITTED', entity: entityOf(ctx, CT_COMPUTATION, id), nextState: next, reason: `Accepted by HMRC: ${input.receiptReference}` });
   return next;
 }
 
@@ -364,6 +399,7 @@ export function ctOverview(ctx: EngineContext, today = nowIso().slice(0, 10)) {
       stale: computation.status !== 'SUBMITTED' && profitAndLoss(ctx, { from: computation.periodStart, to: computation.periodEnd }).summary.profitBeforeTaxMinor !== computation.profitBeforeTaxMinor,
       paymentOverdue: outstanding > 0 && computation.deadlines.corporationTaxPaymentDue < today,
       returnOverdue: computation.status !== 'SUBMITTED' && computation.deadlines.corporationTaxReturnDue < today,
+      ct600: ct600View(ctx, computation.periodEnd),
     };
   });
   const years = !company ? [] : financialYears(ctx).filter((year) => year.start <= today).map((year) => {
@@ -381,5 +417,21 @@ export function ctOverview(ctx: EngineContext, today = nowIso().slice(0, 10)) {
     }
     return { ...year, ended: year.end < today, profitBeforeTaxMinor: pbt, covered, estimate, deadlines: privateCompanyDeadlines(year.end) };
   });
-  return { company, computations, years, categories: Object.entries(CT_CATEGORIES).map(([code, entry]) => ({ code, ...entry })) };
+  const utr = company ? registrationOn(ctx, 'CORPORATION_TAX', today) : undefined;
+  return {
+    company,
+    computations,
+    years,
+    categories: Object.entries(CT_CATEGORIES).map(([code, entry]) => ({ code, ...entry })),
+    // Filing the CT600 with HMRC from here: whether the deployment can, the sign-in a director holds, the UTR it goes under.
+    filing: company ? { ...hmrcFilingView(ctx), declaration: CT600_DECLARATION, utr: utr ? { masked: utr.masked, status: utr.status, effectiveFrom: utr.effectiveFrom } : null } : null,
+  };
+}
+
+/** The CT600 filed with HMRC from here for a period, as a reader sees it. */
+function ct600View(ctx: EngineContext, periodEnd: string) {
+  const filing = stateOf<Record<string, unknown>>(ctx, CT600_FILING, ct600Id(periodEnd));
+  if (!filing) return null;
+  const { version: _version, ...rest } = filing;
+  return rest;
 }

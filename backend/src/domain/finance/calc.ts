@@ -252,7 +252,26 @@ const minDate = (a: string, b: string) => (a < b ? a : b);
  * months and any financial year no rule row covers.
  *
  * TAX-01 covers the £50k/£250k limits, associated companies and short periods.
+ *
+ * `wholePounds` works as HMRC's Company Tax Return states it: the profits (and
+ * each financial year's share of them) in whole pounds, each year's tax as its
+ * profit times its rate, and marginal relief rounded to the penny and taken
+ * off that — so each slice is a CT600 rate row as it stands (boxes 335–345,
+ * 385–395, 435 and 440 agree to the penny). Each slice names the rate its
+ * profit is charged at before relief and the band it fell in.
  */
+export type CorporationTaxSlice = {
+  financialYear: number;
+  days: number;
+  profitsMinor: number;
+  taxMinor: number;
+  marginalReliefMinor: number;
+  /** The rate the slice's profit is charged at before marginal relief. */
+  ratePercent: number;
+  band: 'SMALL' | 'MARGINAL' | 'MAIN';
+  ruleVersion: string;
+};
+
 export function corporationTax(input: {
   periodStart: string;
   periodEnd: string;
@@ -260,9 +279,10 @@ export function corporationTax(input: {
   /** Augmented profits: taxable profits plus exempt distributions. */
   augmentedProfitsMinor?: number;
   associatedCompanies: number;
+  wholePounds?: boolean;
 }): {
   taxMinor: number;
-  slices: Array<{ financialYear: number; days: number; profitsMinor: number; taxMinor: number; marginalReliefMinor: number; ruleVersion: string }>;
+  slices: CorporationTaxSlice[];
 } {
   assertMinor(input.taxableProfitsMinor, 'taxable profits');
   if (!Number.isInteger(input.associatedCompanies) || input.associatedCompanies < 0) throw new DomainError('FIN_CT_INVALID', 'Associated companies must be a whole number');
@@ -276,10 +296,12 @@ export function corporationTax(input: {
   }
   const profits = Math.max(0, input.taxableProfitsMinor);
   const augmented = Math.max(profits, input.augmentedProfitsMinor ?? profits);
+  const unit = input.wholePounds ? 100 : 1;
+  if (profits % unit !== 0 || augmented % unit !== 0) throw new DomainError('FIN_CT_INVALID', 'Profits worked in whole pounds must be whole pounds');
   const divisor = input.associatedCompanies + 1;
   const daysInYear = (startYear: number) => daysBetween(`${startYear}-04-01`, `${startYear + 1}-03-31`);
 
-  const slices: Array<{ financialYear: number; days: number; profitsMinor: number; taxMinor: number; marginalReliefMinor: number; ruleVersion: string }> = [];
+  const slices: CorporationTaxSlice[] = [];
   const firstFy = Number(input.periodStart.slice(0, 4)) - (input.periodStart.slice(5, 10) < '04-01' ? 1 : 0);
   const lastFy = Number(input.periodEnd.slice(0, 4)) - (input.periodEnd.slice(5, 10) < '04-01' ? 1 : 0);
   // Profits are apportioned to each financial year by the days of the period in it.
@@ -287,8 +309,8 @@ export function corporationTax(input: {
     const year = firstFy + i;
     return daysBetween(maxDate(input.periodStart, `${year}-04-01`), minDate(input.periodEnd, `${year + 1}-03-31`));
   });
-  const profitShares = allocate(profits, sliceDays);
-  const augmentedShares = allocate(augmented, sliceDays);
+  const profitShares = allocate(profits / unit, sliceDays).map((share) => share * unit);
+  const augmentedShares = allocate(augmented / unit, sliceDays).map((share) => share * unit);
   for (let year = firstFy; year <= lastFy; year++) {
     const rule = CORPORATION_TAX_YEARS.find((row) => row.financialYear === year);
     if (!rule) throw new DomainError('FIN_RATE_NOT_CONFIGURED', `No corporation tax rates are configured for financial year ${year}`);
@@ -300,17 +322,24 @@ export function corporationTax(input: {
     const upper = (rule.upperLimitMinor / divisor) * (days / daysInYear(year));
     let tax: number;
     let relief = 0;
+    let ratePercent = rule.smallProfitsRatePercent;
+    let band: CorporationTaxSlice['band'] = 'SMALL';
     if (share === 0) tax = 0;
     else if (augShare <= lower) tax = (share * rule.smallProfitsRatePercent) / 100;
     else {
+      ratePercent = rule.mainRatePercent;
+      band = 'MAIN';
       tax = (share * rule.mainRatePercent) / 100;
       if (augShare < upper) {
+        band = 'MARGINAL';
         const [num, den] = rule.marginalReliefFraction;
         relief = ((upper - augShare) * (share / augShare) * num) / den;
         tax -= relief;
       }
     }
-    slices.push({ financialYear: year, days, profitsMinor: share, taxMinor: Math.round(tax), marginalReliefMinor: Math.round(relief), ruleVersion: rule.version });
+    // In whole pounds the tax before relief is an exact number of pence, and the relief is rounded once.
+    const taxMinor = input.wholePounds ? Math.round(tax + relief) - Math.round(relief) : Math.round(tax);
+    slices.push({ financialYear: year, days, profitsMinor: share, taxMinor, marginalReliefMinor: Math.round(relief), ratePercent, band, ruleVersion: rule.version });
   }
   return { taxMinor: slices.reduce((total, slice) => total + slice.taxMinor, 0), slices };
 }
@@ -321,11 +350,12 @@ export function companySize(input: { turnoverMinor: number; balanceSheetTotalMin
   ruleVersion: string;
   auditExemptionDetermined: false;
 } {
-  if (input.periodStart < COMPANY_SIZE_THRESHOLDS.validFrom) throw new DomainError('FIN_RATE_NOT_CONFIGURED', 'Size thresholds for periods before 6 April 2025 are not configured');
+  const thresholds = ruleOn(COMPANY_SIZE_THRESHOLDS, input.periodStart);
+  if (!thresholds) throw new DomainError('FIN_RATE_NOT_CONFIGURED', 'Size thresholds for financial years beginning before 1 January 2016 are not configured');
   const meets = (band: { turnoverMinor: number; balanceSheetMinor: number; employees: number }) =>
     [input.turnoverMinor <= band.turnoverMinor, input.balanceSheetTotalMinor <= band.balanceSheetMinor, input.averageEmployees <= band.employees].filter(Boolean).length >= 2;
-  const size = meets(COMPANY_SIZE_THRESHOLDS.micro) ? 'MICRO' : meets(COMPANY_SIZE_THRESHOLDS.small) ? 'SMALL' : meets(COMPANY_SIZE_THRESHOLDS.medium) ? 'MEDIUM' : 'LARGE';
-  return { size, ruleVersion: COMPANY_SIZE_THRESHOLDS.version, auditExemptionDetermined: false };
+  const size = meets(thresholds.micro) ? 'MICRO' : meets(thresholds.small) ? 'SMALL' : meets(thresholds.medium) ? 'MEDIUM' : 'LARGE';
+  return { size, ruleVersion: thresholds.version, auditExemptionDetermined: false };
 }
 
 // ------------------------------------------------------------------- deadlines
