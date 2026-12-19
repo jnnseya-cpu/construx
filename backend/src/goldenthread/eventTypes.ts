@@ -3436,6 +3436,10 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('FINANCE_CT_COMPUTATION_REVISED', 'FinanceCtComputation', 'UPDATE', 'COMMERCIAL'),
   def('FINANCE_CT_COMPUTATION_APPROVED', 'FinanceCtComputation', 'UPDATE', 'COMMERCIAL'),
   def('FINANCE_CT_RETURN_SUBMITTED', 'FinanceCtComputation', 'UPDATE', 'COMMERCIAL'),
+  // The CT600 filed with HMRC from an approved computation (`ct600.ts`): prepared, sent, answered.
+  def('FINANCE_CT600_PREPARED', 'FinanceCt600Filing', 'UPDATE', 'COMMERCIAL', { creates: true }),
+  def('FINANCE_CT600_SENT', 'FinanceCt600Filing', 'UPDATE', 'COMMERCIAL'),
+  def('FINANCE_CT600_ANSWERED', 'FinanceCt600Filing', 'UPDATE', 'COMMERCIAL'),
   def('FINANCE_IC_PAIR_ORIGINATED', 'FinanceIntercompanyPair', 'CREATE', 'COMMERCIAL'),
   def('FINANCE_IC_PAIR_ACCEPTED', 'FinanceIntercompanyPair', 'CREATE', 'COMMERCIAL'),
   def('FINANCE_IC_PAIR_DISPUTED', 'FinanceIntercompanyPair', 'CREATE', 'COMMERCIAL'),

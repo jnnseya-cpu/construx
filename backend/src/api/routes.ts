@@ -407,6 +407,7 @@ import * as finCloseReview from '../domain/finance/closereview.ts';
 import * as finAcquisitions from '../domain/finance/acquisitions.ts';
 import * as finConsolidation from '../domain/finance/consolidation.ts';
 import * as finCt from '../domain/finance/corptax.ts';
+import * as finCt600 from '../domain/finance/ct600.ts';
 import * as finIc from '../domain/finance/intercompany.ts';
 import * as finObligations from '../domain/finance/obligations.ts';
 import * as finPack from '../domain/finance/pack.ts';
@@ -14591,6 +14592,43 @@ export const ROUTES: Route[] = [
     description: 'Record the CT600 as submitted outside CONSTRUX, with the receipt',
     schema: { type: 'object', required: ['submittedOn', 'receiptReference', 'channel'], properties: { submittedOn: { type: 'string', maxLength: 10 }, receiptReference: { type: 'string', minLength: 3, maxLength: 80 }, channel: { type: 'string', enum: ['ACCOUNTANT', 'COMMERCIAL_SOFTWARE'] } }, additionalProperties: false },
     handler: (platform, ctx) => finCt.recordCtSubmission(tenantContext(platform, ctx), ctx.params.computationId as string, body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/corporation-tax/computations/:computationId/ct600/preparation',
+    description: 'Prepare the CT600 for HMRC from the approved computation read: the computation is generated in iXBRL and kept, and the director-approved accounts of the same period are attached',
+    schema: { type: 'object', required: ['contentHash', 'tradeDescription', 'partnerInFirm'], properties: { contentHash: { type: 'string', minLength: 10, maxLength: 200 }, tradeDescription: { type: 'string', minLength: 3, maxLength: 120 }, partnerInFirm: { type: 'boolean' } }, additionalProperties: false },
+    handler: async (platform, ctx) => finCt600.prepareCt600(tenantContext(platform, ctx), ctx.params.computationId as string, body(ctx), platform.evidence),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/corporation-tax/computations/:computationId/ct600/submission',
+    description: 'Submit the prepared CT600 to HMRC through its Transaction Engine: a director who did not prepare it, accepting HMRC’s declaration in their own name; HMRC’s answer is recorded',
+    schema: { type: 'object', required: ['contentHash', 'declarationAccepted'], properties: { contentHash: { type: 'string', minLength: 10, maxLength: 200 }, declarationAccepted: { type: 'boolean' } }, additionalProperties: false },
+    handler: async (platform, ctx) => {
+      const company = tenantContext(platform, ctx);
+      const people = platform.users(company.tenantId).map((user) => ({ id: user.id, name: user.name, roles: user.roles, status: user.status }));
+      return finCt600.submitCt600(company, ctx.params.computationId as string, body(ctx), people, platform.evidence);
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/corporation-tax/computations/:computationId/ct600/check',
+    description: 'Ask HMRC for its answer to a CT600 sent from here — not before the interval HMRC gave — or find it by its transaction where the answer was lost',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: async (platform, ctx) => finCt600.checkCt600(tenantContext(platform, ctx), ctx.params.computationId as string),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/finance/corporation-tax/computations/:computationId/ct600/computation/download',
+    binary: true,
+    readOnly: true,
+    description: 'The tax computation generated for the prepared CT600, as the iXBRL file kept by its SHA-256',
+    schema: { type: 'object', required: [], properties: {}, additionalProperties: false },
+    handler: async (platform, ctx) => {
+      const file = await finCt600.ct600ComputationFile(tenantContext(platform, ctx), ctx.params.computationId as string, platform.evidence);
+      return { contentType: 'application/xhtml+xml', filename: file.filename, bytes: file.bytes, disposition: 'attachment' as const };
+    },
   },
   {
     method: 'POST',

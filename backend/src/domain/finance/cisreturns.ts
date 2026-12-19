@@ -36,7 +36,8 @@ import { isoDate, minor, oneOf, text } from '../commercialrisk/common.ts';
 import { taxMonthOf } from '../cis.ts';
 import { mask, seal, unseal } from '../purchasing/treasury.ts';
 import { entityOf, guard, guardRead, hashOf, independent, nowIso, personOnly, requireFunction, stateOf, states, gbp } from './common.ts';
-import { IRMARK_PLACEHOLDER, element, escapeXml, findSubmission, govTalkConfigured, govTalkOptions, GovTalkTransportError, pollDocument, prepareDocument, submitDocument, type GovTalkError, type GovTalkOutcome } from './govtalk.ts';
+import { IRMARK_PLACEHOLDER, element, escapeXml, govTalkConfigured, govTalkOptions, type GovTalkOutcome } from './govtalk.ts';
+import { acceptedOn, askHmrc, refuseRejected, sendToHmrc, settleOutcome, type InFlight, type OnlineAttempt } from './hmrcfiling.ts';
 import { hmrcFilingView, openHmrcSender, type SenderCapacity } from './hmrcsender.ts';
 import { postedJournals, postSource, subledgerBalance, type LineInput } from './ledger.ts';
 import { CIS_SUB } from './p2p.ts';
@@ -431,18 +432,7 @@ const filingId = (endsOn: string) => `CISF-${endsOn}`;
 
 type CisFilingDetails = { id: string; sealedUtr: string; utrMasked: string; sealedAoRef: string; aoRefMasked: string; setBy: string; setAt: string; reason: string };
 
-export type CisOnlineAttempt = {
-  at: string;
-  by: string;
-  environment: string;
-  status: 'ACCEPTED' | 'TEST_ACCEPTED' | 'REJECTED' | 'PENDING' | 'UNANSWERED' | 'UNSENT' | 'NOT_RECEIVED';
-  transactionId: string;
-  correlationId: string | null;
-  irmark: string;
-  errors?: GovTalkError[];
-  receipt?: { irmarkReceipt: string | null; messages: string[]; acceptedTime: string | null; deleted: boolean };
-  note?: string;
-};
+export type CisOnlineAttempt = OnlineAttempt;
 
 export type CisOnlineFiling = {
   id: string;
@@ -458,7 +448,7 @@ export type CisOnlineFiling = {
   preparedAt: string;
   submittedBy?: string;
   /** What HMRC is still to answer, and when it said to ask. */
-  inFlight?: { environment: string; messageClass: string; transactionId: string; irmark: string; correlationId: string | null; pollUrl: string | null; pollIntervalSeconds: number | null; nextPollAt: string | null };
+  inFlight?: InFlight;
   attempts: CisOnlineAttempt[];
 };
 
@@ -650,45 +640,15 @@ function filingOrFail(ctx: EngineContext, endsOn: string): CisOnlineFiling & { v
 
 /** Record HMRC's answer on the filing, and — on a live acceptance — the month as submitted. */
 function recordOutcome(ctx: EngineContext, filing: CisOnlineFiling, outcome: GovTalkOutcome, environment: string): CisOnlineFiling {
-  const at = nowIso();
-  const base = { at, by: ctx.auth.actorId, environment, transactionId: outcome.transactionId, irmark: outcome.irmark };
-  const { version: _version, ...rest } = filing as CisOnlineFiling & { version?: number };
-  if (outcome.status === 'PENDING') {
-    const next: CisOnlineFiling = {
-      ...rest,
-      status: 'PENDING',
-      inFlight: { environment, messageClass: outcome.messageClass, transactionId: outcome.transactionId, irmark: outcome.irmark, correlationId: outcome.correlationId, pollUrl: outcome.pollUrl, pollIntervalSeconds: outcome.pollIntervalSeconds, nextPollAt: outcome.nextPollAt },
-      attempts: [...rest.attempts, { ...base, status: 'PENDING', correlationId: outcome.correlationId, note: `HMRC acknowledged it and asked to be asked again after ${outcome.nextPollAt}.` }],
-    };
-    answered('PENDING', next, ctx, `${filing.label}: acknowledged by HMRC (${outcome.correlationId})`);
-    return next;
-  }
-  if (outcome.status === 'REJECTED') {
-    const next: CisOnlineFiling = { ...rest, status: 'REJECTED', attempts: [...rest.attempts, { ...base, status: 'REJECTED', correlationId: outcome.correlationId, errors: outcome.errors }] };
-    const { inFlight: _inFlight, ...settled } = next;
-    answered('REJECTED', settled, ctx, `${filing.label}: refused by HMRC — ${outcome.errors.map((entry) => `${entry.number} ${entry.text}`).join('; ').slice(0, 400)}`);
-    return settled;
-  }
-  const live = environment === 'live';
-  const receipt = { irmarkReceipt: outcome.irmarkReceipt, messages: outcome.messages, acceptedTime: outcome.acceptedTime, deleted: outcome.deleted };
-  const next: CisOnlineFiling = { ...rest, status: live ? 'ACCEPTED' : 'TEST_ACCEPTED', attempts: [...rest.attempts, { ...base, status: live ? 'ACCEPTED' : 'TEST_ACCEPTED', correlationId: outcome.correlationId, receipt }] };
-  const { inFlight: _inFlight, ...settled } = next;
-  answered(live ? 'ACCEPTED' : 'TEST_ACCEPTED', settled, ctx, `${filing.label}: ${live ? 'accepted by HMRC' : 'accepted by HMRC’s test service — nothing is filed'} (${outcome.correlationId})`);
-  if (live) {
-    const paper = cisWorkpaper(ctx, filing.taxMonthEndsOn);
-    const acceptedOn = /^\d{4}-\d{2}-\d{2}/.test(outcome.acceptedTime ?? '') ? outcome.acceptedTime!.slice(0, 10) : at.slice(0, 10);
-    firstFiling(ctx, paper, { channel: 'HMRC_ONLINE', receiptReference: `HMRC ${outcome.correlationId}`, submittedOn: acceptedOn, at });
+  const settled = settleOutcome(ctx, filing, outcome, environment, (what, next, reason) => answered(what, next, ctx, reason));
+  if (settled.status === 'ACCEPTED') {
+    const at = settled.attempts.at(-1)!.at;
+    firstFiling(ctx, cisWorkpaper(ctx, filing.taxMonthEndsOn), { channel: 'HMRC_ONLINE', receiptReference: `HMRC ${outcome.correlationId}`, submittedOn: acceptedOn(outcome, at), at });
   }
   return settled;
 }
 
-function refuseOutcome(outcome: CisOnlineFiling): never | CisOnlineFiling {
-  const last = outcome.attempts.at(-1);
-  if (outcome.status === 'REJECTED' && last?.errors) {
-    throw new DomainError('HMRC_SUBMISSION_REJECTED', `HMRC refused the return: ${last.errors.map((entry) => `${entry.number ? `${entry.number} ` : ''}${entry.text}${entry.location ? ` (${entry.location})` : ''}`).join('; ')}`, 422, last.errors.map((entry) => ({ field: entry.location || 'return', message: `${entry.number ? `${entry.number}: ` : ''}${entry.text}` })));
-  }
-  return outcome;
-}
+const refuseOutcome = (outcome: CisOnlineFiling) => refuseRejected(outcome, 'the return');
 
 /**
  * Submit the prepared return to HMRC: a director who did not prepare it,
@@ -741,30 +701,10 @@ export async function submitCisOnline(ctx: EngineContext, endsOn: string, input:
   const document = { messageClass: CIS300_CLASS, keys: [{ type: 'TaxOfficeNumber', value: taxOfficeNumber }, { type: 'TaxOfficeReference', value: taxOfficeReference }], body, sender: { senderId: sender.senderId, password: sender.password } };
   // The submission is on the record before anything leaves: if the answer is
   // lost, the TransactionID is what finds it at HMRC instead of sending twice.
-  const { messageClass, transactionId, irmark } = prepareDocument(document, options);
-  const { version: _version, ...rest } = filing;
-  const sent: CisOnlineFiling = {
-    ...rest,
-    status: 'UNANSWERED',
-    submittedBy: ctx.auth.actorId,
-    inFlight: { environment: options.environment, messageClass, transactionId, irmark, correlationId: null, pollUrl: null, pollIntervalSeconds: null, nextPollAt: null },
-  };
-  write(ctx, { eventType: 'FINANCE_CIS_ONLINE_SENT', entity: entityOf(ctx, CIS_FILING, sent.id), nextState: sent, reason: `${filing.label}: sent to ${options.environment === 'live' ? 'HMRC' : `HMRC (${options.environment})`}, information declared correct` });
-  let outcome: GovTalkOutcome;
-  try {
-    outcome = await submitDocument(document, options, transactionId);
-  } catch (error) {
-    if (error instanceof GovTalkTransportError) {
-      const attempt: CisOnlineAttempt = { at: nowIso(), by: ctx.auth.actorId, environment: options.environment, status: error.maybeReceived ? 'UNANSWERED' : 'UNSENT', transactionId, correlationId: null, irmark, note: error.message };
-      if (error.maybeReceived) {
-        answered('UNANSWERED', { ...sent, attempts: [...sent.attempts, attempt] }, ctx, `${filing.label}: ${error.message}`);
-      } else {
-        const { inFlight: _inFlight, submittedBy: _by, ...back } = sent;
-        answered('UNSENT', { ...back, status: 'PREPARED', attempts: [...back.attempts, attempt] }, ctx, `${filing.label}: not sent — ${error.message}`);
-      }
-    }
-    throw error;
-  }
+  const outcome = await sendToHmrc(ctx, filing, document, options, {
+    sent: (next) => write(ctx, { eventType: 'FINANCE_CIS_ONLINE_SENT', entity: entityOf(ctx, CIS_FILING, next.id), nextState: next, reason: `${filing.label}: sent to ${options.environment === 'live' ? 'HMRC' : `HMRC (${options.environment})`}, information declared correct` }),
+    answered: (what, next, reason) => answered(what, next, ctx, reason),
+  });
   return refuseOutcome(recordOutcome(ctx, stateOf<CisOnlineFiling>(ctx, CIS_FILING, filingId(endsOn))!, outcome, options.environment));
 }
 
@@ -778,28 +718,19 @@ export async function checkCisOnline(ctx: EngineContext, endsOn: string): Promis
   personOnly(ctx, 'Asking HMRC for its answer');
   requireFunction(ctx, ['DIRECTOR', 'TAX', 'CONTROLLER'], 'Asking HMRC for its answer');
   const filing = filingOrFail(ctx, endsOn);
-  const flight = filing.inFlight;
-  if ((filing.status !== 'PENDING' && filing.status !== 'UNANSWERED') || !flight) throw new DomainError('FINANCE_CIS_ONLINE_STATE', 'Nothing is waiting for HMRC’s answer on this return.', 409);
+  if ((filing.status !== 'PENDING' && filing.status !== 'UNANSWERED') || !filing.inFlight) throw new DomainError('FINANCE_CIS_ONLINE_STATE', 'Nothing is waiting for HMRC’s answer on this return.', 409);
   const options = govTalkOptions();
   if (!govTalkConfigured(options)) throw new DomainError('HMRC_FILING_OFF', hmrcFilingView(ctx).reason ?? 'Filing with HMRC is off on this deployment.', 409);
-  if (options.environment !== flight.environment) throw new DomainError('FINANCE_CIS_ONLINE_STATE', `This return was sent to HMRC’s ${flight.environment} service and this deployment now files to ${options.environment}; its answer is asked for where it was sent.`, 409);
-  let pending: Omit<Extract<GovTalkOutcome, { status: 'PENDING' }>, 'status'> | null = null;
-  if (filing.status === 'PENDING' && flight.correlationId && flight.pollUrl && flight.nextPollAt) {
-    if (Date.parse(flight.nextPollAt) > Date.now()) return filingView(filing)!;
-    pending = { messageClass: flight.messageClass, transactionId: flight.transactionId, correlationId: flight.correlationId, irmark: flight.irmark, pollUrl: flight.pollUrl, pollIntervalSeconds: flight.pollIntervalSeconds ?? 10, nextPollAt: flight.nextPollAt };
-  } else {
-    const sender = openHmrcSender(ctx);
-    const found = await findSubmission({ messageClass: flight.messageClass, transactionId: flight.transactionId, irmark: flight.irmark, sender: { senderId: sender.senderId, password: sender.password } }, options);
-    if (!found) {
-      const { version: _version, inFlight: _inFlight, submittedBy: _by, ...rest } = filing;
-      const back: CisOnlineFiling = { ...rest, status: 'PREPARED', attempts: [...rest.attempts, { at: nowIso(), by: ctx.auth.actorId, environment: flight.environment, status: 'NOT_RECEIVED', transactionId: flight.transactionId, correlationId: null, irmark: flight.irmark, note: 'HMRC holds no submission under this transaction: it was never received, and the return may be sent again.' }] };
-      answered('NOT_RECEIVED', back, ctx, `${filing.label}: HMRC holds no submission under transaction ${flight.transactionId}`);
-      return back;
-    }
-    pending = found;
-  }
-  const outcome = await pollDocument(pending, options);
-  return refuseOutcome(recordOutcome(ctx, filing, outcome, flight.environment));
+  const asked = await askHmrc(ctx, filing, options, {
+    stateCode: 'FINANCE_CIS_ONLINE_STATE',
+    sender: () => {
+      const sender = openHmrcSender(ctx);
+      return { senderId: sender.senderId, password: sender.password };
+    },
+    answered: (what, next, reason) => answered(what, next, ctx, reason),
+  });
+  if (asked.kind !== 'ANSWER') return asked.filing;
+  return refuseOutcome(recordOutcome(ctx, filing, asked.outcome, asked.environment));
 }
 
 /** The contractor's HMRC references as a reader sees them: masked. */

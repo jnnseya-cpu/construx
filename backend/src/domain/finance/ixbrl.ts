@@ -516,7 +516,7 @@ export type IxbrlCheck = { valid: boolean; problems: string[]; facts: number; co
  * resolving, the company identified the same way in every context, no fact
  * given two different values, and the format's required facts present.
  */
-export function validateIxbrl(xml: string, expect: { format: AccountsFormat; companyNumber: string }): IxbrlCheck {
+export function validateIxbrl(xml: string, expect: { format: AccountsFormat; companyNumber: string } | { required: readonly string[]; companyNumber: string }): IxbrlCheck {
   const problems: string[] = [];
   if (!xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>')) problems.push('The XML declaration is not the first thing in the document (Companies House requires it, with no white space before it).');
   let root: XmlElement;
@@ -571,7 +571,7 @@ export function validateIxbrl(xml: string, expect: { format: AccountsFormat; com
     if (seen.has(key) && seen.get(key) !== value) problems.push(`Fact ${name} in ${contextRef} is given two different values.`);
     seen.set(key, value);
   }
-  for (const required of REQUIRED_FACTS[expect.format]) if (!names.has(required)) problems.push(`The required fact ${required} is missing.`);
+  for (const required of 'format' in expect ? REQUIRED_FACTS[expect.format] : expect.required) if (!names.has(required)) problems.push(`The required fact ${required} is missing.`);
   return { valid: problems.length === 0, problems, facts: facts.length, contexts: contexts.size, units: units.size, schemaRef };
 }
 
