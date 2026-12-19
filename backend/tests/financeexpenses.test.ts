@@ -3,6 +3,7 @@ import type { Server } from 'node:http';
 import { after, before, describe, it } from 'node:test';
 import * as agents from '../src/agents/finance.ts';
 import { createGateway } from '../src/api/gateway.ts';
+import { visibleTo } from '../src/goldenthread/visibility.ts';
 import * as assets from '../src/domain/finance/assets.ts';
 import { allocate, financeAddDays, financeAddMonths, ownVehicleMileage } from '../src/domain/finance/calc.ts';
 import * as common from '../src/domain/finance/common.ts';
@@ -768,6 +769,26 @@ describe('a claim is its claimant’s: reads, the generic route and receipts', (
       assert.equal(reply.status, 403, type);
       assert.equal(reply.body.title, 'FINANCE_PERSONAL_RECORD', type);
     }
+  });
+
+  it('nor do their changes reach a generic event reader who merely holds the finance area', () => {
+    // `visibleTo` is the one decision every generic reader of events makes —
+    // the audit feed, the timeline and replay, device sync, lineage — so a
+    // colleague with the FINANCE area reads that the bank details changed, never
+    // what they changed to; the same for claims and pay runs.
+    const governance = `${seed.tenantId}-governance`;
+    const reader = company(fleetManager).auth;
+    for (const type of ['FinanceEmployeeBank', 'FinanceExpenseClaim', 'FinanceVehicle', 'FinanceMileageCounter']) {
+      const events = platform.ledger.events({ projectId: governance }).filter((event) => event.entity.refType === type);
+      assert.ok(events.length > 0, `${type} events exist`);
+      for (const event of events) {
+        const seen = visibleTo(reader, governance, event);
+        assert.equal(seen.contentWithheld, true, type);
+        assert.equal(seen.diff, undefined, type);
+      }
+    }
+    const bankEvents = platform.ledger.events({ projectId: governance }).filter((event) => event.entity.refType === 'FinanceEmployeeBank');
+    assert.ok(!JSON.stringify(bankEvents.map((event) => visibleTo(reader, governance, event))).includes('55779911'));
   });
 
   it('a receipt is evidence only its capturer and the people who decide claims may list', async () => {

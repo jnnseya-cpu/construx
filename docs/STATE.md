@@ -43490,11 +43490,19 @@ provider:
 The per-employee lines above are its input; the submission itself is not
 built.
 
-**Recorded, not fixed (pre-existing):** the older `FINANCE_PERSONAL` types,
-such as `FinanceEmployeeBank` (COMMERCIAL_L3), are kept off the generic entity
-route. However, their event diffs still reach generic event readers for anyone
-with FINANCE read. Marking them `ownRoutesOnly` would close this, but that
-change reaches existing behaviour and is outside this change.
+**Fixed (found while building payroll): personal and credential-bearing
+finance records no longer reach generic event readers.** The older
+`FINANCE_PERSONAL` types — claims, receipt readings, employee bank details,
+advances, the mileage counter, vehicles and their assignments, costs and
+journeys, plant usage, benefit rules and exports, tax registrations — were
+kept off the generic entity route, but `visibleTo` (the one decision the audit
+feed, timeline, replay, device sync and lineage make) still returned their
+diffs to anybody holding the FINANCE area. They are now `ownRoutesOnly`, as
+are the pay runs (read only by the payroll and finance functions) and every
+record holding a filing credential, even sealed (`FinanceHmrcConnection`,
+`FinanceHmrcSender`, `FinanceCisFilingDetails`, `FinanceFilingCredential`).
+A colleague with the area reads that such a record changed, never what it
+changed to (`financeexpenses.test.ts`, failing before the change).
 
 ## 2026-12 HMRC's Transaction Engine, and the CIS monthly return filed through it
 

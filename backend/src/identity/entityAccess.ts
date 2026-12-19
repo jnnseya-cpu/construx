@@ -1045,19 +1045,24 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   // The frozen concept position. Audit material: its whole purpose is to be
   // checked later against what was approved.
   ConceptBaseline: { area: 'EVIDENCE_AUDIT' },
+  // A person's claims, bank details, car, benefits and pay, the pay runs only
+  // the payroll and finance functions read, and every record holding a filing
+  // credential (even sealed) are `ownRoutesOnly`: their routes decide who sees
+  // whose, so no generic reader — the audit feed, timeline, replay, grounding,
+  // sharing, sync or lineage — serves their contents to whoever holds FINANCE.
   // CONSTRUX Commercial & Finance — the company's books. Read through the
   // finance routes, which also apply the finance-function rules; the generic
   // read sees them only with the FINANCE area.
   FinanceFunctionGrant: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceSettings: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceAccount: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
-  FinanceTaxRegistration: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  FinanceTaxRegistration: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3', ownRoutesOnly: true },
   FinancePeriod: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceJournal: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceExpensePolicy: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceCardSettlement: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceAdvisoryRate: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
-  FinanceVehicle: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  FinanceVehicle: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3', ownRoutesOnly: true },
   FinancePurchaseCoding: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinancePostingRun: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceSubcontractPosition: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
@@ -1071,15 +1076,15 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   FinanceVatPartialExemption: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceVatAttribution: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceVatAnnualAdjustment: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
-  FinanceHmrcConnection: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  FinanceHmrcConnection: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3', ownRoutesOnly: true },
   FinanceBankStatement: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceBankReconciliation: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceBankFeed: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
-  FinancePayRun: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  FinancePayRun: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3', ownRoutesOnly: true },
   FinanceStockItem: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceCisReturn: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
-  FinanceHmrcSender: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
-  FinanceCisFilingDetails: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  FinanceHmrcSender: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3', ownRoutesOnly: true },
+  FinanceCisFilingDetails: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3', ownRoutesOnly: true },
   FinanceCisOnlineFiling: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceCtComputation: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceIntercompanyPair: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
@@ -1089,25 +1094,25 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   FinanceObligationDate: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceCloseReview: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceStatutoryPack: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
-  FinanceFilingCredential: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  FinanceFilingCredential: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3', ownRoutesOnly: true },
   FinanceAssistRun: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceBudget: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceCorporateTransaction: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
-  FinanceVehicleAssignment: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
-  FinanceVehicleCost: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
-  FinanceVehicleJourney: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
-  FinancePlantUsage: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
-  FinanceBenefitRule: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
-  FinanceBenefitExport: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  FinanceVehicleAssignment: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3', ownRoutesOnly: true },
+  FinanceVehicleCost: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3', ownRoutesOnly: true },
+  FinanceVehicleJourney: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3', ownRoutesOnly: true },
+  FinancePlantUsage: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3', ownRoutesOnly: true },
+  FinanceBenefitRule: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3', ownRoutesOnly: true },
+  FinanceBenefitExport: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3', ownRoutesOnly: true },
   FinanceFixedAsset: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
   FinanceLease: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
-  FinanceEmployeeBank: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
-  FinanceEmployeeAdvance: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
-  FinanceMileageCounter: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3' },
+  FinanceEmployeeBank: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3', ownRoutesOnly: true },
+  FinanceEmployeeAdvance: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3', ownRoutesOnly: true },
+  FinanceMileageCounter: { area: 'FINANCE', sensitivity: 'COMMERCIAL_L3', ownRoutesOnly: true },
   // A claim is its claimant's; the finance routes add the reviewer and finance rules.
-  FinanceExpenseClaim: { area: 'FINANCE_EXPENSES', sensitivity: 'COMMERCIAL_L3' },
+  FinanceExpenseClaim: { area: 'FINANCE_EXPENSES', sensitivity: 'COMMERCIAL_L3', ownRoutesOnly: true },
   // What a receipt said, read for its claimant: the claim's own sensitivity, read by whoever may read the claim.
-  FinanceReceiptReading: { area: 'FINANCE_EXPENSES', sensitivity: 'COMMERCIAL_L3' },
+  FinanceReceiptReading: { area: 'FINANCE_EXPENSES', sensitivity: 'COMMERCIAL_L3', ownRoutesOnly: true },
   // An employee's identity, NINO, date of birth, address and pay, and each
   // run's lines: payroll's alone (and the employee's own payslip), so never
   // served by a generic reader to whoever holds the finance area.
