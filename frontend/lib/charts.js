@@ -1805,15 +1805,26 @@ export function kpiCard({
  * Its own function because it appears in a KPI card, a table cell and a list
  * row, and those are three places that must not each grow their own version.
  */
-/** @param {{values?: Scalar[], tone?: string, width?: number, height?: number, target?: number, format?: Formatter}} options */
-export function sparkline({ values = [], tone = 'actual', width = 180, height = 34, target, format = tickLabel }) {
-  const points = values.filter(finite).map(Number);
+/**
+ * `gaps`: keep every slot in `values` on the x axis and break the line where a
+ * value is missing, rather than joining the points either side. A week with no
+ * figure is then a visible hole, not a straight line nobody measured.
+ *
+ * @param {{values?: Scalar[], tone?: string, width?: number, height?: number, target?: number, format?: Formatter, gaps?: boolean}} options
+ */
+export function sparkline({ values = [], tone = 'actual', width = 180, height = 34, target, format = tickLabel, gaps = false }) {
+  const slots = gaps ? values.map((value) => (finite(value) ? Number(value) : null)) : values.filter(finite).map(Number);
+  const points = slots.filter((value) => value !== null);
   if (points.length < 2) return '';
   const min = Math.min(...points, ...(finite(target) ? [Number(target)] : []));
   const max = Math.max(...points, ...(finite(target) ? [Number(target)] : []));
-  const x = scale(0, points.length - 1, 1, width - 1);
+  const x = scale(0, slots.length - 1, 1, width - 1);
   const y = scale(min, max, height - 2, 2);
-  const path = points.map((value, index) => `${index === 0 ? 'M' : 'L'}${r2(x(index))} ${r2(y(value))}`).join(' ');
+  const path = slots
+    .map((value, index) => (value === null ? '' : `${index === 0 || slots[index - 1] === null ? 'M' : 'L'}${r2(x(index))} ${r2(y(value))}`))
+    .filter(Boolean)
+    .join(' ');
+  const lastIndex = slots.length - 1 - [...slots].reverse().findIndex((value) => value !== null);
   const last = points[points.length - 1];
   return html`<svg
     class="spark"
@@ -1822,12 +1833,12 @@ export function sparkline({ values = [], tone = 'actual', width = 180, height = 
     role="img"
     aria-label="Trend from ${format(points[0])} to ${format(last)}"
   >
-    <title>From ${format(points[0])} to ${format(last)} over ${raw(points.length)} points</title>
+    <title>From ${format(points[0])} to ${format(last)} over ${raw(points.length)} points${raw(points.length < slots.length ? ` (${slots.length - points.length} with no figure)` : '')}</title>
     ${finite(target)
       ? html`<line class="spark-target" x1="1" y1="${raw(r2(y(target)))}" x2="${raw(width - 1)}" y2="${raw(r2(y(target)))}" />`
       : ''}
     <path d="${raw(path)}" fill="none" stroke="${raw(paint(tone))}" stroke-width="1.6" vector-effect="non-scaling-stroke" />
-    <circle cx="${raw(r2(x(points.length - 1)))}" cy="${raw(r2(y(last)))}" r="2.2" fill="${raw(paint(tone))}" />
+    <circle cx="${raw(r2(x(lastIndex)))}" cy="${raw(r2(y(last)))}" r="2.2" fill="${raw(paint(tone))}" />
   </svg>`;
 }
 

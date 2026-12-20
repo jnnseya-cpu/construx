@@ -577,6 +577,8 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   FccContractTerm: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
   FccCommitment: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
   FccSnapshot: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
+  // Who exported which view of the centre, when: the record of the export, not its figures.
+  FccExport: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
   // The reading of the tender documents. Legal-L4: it carries the executed
   // contract wording verbatim, which is the same sensitivity as the contract.
   TenderReview: { area: 'ESTIMATE_TENDER', sensitivity: 'LEGAL_L4' },

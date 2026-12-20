@@ -34,6 +34,7 @@ import { enterprise } from './enterprise.js';
 import { team } from './team.js';
 import { authority } from './authority.js';
 import { commercialRisk } from './commercialrisk.js';
+import { fcc } from './fcc.js';
 import { finance } from './finance.js';
 import { expenses } from './expenses.js';
 import { purchasing } from './purchasing.js';
@@ -96,6 +97,7 @@ export const PAGES = {
   team,
   authority,
   commercialRisk,
+  fcc,
   finance,
   expenses,
   purchasing,

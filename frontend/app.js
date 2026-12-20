@@ -93,6 +93,11 @@ export const NAV = [
       // funding, bonds, supplier distress, liabilities, overrides, stress tests.
       // BUDGET_COST read at the commercial level; every figure on it is.
       { id: 'commercialRisk', label: 'Commercial Risk', area: 'BUDGET_COST', icon: 'meter', tenantScoped: true, hostOnly: true },
+      // The Financial Control Centre: eight lenses on the company's money at the
+      // business, a portfolio or a project. Part of every paid package, not an
+      // add-on; a trial company is shown the server's refusal and the way to a
+      // paid package. BUDGET_COST read opens it; each figure is gated on its own.
+      { id: 'fcc', label: 'Financial Control', area: 'BUDGET_COST', icon: 'chart', tenantScoped: true, hostOnly: true },
       // CONSTRUX Commercial & Finance: the company's own books — ledger, close,
       // reports. Absent rather than locked for a company without the add-on;
       // every act on it also needs a finance function the company granted.

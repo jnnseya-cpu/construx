@@ -27,6 +27,8 @@ export const fccLens = (lens, query) => api.get(`/v1/fcc/lens/${encodeURICompone
 /** `query` adds { metric, bucket, cursor, limit } to the summary's. */
 export const fccLensRecords = (lens, query) => api.get(`/v1/fcc/lens/${encodeURIComponent(lens)}/records?${qs(query)}`);
 export const fccLeague = (query) => api.get(`/v1/fcc/league?${qs(query)}`);
+/** The project league table: every project in the scope, one colour per lens. */
+export const fccLeagueTable = (query) => api.get(`/v1/fcc/league?${qs({ view: 'lenses', ...query })}`);
 export const fccPortfolios = () => api.get('/v1/fcc/portfolios');
 export const fccSettings = () => api.get('/v1/fcc/settings');
 export const fccThresholds = () => api.get('/v1/fcc/thresholds');
@@ -51,3 +53,5 @@ export const fccWithdrawTime = (entryId, body) => api.post(`/v1/fcc/time/${encod
 export const fccSavePrelimLine = (body) => api.post('/v1/fcc/prelims', body);
 export const fccSaveContractTerm = (body) => api.post('/v1/fcc/contract-terms', body);
 export const fccSaveCommitment = (body) => api.post('/v1/fcc/commitments', body);
+/** The screen as a file: `format` pdf, csv or xlsx; `query` the screen's own. Downloads it and records the export. */
+export const fccExport = (format, query) => api.download('/v1/fcc/exports', { format, query });

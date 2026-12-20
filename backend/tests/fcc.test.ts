@@ -1,3 +1,4 @@
+import { hashState } from '../src/core/canonical.ts';
 import assert from 'node:assert/strict';
 import type { Server } from 'node:http';
 import { after, before, describe, it } from 'node:test';
@@ -8,6 +9,7 @@ import * as forecasts from '../src/domain/commercialrisk/forecasts.ts';
 import * as liquidity from '../src/domain/commercialrisk/liquidity.ts';
 import { judge, LENSES, metricDef, METRICS } from '../src/domain/fcc/catalogue.ts';
 import * as engine from '../src/domain/fcc/engine.ts';
+import * as fccExports from '../src/domain/fcc/exports.ts';
 import { addDays } from '../src/domain/fcc/forecast.ts';
 import * as fccRegisters from '../src/domain/fcc/registers.ts';
 import * as fccSettings from '../src/domain/fcc/settings.ts';
@@ -15,6 +17,7 @@ import * as structure from '../src/domain/structure.ts';
 import * as claims from '../src/engines/claims.ts';
 import type { EngineContext } from '../src/engines/context.ts';
 import { issueTokens } from '../src/identity/auth.ts';
+import { PLATFORM_BRANDING } from '../src/notifications/render.ts';
 import { classifyEntity } from '../src/identity/entityAccess.ts';
 import { sweepCommercialRisk } from '../src/ops/commercialrisk.ts';
 import { Platform, type PlatformUser } from '../src/platform.ts';
@@ -504,6 +507,123 @@ describe('over HTTP', () => {
     const thresholds = await send('GET', '/v1/fcc/thresholds', executive);
     assert.equal(thresholds.status, 200);
     assert.equal(thresholds.json.rules.length, METRICS.length);
+  });
+});
+
+describe('the league table and the exports', () => {
+  // The first week frozen, before alpha's prelims line was revised (the list is newest first).
+  const snapshotId = () => engine.snapshotList(platform, gov(qs)).snapshots.at(-1)!.id;
+  /** RFC 4180 fields, quotes and all: a sterling figure carries a comma. */
+  const csvRows = (text: string): string[][] =>
+    text.trim().split('\r\n').map((line) => {
+      const fields: string[] = [];
+      let field = '';
+      let quoted = false;
+      for (let index = 0; index < line.length; index++) {
+        const char = line[index]!;
+        if (quoted) {
+          if (char === '"' && line[index + 1] === '"') { field += '"'; index++; }
+          else if (char === '"') quoted = false;
+          else field += char;
+        } else if (char === '"') quoted = true;
+        else if (char === ',') { fields.push(field); field = ''; }
+        else field += char;
+      }
+      fields.push(field);
+      return fields;
+    });
+
+  it('gives every project in the scope one colour per lens, from the same figures as the lens', () => {
+    const table = engine.leagueTable(platform, gov(qs), query({ level: 'PORTFOLIO', scope: pair }), day);
+    assert.equal(table.level, 'PROJECT');
+    assert.deepEqual(new Set(table.rows.map((row) => row.scope.id)), new Set([alpha, beta]));
+    assert.equal(table.lenses.length, LENSES.length);
+    for (const row of table.rows) {
+      for (const entry of table.lenses) {
+        const cell = row.cells[entry.lens]!;
+        const direct = engine.league(platform, gov(qs), query({ level: 'PROJECT' }), entry.metric.id, day).rows.find((ranked) => ranked.scope.id === row.scope.id)!;
+        assert.equal(cell.value, direct.value, `${entry.lens} on ${row.scope.name}`);
+        assert.equal(cell.rag, direct.rag);
+      }
+    }
+    // From the frozen snapshot when the period names one: alpha's prelims as they were frozen.
+    const frozen = engine.leagueTable(platform, gov(qs), query({ level: 'PORTFOLIO', scope: pair, period: snapshotId() }), day);
+    assert.equal(frozen.snapshotId, snapshotId());
+    assert.equal(frozen.rows.find((row) => row.scope.id === alpha)!.cells.prelims!.value, gbp(50_000));
+    // An executive's table is withheld cell by cell, never zero.
+    const withheld = engine.leagueTable(platform, gov(executive), query({ level: 'PROJECT', scope: alpha }), day);
+    assert.ok(Object.values(withheld.rows[0]!.cells).every((cell) => cell.status === 'WITHHELD' && cell.value === null));
+  });
+
+  it('opens the records behind every ageing bar, not only the two the catalogue measures', () => {
+    const records = engine.lensRecords(platform, gov(qs), 'cash_collection', query(), { metric: 'cash.ageing', bucket: '0-30', cursor: null, limit: null }, day);
+    assert.equal(records.metric, 'cash.ageing');
+    assert.ok(records.rows.every((row) => row.bucket === '0-30'));
+    throwsCode(() => engine.lensRecords(platform, gov(qs), 'prelims', query(), { metric: 'cash.ageing', bucket: null, cursor: null, limit: null }, day), 'FIELD_INVALID');
+  });
+
+  it('exports the snapshot with the summary\'s numbers, in all three formats, and records each export', () => {
+    const frozenQuery = query({ level: 'PROJECT', scope: alpha, period: snapshotId() });
+    const view = engine.summary(platform, gov(qs), frozenQuery, day);
+    const before = platform.ledger.list(`${seed.tenantId}-governance`, 'FccExport').length;
+
+    const csv = fccExports.exportFcc(platform, gov(qs), frozenQuery, 'csv', PLATFORM_BRANDING);
+    assert.equal(csv.contentType, 'text/csv; charset=utf-8');
+    assert.ok(csv.filename.endsWith(`${snapshotId()}.csv`));
+    const lines = csvRows(csv.bytes.toString('utf8'));
+    const header = lines.findIndex((line) => line[0] === 'Lens' && line[1] === 'Headline');
+    assert.ok(header > 0);
+    const rows = lines.slice(header + 1, header + 1 + view.tiles.length);
+    assert.equal(rows.length, view.tiles.length);
+    view.tiles.forEach((tile, index) => {
+      const row = rows[index]!;
+      assert.equal(row[0], tile.label);
+      assert.equal(row[5], tile.headline.status);
+      assert.equal(row[2], tile.headline.status === 'MEASURED' && tile.headline.value !== null ? String(tile.headline.value) : '', `${tile.lens} exports the summary's value`);
+    });
+    assert.equal(rows[view.tiles.findIndex((tile) => tile.lens === 'prelims')]![2], String(gbp(50_000)));
+
+    const pdf = fccExports.exportFcc(platform, gov(qs), frozenQuery, 'pdf', PLATFORM_BRANDING);
+    assert.equal(pdf.bytes.subarray(0, 5).toString('latin1'), '%PDF-');
+    assert.match(pdf.bytes.toString('latin1'), /\/MediaBox \[0 0 841\.89 595\.28\]/, 'A4 landscape');
+    const xlsx = fccExports.exportFcc(platform, gov(qs), frozenQuery, 'xlsx', PLATFORM_BRANDING);
+    assert.equal(xlsx.bytes.subarray(0, 2).toString('latin1'), 'PK');
+    throwsCode(() => fccExports.exportFcc(platform, gov(qs), frozenQuery, 'docx', PLATFORM_BRANDING), 'FIELD_INVALID');
+
+    const recorded = platform.ledger.list(`${seed.tenantId}-governance`, 'FccExport');
+    assert.equal(recorded.length, before + 3);
+    // The ledger lists by id, and an export's id is a content hash, so find the spreadsheet by its format.
+    type Made = { format: string; snapshotId: string; exportedBy: string; query: { scope: string }; contentHash: string };
+    const last = recorded.map((record) => record.state as Made).find((state) => state.format === 'xlsx' && state.contentHash === hashState(xlsx.bytes.toString('base64')))!;
+    assert.ok(last, 'the spreadsheet export is recorded with its content hash');
+    assert.equal(last.snapshotId, snapshotId());
+    assert.equal(last.exportedBy, gov(qs).auth.actorId);
+    assert.equal(last.query.scope, alpha);
+    assert.equal(classifyEntity('FccExport')?.sensitivity, 'COMMERCIAL_L3');
+  });
+
+  it('serves the export over HTTP as a download, and the per-lens league', async () => {
+    const server = createGateway(platform);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+      const auth = authOf(platform, qs.id);
+      const bearer = issueTokens({ actorId: auth.actorId, tenantId: auth.tenantId, roles: auth.roles, mfaSatisfied: true }).accessToken;
+      const response = await fetch(`${base}/v1/fcc/exports`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${bearer}` }, body: JSON.stringify({ format: 'csv', query: { level: 'PROJECT', scope: alpha, period: snapshotId() } }) });
+      assert.equal(response.status, 200);
+      assert.match(response.headers.get('content-type') ?? '', /text\/csv/);
+      assert.match(response.headers.get('content-disposition') ?? '', /attachment; filename="financial-control-project-/);
+      assert.match(await response.text(), /Financial Control Centre/);
+      const bad = await fetch(`${base}/v1/fcc/exports`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${bearer}` }, body: JSON.stringify({ format: 'csv', query: { level: 'GALAXY' } }) });
+      assert.equal(bad.status, 422);
+      const league = await fetch(`${base}/v1/fcc/league?view=lenses&level=PORTFOLIO&scope=${encodeURIComponent(pair)}`, { headers: { authorization: `Bearer ${bearer}` } });
+      assert.equal(league.status, 200);
+      const body = (await league.json()) as { lenses: unknown[]; rows: Array<{ scope: { id: string } }> };
+      assert.equal(body.lenses.length, LENSES.length);
+      assert.equal(body.rows.length, 2);
+    } finally {
+      server.close();
+    }
   });
 });
 

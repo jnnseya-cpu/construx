@@ -1658,6 +1658,7 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('FCC_CONTRACT_TERM_SET', 'FccContractTerm', 'UPDATE', 'COMMERCIAL', { creates: true }),
   def('FCC_COMMITMENT_SET', 'FccCommitment', 'UPDATE', 'COMMERCIAL', { creates: true }),
   def('FCC_SNAPSHOT_TAKEN', 'FccSnapshot', 'CREATE', 'COMMERCIAL', { creates: true }),
+  def('FCC_EXPORT_MADE', 'FccExport', 'CREATE', 'COMMERCIAL', { creates: true }),
   def('BUYER_RATED', 'BuyerRecord', 'UPDATE', 'BUSINESS_DEVELOPMENT', { creates: true }),
   def('BUYER_ADVERSE_EVENT_RECORDED', 'BuyerRecord', 'UPDATE', 'BUSINESS_DEVELOPMENT'),
   def('OPPORTUNITY_SCORED', 'OpportunityEvaluation', 'UPDATE', 'BUSINESS_DEVELOPMENT', { creates: true }),

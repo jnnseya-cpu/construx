@@ -28,7 +28,11 @@ import { documentOrigin, type DocumentBlock, type ExportDocument } from './expor
 
 const A4 = { width: 595.28, height: 841.89 };
 const MARGIN = { top: 56, bottom: 64, left: 56, right: 56 };
-const CONTENT_WIDTH = A4.width - MARGIN.left - MARGIN.right;
+// The page being laid out: A4 portrait unless the document asks for landscape.
+// Set by `renderPdf` for the length of one synchronous render and put back after,
+// so every other document is laid out exactly as it always was.
+let PAGE = A4;
+let CONTENT_WIDTH = A4.width - MARGIN.left - MARGIN.right;
 
 type FontName = 'Helvetica' | 'Helvetica-Bold' | 'Courier';
 const FONT_KEY: Record<FontName, string> = { Helvetica: 'F1', 'Helvetica-Bold': 'F2', Courier: 'F3' };
@@ -208,7 +212,7 @@ type Op = string;
 class Sheet {
   readonly pages: Op[][] = [];
   #ops: Op[] = [];
-  #y = A4.height - MARGIN.top;
+  #y = PAGE.height - MARGIN.top;
 
   readonly #onNewPage?: (sheet: Sheet) => void;
 
@@ -226,7 +230,7 @@ class Sheet {
     if (this.#y - height >= MARGIN.bottom) return;
     this.#ops = [];
     this.pages.push(this.#ops);
-    this.#y = A4.height - MARGIN.top;
+    this.#y = PAGE.height - MARGIN.top;
     this.#onNewPage?.(this);
   }
 
@@ -269,7 +273,7 @@ class Sheet {
    * scale.
    */
   image(name: string, width: number, height: number): void {
-    const x = A4.width - MARGIN.right - width;
+    const x = PAGE.width - MARGIN.right - width;
     const y = this.#y - height + 6;
     this.#ops.push(
       `q`,
@@ -405,7 +409,7 @@ class Sheet {
   endPage(): void {
     this.#ops = [];
     this.pages.push(this.#ops);
-    this.#y = A4.height - MARGIN.top;
+    this.#y = PAGE.height - MARGIN.top;
   }
 }
 
@@ -1074,6 +1078,17 @@ function renderTable(sheet: Sheet, block: Extract<DocumentBlock, { kind: 'TABLE'
 export type ImageResolver = (evidenceHash: string) => { mime: string; bytes: Buffer } | undefined;
 
 export function renderPdf(document: ExportDocument, resolveImage?: ImageResolver, signing?: PdfSigning): Uint8Array {
+  PAGE = document.orientation === 'landscape' ? { width: A4.height, height: A4.width } : A4;
+  CONTENT_WIDTH = PAGE.width - MARGIN.left - MARGIN.right;
+  try {
+    return renderDocument(document, resolveImage, signing);
+  } finally {
+    PAGE = A4;
+    CONTENT_WIDTH = A4.width - MARGIN.left - MARGIN.right;
+  }
+}
+
+function renderDocument(document: ExportDocument, resolveImage?: ImageResolver, signing?: PdfSigning): Uint8Array {
   const accent = hexToRgb(document.branding.primaryColour);
 
   // Resolved once, before anything is drawn, and keyed by hash so a photograph
@@ -1170,7 +1185,7 @@ export function renderPdf(document: ExportDocument, resolveImage?: ImageResolver
     // obscured by decoration.
     sheet.text(document.reference, {
       size: 9,
-      x: A4.width - MARGIN.right - widthOf(document.reference, 'Helvetica', 9) - (logo ? logoWidth + 12 : 0),
+      x: PAGE.width - MARGIN.right - widthOf(document.reference, 'Helvetica', 9) - (logo ? logoWidth + 12 : 0),
       colour: [0.45, 0.45, 0.48],
     });
     sheet.advance(6);
@@ -1204,12 +1219,12 @@ export function renderPdf(document: ExportDocument, resolveImage?: ImageResolver
       // the page rather than squashing a photograph of somebody's building into
       // a different shape.
       const BAND = 260;
-      sheet.fill(0, A4.height - BAND, A4.width, BAND, accent);
-      const scale = Math.max(A4.width / cover.image.width, BAND / cover.image.height);
+      sheet.fill(0, PAGE.height - BAND, PAGE.width, BAND, accent);
+      const scale = Math.max(PAGE.width / cover.image.width, BAND / cover.image.height);
       const width = cover.image.width * scale;
       const height = cover.image.height * scale;
-      sheet.cover(cover.name, width, height, (A4.width - width) / 2, A4.height - BAND - (height - BAND) / 2);
-      sheet.moveTo(A4.height - BAND - 70);
+      sheet.cover(cover.name, width, height, (PAGE.width - width) / 2, PAGE.height - BAND - (height - BAND) / 2);
+      sheet.moveTo(PAGE.height - BAND - 70);
       sheet.text(document.branding.clientName.toUpperCase(), { font: 'Helvetica-Bold', size: 10, colour: accent });
       sheet.advance(34);
     } else {
@@ -1220,9 +1235,9 @@ export function renderPdf(document: ExportDocument, resolveImage?: ImageResolver
       // mark where one is set and its name set as a wordmark where one is not —
       // which is what letterhead does, and reads as deliberate on any colour.
       const STRIPE = 6;
-      sheet.fill(0, A4.height - STRIPE, A4.width, STRIPE, accent);
+      sheet.fill(0, PAGE.height - STRIPE, PAGE.width, STRIPE, accent);
 
-      sheet.moveTo(A4.height - MARGIN.top - 20);
+      sheet.moveTo(PAGE.height - MARGIN.top - 20);
       if (logo) {
         // The one place the mark is the subject rather than a corner
         // decoration, so it is drawn larger than the running header's and at
@@ -1323,7 +1338,7 @@ export function renderPdf(document: ExportDocument, resolveImage?: ImageResolver
     return [
       `0.72 0.72 0.74 RG`,
       `0.6 w`,
-      `${MARGIN.left} 48 m ${(A4.width - MARGIN.right).toFixed(2)} 48 l S`,
+      `${MARGIN.left} 48 m ${(PAGE.width - MARGIN.right).toFixed(2)} 48 l S`,
       `BT`,
       `0.42 0.42 0.45 rg`,
       `/F1 8 Tf`,
@@ -1333,7 +1348,7 @@ export function renderPdf(document: ExportDocument, resolveImage?: ImageResolver
       `BT`,
       `0.42 0.42 0.45 rg`,
       `/F1 8 Tf`,
-      `1 0 0 1 ${(A4.width - MARGIN.right - widthOf(right, 'Helvetica', 8)).toFixed(2)} 36 Tm`,
+      `1 0 0 1 ${(PAGE.width - MARGIN.right - widthOf(right, 'Helvetica', 8)).toFixed(2)} 36 Tm`,
       `${pdfString(right)} Tj`,
       `ET`,
       `BT`,
@@ -1428,7 +1443,7 @@ function assemble(
     const contentId = add(`<< /Length ${length} >>\nstream\n${stream}\nendstream`);
     pageIds.push(
       add(
-        `<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 ${A4.width} ${A4.height}] ` +
+        `<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 ${PAGE.width} ${PAGE.height}] ` +
           `/Resources ${resources} /Contents ${contentId} 0 R >>`,
       ),
     );

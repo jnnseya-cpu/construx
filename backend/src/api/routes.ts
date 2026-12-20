@@ -391,6 +391,7 @@ import { visiblePage } from '../goldenthread/visibility.ts';
 import * as contractAcceptance from '../domain/contractacceptance.ts';
 import * as riskDashboard from '../domain/commercialrisk/dashboard.ts';
 import * as fccEngine from '../domain/fcc/engine.ts';
+import * as fccExports from '../domain/fcc/exports.ts';
 import * as fccRegisters from '../domain/fcc/registers.ts';
 import * as fccSettings from '../domain/fcc/settings.ts';
 import * as riskForecasts from '../domain/commercialrisk/forecasts.ts';
@@ -16338,8 +16339,44 @@ export const ROUTES: Route[] = [
     method: 'GET',
     pattern: '/v1/fcc/league',
     readOnly: true,
-    description: 'Projects or portfolios ranked on one metric, worst first',
-    handler: (platform, ctx) => fccEngine.league(platform, fccContext(platform, ctx), fccEngine.parseQuery(ctx.query), ctx.query.get('metric')),
+    description: 'Projects or portfolios ranked on one metric, worst first; with view=lenses, the project league table: every project in the scope with one colour per lens',
+    handler: (platform, ctx) =>
+      ctx.query.get('view') === 'lenses'
+        ? fccEngine.leagueTable(platform, fccContext(platform, ctx), fccEngine.parseQuery(ctx.query))
+        : fccEngine.league(platform, fccContext(platform, ctx), fccEngine.parseQuery(ctx.query), ctx.query.get('metric')),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fcc/exports',
+    binary: true,
+    description: 'The Financial Control Centre as the screen shows it — the eight tiles and the project league table — as PDF (A4 landscape), CSV or a workbook, from the same figures or the frozen snapshot; every export is recorded',
+    schema: {
+      type: 'object',
+      required: ['format'],
+      properties: {
+        format: { type: 'string', enum: [...fccExports.FCC_EXPORT_FORMATS] },
+        query: {
+          type: 'object',
+          properties: {
+            level: { type: 'string', maxLength: 20 },
+            scope: { type: 'string', maxLength: 200 },
+            period: { type: 'string', maxLength: 200 },
+            scenario: { type: 'string', maxLength: 20 },
+            compare: { type: 'string', maxLength: 200 },
+            status: { type: 'string', maxLength: 100 },
+            tags: { type: 'string', maxLength: 1000 },
+          },
+          additionalProperties: false,
+        },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => {
+      const input = body<{ format: string; query?: Record<string, string> }>(ctx);
+      const params = new URLSearchParams(Object.entries(input.query ?? {}).filter(([, value]) => value !== ''));
+      const company = fccContext(platform, ctx);
+      return fccExports.exportFcc(platform, company, fccEngine.parseQuery(params), input.format, platform.exports.brandingIfConfigured(company.tenantId) ?? PLATFORM_BRANDING);
+    },
   },
   {
     method: 'GET',

@@ -44127,8 +44127,8 @@ Tests: `backend/tests/fcc.test.ts`.
 **Built in a later pass:** the stress tests, what-if, the sign-off gates,
 alerts, exports, the screen, the agent and the group-consolidated view. They
 read this engine — `buildModel`, `forecastContext` and `baseCurve` are the
-entry points. Until then nothing in the navigation opens the centre, and
-`fccapi.js` has no screen importing it.
+entry points. The screen and the exports are built — see "The Financial
+Control screen and its exports" below.
 
 **Deliberate divergence from the specification's stack.** The specification
 names `/api/v1/fcc`, React, ECharts, Postgres materialised views, Redis and a
@@ -44296,3 +44296,120 @@ Every figure carries:
 computes `heldMinor` from every payment certificate on the project, whatever
 its contract or direction. A project with a subcontract therefore overstates
 the retention held on the main contract. The centre does not read that figure.
+
+## 2026-12 The Financial Control screen and its exports
+
+The centre's engine (above) now has a screen and an export. **Financial
+Control** sits in the main navigation of every company, next to Commercial
+risk. It is not under add-ons: it is part of every paid package.
+
+**Files.** The screen is `frontend/pages/fcc.js`. Paths come from
+`frontend/lib/fccapi.js`, the one source of FCC paths. It gains
+`fccLeagueTable` and `fccExport`. The export is `backend/src/domain/fcc/exports.ts`.
+The league table by lens is `leagueTable` in `backend/src/domain/fcc/engine.ts`.
+The walk is `tools/fccwalk.mjs`. The tests are in `backend/tests/fcc.test.ts`
+and `backend/tests/charts.test.ts`.
+
+**Routes.**
+- `POST /v1/fcc/exports` (`binary: true`) takes `{format: pdf|csv|xlsx,
+  query}`, where `query` uses the same keys as the summary.
+  - The figures come from the same `summary()` and `leagueTable()` calls as
+    the screen. A snapshot period reads the frozen snapshot.
+  - The PDF is A4 landscape. CSV and XLSX use the existing renderers. Company
+    branding is applied as on other exports.
+  - Every export writes `FCC_EXPORT_MADE` on a new `FccExport` entity, filed
+    as BUDGET_COST at COMMERCIAL_L3. The event carries the query, the
+    snapshot, the content hash, who exported and when.
+  - A test parses the CSV and requires every tile's value to equal the
+    summary's for a snapshot.
+- `GET /v1/fcc/league?view=lenses` gives one row per project and one
+  headline per visible lens, each judged by the company's thresholds.
+  - It sorts worst first.
+  - For a snapshot it reads the frozen project scopes. A project missing from
+    the snapshot is NO_DATA, never zero.
+- `GET /v1/fcc/lens/cash_collection/records?metric=cash.ageing&bucket=…` opens
+  the ageing bars' certificates.
+
+**Shared code touched.**
+- `backend/src/export/pdf.ts`: `ExportDocument.orientation`, default
+  portrait. Portrait output is byte-for-byte unchanged.
+- `frontend/lib/charts.js`: `sparkline({gaps: true})` breaks the line at a
+  null week instead of joining across it.
+- `tools/walklib.mjs`: `runCommand` accepts a CSS selector as well as a
+  `data-command` id.
+- `frontend/app.css`: two rules, `.league-table` and `.league-cards`, which
+  swap the table for cards below 620px. No new colour.
+
+**The screen.**
+- **Filter bar.** Every part lives in the address bar, so a view can be
+  bookmarked and Back works. It has:
+  - the level switch, showing only the levels the server returns;
+  - scope, period (including each frozen snapshot and a custom range),
+    scenario, compare, status and tags.
+- **Eight tiles.** Each tile shows:
+  - the value with its unit, and the RAG as a symbol plus a word;
+  - the change, with an arrow coloured good or bad by the metric's direction;
+  - a 13-week sparkline with gaps;
+  - "How this is measured", which shows the formula, the record count, when
+    it was refreshed and the threshold's source;
+  - "View records".
+  - A lens with no data shows an "add data" prompt with a link. It is never
+    red and never an empty chart.
+  - A withheld figure reads "Withheld", never zero.
+- **Detail chart.** It covers every series key: weekly curve, ageing, margin
+  against tender, expiry ladder, no-go by source, unrecovered by basis, by
+  recovery route, and ladder. Each chart has a table view and a
+  child-by-child breakdown that drills down a level.
+- **League table.** One RAG per lens, sortable. It shows as cards on a phone.
+- **Navigation.** Business › Portfolio › Project breadcrumbs. A business tile
+  reaches its records in three clicks.
+- **Records drawer.** A modal dialog that holds focus and returns it. Each
+  record links to its owning module.
+- **Registers.** Settings, thresholds, portfolios, cost rates, own and team
+  time, prelims, contract terms, commitments and snapshots are all inside the
+  screen. Each writes through a `command.js` door, so the doors ceiling did not
+  rise.
+  - First use asks "How is your business set up?".
+- **Refusals.** A free-trial company sees the 402 message and a "Choose a paid
+  package" button. A role without the entrance sees a role notice. An unknown
+  scope offers "Back to the whole business".
+
+**The hook for stressed and what-if scenarios.** `extendFcc(extension)` is
+exported from `frontend/pages/fcc.js`. A module registers with:
+
+```js
+extendFcc({ scenarios: [{ value, label }], panels(context) => [{ title, content, wire?(element) }] })
+```
+
+The context is `{ state, query, summary, lens, lensView, setState(patch),
+openRecords({lens, metric, bucket, title}) }`. To load it, add
+`import './fccpanels.js';` to `frontend/pages/index.js`.
+
+An extension's scenario is never sent to the summary. The tiles stay on the
+forecast, a notice says so, and the extension's panels render beside the chart.
+
+**Verified.**
+- `tools/fccwalk.mjs` passes 11 of 11 steps against the demonstration
+  server. They cover: open, level switch, a three-click drill to records,
+  account structure, cost rate and own time, prelim and contract term, a
+  threshold turning the tile red and then green, CSV export, the construction
+  manager seeing 8 × Withheld, and a free-trial company seeing the refusal.
+- `ONLY=owner` `tools/a11y.mjs` (35 screens) found nothing.
+- `ONLY=owner` `tools/screenreader.mjs` found nothing a listener would hear
+  wrong.
+- No horizontal scroll at 320, 380 or 1280px.
+
+**Deviations from the specification.**
+- **Measure card.** It is a click or focus toggle beneath each tile, not a
+  hover-only card. Hover-only content fails WCAG 1.4.13 for touch and keyboard.
+- **Record sources.** The time and bond charts open their own source registers
+  (`/v1/fcc/time`, `/v1/commercial-risk/bonds`), because those buckets have no
+  catalogue record route.
+- **Scope list.** The project choices come from `/v1/projects`.
+- **Demonstration data.** No FCC demonstration data is seeded. The Meridian
+  tiles read the registers that already exist.
+
+**What is partial.**
+- The a11y and screen-reader tools audit the screen as it first opens. The
+  records drawer and the register sections are checked by the walk (focus
+  kept and returned) but not by those tools' full rule sets.
