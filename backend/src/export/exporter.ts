@@ -242,6 +242,8 @@ export type ExportDocument = {
   generatedByName?: string;
   projectId: string;
   blocks: DocumentBlock[];
+  /** The PDF page: A4 portrait unless a wide table needs landscape. Other forms ignore it. */
+  orientation?: 'portrait' | 'landscape';
   /** Hash over the branded content — this is what proves the document later. */
   contentHash: string;
   /**

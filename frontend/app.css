@@ -686,6 +686,14 @@ button { font: inherit; }
 
 /* tables */
 .table-scroll { overflow-x: auto; }
+/* A league of projects across eight lenses: a table on a desk, a card per
+   project on a phone, where nine columns would only scroll. One set of data,
+   drawn twice; the hidden one is hidden from assistive technology too. */
+.league-cards { display: none; }
+@media (max-width: 620px) {
+  .league-table { display: none; }
+  .league-cards { display: grid; }
+}
 
 /*
  * The act on a table row.

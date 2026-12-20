@@ -97,7 +97,8 @@ export async function openScreen(page, navId, heading) {
  * the happy path would miss a gate that stopped gating.
  */
 export async function runCommand(page, id, values, { expectRefusal = false, timeout = 25000 } = {}) {
-  const button = page.locator(`[data-command="${id}"]`).first();
+  // A command id, or — for a screen whose doors are its own buttons — a CSS selector for the control.
+  const button = page.locator(id.startsWith('[') ? id : `[data-command="${id}"]`).first();
   if ((await button.count()) === 0) throw new Error(`no console control for "${id}" — the command is unreachable`);
   if (await button.isDisabled().catch(() => false)) {
     throw new Error(`the control for "${id}" is locked: ${(await button.getAttribute('title')) ?? 'no reason given'}`);

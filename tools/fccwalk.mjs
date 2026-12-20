@@ -1,0 +1,268 @@
+/**
+ * Financial Control, walked in a browser.
+ *
+ * Against the local demonstration server (Meridian), as the owner: Financial
+ * Control is in the navigation and opens on eight tiles; the level switch
+ * moves to a portfolio and the breadcrumb leads back; from the business a
+ * portfolio, then a project, then the records behind the chart — three clicks
+ * — in a modal dialog that holds focus and gives it back; "How is your
+ * business set up?" answered (or the settings changed, on a second run); a
+ * cost rate and the owner's own time recorded; a preliminary line and a
+ * contract term added; the billable-share threshold made strict and then
+ * lenient, and the unbillable-time tile's colour following it; the view
+ * exported as CSV. Then a construction manager, whose role is not cleared
+ * for commercial figures, sees every tile withheld — never a zero. And a
+ * company on the free trial (its own in-process server, since the demo holds
+ * none) is shown the refusal and the way to a paid package, not a blank screen.
+ *
+ *   PORT=8123 DEMO_TENANCY_ENABLED=true AI_MODE=local LOG_LEVEL=error COMMERCIAL_RISK_SWEEP_ENABLED=false npm start
+ *   npm install --no-save playwright-core
+ *   node tools/fccwalk.mjs
+ */
+import { launchOptions, log, openScreen, runCommand, signIn, tally } from './walklib.mjs';
+
+let chromium;
+try {
+  ({ chromium } = await import('playwright-core'));
+} catch {
+  process.stderr.write('This tool needs a browser driver, which is not a project dependency.\n  npm install --no-save playwright-core\n');
+  process.exit(1);
+}
+process.env.LOG_LEVEL ??= 'error';
+
+const BASE = process.env.WALK_BASE ?? 'http://localhost:8123';
+const OWNER = 'owner@meridian.example';
+const UNCLEARED = 'construction@meridian.example';
+const t = tally();
+const browser = await chromium.launch(launchOptions());
+
+async function step(what, run) {
+  try {
+    const detail = await run();
+    t.pass(what, detail ?? '');
+    return true;
+  } catch (error) {
+    t.fail(what, error.message ?? String(error));
+    return false;
+  }
+}
+
+/** Wait for the screen to be drawn again after a change of the address bar. */
+async function settled(page) {
+  await page.waitForFunction(() => document.querySelectorAll('[data-tile]').length > 0 || document.querySelector('.notice'), null, { timeout: 25000 });
+  await page.waitForTimeout(900);
+}
+
+async function openSection(page, id) {
+  const on = await page.locator(`[data-section="${id}"]`).getAttribute('aria-pressed');
+  if (on !== 'true') {
+    await page.locator(`[data-section="${id}"]`).click();
+    await settled(page);
+  }
+  await page.waitForFunction(() => !document.querySelector('[data-section-body] .skeleton'), null, { timeout: 25000 });
+}
+
+const tileBadge = (page, lens) => page.locator(`[data-tile="${lens}"] .badge`).first().innerText();
+
+// --- The owner, on the demonstration server ---------------------------------------------------
+
+log(`\nFinancial Control, walked against ${BASE}\n`);
+const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, acceptDownloads: true });
+const page = await context.newPage();
+const errors = [];
+page.on('pageerror', (error) => errors.push(error.message));
+
+await step('the owner opens Financial Control from the navigation and sees eight tiles', async () => {
+  await signIn(page, BASE, OWNER);
+  await openScreen(page, 'fcc', 'Financial Control');
+  await settled(page);
+  const tiles = await page.locator('[data-tile]').count();
+  if (tiles !== 8) throw new Error(`${tiles} tiles`);
+  const levels = await page.locator('[data-level]').allInnerTexts();
+  return `levels offered: ${levels.join(', ')}`;
+});
+
+await step('switches level to a portfolio, and the breadcrumb leads back to the business', async () => {
+  await page.locator('[data-level="PORTFOLIO"]').click();
+  await settled(page);
+  if (!location(page).includes('level=PORTFOLIO')) throw new Error(`the address bar did not change: ${location(page)}`);
+  const crumb = await page.locator('nav.crumb').innerText();
+  await page.locator('[data-crumb="BUSINESS"]').click();
+  await settled(page);
+  if (location(page).includes('level=')) throw new Error('the breadcrumb did not return to the business');
+  await page.goBack();
+  await settled(page);
+  if (!location(page).includes('level=PORTFOLIO')) throw new Error('the back button did not restore the portfolio');
+  await page.locator('[data-crumb="BUSINESS"]').click();
+  await settled(page);
+  return crumb.replace(/\s+/g, ' ');
+});
+
+function location(target) {
+  return target.url();
+}
+
+await step('drills business → portfolio → project → the records drawer in three clicks', async () => {
+  await page.locator('[data-lens="working_capital"]').click();
+  await settled(page);
+  let clicks = 0;
+  await page.locator('[data-drill-level="PORTFOLIO"]').first().click();
+  clicks += 1;
+  await settled(page);
+  if (!location(page).includes('level=PORTFOLIO')) throw new Error('the portfolio did not open');
+  await page.locator('.league-table [data-drill-level="PROJECT"]').first().click();
+  clicks += 1;
+  await settled(page);
+  if (!location(page).includes('level=PROJECT')) throw new Error('the project did not open');
+  const crumb = (await page.locator('nav.crumb').innerText()).replace(/\s+/g, ' ');
+  if ((crumb.match(/›/g) ?? []).length !== 2) throw new Error(`the breadcrumb is ${crumb}`);
+  const opener = page.locator('[data-bar="0"]').first();
+  if ((await opener.count()) === 0) throw new Error('no records control under the chart at project level');
+  await opener.click();
+  clicks += 1;
+  await page.waitForSelector('.modal-host [role="dialog"][aria-modal="true"]', { timeout: 15000 });
+  const inside = await page.evaluate(() => document.querySelector('.modal-host')?.contains(document.activeElement));
+  if (!inside) throw new Error('focus is not inside the drawer');
+  const rows = await page.locator('.modal-host tbody tr').count();
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.modal-host', { state: 'detached' });
+  const back = await page.evaluate(() => document.activeElement?.getAttribute('data-bar'));
+  if (back !== '0') throw new Error('focus did not return to the control that opened the drawer');
+  return `${clicks} clicks; ${crumb}; ${rows} record row(s)`;
+});
+
+await page.goto(`${BASE}/app/fcc`, { waitUntil: 'domcontentloaded' });
+await settled(page);
+
+await step('says how the business is set up', async () => {
+  if ((await page.locator('[data-setup]').count()) > 0) {
+    await runCommand(page, '[data-setup]', { structure: 'COMPANY' });
+  } else {
+    await openSection(page, 'settings');
+    await runCommand(page, '[data-edit-settings]', { structure: 'COMPANY' });
+  }
+  await settled(page);
+  await openSection(page, 'settings');
+  const text = await page.locator('[data-section-body]').innerText();
+  if (!/the company’s own/i.test(text)) throw new Error('the settings are still the starter template');
+  if ((await page.locator('[data-setup]').count()) > 0) throw new Error('the set-up question is still asked');
+  return text.match(/version \d+/i)?.[0] ?? '';
+});
+
+await step('records a cost rate and the owner’s own time', async () => {
+  await openSection(page, 'rates');
+  await runCommand(page, '[data-rate-new]', { role: 'Walk Engineer', costRateMinorPerHour: '55' });
+  await settled(page);
+  await openSection(page, 'rates');
+  if (!(await page.locator('[data-section-body]').innerText()).includes('Walk Engineer')) throw new Error('the rate is not listed');
+  await openSection(page, 'time');
+  const before = await page.locator('[data-section-body] table').first().locator('tbody tr').count().catch(() => 0);
+  await runCommand(page, '[data-time-new]', { role: 'Walk Engineer', hours: '2', billable: false, recoveryRoute: 'NONE' });
+  await settled(page);
+  await openSection(page, 'time');
+  const after = await page.locator('[data-section-body] table').first().locator('tbody tr').count();
+  if (after !== before + 1) throw new Error(`my time went from ${before} to ${after} rows`);
+  return `£110.00 of time at £55.00 an hour; ${after} entr${after === 1 ? 'y' : 'ies'} of mine`;
+});
+
+await step('adds a preliminary line and a contract term', async () => {
+  await openSection(page, 'prelims');
+  await runCommand(page, '[data-prelim-new]', { projectId: { index: 0 }, item: 'Walk site cabins', basis: 'TIME', budgetMinor: '10000', recoveredToDateMinor: '2000', spendToDateMinor: '5000', weeksPlanned: '10', weeksActual: '8' });
+  await settled(page);
+  await openSection(page, 'prelims');
+  if (!(await page.locator('[data-section-body]').innerText()).includes('Walk site cabins')) throw new Error('the line is not listed');
+  await openSection(page, 'terms');
+  await runCommand(page, '[data-term-new]', { projectId: { index: 0 }, clauseType: 'PAY_WHEN_PAID', valueText: 'Payment within 30 days of the employer being paid (walked).', noGo: true });
+  await settled(page);
+  await openSection(page, 'terms');
+  if (!(await page.locator('[data-section-body]').innerText()).includes('(walked)')) throw new Error('the term is not listed');
+});
+
+await step('edits a threshold and the tile’s colour follows it', async () => {
+  const set = async (green, amber) => {
+    await openSection(page, 'thresholds');
+    await runCommand(page, '[data-threshold="time.billable_ratio_pct"]', { green: String(green), amber: String(amber), reason: 'Walked: checking the tile follows the rule.' });
+    await settled(page);
+    return tileBadge(page, 'unbillable_time');
+  };
+  const strict = await set(50, 40);
+  if (!/red/i.test(strict)) throw new Error(`with nothing billable and green at 50%, the tile reads "${strict}"`);
+  const lenient = await set(0, 0);
+  if (lenient === strict) throw new Error(`the tile stayed "${strict}" after the threshold was eased`);
+  return `${strict.replace(/\s+/g, ' ')} → ${lenient.replace(/\s+/g, ' ')}`;
+});
+
+await step('exports the view as CSV', async () => {
+  await page.locator('[data-export-format]').selectOption('csv');
+  const [download] = await Promise.all([page.waitForEvent('download', { timeout: 20000 }), page.locator('[data-export]').click()]);
+  const path = await download.path();
+  const { readFileSync } = await import('node:fs');
+  const text = readFileSync(path, 'utf8');
+  if (!download.suggestedFilename().endsWith('.csv')) throw new Error(download.suggestedFilename());
+  if (!text.startsWith('Financial Control Centre')) throw new Error(text.slice(0, 80));
+  const lines = text.trim().split('\r\n').length;
+  return `${download.suggestedFilename()}, ${lines} lines`;
+});
+
+await step('the owner’s pages raised no script error', async () => {
+  if (errors.length) throw new Error(errors.join(' | '));
+});
+await context.close();
+
+// --- A role not cleared for commercial figures --------------------------------------------------
+
+const uncleared = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+const page2 = await uncleared.newPage();
+await step('a construction manager sees every tile withheld, never a zero', async () => {
+  await signIn(page2, BASE, UNCLEARED);
+  await openScreen(page2, 'fcc', 'Financial Control');
+  await settled(page2);
+  const values = await page2.locator('[data-tile] .metric').allInnerTexts();
+  if (values.length !== 8) throw new Error(`${values.length} tiles`);
+  const shown = values.filter((value) => value.trim() !== 'Withheld');
+  if (shown.length) throw new Error(`tiles show ${shown.join(', ')}`);
+  const zero = await page2.locator('[data-tile]').filter({ hasText: /£0\b/ }).count();
+  if (zero) throw new Error('a withheld tile shows £0');
+  return '8 × Withheld';
+});
+await uncleared.close();
+
+// --- A company on the free trial, on its own server ------------------------------------------------
+
+await step('a company on the free trial is shown the refusal and the way to a paid package', async () => {
+  const { createGateway } = await import('../backend/src/api/gateway.ts');
+  const { issueTokens } = await import('../backend/src/identity/auth.ts');
+  const { Platform } = await import('../backend/src/platform.ts');
+  const { authOf } = await import('../backend/src/seed.ts');
+  const platform = new Platform();
+  const { tenant } = platform.createTenant({ legalName: 'Trial Builders Ltd', jurisdiction: 'GB', defaultCurrency: 'GBP', tier: 'FREE_TRIAL', package: 'FREE_TRIAL', enterpriseName: 'Trial Builders' });
+  const owner = platform.createUser({ tenantId: tenant.id, name: 'Trial Owner', email: 'owner@trial.example', roles: ['OWNER'] });
+  const server = createGateway(platform);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const trial = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  try {
+    const auth = authOf(platform, owner.id);
+    const tokens = issueTokens({ actorId: auth.actorId, tenantId: auth.tenantId, roles: auth.roles, mfaSatisfied: true });
+    const session = JSON.stringify({ accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, user: { id: owner.id, name: owner.name, email: owner.email, roles: owner.roles, tenantId: owner.tenantId }, projectId: null, projectClosed: false });
+    await trial.addInitScript(([value]) => {
+      try {
+        localStorage.setItem('construx.session', value);
+      } catch {
+        /* storage blocked is not a case this runs in */
+      }
+    }, [session]);
+    const page3 = await trial.newPage();
+    await page3.goto(`${base}/app/fcc`, { waitUntil: 'domcontentloaded' });
+    await page3.waitForSelector('[data-choose-package]', { timeout: 25000 });
+    const text = await page3.locator('.notice').first().innerText();
+    if (!/part of every paid package/.test(text)) throw new Error(text);
+    return text.replace(/\s+/g, ' ').slice(0, 120);
+  } finally {
+    await trial.close();
+    server.close();
+  }
+});
+
+await browser.close();
+process.exit(t.finish('A person can open Financial Control, drill to the records, set it up, keep its registers, judge it and export it; an uncleared role and a trial company are each told so.'));

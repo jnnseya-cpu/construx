@@ -791,6 +791,13 @@ export function lensView(platform: Platform, ctx: EngineContext, lensName: strin
 
 // --- Records ------------------------------------------------------------------------------
 
+/**
+ * Record sets a chart draws that are not a catalogue metric of their own: the
+ * ageing bars cover every band, while the catalogue measures only the two
+ * oldest. Listed so a click on any bar opens the records behind it.
+ */
+const RECORD_SOURCES: Partial<Record<string, LensKey>> = { 'cash.ageing': 'cash_collection' };
+
 export function lensRecords(
   platform: Platform,
   ctx: EngineContext,
@@ -802,7 +809,7 @@ export function lensRecords(
   const lens = lensOf(lensName);
   const metricId = options.metric ?? LENS_DEFS[lens].headline[query.level];
   const def = metricDef(metricId);
-  if (!def || def.lens !== lens) invalid('metric', `A metric of the ${LENS_DEFS[lens].label} lens`);
+  if ((!def || def.lens !== lens) && RECORD_SOURCES[metricId] !== lens) invalid('metric', `A metric of the ${LENS_DEFS[lens].label} lens`);
   const limit = options.limit === null ? 100 : Number(options.limit);
   if (!Number.isInteger(limit) || limit < 1 || limit > 500) invalid('limit', 'A whole number from 1 to 500');
   const offset = options.cursor === null ? 0 : Number(options.cursor);
@@ -845,6 +852,52 @@ export function league(platform: Platform, ctx: EngineContext, query: FccQuery, 
     })
     .map((row, index) => ({ rank: index + 1, ...row }));
   return { metric: def, level, rows };
+}
+
+export type LeagueCell = { metricId: string; value: number | null; rag: Rag | null; status: MetricValue['status']; reason: string | null };
+export type LeagueTable = {
+  level: 'PROJECT';
+  scope: ScopeRef;
+  snapshotId: string | null;
+  lenses: Array<{ lens: LensKey; label: string; metric: { id: string; label: string; unit: Unit; direction: MetricDef['direction'] } }>;
+  rows: Array<{ scope: ScopeRef; worst: Rag | null; cells: Partial<Record<LensKey, LeagueCell>> }>;
+};
+
+/**
+ * The project league table: every project in the current scope, one cell per
+ * visible lens (its project-level headline), worst first. From the frozen
+ * snapshot when the period names one, so a table exported from a snapshot is
+ * the snapshot's.
+ */
+export function leagueTable(platform: Platform, ctx: EngineContext, query: FccQuery, day = today()): LeagueTable {
+  const model = buildModel(platform, ctx, query, day);
+  const period = periodOf(ctx, query.period, day);
+  const frozenAt = period.snapshotId ? snapshotById(ctx, period.snapshotId) : null;
+  const { ref, projectIds } = scopeProjects(model, query.level, query.scope);
+  const hidden = new Set(model.company.settings.hiddenLenses);
+  const lenses = LENSES.filter((lens) => !hidden.has(lens)).map((lens) => {
+    const def = metricDef(LENS_DEFS[lens].headline.PROJECT)!;
+    return { lens, label: LENS_DEFS[lens].label, metric: { id: def.id, label: def.label, unit: def.unit, direction: def.direction }, def };
+  });
+  const names = new Map(model.inFilter.map((info) => [info.projectId, info.name]));
+  const rows = projectIds
+    .map((projectId) => {
+      const cells: Partial<Record<LensKey, LeagueCell>> = {};
+      for (const entry of lenses) {
+        if (frozenAt) {
+          const frozen = frozenAt.scopes[scopeKey('PROJECT', projectId)]?.metrics[entry.def.id];
+          cells[entry.lens] = frozen
+            ? { metricId: entry.def.id, value: frozen.value, rag: frozen.rag, status: frozen.status, reason: frozen.reason }
+            : { metricId: entry.def.id, value: null, rag: null, status: 'NO_DATA', reason: 'Not in this snapshot.' };
+        } else {
+          const value = metricValue(model, entry.def, 'PROJECT', [projectId]);
+          cells[entry.lens] = { metricId: value.id, value: value.value, rag: value.rag, status: value.status, reason: value.reason };
+        }
+      }
+      return { scope: { level: 'PROJECT' as Level, id: projectId, name: names.get(projectId) ?? projectId }, worst: worstRag(Object.values(cells).map((cell) => cell.rag)), cells };
+    })
+    .sort((a, b) => ragRank(b.worst) - ragRank(a.worst) || a.scope.name.localeCompare(b.scope.name));
+  return { level: 'PROJECT', scope: ref, snapshotId: frozenAt?.id ?? null, lenses: lenses.map(({ def: _def, ...rest }) => rest), rows };
 }
 
 // --- Portfolios ---------------------------------------------------------------------------

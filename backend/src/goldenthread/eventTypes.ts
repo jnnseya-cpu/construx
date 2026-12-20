@@ -1676,6 +1676,7 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('FCC_ALERT_UPDATED', 'FccAlert', 'UPDATE', 'COMMERCIAL'),
   def('FCC_ALERT_SNOOZED', 'FccAlert', 'UPDATE', 'COMMERCIAL'),
   def('FCC_ALERT_RESOLVED', 'FccAlert', 'UPDATE', 'COMMERCIAL'),
+  def('FCC_EXPORT_MADE', 'FccExport', 'CREATE', 'COMMERCIAL', { creates: true }),
   def('BUYER_RATED', 'BuyerRecord', 'UPDATE', 'BUSINESS_DEVELOPMENT', { creates: true }),
   def('BUYER_ADVERSE_EVENT_RECORDED', 'BuyerRecord', 'UPDATE', 'BUSINESS_DEVELOPMENT'),
   def('OPPORTUNITY_SCORED', 'OpportunityEvaluation', 'UPDATE', 'BUSINESS_DEVELOPMENT', { creates: true }),

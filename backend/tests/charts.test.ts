@@ -663,6 +663,17 @@ describe('the small marks', () => {
     assert.match(svg(sparkline({ values: [4, 9] })), /<svg/);
   });
 
+  it('a sparkline with gaps breaks the line at a missing week instead of joining across it', () => {
+    const joined = svg(sparkline({ values: [1, null, 3, 4] }));
+    assert.equal((joined.match(/M/g) ?? []).length, 1, 'without gaps the missing week is dropped');
+    const gapped = svg(sparkline({ values: [1, 2, null, 3, 4], gaps: true }));
+    const path = /<path d="([^"]+)"/.exec(gapped)![1]!;
+    assert.equal((path.match(/M/g) ?? []).length, 2, 'the line restarts after the hole');
+    assert.match(gapped, /1 with no figure/);
+    // The last mark sits on the last measured slot, not where a compacted series would put it.
+    assert.match(svg(sparkline({ values: [1, 2, null], gaps: true, width: 101 })), /<circle cx="50.5"/);
+  });
+
   it('a KPI card carries direction in words as well as colour', () => {
     const up = svg(kpiCard({ label: 'PPC', value: '84%', delta: 6, deltaLabel: 'pts on last week' }));
     assert.match(up, /class="kpi-delta up"/);
