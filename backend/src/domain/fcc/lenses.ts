@@ -530,11 +530,12 @@ function futureLiabilities(pf: ProjectFacts, company: CompanyFacts): Record<stri
   const records: string[] = [];
   if (budget.ok) {
     for (const subcontract of budget.value.subcontracts) {
-      const open = subcontract.committedMinor - subcontract.recognisedMinor;
+      // Already net of what is certified or received (`budgetPosition`): the buckets are disjoint.
+      const open = subcontract.committedMinor;
       if (open > 0) items.push({ ref: `Subcontract:${subcontract.subcontractId}`, projectId, label: `Subcontract ${subcontract.reference}, committed and not paid`, amountMinor: open, probabilityPercent: 100, claim: false });
     }
     for (const order of budget.value.orders) {
-      const open = order.committedMinor - order.recognisedMinor;
+      const open = order.committedMinor;
       if (open > 0) items.push({ ref: `PurchaseOrder:${order.orderId}`, projectId, label: `Order ${order.number}, committed and not paid`, amountMinor: open, probabilityPercent: 100, claim: false });
     }
     records.push(...budget.records);

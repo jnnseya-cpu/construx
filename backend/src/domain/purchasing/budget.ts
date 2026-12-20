@@ -49,6 +49,13 @@ import type { Requisition } from './requisitions.ts';
  * is a decision above the project. Contingency drawn is shown beside the lines.
  */
 
+/**
+ * The four buckets are disjoint and add back to the budget:
+ * available = budget − reserved − committed − recognised. `committedMinor` is
+ * what approved orders and active subcontracts have still to deliver, already
+ * net of what is recognised; subtracting `recognisedMinor` from it again counts
+ * the recognised cost twice. The same holds for each subcontract and order below.
+ */
 export type BudgetLinePosition = {
   costCode: string;
   description: string;

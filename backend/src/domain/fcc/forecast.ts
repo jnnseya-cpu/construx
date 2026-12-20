@@ -188,13 +188,14 @@ function derived(facts: ProjectFacts, day: string): ProjectMovements {
     if (!completion) absent.push('Subcontract and order commitments: no completion date to spread them to.');
     else {
       for (const subcontract of budget.value.subcontracts) {
-        const remaining = subcontract.committedMinor - subcontract.recognisedMinor;
+        // Already net of what is certified (`budgetPosition`): the buckets are disjoint.
+        const remaining = subcontract.committedMinor;
         if (remaining <= 0) continue;
         for (const slice of spread(remaining, day, completion)) add({ ...slice, amountMinor: -slice.amountMinor, kind: 'SUBCONTRACT', source: `Subcontract:${subcontract.subcontractId}`, label: `Subcontract ${subcontract.reference}, committed and not yet recognised`, packageRef: subcontract.reference });
       }
       const orderDates = facts.orderDates();
       for (const order of budget.value.orders) {
-        const remaining = order.committedMinor - order.recognisedMinor;
+        const remaining = order.committedMinor;
         if (remaining <= 0) continue;
         const orderDate = orderDates.get(order.orderId);
         for (const slice of spread(remaining, day, completion)) add({ ...slice, amountMinor: -slice.amountMinor, kind: 'SUPPLY', source: `PurchaseOrder:${order.orderId}`, label: `Order ${order.number}, committed and not yet recognised`, ...(orderDate ? { orderDate } : {}) });

@@ -108,7 +108,9 @@ export function costToCompleteOf(ctx: EngineContext): CostToComplete {
   }
   try {
     for (const budgetLine of budgetPosition(ctx).lines) {
-      line(budgetLine.costCode).remainingOrdersMinor += Math.max(0, budgetLine.committedMinor - budgetLine.recognisedMinor);
+      // Committed is already what orders still have to deliver: `budgetPosition`'s
+      // buckets are disjoint (available = budget − reserved − committed − recognised).
+      line(budgetLine.costCode).remainingOrdersMinor += Math.max(0, budgetLine.committedMinor);
     }
   } catch (error) {
     if (error instanceof ForbiddenError) absent.push('Your role is not shown the purchasing budget, so remaining orders are not included.');

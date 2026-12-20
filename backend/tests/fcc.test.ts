@@ -10,7 +10,9 @@ import * as liquidity from '../src/domain/commercialrisk/liquidity.ts';
 import { judge, LENSES, metricDef, METRICS } from '../src/domain/fcc/catalogue.ts';
 import * as engine from '../src/domain/fcc/engine.ts';
 import * as fccExports from '../src/domain/fcc/exports.ts';
-import { addDays } from '../src/domain/fcc/forecast.ts';
+import { addDays, projectForecast as forecastProject } from '../src/domain/fcc/forecast.ts';
+import type { CompanyFacts, ProjectFacts } from '../src/domain/fcc/facts.ts';
+import { projectParts } from '../src/domain/fcc/lenses.ts';
 import * as fccRegisters from '../src/domain/fcc/registers.ts';
 import * as fccSettings from '../src/domain/fcc/settings.ts';
 import * as structure from '../src/domain/structure.ts';
@@ -672,5 +674,46 @@ describe('acceptance: three portfolios of twenty-five projects', () => {
     const portfolio = timed(query({ level: 'PORTFOLIO', scope: portfolios[1]! }));
     assert.equal(portfolio.tiles.find((tile) => tile.lens === 'prelims')!.headline.coverage?.projects, 25);
     timed(query({ level: 'PROJECT', scope: first }));
+  });
+});
+
+/**
+ * `budgetPosition`'s buckets are disjoint: a subcontract's and an order's
+ * `committedMinor` is already net of what is certified or received. The cash
+ * forecast and the liabilities lens each subtracted `recognisedMinor` again, so
+ * a £100,000 subcontract £40,000 into its certificates forecast £20,000 still to
+ * pay instead of £60,000 — a forecast that looked better the more work was done.
+ *
+ * Worked on fact objects alone, so nothing but the budget feeds either figure:
+ * every other source answers NO_DATA.
+ */
+describe('commitments still to pay, counted once', () => {
+  const none = { ok: false, status: 'NO_DATA', reason: 'Not part of this test.' } as const;
+  const sourcesOf = <T extends object>(given: Record<string, unknown>): T =>
+    new Proxy(given, { get: (target, key) => (key in target ? target[key as string] : () => none) }) as unknown as T;
+  const asAt = today();
+  const budget = {
+    subcontracts: [{ subcontractId: 'S1', reference: 'GROUNDWORKS', valueMinor: 100_000_00, recognisedMinor: 40_000_00, committedMinor: 60_000_00 }],
+    orders: [{ orderId: 'O1', number: 'PO-000001', status: 'ISSUED', reservedMinor: 0, recognisedMinor: 20_000_00, committedMinor: 30_000_00 }],
+  };
+  const pf = sourcesOf<ProjectFacts>({
+    info: { projectId: 'P1', name: 'Fixture', plannedCompletion: addDays(asAt, 90), statusGroup: 'live' },
+    riskClass: null,
+    orderDates: () => new Map<string, string>(),
+    budget: () => ({ ok: true, value: budget, records: ['Budget:B1'] }),
+  });
+  const company = sourcesOf<CompanyFacts>({ day: asAt, settings: { ...fccSettings.STARTER_SETTINGS }, settingsSource: 'STARTER_TEMPLATE' });
+
+  it('forecasts what the subcontract and the order have still to be paid', () => {
+    const forecast = forecastProject(company, pf);
+    const total = (prefix: string) => forecast.movements.filter((movement) => movement.source.startsWith(prefix)).reduce((sum, movement) => sum + movement.amountMinor, 0);
+    assert.equal(total('Subcontract:S1'), -60_000_00, '£100,000 less the £40,000 certified');
+    assert.equal(total('PurchaseOrder:O1'), -30_000_00, 'what the order has still to deliver');
+  });
+
+  it('carries the same amounts as liabilities', () => {
+    const parts = projectParts(pf, company, forecastProject(company, pf), { scenario: 'forecast', window: { from: asAt, to: asAt } });
+    assert.equal(parts['liab.gross_minor']!.status, 'MEASURED');
+    assert.equal(parts['liab.gross_minor']!.value, 90_000_00);
   });
 });

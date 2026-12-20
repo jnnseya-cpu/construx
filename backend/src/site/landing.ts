@@ -12,6 +12,18 @@ import { MEDIA_SLOTS, slotFile } from './media.ts';
 import { STANDARDS, lifecycleWithStages } from '../domain/standards.ts';
 import { config } from '../config.ts';
 import { addonCards, addonPriceText } from './addons.ts';
+import { LENS_DEFS, LENSES } from '../domain/fcc/catalogue.ts';
+import { HORIZON_WEEKS } from '../domain/fcc/forecast.ts';
+import { SHOCK_IDS, SHOCK_LABELS } from '../domain/fcc/scenarios.ts';
+import { starterGates } from '../domain/fcc/settings.ts';
+
+/** "a, b and c", lower-cased after the first word of each, for a list read in a sentence. */
+const listed = (labels: readonly string[]): string => {
+  const words = labels.map((label) => label.charAt(0).toLowerCase() + label.slice(1));
+  return words.length > 1 ? `${words.slice(0, -1).join(', ')} and ${words.at(-1)}` : (words[0] ?? '');
+};
+/** The same list opening a sentence. */
+const sentence = (labels: readonly string[]): string => listed(labels).replace(/^./, (first) => first.toUpperCase());
 
 /**
  * The landing page.
@@ -750,6 +762,70 @@ ${figure('command-centre')}
           and financial — each bound to what it approved, with an expiry. Change the figures or the policy and it is
           decided again. The weekly dashboard reads "not measured" where the record cannot support
           an indicator — never green.
+        </p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!--
+  The Financial Control Centre. Every count below is read from the code that
+  enforces it — the lens catalogue, the forecast horizon, the shocks and the
+  starter gates — so the page cannot describe a centre the platform does not run.
+  What each sentence claims is in docs/STATE.md, "The Financial Control Centre".
+-->
+<section class="proof" id="financial-control">
+  <div class="wrap">
+    <div class="statute-mark">Financial Control Centre — in every paid package</div>
+    <h2 class="section-h">The money, on one screen, from the record</h2>
+    <p class="section-lede">
+      ${LENSES.length} lenses on the money — ${esc(listed(LENSES.map((lens) => LENS_DEFS[lens].label)))} — for
+      the business, a portfolio, a project, and a group's companies where each has chosen to share. Every colour is
+      judged against thresholds the company sets. A figure a role may not see is shown as withheld, never as zero.
+    </p>
+    <div class="proof-grid">
+      <article>
+        <h3>A ${HORIZON_WEEKS}-week cash forecast nobody typed in</h3>
+        <p>
+          Built from certificates, payables, commitments still to be paid and the cost to complete, against the floor of
+          the company's fixed costs. A frozen snapshot is taken every Monday, so this week's figure can be compared with
+          last week's rather than remembered.
+        </p>
+      </article>
+      <article>
+        <h3>${SHOCK_IDS.length} shocks, alone and together</h3>
+        <p>
+          ${esc(sentence(SHOCK_IDS.map((id) => SHOCK_LABELS[id])))} — each against the
+          floor of the company's fixed costs, then all at once. A test that fails stays failed until a fix — an amount,
+          a date and an approver — is on the record.
+        </p>
+      </article>
+      <article>
+        <h3>What winning would do</h3>
+        <p>
+          Every lens before and after a tender is won, with the difference. Nothing is recorded by asking.
+        </p>
+      </article>
+      <article>
+        <h3>${starterGates().length} gates before a tender goes out</h3>
+        <p>
+          ${esc(sentence(starterGates().map((gate) => gate.label)))}, each read from the record. Switch them on and a tender cannot be released until every gate has
+          passed or a named person has approved it with the evidence.
+        </p>
+      </article>
+      <article>
+        <h3>An assistant that proposes, and never decides</h3>
+        <p>
+          It answers from the figures on the screen, citing each one, and drafts payment chasers, extension-of-time
+          notices and clarifications for a person to send. It reads contracts for the clauses the company will not sign,
+          checks bids against the gates and suggests where a threshold has drifted. Every output is a proposal; nothing
+          is sent, registered or approved without a person. Its weekly digest carries no figures.
+        </p>
+      </article>
+      <article>
+        <h3>Board-ready, in the format asked for</h3>
+        <p>
+          The view on screen exports as a PDF board pack, a CSV or a spreadsheet, at any level and for any past snapshot.
         </p>
       </article>
     </div>

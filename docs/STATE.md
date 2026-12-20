@@ -44830,10 +44830,33 @@ from the starter template.
   Commercial-L3 (`authoriseFigures`). The browser raises the same refusal and
   makes no request. The panels show the refusal as before.
 
-**Reported, not fixed:** `derived()` in `backend/src/domain/fcc/forecast.ts`
-computes `remaining = committedMinor - recognisedMinor`. It may subtract
-recognised cost twice where committed cost already excludes it. Reported by
-the stress-test work and not yet examined.
+**Fixed: recognised cost counted twice (it was real).** `budgetPosition`
+(`backend/src/domain/purchasing/budget.ts`) keeps four disjoint buckets that
+add back to the budget: available = budget − reserved − committed − recognised.
+A subcontract's or an order's `committedMinor` is therefore already what it has
+still to deliver. Three readers subtracted `recognisedMinor` from it again:
+- the cash forecast (`fcc/forecast.ts`, `derived()`);
+- the future-liabilities lens (`fcc/lenses.ts`);
+- the cost-to-complete engine's remaining orders
+  (`commercialrisk/costtocomplete.ts`). That figure feeds the forecast final
+  cost, and so the profitability lens.
+
+The effect was that the more of a commitment was certified, the less of it was
+forecast to be paid. A £100,000 subcontract £40,000 into its certificates
+showed £20,000 to pay, not £60,000. In the cost-to-complete engine every actual
+posted on a code also came off its remaining orders. All three now take
+committed as it stands, and the type now documents that the buckets are
+disjoint.
+
+No test had covered a partly recognised commitment, which is why nothing
+failed. Three tests now do, and each fails without the fix:
+- `fcc.test.ts`, "commitments still to pay, counted once": the forecast shows
+  £60,000 and £30,000 where the bug gave £20,000 and £10,000, and gross
+  liabilities £90,000 where it gave £30,000.
+- `purchaseorders.test.ts`: cost to complete is £44,000 for an order 20 m³
+  into 60, where the bug gave £22,000.
+
+The Meridian demonstration has no commitments, so none of its figures move.
 
 ## 2026-12 The Financial Control Centre's agent
 
@@ -44847,8 +44870,12 @@ Tests: `backend/tests/fccagent.test.ts`, with the contract fixtures in
 **What it may do.**
 - Autonomy is Assist or Standard (`autonomy` on `PUT /v1/fcc/settings`).
   Extended is still refused (`FCC_AUTONOMY_NOT_PERMITTED`, settled decision
-  8). The starter stays Assist, as the earlier pass settled, although the
-  specification names Standard as the default.
+  8). The starter is **Standard**, the specification's default. It was Assist
+  until the owner asked for the specification's default. Standard only adds
+  the weekly work after the Monday snapshot: proposals, and a digest with no
+  figures. No model is called, and nothing is sent for anyone, approved or
+  applied, so it stays within decision 8. A company that has saved its
+  settings keeps the autonomy it saved.
 - Every output is a **proposal**, kept as an `FccAgentRun` (BUDGET_COST,
   Commercial-L3, in `entityAccess.ts`). Nothing moves until a person decides
   (`POST /v1/fcc/agent/runs/:id/decide`):
@@ -45017,7 +45044,7 @@ uncleared role makes no request.
 - The cap is a refusal before a run, applies only to the two metered tools,
   and is in pence of wallet charge (one ACU is one minor unit), not a
   separate ACU count.
-- Starter autonomy stays Assist (see above).
+- Starter autonomy is Standard (see above).
 - The agent is not registered in `backend/src/agents/registry.ts`. Its
   mandate is enforced by `personOnly` on every write and by the decide route,
   not by an agent identity.
@@ -45031,3 +45058,25 @@ uncleared role makes no request.
 - No real reasoning model has been called. The model path is tested against
   a stub provider adapter only, because provider keys are not set here (the
   user's standing instruction).
+
+## 2026-12 Public information: the Financial Control Centre
+
+The public site described commercial risk and the add-ons, but not the centre.
+- The home page has a "Financial Control Centre — in every paid package"
+  section (`#financial-control`, `backend/src/site/landing.ts`). It covers:
+  - the lenses at business, portfolio, project and group level;
+  - the 13-week forecast and the Monday snapshots;
+  - the six shocks;
+  - what-if;
+  - the seven gates;
+  - the assistant, which proposes and never decides;
+  - the exports.
+- Get started (`backend/src/site/pages.ts`) says the centre is part of every
+  paid package and not an add-on. It also says its AI is charged at the
+  standard rate.
+- Every count and list on the page is read from the code that enforces it: the
+  lens count and labels from `LENSES`/`LENS_DEFS`, the horizon from
+  `HORIZON_WEEKS`, the shocks from `SHOCK_IDS`/`SHOCK_LABELS`, and the gates from
+  `starterGates()`. `sitefacts.test.ts` holds the page to them.
+- The page claims no measured contract-reading figure. One will be added only
+  when it has been measured on the live platform.

@@ -136,7 +136,7 @@ describe('who may use it', () => {
   it('refuses Extended autonomy, citing settled decision 8', () => {
     const error = throwsCode(() => fccSettings.writeSettings(gov(owner), { autonomy: 'EXTENDED' }), 'FCC_AUTONOMY_NOT_PERMITTED');
     assert.match(error.message!, /settled decision 8/);
-    assert.equal(fccSettings.settingsOf(gov(owner)).settings.autonomy, 'ASSIST');
+    assert.equal(fccSettings.settingsOf(gov(owner)).settings.autonomy, 'STANDARD', 'the refused write left the default in force');
   });
 
   it('refuses every role not cleared for commercial figures, and a draft to a role that only reads them', async () => {
@@ -479,7 +479,8 @@ describe('the monthly cap', () => {
 });
 
 describe('the weekly work under Standard autonomy', () => {
-  it('does nothing unattended on Assist', async () => {
+  it('does nothing unattended on Assist, which a company now chooses: Standard is the default', async () => {
+    fccSettings.writeSettings(gov(owner), { autonomy: 'ASSIST' });
     const outcome = await agent.weeklyAgentWork(platform, platform.context(authOf(platform, owner.id), `${seed.tenantId}-governance`, { source: 'SYSTEM' }), day);
     assert.match(outcome.skipped!, /ASSIST/);
   });

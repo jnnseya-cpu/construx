@@ -192,7 +192,11 @@ export const STARTER_SETTINGS: Readonly<FccSettings> = Object.freeze({
   noGoClauses: [...NO_GO_KEYS],
   hiddenLenses: [],
   outsideReviewer: null,
-  autonomy: 'ASSIST',
+  // The product specification's default. STANDARD adds only the weekly work the
+  // sweep does after the Monday snapshot — proposals and a digest with no figures,
+  // no model called, nothing sent for anyone, approved or applied — so it stays
+  // within settled decision 8. EXTENDED, which would act, is refused.
+  autonomy: 'STANDARD',
   staleCtcDays: 7,
   shocks: STARTER_SHOCKS,
   gates: starterGates(),

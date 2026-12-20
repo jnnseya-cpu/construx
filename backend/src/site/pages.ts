@@ -978,6 +978,14 @@ export function getStarted(): string {
       not a licence we sell.
     </p>
 
+    <h2 id="financial-control">Financial Control Centre</h2>
+    <p>
+      Part of every paid package, not an add-on: the money on one screen, from the record — cash forecast, collection,
+      profitability, bonding, contractual risk, preliminaries, unbillable time and future liabilities, with stress tests,
+      a what-if for any tender and sign-off gates before one goes out. Its assistant proposes and never decides; when it
+      reads or drafts with AI, that is charged at the standard rate below. <a href="/#financial-control">What it does</a>.
+    </p>
+
     <h2 id="add-ons">Add-ons</h2>
     <p>
       Add-ons are part of the platform, for any company on a paid package — not a separate product and not reserved for

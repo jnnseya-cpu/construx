@@ -5,6 +5,7 @@ import { createGateway } from '../src/api/gateway.ts';
 import { ROUTES } from '../src/api/routes.ts';
 import * as structure from '../src/domain/structure.ts';
 import * as authority from '../src/domain/purchasing/authority.ts';
+import { costToCompleteOf } from '../src/domain/commercialrisk/costtocomplete.ts';
 import { budgetPosition } from '../src/domain/purchasing/budget.ts';
 import * as orders from '../src/domain/purchasing/orders.ts';
 import * as receipts from '../src/domain/purchasing/receipts.ts';
@@ -224,6 +225,21 @@ describe('a purchase order', () => {
     const after = totals();
     assert.equal(after.totals.recognisedMinor - before.totals.recognisedMinor, 22_000_00, '20 m3 at £1,100');
     assert.equal(before.totals.committedMinor - after.totals.committedMinor, 22_000_00);
+  });
+
+  /**
+   * Committed is already net of what is received: the buckets are disjoint and
+   * add back to the budget. The cost-to-complete engine subtracted the received
+   * cost a second time, so an order 20 m3 into 60 forecast £22,000 to complete
+   * where £44,000 is still to be delivered — and every actual posted on the
+   * code came off it too.
+   */
+  it('leaves cost to complete with what the order still has to deliver, not less what was received again', () => {
+    const position = budgetPosition(as('qs')).lines.find((entry) => entry.costCode === '2.1')!;
+    assert.ok(position.recognisedMinor > 0, 'part of the order is received');
+    const ctc = costToCompleteOf(as('qs')).lines.find((entry) => entry.costCode === '2.1')!;
+    assert.equal(ctc.remainingOrdersMinor, position.committedMinor);
+    assert.equal(ctc.remainingOrdersMinor, 44_000_00, '40 m3 still to come at £1,100');
   });
 
   it('cannot be revised below what was accepted (PO02), and an increase reserves only the difference until issued', () => {

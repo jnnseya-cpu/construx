@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { LENS_DEFS, LENSES } from '../src/domain/fcc/catalogue.ts';
+import { HORIZON_WEEKS } from '../src/domain/fcc/forecast.ts';
+import { SHOCK_IDS } from '../src/domain/fcc/scenarios.ts';
+import { starterGates } from '../src/domain/fcc/settings.ts';
 import { before, describe, it } from 'node:test';
 import { Platform } from '../src/platform.ts';
 import { seedDemoProject } from '../src/seed.ts';
@@ -324,6 +328,19 @@ describe('the add-ons, as the site sells them', () => {
     for (const page of [landing, getStarted(), terms()]) {
       assert.doesNotMatch(page, /ETABLIX|Bid-On/);
     }
+  });
+
+  it('describes the Financial Control Centre with the counts the code runs, as part of every paid package', () => {
+    assert.ok(landing.includes('id="financial-control"'));
+    assert.ok(landing.includes(`${LENSES.length} lenses on the money`));
+    assert.ok(landing.includes(`A ${HORIZON_WEEKS}-week cash forecast`));
+    assert.ok(landing.includes(`${SHOCK_IDS.length} shocks, alone and together`));
+    assert.ok(landing.includes(`${starterGates().length} gates before a tender goes out`));
+    for (const gate of starterGates()) assert.ok(landing.toLowerCase().includes(gate.label.toLowerCase()), `${gate.label} is missing`);
+    for (const lens of LENSES) assert.ok(landing.toLowerCase().includes(LENS_DEFS[lens].label.toLowerCase()), `${lens} is missing`);
+    assert.ok(getStarted().includes('id="financial-control"'));
+    assert.ok(getStarted().includes('Part of every paid package, not an add-on'));
+    assert.ok(getStarted().includes('href="/#financial-control"'));
   });
 
   it('describes commercial risk with the tolerance the forecasts are held to', () => {
