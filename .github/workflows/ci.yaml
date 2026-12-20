@@ -280,3 +280,31 @@ jobs:
       - name: Expenses, fleet and assets in the browser
         run: node tools/financewalk.mjs
 
+
+  # The Financial Control Centre walked end to end, in its own job: the browser
+  # job above already runs close to its limit. The company walk drives the
+  # seeded demonstration; the group walk stands up its own two-company group.
+  fcc-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install
+        run: npm ci
+      - name: Browser driver
+        run: |
+          npm install --no-save playwright-core@1.65.2
+          npx playwright-core install --with-deps chromium
+      - name: Start the demonstration
+        run: |
+          PORT=8123 DEMO_TENANCY_ENABLED=true AI_MODE=local npm start > demo.log 2>&1 &
+          for i in $(seq 1 60); do curl -fsS http://localhost:8123/readyz > /dev/null && exit 0; sleep 1; done
+          cat demo.log; exit 1
+      - name: Financial Control in the browser
+        run: node tools/fccwalk.mjs
+      - name: Financial Control at group level in the browser
+        run: node tools/fccgroupwalk.mjs

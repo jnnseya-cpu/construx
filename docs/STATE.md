@@ -45115,3 +45115,9 @@ The public site described commercial risk and the add-ons, but not the centre.
   `starterGates()`. `sitefacts.test.ts` holds the page to them.
 - The page claims no measured contract-reading figure. One will be added only
   when it has been measured on the live platform.
+
+**CI: the Financial Control walks.** `tools/fccwalk.mjs` and
+`tools/fccgroupwalk.mjs` were run by hand only. They now run on every push in a
+job of their own, `fcc-browser` in `.github/workflows/ci.yaml`, beside
+`browser`. That job runs close to its 50-minute limit (41 minutes on its last
+run), so the walks were not added to it.
