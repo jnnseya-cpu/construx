@@ -30,7 +30,11 @@ export const fccLeague = (query) => api.get(`/v1/fcc/league?${qs(query)}`);
 /** The project league table: every project in the scope, one colour per lens. */
 export const fccLeagueTable = (query) => api.get(`/v1/fcc/league?${qs({ view: 'lenses', ...query })}`);
 export const fccPortfolios = () => api.get('/v1/fcc/portfolios');
-export const fccSettings = () => api.get('/v1/fcc/settings');
+// The rule every figure read is held to on the server (`authoriseFigures`): asked
+// for only where the published matrix and clearance allow it, so a role that is
+// not cleared is refused here, with the same error, and the request never made.
+const FIGURES = ['BUDGET_COST', 'COMMERCIAL_L3'];
+export const fccSettings = () => api.read('/v1/fcc/settings', ...FIGURES);
 export const fccThresholds = () => api.get('/v1/fcc/thresholds');
 export const fccSnapshots = () => api.get('/v1/fcc/snapshots');
 export const fccCostRates = () => api.get('/v1/fcc/cost-rates');

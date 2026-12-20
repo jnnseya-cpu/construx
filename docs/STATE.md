@@ -44821,6 +44821,14 @@ from the starter template.
   `ONLY=owner` `tools/a11y.mjs` and `tools/screenreader.mjs` both found
   nothing.
 
+- Fixed: for a role not cleared for Commercial-L3, the centre asked the
+  server for four reads it knew would be refused: the settings, the stress
+  tests, the alerts and the gates. The construction manager hit all four, and
+  CI's `tools/refusals.mjs` failed on them. They now go through `api.read`
+  with the rule the server holds them to, which is BUDGET_COST read at
+  Commercial-L3 (`authoriseFigures`). The browser raises the same refusal and
+  makes no request. The panels show the refusal as before.
+
 **Reported, not fixed:** `derived()` in `backend/src/domain/fcc/forecast.ts`
 computes `remaining = committedMinor - recognisedMinor`. It may subtract
 recognised cost twice where committed cost already excludes it. Reported by

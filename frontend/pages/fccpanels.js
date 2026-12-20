@@ -92,20 +92,23 @@ function viewOf(state) {
  * screen's address-bar state. Each read is guarded on its own, so one refusal
  * does not blank the others.
  */
+/** What the server holds every figure read to (`authoriseFigures`), so an uncleared role is refused here without asking. */
+const FIGURES = ['BUDGET_COST', 'COMMERCIAL_L3'];
+
 export async function loadPanels(client, state) {
   const view = viewOf(state);
   const [runs, tenders, alerts] = await Promise.all([
-    guarded(client.get('/v1/fcc/stress-tests')),
+    guarded(client.read('/v1/fcc/stress-tests', ...FIGURES)),
     // Which projects are tenders is the server's rule: the pipeline status group.
     guarded(client.get(`/v1/fcc/league?view=lenses&status=pipeline`)),
-    guarded(client.get(`/v1/fcc/alerts?status=${encodeURIComponent(chosen.alerts)}`)),
+    guarded(client.read(`/v1/fcc/alerts?status=${encodeURIComponent(chosen.alerts)}`, ...FIGURES)),
   ]);
   const runList = runs.runs ?? [];
   const here = runList.find((run) => !run.scope.tenderId && run.scope.level === view.level && (view.level === 'BUSINESS' || run.scope.id === view.scope)) ?? runList[0] ?? null;
-  const run = here ? await guarded(client.get(`/v1/fcc/stress-tests/${encodeURIComponent(here.id)}`)) : null;
+  const run = here ? await guarded(client.read(`/v1/fcc/stress-tests/${encodeURIComponent(here.id)}`, ...FIGURES)) : null;
   const tenderList = (tenders.rows ?? []).map((row) => ({ value: row.scope.id, label: row.scope.name }));
   if (!tenderList.some((entry) => entry.value === chosen.tender)) chosen.tender = tenderList[0]?.value ?? '';
-  const gates = chosen.tender ? await guarded(client.get(`/v1/fcc/gates/${encodeURIComponent(chosen.tender)}`)) : null;
+  const gates = chosen.tender ? await guarded(client.read(`/v1/fcc/gates/${encodeURIComponent(chosen.tender)}`, ...FIGURES)) : null;
   return { view, runs, run, tenders: tenders.error ? { error: tenders.error } : { list: tenderList }, gates, alerts, whatIf: chosen.whatIf };
 }
 
