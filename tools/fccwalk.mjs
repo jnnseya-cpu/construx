@@ -297,6 +297,135 @@ await step('resolves an alert with the action taken', async () => {
   return title;
 });
 
+// --- The assistant (`pages/fccagent.js`) ---------------------------------------------------------
+
+const agentText = () => page.locator('[data-fcca-body]').innerText();
+const firstRun = () => page.locator('[data-fcca-body] details').first();
+/** Wait for the newest run on the panel to name `pattern`. */
+const newestRun = (pattern) => page.waitForFunction((source) => new RegExp(source).test(document.querySelector('[data-fcca-body] details')?.innerText ?? ''), pattern.source, { timeout: 25000 });
+
+await step('the assistant is on the screen, every output a proposal, with what a run costs', async () => {
+  await closePanel();
+  await page.waitForSelector('[data-fcca-body]', { timeout: 25000 });
+  const text = await agentText();
+  if (!/Every output is a proposal; a person decides/.test(text)) throw new Error(text.slice(0, 200));
+  const price = /About £[\d,.]+ a run|The wallet cannot carry a run/.exec(text)?.[0];
+  if (!price) throw new Error(`no price for an answer: ${text.slice(0, 300)}`);
+  return `${/Autonomy: (\w+)/.exec(text)?.[1] ?? '?'} autonomy; an answer is ${price.replace('About ', 'about ')}`;
+});
+
+await step('sets the agent’s monthly spend cap', async () => {
+  await closePanel();
+  await runCommand(page, '[data-fcca="cap"]', { agentMonthlyCapMinor: '50' });
+  await page.waitForFunction(() => /of the £50\.00 monthly cap/.test(document.querySelector('[data-fcca-body]')?.innerText ?? ''), null, { timeout: 25000 });
+  return '£50.00 a month';
+});
+
+await step('asks the agent a question and is answered from the engine’s figures, each line citing its source', async () => {
+  await closePanel();
+  await runCommand(page, '[data-fcca="ask"]', { question: 'How is cash looking?' }, { timeout: 60000 });
+  await newestRun(/Answer/);
+  const run = firstRun();
+  const said = await run.innerText();
+  if (!/Where each figure came from/.test(said)) throw new Error(`no sources: ${said.slice(0, 300)}`);
+  const author = /Written by a cleared model|No model — template shown|Model’s answer refused — template shown/i.exec(said)?.[0]?.toLowerCase();
+  if (!author) throw new Error(said.slice(0, 300));
+  await run.locator('summary').filter({ hasText: 'Where each figure came from' }).click();
+  const facts = await run.locator('details table tbody tr').count();
+  if (!facts) throw new Error('the sources table is empty');
+  return `${author}; ${facts} figure${facts === 1 ? '' : 's'} cited`;
+});
+
+await step('the answer is marked as used, and nothing waits on it', async () => {
+  await closePanel();
+  const id = await page.locator('[data-fcca-body] [data-fcca="used"]').first().getAttribute('data-id');
+  if (!id) throw new Error('the answer offers no decision');
+  await runCommand(page, `[data-fcca="used"][data-id="${id}"]`, { note: 'Read in the Monday meeting (walked).' });
+  await newestRun(/Used/i);
+  return 'used';
+});
+
+await step('drafts a letter when something calls for one, and sends nothing', async () => {
+  await closePanel();
+  await page.locator('[data-fcca="draft"]').click();
+  const opened = await Promise.race([
+    page.waitForSelector('form.modal', { timeout: 15000 }).then(() => 'form'),
+    page.waitForSelector('.modal-host .notice.warn', { timeout: 15000 }).then(() => 'nothing'),
+  ]);
+  if (opened === 'nothing') {
+    const said = (await page.locator('.modal-host .notice.warn').innerText()).replace(/\s+/g, ' ');
+    await page.locator('.modal-host [data-close]').first().click();
+    if (!/Nothing calls for one/.test(said)) throw new Error(said);
+    return `nothing to draft, and the panel says why: ${said.slice(0, 90)}`;
+  }
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('form.modal', { state: 'detached', timeout: 10000 });
+  await runCommand(page, '[data-fcca="draft"]', { about: { index: 0 } }, { timeout: 60000 });
+  await newestRun(/Draft/);
+  const said = await firstRun().innerText();
+  return said.split('\n')[0].slice(0, 110);
+});
+
+await step('reads a pasted contract, and the term reaches the clause register only when confirmed', async () => {
+  await closePanel();
+  await runCommand(page, '[data-fcca="terms"]', {
+    projectId: { index: 1 },
+    text: '12.1 Liquidated damages shall be payable at the rate of £5,000 per week of delay.\n14.3 The Contractor shall bear the risk of unforeseen ground conditions and shall not be entitled to an extension of time.',
+  });
+  await newestRun(/Contract reading/);
+  const run = firstRun();
+  const terms = await run.locator('[data-fcca="confirm"]').count();
+  if (!terms) throw new Error(`no term proposed: ${(await run.innerText()).slice(0, 300)}`);
+  const item = await run.locator('[data-fcca="confirm"]').first().getAttribute('data-item');
+  const id = await run.locator('[data-fcca="confirm"]').first().getAttribute('data-id');
+  await runCommand(page, `[data-fcca="confirm"][data-id="${id}"][data-item="${item}"]`, { note: 'Checked against the contract (walked).' });
+  await page.waitForFunction(([runId, index]) => !document.querySelector(`[data-fcca="confirm"][data-id="${runId}"][data-item="${index}"]`), [id, item], { timeout: 25000 });
+  const applied = await firstRun().locator('.badge').filter({ hasText: 'Applied' }).count();
+  if (!applied) throw new Error('the confirmed term is not shown as applied');
+  return `${terms} term${terms === 1 ? '' : 's'} proposed; one confirmed onto the register`;
+});
+
+await step('checks a pipeline tender: stress test, what-if and gates read, nothing approved', async () => {
+  await closePanel();
+  await runCommand(page, '[data-fcca="bid"]', {
+    tenderId: { index: 0 },
+    'terms.contractValueMinor': '1500000',
+    'terms.startDate': plus(30),
+    'terms.completionDate': plus(330),
+    'terms.marginPercent': '7',
+    'terms.paymentTermsDays': '30',
+    'terms.bondPercent': '10',
+  }, { timeout: 60000 });
+  await newestRun(/Bid check/);
+  const said = await firstRun().innerText();
+  const verdict = /Ready to release|A gate fails|A gate needs a fix or a person/i.exec(said)?.[0]?.toLowerCase();
+  if (!verdict) throw new Error(said.slice(0, 300));
+  return verdict;
+});
+
+await step('reviews the thresholds; an owner decides each proposal', async () => {
+  await closePanel();
+  await runCommand(page, '[data-fcca="thresholds"]', {});
+  await newestRun(/Threshold review/);
+  const run = firstRun();
+  const approve = run.locator('[data-fcca="approve"]');
+  if ((await approve.count()) === 0) return 'nothing is looser than the starter';
+  const id = await approve.first().getAttribute('data-id');
+  const item = await approve.first().getAttribute('data-item');
+  await runCommand(page, `[data-fcca="approve"][data-id="${id}"][data-item="${item}"]`, { note: 'Back to the starter rule (walked).' });
+  await page.waitForFunction(([runId, index]) => !document.querySelector(`[data-fcca="approve"][data-id="${runId}"][data-item="${index}"]`), [id, item], { timeout: 25000 });
+  return `${await approve.count() + 1} proposed; one approved through the threshold command`;
+});
+
+await step('writes the week’s digest from the record', async () => {
+  await closePanel();
+  await runCommand(page, '[data-fcca="digest"]', {});
+  await newestRun(/Digest/);
+  const said = await firstRun().innerText();
+  if (!/Where each figure came from/.test(said)) throw new Error(said.slice(0, 300));
+  return said.split('\n').slice(2, 3).join(' ').slice(0, 110) || 'written';
+});
+
 await step('the owner’s pages raised no script error', async () => {
   if (errors.length) throw new Error(errors.join(' | '));
 });

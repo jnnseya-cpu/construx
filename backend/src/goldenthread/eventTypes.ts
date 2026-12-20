@@ -1677,6 +1677,11 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('FCC_ALERT_SNOOZED', 'FccAlert', 'UPDATE', 'COMMERCIAL'),
   def('FCC_ALERT_RESOLVED', 'FccAlert', 'UPDATE', 'COMMERCIAL'),
   def('FCC_EXPORT_MADE', 'FccExport', 'CREATE', 'COMMERCIAL', { creates: true }),
+  // The centre's agent (`domain/fcc/agent.ts`). A run is what the agent read and
+  // drafted or proposed — the AI actor may write it. Deciding a proposal is a
+  // person's, by construction: applying one goes through the command it names.
+  def('FCC_AGENT_RUN_RECORDED', 'FccAgentRun', 'CREATE', 'COMMERCIAL', { creates: true, aiAllowed: true }),
+  def('FCC_AGENT_PROPOSAL_DECIDED', 'FccAgentRun', 'UPDATE', 'COMMERCIAL'),
   def('BUYER_RATED', 'BuyerRecord', 'UPDATE', 'BUSINESS_DEVELOPMENT', { creates: true }),
   def('BUYER_ADVERSE_EVENT_RECORDED', 'BuyerRecord', 'UPDATE', 'BUSINESS_DEVELOPMENT'),
   def('OPPORTUNITY_SCORED', 'OpportunityEvaluation', 'UPDATE', 'BUSINESS_DEVELOPMENT', { creates: true }),

@@ -12,7 +12,7 @@ import { METRICS, type Level, type Rag } from './catalogue.ts';
 import { buildModel, DEFAULT_QUERY, metricsAt, metricValue, scopeProjects, type MetricValue, type Model } from './engine.ts';
 import { addDays } from './forecast.ts';
 import { panelOf, recordGateStatuses } from './gates.ts';
-import { authoriseFigures, requirePaid, settingsOf } from './settings.ts';
+import { agentSpendOf, authoriseFigures, requirePaid, settingsOf } from './settings.ts';
 
 /**
  * Alerts: the Financial Control Centre telling the right people when the
@@ -29,6 +29,7 @@ import { authoriseFigures, requirePaid, settingsOf } from './settings.ts';
  * | A cost-to-complete forecast is stale | Medium | project leads and commercial | Monday 09:00 UK time |
  * | A no-go term is found | High | the bid lead and the managing director | at once |
  * | Bid time passes the pursuit cap | Medium | the bid lead and the managing director | at once |
+ * | The agent's month reaches 80% of its spend cap | Medium, High at the cap | directors | at once |
  *
  * "Project leads" are the company's active project managers and project
  * directors: the platform keeps no project membership for its own people, so
@@ -59,7 +60,7 @@ import { authoriseFigures, requirePaid, settingsOf } from './settings.ts';
 
 const L3 = { dataSensitivity: 'COMMERCIAL_L3' as const };
 
-export const ALERT_RULES = ['METRIC', 'FLOOR_BREACH', 'INVOICE_OVERDUE', 'EXPIRY', 'CTC_STALE', 'NO_GO', 'PURSUIT_CAP'] as const;
+export const ALERT_RULES = ['METRIC', 'FLOOR_BREACH', 'INVOICE_OVERDUE', 'EXPIRY', 'CTC_STALE', 'NO_GO', 'PURSUIT_CAP', 'AGENT_CAP'] as const;
 export type AlertRule = (typeof ALERT_RULES)[number];
 export const ALERT_SEVERITIES = ['HIGH', 'MEDIUM'] as const;
 export type AlertSeverity = (typeof ALERT_SEVERITIES)[number];
@@ -114,7 +115,7 @@ export type FccAlert = {
   episodeClosed: boolean;
 };
 
-type Who = 'LEADS_AND_DIRECTORS' | 'DIRECTORS_AND_FINANCE' | 'DIRECTORS_AND_COMMERCIAL' | 'DIRECTORS' | 'LEADS_AND_COMMERCIAL' | 'BID_LEAD_AND_MD';
+export type Who = 'LEADS_AND_DIRECTORS' | 'DIRECTORS_AND_FINANCE' | 'DIRECTORS_AND_COMMERCIAL' | 'DIRECTORS' | 'LEADS_AND_COMMERCIAL' | 'BID_LEAD_AND_MD';
 
 type Candidate = {
   key: string;
@@ -158,7 +159,7 @@ function rolesFor(who: Who): readonly Role[] {
   }
 }
 
-function recipientsFor(platform: Platform, tenantId: string, who: Who): notifyEngine.Recipient[] {
+export function recipientsFor(platform: Platform, tenantId: string, who: Who): notifyEngine.Recipient[] {
   const roles = rolesFor(who);
   return platform
     .users(tenantId)
@@ -304,7 +305,7 @@ function floorCandidate(model: Model): Candidate | null {
   };
 }
 
-function chaserFor(input: { client: string | null; project: string; cycle: number; certifiedMinor: number; unpaidMinor: number; finalDate: string; days: number }): string {
+export function chaserFor(input: { client: string | null; project: string; cycle: number; certifiedMinor: number; unpaidMinor: number; finalDate: string; days: number }): string {
   const amount = (minor: number) => `£${(minor / 100).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   return [
     `Dear ${input.client ?? 'Sir or Madam'},`,
@@ -441,6 +442,32 @@ function projectMetricCandidates(model: Model, clock: ReturnType<typeof londonCl
   return out;
 }
 
+/**
+ * The agent's spend against the company's monthly cap (`agent.ts`): told to the
+ * directors at 80%, and again — high — at the cap, when the agent pauses its
+ * metered work. One alert per calendar month; a new month clears it.
+ */
+function agentCapCandidate(ctx: EngineContext, capMinor: number | null, now: Date, business: Scope): Candidate | null {
+  if (capMinor === null) return null;
+  const month = now.toISOString().slice(0, 7);
+  const spent = agentSpendOf(ctx, month);
+  const share = capMinor === 0 ? 100 : (spent / capMinor) * 100;
+  if (share < 80) return null;
+  const reached = share >= 100;
+  return {
+    key: `AGENT_CAP:BUSINESS:${month}`,
+    rule: 'AGENT_CAP',
+    severity: reached ? 'HIGH' : 'MEDIUM',
+    scope: business,
+    metricId: null,
+    title: reached ? `The agent has reached its monthly spend cap for ${month} and has paused its metered work` : `The agent has used 80% of its monthly spend cap for ${month}`,
+    detail: `The agent's runs have charged ${(spent / 100).toFixed(2)} against a cap of ${(capMinor / 100).toFixed(2)} this month. ${reached ? 'Asking and drafting pause until the month ends or the cap is raised; the figures, alerts and every other screen keep working.' : 'At the cap, asking and drafting pause; the figures and every other screen keep working.'}`,
+    links: [{ label: 'Financial Control Centre settings', ref: `FccSettings:${ctx.tenantId}-fcc-settings` }],
+    chaser: null,
+    notice: { milestone: reached ? 'CAP_100' : 'CAP_80', code: 'fcc.agent_cap', who: 'DIRECTORS', payload: { state: reached ? 'at' : 'near', detail: 'The agent pauses its metered work at the cap; the dashboard keeps working. Its spend and the cap are in the Financial Control Centre.' } },
+  };
+}
+
 // --- Evaluation ---------------------------------------------------------------------------
 
 export type AlertOutcome = {
@@ -512,7 +539,9 @@ export async function evaluateFccAlerts(platform: Platform, ctx: EngineContext, 
 
   const business = scopesOf(dashboard)[0]!.scope;
   const floor = floorCandidate(dashboard);
+  const cap = agentCapCandidate(ctx, settings.agentMonthlyCapMinor, now, business);
   const candidates: Candidate[] = [
+    ...(cap ? [cap] : []),
     ...metricCandidates(tiles),
     ...(floor ? [floor] : []),
     ...invoiceCandidates(withTenders, day),
@@ -631,7 +660,8 @@ export async function evaluateFccAlerts(platform: Platform, ctx: EngineContext, 
   return outcome;
 }
 
-async function tell(platform: Platform, ctx: EngineContext, code: string, recipients: notifyEngine.Recipient[], payload: Record<string, string>): Promise<void> {
+/** Send an `fcc.*` notice: the payload names and links, never a figure. */
+export async function tell(platform: Platform, ctx: EngineContext, code: string, recipients: notifyEngine.Recipient[], payload: Record<string, string>): Promise<void> {
   await notifyEngine.notify(platform, {
     code,
     recipients,

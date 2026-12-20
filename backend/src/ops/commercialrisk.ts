@@ -10,6 +10,7 @@ import { raiseIssue } from '../domain/commercialrisk/issues.ts';
 import { collateralPositionsOf } from '../domain/commercialrisk/collateral.ts';
 import { expireReservations, reservations, releaseEvaluationOf } from '../domain/commercialrisk/liquidity.ts';
 import type { Facility } from '../domain/commercialrisk/facilities.ts';
+import { weeklyAgentWork, type WeeklyOutcome } from '../domain/fcc/agent.ts';
 import { evaluateFccAlerts, type AlertOutcome } from '../domain/fcc/alerts.ts';
 import { snapshotDue, takeFccSnapshot } from '../domain/fcc/engine.ts';
 import { DomainError } from '../core/errors.ts';
@@ -71,6 +72,10 @@ const OWN_EVENTS = new Set([
   'FCC_ALERT_SNOOZED',
   'FCC_ALERT_RESOLVED',
   'FCC_STRESS_TEST_RUN',
+  // A decision on an agent proposal moves no figure; applying one writes the
+  // register's or the threshold's own event, which is evaluated as usual. An
+  // agent run is evaluated, so the spend-cap alert is told on the run that crossed it.
+  'FCC_AGENT_PROPOSAL_DECIDED',
 ]);
 
 export type EscalationOutcome = { tenantId: string; kind: 'FUNDING' | 'LOSS'; projectId?: string; action: 'OPENED' | 'CLEARED'; recipients: number };
@@ -349,7 +354,7 @@ export async function evaluateTenant(platform: Platform, tenantId: string, proje
   return outcomes;
 }
 
-export type SweepOutcome = { at: string; tenants: number; snapshots: string[]; fccSnapshots: string[]; fccAlerts: AlertOutcome[]; escalations: EscalationOutcome[]; overdueChanges: number; closeoutReminders: number; scenarioAlerts: number; collateralAlerts: number; reservationsExpired: number; reservationsRetained: number; failures: Array<{ tenantId: string; because: string }> };
+export type SweepOutcome = { at: string; tenants: number; snapshots: string[]; fccSnapshots: string[]; fccAgent: WeeklyOutcome[]; fccAlerts: AlertOutcome[]; escalations: EscalationOutcome[]; overdueChanges: number; closeoutReminders: number; scenarioAlerts: number; collateralAlerts: number; reservationsExpired: number; reservationsRetained: number; failures: Array<{ tenantId: string; because: string }> };
 
 let last: SweepOutcome | undefined;
 let timer: NodeJS.Timeout | undefined;
@@ -369,7 +374,7 @@ function tenantsInScope(platform: Platform): string[] {
 export async function sweepCommercialRisk(platform: Platform, now = new Date()): Promise<SweepOutcome> {
   const day = now.toISOString().slice(0, 10);
   const week = isoWeek(day);
-  const outcome: SweepOutcome = { at: now.toISOString(), tenants: 0, snapshots: [], fccSnapshots: [], fccAlerts: [], escalations: [], overdueChanges: 0, closeoutReminders: 0, scenarioAlerts: 0, collateralAlerts: 0, reservationsExpired: 0, reservationsRetained: 0, failures: [] };
+  const outcome: SweepOutcome = { at: now.toISOString(), tenants: 0, snapshots: [], fccSnapshots: [], fccAgent: [], fccAlerts: [], escalations: [], overdueChanges: 0, closeoutReminders: 0, scenarioAlerts: 0, collateralAlerts: 0, reservationsExpired: 0, reservationsRetained: 0, failures: [] };
   for (const tenantId of tenantsInScope(platform)) {
     await new Promise<void>((resolve) => setImmediate(resolve));
     try {
@@ -389,6 +394,7 @@ export async function sweepCommercialRisk(platform: Platform, now = new Date()):
     }
   }
   await sweepFccSnapshots(platform, now, outcome);
+  await sweepFccAgent(platform, now, outcome);
   await sweepFccAlerts(platform, now, outcome);
   last = outcome;
   return outcome;
@@ -416,6 +422,31 @@ async function sweepFccSnapshots(platform: Platform, now: Date, outcome: SweepOu
     } catch (error) {
       if (error instanceof DomainError && error.code === 'FCC_NEEDS_PAID_PACKAGE') continue;
       outcome.failures.push({ tenantId: tenant.id, because: `Financial Control Centre snapshot: ${error instanceof Error ? error.message : String(error)}` });
+    }
+  }
+}
+
+/**
+ * The agent's weekly work for every company on STANDARD autonomy (`fcc/agent.ts`),
+ * from the same Monday 06:00 Europe/London as the snapshot, once a week: the
+ * threshold review, the bid checks, the contracts filed that week and the
+ * digest. It proposes and drafts only and calls no model. A company on ASSIST,
+ * or on the trial, is passed over.
+ */
+async function sweepFccAgent(platform: Platform, now: Date, outcome: SweepOutcome): Promise<void> {
+  const due = snapshotDue(now);
+  if (!due.due) return;
+  for (const tenantId of fccTenants(platform)) {
+    if (platform.ledger.get({ refType: 'FccAgentRun', refId: `${tenantId}-fccag-${due.week}-DIGEST` })) continue;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    try {
+      const governance = platform.context(systemAuth(tenantId), `${tenantId}-governance`, { source: 'SYSTEM', correlationId: `fcc-agent-${ulid()}` });
+      const result = await weeklyAgentWork(platform, governance, due.londonDay);
+      if (result.skipped) continue;
+      outcome.fccAgent.push(result);
+      for (const failure of result.failures) outcome.failures.push({ tenantId, because: `Financial Control Centre agent: ${failure}` });
+    } catch (error) {
+      outcome.failures.push({ tenantId, because: `Financial Control Centre agent: ${error instanceof Error ? error.message : String(error)}` });
     }
   }
 }

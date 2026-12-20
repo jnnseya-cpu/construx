@@ -398,6 +398,7 @@ import * as fccGroup from '../domain/fcc/group.ts';
 import * as fccRegisters from '../domain/fcc/registers.ts';
 import * as fccSettings from '../domain/fcc/settings.ts';
 import * as fccStress from '../domain/fcc/stress.ts';
+import * as fccAgent from '../domain/fcc/agent.ts';
 import * as fccWhatIf from '../domain/fcc/whatif.ts';
 import * as riskForecasts from '../domain/commercialrisk/forecasts.ts';
 import * as riskOpportunity from '../domain/commercialrisk/opportunity.ts';
@@ -16495,6 +16496,7 @@ export const ROUTES: Route[] = [
           },
         },
         gatesEnforced: { type: 'boolean' },
+        agentMonthlyCapMinor: { type: ['integer', 'null'], minimum: 0 },
       },
       additionalProperties: false,
     },
@@ -16871,6 +16873,104 @@ export const ROUTES: Route[] = [
     description: 'Snooze an alert for up to seven days, with a reason; its notices are silent until then',
     schema: { type: 'object', required: ['until', 'reason'], properties: { until: { type: 'string', maxLength: 10 }, reason: { type: 'string', maxLength: 1000 } }, additionalProperties: false },
     handler: (platform, ctx) => fccAlerts.snoozeAlert(fccContext(platform, ctx), String(ctx.params.id), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/fcc/agent',
+    readOnly: true,
+    description: 'The Financial Control Centre agent: its autonomy, the month’s spend against the cap, what each metered tool would cost, what it can draft or check, and its runs with their proposals',
+    handler: (platform, ctx) => fccAgent.agentOverview(platform, fccContext(platform, ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/fcc/agent/estimate',
+    readOnly: true,
+    description: 'What asking the agent and asking it for a draft would cost before either is run: priced against the provider cleared for the company’s commercial figures, with the month’s spend against the cap. The quote the agent’s metered routes are shown against',
+    handler: (platform, ctx) => fccAgent.agentEstimate(fccContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fcc/agent/ask',
+    ai: { engine: 'RESOURCE_COST', taskType: 'fcc_ask', capability: 'REASONING' },
+    quoteScope: 'TENANT',
+    description: 'Ask the agent a question about the business, a portfolio or a project. Answered from the metric engine’s figures at that scope, every line citing them and any other number dropped; with no cleared model the engine’s own figures answer and nothing is charged. Paused at the monthly cap',
+    schema: { type: 'object', required: ['question'], properties: { question: { type: 'string', minLength: 3, maxLength: 500 }, level: { type: 'string', enum: ['BUSINESS', 'PORTFOLIO', 'PROJECT'] }, scope: { type: 'string', maxLength: 200 } }, additionalProperties: false },
+    handler: (platform, ctx) => fccAgent.ask(platform, fccContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fcc/agent/drafts',
+    ai: { engine: 'RESOURCE_COST', taskType: 'fcc_draft', capability: 'REASONING' },
+    quoteScope: 'TENANT',
+    description: 'Ask the agent for a draft a person then sends: a chaser for a certificate past its final date, an extension-of-time narrative from overrun preliminaries, or a clarification on an open contract term. Every number checked against the records; with no cleared model the company’s template is returned and nothing is charged. Paused at the monthly cap',
+    schema: { type: 'object', required: ['kind', 'subject'], properties: { kind: { type: 'string', enum: [...fccAgent.DRAFT_KINDS] }, subject: { type: 'string', minLength: 1, maxLength: 200 } }, additionalProperties: false },
+    handler: (platform, ctx) => fccAgent.draft(platform, fccContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fcc/agent/contract-terms',
+    description: 'Have the agent read a contract (a filed document of the project, or pasted text) for the company’s no-go terms. Each term found is a proposal a person confirms into the clause register or dismisses; no model reads it and nothing is charged',
+    schema: { type: 'object', required: ['projectId'], properties: { projectId: { type: 'string', maxLength: 120 }, ingestionId: { type: 'string', maxLength: 120 }, text: { type: 'string', maxLength: 200000 } }, additionalProperties: false },
+    handler: (platform, ctx) => fccAgent.extractContractTerms(platform, fccContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fcc/agent/bid-checks',
+    description: 'The bid check for a pipeline tender: the stress test and what-if with the tender as if won (on terms given here where the record lacks them), and every sign-off gate with its evidence, summarised as pass, fail or fix needed. It approves nothing',
+    schema: {
+      type: 'object',
+      required: ['tenderId'],
+      properties: {
+        tenderId: { type: 'string', maxLength: 120 },
+        terms: {
+          type: 'object',
+          properties: {
+            contractValueMinor: { type: 'integer', minimum: 1 },
+            startDate: { type: 'string', maxLength: 10 },
+            completionDate: { type: 'string', maxLength: 10 },
+            marginPercent: { type: 'number' },
+            paymentTermsDays: { type: 'integer', minimum: 0, maximum: 365 },
+            bondPercent: { type: 'number', minimum: 0, maximum: 100 },
+            winProbabilityPercent: { type: 'number', minimum: 0, maximum: 100 },
+          },
+          additionalProperties: false,
+        },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fccAgent.bidCheck(platform, fccContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fcc/agent/threshold-reviews',
+    description: 'Have the agent review the thresholds in force against the starter template and propose returning any the company has loosened. A change is applied only when a person who may set thresholds approves it',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => fccAgent.thresholdReview(platform, fccContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fcc/agent/digests',
+    description: 'The week on one page, now: the tiles standing red or amber, the open alerts, the latest stress test, the tenders checked and the proposals waiting. Shown here; the weekly one is emailed to the directors without a figure',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => fccAgent.digest(platform, fccContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fcc/agent/runs/:id/decide',
+    description: 'Decide on what the agent produced: a draft or answer used or rejected, an extracted term confirmed into the clause register, a threshold proposal approved through the threshold command, or one proposal dismissed with a reason. Each under the deciding person’s own permission',
+    schema: {
+      type: 'object',
+      required: ['decision'],
+      properties: {
+        decision: { type: 'string', enum: [...fccAgent.DECISIONS] },
+        item: { type: 'integer', minimum: 0 },
+        note: { type: 'string', maxLength: 1000 },
+        noGo: { type: 'boolean' },
+        mitigation: { type: 'string', maxLength: 2000 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fccAgent.decide(fccContext(platform, ctx), String(ctx.params.id), body(ctx)),
   },
   {
     method: 'GET',

@@ -333,7 +333,8 @@ export function prelimRegister(ctx: EngineContext, projectId?: string): { lines:
 // --- Contract terms --------------------------------------------------------------------
 
 export const TERM_STATUSES = ['OPEN', 'CLARIFIED', 'ACCEPTED', 'REMOVED'] as const;
-export const TERM_SOURCES = ['MANUAL', 'CLAUSE_LIBRARY'] as const;
+/** AGENT_EXTRACTION: read from a contract by the agent (`agent.ts`) and confirmed, term by term, by the person who registered it. */
+export const TERM_SOURCES = ['MANUAL', 'CLAUSE_LIBRARY', 'AGENT_EXTRACTION'] as const;
 
 export type FccContractTerm = {
   id: string;
@@ -382,6 +383,13 @@ export function setContractTerm(ctx: EngineContext, input: Record<string, unknow
     recordedAt: new Date().toISOString(),
   };
   if (term.source === 'CLAUSE_LIBRARY' && !term.clauseRef) invalid('clauseRef', 'A term from the clause library names the clause');
+  if (term.source === 'AGENT_EXTRACTION') {
+    // Only a clause the agent actually read: agent:<run>#<item>, on a run of this company.
+    const [, runId, item] = /^agent:([^#]+)#(\d+)$/.exec(term.clauseRef ?? '') ?? [];
+    const run = runId ? ctx.ledger.get({ refType: 'FccAgentRun', refId: runId }) : undefined;
+    const items = (run?.state.items as Array<{ index: number; kind: string }> | undefined) ?? [];
+    if (!run || run.tenantId !== ctx.tenantId || !items.some((entry) => entry.kind === 'TERM' && entry.index === Number(item))) invalid('clauseRef', 'A term the agent read names the extraction it came from');
+  }
   write(ctx, { projectId: governanceProject(ctx), eventType: 'FCC_CONTRACT_TERM_SET', entity: { refType: 'FccContractTerm', refId: id }, nextState: term as unknown as Record<string, unknown>, reason: `${term.clauseType} ${term.status}, version ${term.version}` });
   return term;
 }

@@ -172,6 +172,12 @@ export type FccSettings = {
   gates: GateTemplate[];
   /** Whether a tender's release waits on every active gate. Off by default, so existing tenancies submit as before. */
   gatesEnforced: boolean;
+  /**
+   * The most the agent's metered work may charge the wallet in a calendar
+   * month, in pence (`agent.ts`). Null is no cap of the centre's own: the
+   * wallet's balance and the company's own wallet caps still apply.
+   */
+  agentMonthlyCapMinor: number | null;
 };
 
 export const STARTER_SETTINGS: Readonly<FccSettings> = Object.freeze({
@@ -191,6 +197,7 @@ export const STARTER_SETTINGS: Readonly<FccSettings> = Object.freeze({
   shocks: STARTER_SHOCKS,
   gates: starterGates(),
   gatesEnforced: false,
+  agentMonthlyCapMinor: null,
 });
 
 export type SettingsRead = {
@@ -327,6 +334,7 @@ export function writeSettings(ctx: EngineContext, input: Record<string, unknown>
     if (typeof input.gatesEnforced !== 'boolean') invalid('gatesEnforced', 'true or false');
     next.gatesEnforced = input.gatesEnforced;
   }
+  if (input.agentMonthlyCapMinor !== undefined) next.agentMonthlyCapMinor = input.agentMonthlyCapMinor === null ? null : minor(input.agentMonthlyCapMinor, 'agentMonthlyCapMinor');
   if (input.outsideReviewer !== undefined) {
     if (input.outsideReviewer === null) next.outsideReviewer = null;
     else {
@@ -364,6 +372,23 @@ export function lossAbsorbingCapital(company: EngineContext, settings: FccSettin
     return { valueMinor: settings.lossAbsorbingCapitalMinor, source: 'ACCOUNT_SETTING', basis: settings.lossAbsorbingCapitalBasis ?? 'Set by the owner.' };
   }
   return { valueMinor: null, source: null, basis: 'No approved funding capacity carries loss capital, and none is set in the Financial Control Centre settings.' };
+}
+
+// --- The agent's monthly spend ---------------------------------------------------------
+
+/**
+ * What the agent's runs charged the wallet in one calendar month (YYYY-MM, UTC),
+ * in pence — read from the runs themselves, each of which records the charge the
+ * wallet made for it. Read here, beside the cap, so the alert and the agent read
+ * the one sum.
+ */
+export function agentSpendOf(ctx: EngineContext, month: string): number {
+  let total = 0;
+  for (const record of ctx.ledger.list(governanceProject(ctx), 'FccAgentRun')) {
+    if (record.tenantId !== ctx.tenantId || !String(record.state.requestedAt ?? '').startsWith(month)) continue;
+    total += Number(record.state.acuConsumed ?? 0);
+  }
+  return total;
 }
 
 // --- Thresholds ------------------------------------------------------------------------

@@ -327,6 +327,8 @@ def('fcc.expiry_approaching', 'Expiry approaching', '{{item}} expires within {{d
 def('fcc.ctc_stale', 'Cost forecast out of date', 'Cost-to-complete forecast out of date — {{project}}', 'WARNING', [E, I]);
 def('fcc.no_go_found', 'No-go term found', 'No-go term found — {{project}}', 'CRITICAL', [E, I]);
 def('fcc.pursuit_cap', 'Pursuit cap passed', 'Bid time past the pursuit cap — {{project}}', 'WARNING', [E, I]);
+def('fcc.agent_digest', 'Weekly financial control digest', 'Your weekly Financial Control Centre digest — {{week}}', 'INFO', [E, I]);
+def('fcc.agent_cap', 'Agent spend cap', 'The Financial Control Centre agent is {{state}} its monthly spend cap', 'WARNING', [E, I]);
 // Subcontractor coordination (`ops/coordinationalerts.ts`): an exception routed
 // to its owner and the supplier people on the package, and the same exception
 // escalated. A critical one — a stop, work started on a reopened interface, a

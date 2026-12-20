@@ -44129,7 +44129,7 @@ alerts, exports, the screen, the agent and the group-consolidated view. They
 read this engine — `buildModel`, `forecastContext` and `baseCurve` are the
 entry points. The screen and the exports are built — see "The Financial
 Control screen and its exports" below — and so are the stress tests, what-if,
-gates and alerts — see "Stress tests, what-if, sign-off gates and alerts".
+gates and alerts — see "Stress tests, what-if, sign-off gates and alerts" — and so is the agent — see "The Financial Control Centre's agent".
 
 **Deliberate divergence from the specification's stack.** The specification
 names `/api/v1/fcc`, React, ECharts, Postgres materialised views, Redis and a
@@ -44833,3 +44833,200 @@ from the starter template.
 computes `remaining = committedMinor - recognisedMinor`. It may subtract
 recognised cost twice where committed cost already excludes it. Reported by
 the stress-test work and not yet examined.
+
+## 2026-12 The Financial Control Centre's agent
+
+The assistant from the uploaded product specification (the agent section, its
+guardrails, the tools table and the acceptance criteria). Code:
+`backend/src/domain/fcc/agent.ts`. Screen panel: `frontend/pages/fccagent.js`,
+loaded through `extendFcc` from `pages/index.js`, beside `fccpanels.js`.
+Tests: `backend/tests/fccagent.test.ts`, with the contract fixtures in
+`backend/tests/fixtures/fcccontracts.ts`. Walk: `tools/fccwalk.mjs`.
+
+**What it may do.**
+- Autonomy is Assist or Standard (`autonomy` on `PUT /v1/fcc/settings`).
+  Extended is still refused (`FCC_AUTONOMY_NOT_PERMITTED`, settled decision
+  8). The starter stays Assist, as the earlier pass settled, although the
+  specification names Standard as the default.
+- Every output is a **proposal**, kept as an `FccAgentRun` (BUDGET_COST,
+  Commercial-L3, in `entityAccess.ts`). Nothing moves until a person decides
+  (`POST /v1/fcc/agent/runs/:id/decide`):
+  - a draft or an answer is marked USED or REJECTED (feedback only);
+  - an extracted term is CONFIRMed into the clause register through
+    `setContractTerm`, in the decider's name and under their own permission,
+    with source `AGENT_EXTRACTION`;
+  - a threshold proposal is APPROVEd through `setThreshold`, refused as
+    `FCC_AGENT_STALE` if the threshold moved since;
+  - any proposal can be DISMISSed with a reason.
+- A term with source `AGENT_EXTRACTION` must point at a real run and item of
+  the same company (`agent:<runId>#<index>`), so nobody can claim the agent
+  read a clause it did not.
+- Reads need BUDGET_COST read at Commercial-L3 (`authoriseFigures`). Drafts
+  and contract reading need create, update or approve. Every person's tool
+  and every decision is `personOnly`: an API key is refused
+  (`API_KEY_NOT_ALLOWED`). Only the weekly sweep acts unattended, and it
+  decides nothing.
+- `FCC_AGENT_PROPOSAL_DECIDED` carries no `aiAllowed`.
+  `FCC_AGENT_RUN_RECORDED` is `aiAllowed: true`, because the unattended
+  weekly work records its own runs.
+
+**The tools** (the specification's names in brackets).
+- **Ask** (`answer_question`) — `POST /v1/fcc/agent/ask`, metered as
+  `fcc_ask`. Facts are the engine's measures at the chosen scope, each with
+  its value, colour, records and formula.
+- **Draft** (`draft_chaser`, `draft_eot_notice`, `draft_clarification`) —
+  `POST /v1/fcc/agent/drafts`, metered as `fcc_draft`.
+  - A payment chaser for an overdue receivable certificate. It is refused
+    unless it states the unpaid sum, the final date and the cycle.
+  - An extension-of-time notice from preliminaries lines that have overrun
+    and are not recovered. It asserts no cause of delay.
+  - A clarification request on an open contract term.
+  - Nothing is sent: the person copies the draft.
+- **Read a contract** (`extract_contract_terms`) —
+  `POST /v1/fcc/agent/contract-terms`, from a filed document's extracted text
+  or pasted text. It is a deterministic lexicon over the company's no-go
+  list. No model reads it, nothing leaves the platform and nothing is
+  charged. Only excerpts of up to 300 characters, the length and a
+  fingerprint are kept, never the text.
+- **Bid check** (`prepare_gate`) — `POST /v1/fcc/agent/bid-checks`, for a
+  pipeline tender, with optional typed terms. It runs the stress test with
+  the tender as if won (unless a run from today exists and no terms were
+  given), runs the what-if and reads the gates. Its verdict is PASS, FAIL or
+  FIX_NEEDED. It approves nothing.
+- **Threshold review** (`propose_threshold_change`) —
+  `POST /v1/fcc/agent/threshold-reviews`. It proposes putting back the
+  starter rule wherever the company's own is looser, with the colour now and
+  under the proposal. A pair dismissed before is not proposed again at the
+  same version.
+- **Digest** (`write_digest`) — `POST /v1/fcc/agent/digests`. It covers red
+  and amber measures, open alerts, the latest stress test, the week's bid
+  checks, open proposals and spend against the cap.
+- Reads: `GET /v1/fcc/agent` (autonomy, cap position, the subjects each tool
+  can act on, open proposals, the latest 50 runs) and
+  `GET /v1/fcc/agent/estimate` (the cap, and the orchestrator's quote for
+  each metered tool).
+
+**Numbers come only from the engine.**
+- Every line a model writes must cite facts by id. A line is struck out
+  (`checkLines`) if:
+  - it cites nothing, or cites a fact that does not exist;
+  - it carries a number that is not among its cited facts' label and value;
+  - it carries a link or bank details.
+- Struck-out lines are kept in `dropped`, so the screen says how many and
+  why.
+- If nothing survives, or a draft fails its required check, the run is
+  OUTPUT_REJECTED and the company's template, built from the same facts, is
+  shown. A provider error gives MANUAL_FALLBACK with the template, charged
+  nothing.
+- Under `AI_MODE=local` no model is cleared for Commercial-L3, so asking and
+  drafting answer from the engine's own template (`requireModel` refuses the
+  local stand-in), and nothing is charged.
+
+**Metering and the cap.**
+- Ask and Draft go through `runAI`, using the orchestrator's routing,
+  provider clearance by sensitivity, wallet reservation and ledger write.
+  `acuConsumed` on the run is the wallet's billed charge.
+- A repeated identical request returns the earlier run uncharged, while that
+  run is open or used.
+- `agentMonthlyCapMinor` in the settings is the monthly cap in pence of
+  wallet charge, `null` (no cap) by default. It is checked before a run,
+  never mid-run: a run the cap cannot carry is refused as `FCC_AGENT_PAUSED`
+  (409) with no reservation and no provider call. Every other tool and every
+  figure keep working.
+- A new alert rule, `AGENT_CAP`, fires at 80% (MEDIUM) and again at 100%
+  (HIGH, once each per month). It goes through the existing alerts and
+  notification path as `fcc.agent_cap` to the directors, with no figure in
+  the notice. There are now nine rules where "Stress tests, what-if, sign-off
+  gates and alerts" counts eight.
+
+**Standard autonomy: the weekly work.**
+- The commercial-risk sweep (`ops/commercialrisk.ts`, `sweepFccAgent`) runs
+  each week, when the snapshot is due, for every paid company on Standard,
+  under the system actor. It creates:
+  - a threshold review;
+  - a bid check for each pipeline tender (up to 10);
+  - a contract reading for each document filed in the last seven days that
+    hits a no-go term (up to 20);
+  - a digest.
+- It emails `fcc.agent_digest` to the directors with **no figures** in it
+  (settled decision 10).
+- Run ids are week-keyed, so each runs once a week. It calls no model,
+  charges nothing, and writes nothing but its own runs and that email.
+
+**The screen.** An Assistant panel under the chart shows:
+- autonomy and the cap position, with a paused notice;
+- the price of each tool, from the estimate;
+- a button per tool, shown only where the role may use it;
+- the latest twelve runs: lines grouped by section, "where each figure came
+  from" (fact, value, formula, records), struck-out lines, proposals with
+  Confirm, Approve and Dismiss, and "I used it" or "Reject it" on an open
+  draft;
+- the owner setting the monthly cap.
+
+A refused read shows the refusal (403 or 402), never an empty panel. Both
+reads go through `api.read` with BUDGET_COST read at Commercial-L3, so an
+uncleared role makes no request.
+
+**Verified.**
+- `backend/tests/fccagent.test.ts`, 24 tests, covering:
+  - the catalogues;
+  - Extended refused; executive, project director and viewer refused; an
+    API key refused for asking and deciding; a PM may not draft; a trial
+    company refused (402) and skipped weekly;
+  - the local answer to the penny with records and formula, uncharged;
+  - a cleared model's invented figures struck out, with the wallet debit
+    equal to `acuConsumed`; rejected output falling back; de-duplication;
+  - the chaser's required check; a valid draft writing only the AI execution
+    and the run, and sending nothing;
+  - contract recall and confirm, dismiss and DONE; a forged
+    `AGENT_EXTRACTION` term refused;
+  - the bid check approving no gate;
+  - threshold propose, refuse, approve and stale;
+  - the cap at 80% and 100%, paused with no debit and no provider call, and
+    a negative cap refused;
+  - the weekly work: skipped on Assist; on Standard, figure-free email, no
+    charge, once a week; and the commercial-risk sweep running it for the
+    next week once, not twice;
+  - tenant isolation, and the routes over HTTP.
+- `tools/fccwalk.mjs`, 25 of 25 steps. Nine are new: the panel and its
+  prices, setting the cap, asking (with the sources table), marking the
+  answer used, drafting a chaser, reading a pasted contract and confirming a
+  term, a bid check with typed terms, a threshold review with one approval,
+  and the digest.
+- `ONLY=owner` `tools/a11y.mjs` (35 screens) and `tools/screenreader.mjs`:
+  nothing found.
+
+**Also changed.**
+- The notification catalogue has two more events, `fcc.agent_digest` and
+  `fcc.agent_cap` (email and in-app). `tests/notifications.test.ts` now
+  counts 215 events and 168 on email.
+- `sweep()`'s outcome carries `fccAgent`, one entry per company the weekly
+  work ran for.
+- `FCC_AGENT_PROPOSAL_DECIDED` is one of the commercial-risk watcher's own
+  events, so a decision does not re-run the alert rules. A recorded run does
+  re-run them, which is how the cap alert fires on the run that crosses 80%.
+
+**Deviations from the specification.**
+- **Contract reading is a lexicon, not a model.** Recall on the 20 written
+  contract extracts in the fixtures is 51 of 51 planted terms, with no hit on
+  the 10 near-miss clauses. Those extracts were written alongside the
+  lexicon, so this proves the rules do what they say. **Recall on real
+  contracts is unmeasured**, and the 95% acceptance criterion is not shown
+  for them. The run says it is a reading aid, not a legal review.
+- The cap is a refusal before a run, applies only to the two metered tools,
+  and is in pence of wallet charge (one ACU is one minor unit), not a
+  separate ACU count.
+- Starter autonomy stays Assist (see above).
+- The agent is not registered in `backend/src/agents/registry.ts`. Its
+  mandate is enforced by `personOnly` on every write and by the decide route,
+  not by an agent identity.
+- Chasers already exist unattended as the alert templates. The weekly work
+  does not draft them again.
+
+**What is not built.**
+- `recalc_project` from the tools table: the engine recalculates on every
+  read, so there is nothing to trigger.
+- Auto-sending chasers: that is Extended autonomy, refused by design.
+- No real reasoning model has been called. The model path is tested against
+  a stub provider adapter only, because provider keys are not set here (the
+  user's standing instruction).
