@@ -1,4 +1,5 @@
 import { config } from './config.ts';
+import { seedFinancialControlDemonstration } from './seed/fccdemo.ts';
 import type { LifecyclePhase } from './lifecycle/phases.ts';
 import { hashEvidence } from './core/canonical.ts';
 import * as aidisposition from './domain/aidisposition.ts';
@@ -248,6 +249,43 @@ export async function ensureDemonstrationExtras(platform: Platform): Promise<{ t
   // written by the previous build into this one, which is the only way to see
   // an upgrade path before a customer does.
   return platform.orchestrator.withLocalProviders(() => ensureDemonstrationExtrasInner(platform));
+}
+
+/**
+ * The figures the Financial Control Centre reads on the demonstration a person
+ * signs into: the company's cash, funding capacity, bonds, liabilities, cost to
+ * complete, time, preliminaries, contract terms, commitments and its own
+ * settings, written through the same domain functions a customer's people use
+ * (`seed/fccdemo.ts`), so every figure on the screen is the engine's.
+ *
+ * Called by `getOrCreateConsoleSession` on both of its paths — a fresh seed and
+ * an adoption — and deliberately *not* by `ensureDemonstrationExtras`, which
+ * `seedDemoProject` runs. That seed is also the fixture a great many tests build
+ * on, and the commercial, liquidity and Financial Control tests each work their
+ * figures by hand from a company with no cash, capacity or settings recorded.
+ * A company's financial position is presentation, not estate.
+ *
+ * Once only: its settings are written last and mark it done. A refusal leaves
+ * the platform starting normally and says why on stderr. Returns what it wrote.
+ */
+export function ensureFinancialControlDemonstration(platform: Platform): string[] {
+  const tenant = platform.tenants().find((t) => t.legalName === DEMO_TENANCY.legalName);
+  if (!tenant) return [];
+  const users = platform.users(tenant.id);
+  const byEmail = (email: string) => users.find((u) => u.email === email);
+  const owner = byEmail('owner@meridian.example');
+  const pm = byEmail(DEMO_TENANCY.primaryEmail);
+  const qs = byEmail('qs@meridian.example');
+  const admin = users.find((u) => u.roles.includes('ENTERPRISE_ADMIN'));
+  if (!owner || !pm || !qs || !admin) return [];
+  try {
+    return seedFinancialControlDemonstration(platform, tenant.id, { owner, admin, pm, qs }, (user, projectId) =>
+      contextFor(platform, authOf(platform, user.id), projectId),
+    );
+  } catch (error) {
+    process.stderr.write(`[demonstration] Financial Control record not completed: ${error instanceof Error ? error.message : String(error)}\n`);
+    return [];
+  }
 }
 
 /**

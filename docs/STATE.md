@@ -44753,3 +44753,75 @@ with roles; it is hidden otherwise, not disabled. It reuses `card`, `badge`,
   because the demonstration has no group. Only the walk above covers it.
 - A switch lands on `/app`, not on the centre, because the switcher reloads
   there.
+
+## 2026-12 The Financial Control Centre on the Meridian demonstration
+
+The demonstration used to open the centre on "No data yet" across six of its
+eight tiles. That was correct, but nobody judging the product could use it.
+It now carries a commercial record for the centre to read. Every figure on the
+screen is computed by the engine from that record; none is typed in.
+
+**Files.**
+- `backend/src/seed/fccdemo.ts` writes the record through the same domain
+  functions a customer's people use, each under the role that holds the
+  authority. Dates are relative to the day it runs. Every note, commitment and
+  time entry is labelled `Demonstration:`.
+- `ensureFinancialControlDemonstration` in `backend/src/seed.ts` runs it.
+- `getOrCreateConsoleSession` (`backend/src/api/routes.ts`) calls it on both
+  paths: a fresh seed and an adopted journal.
+- Test: `backend/tests/fccdemo.test.ts`, 7 of 7.
+
+**What it records.** All under Meridian Infrastructure Group Ltd:
+- **Cash and overhead:** £1.85m cash as at yesterday, £240k a month fixed
+  overhead and a £6m bonding facility.
+- **Funding capacity:** proposed by the enterprise administrator and approved
+  by the owner. £750k undrawn, a £300k reserve and £2.5m loss capital.
+- **Bonds:** a £410k performance bond on Rossendale, and a £250k on-demand
+  advance payment bond on Ashworth that expires in 45 days.
+- **Liability:** an £85k defect liability on Ashworth.
+- **Rossendale:** a cost-to-complete forecast by work code (DIV.001–DIV.004),
+  and three preliminary lines.
+- **Cost rates and time:** rates for three roles, and time for the project
+  manager, quantity surveyor and owner, including unbillable and overhead
+  hours.
+- **Contract terms:** three, two of them no-go.
+- **Commitments:** three dated ones — a lease, tax and a claim at 40%.
+- **Settings:** the company's own, which also mark the record as done.
+
+**What it shows.** All eight tiles are measured:
+- working capital is green;
+- Rossendale's forecast margin of about 4.5% against a 7.9% tender margin is
+  amber, with a 2.5-point fade;
+- bonding and contractual risk are red, both because of the two no-go terms;
+- the undated retention release turns cash collection red.
+
+These are findings the record produces, not colours chosen for effect.
+
+**Why it is not in `ensureDemonstrationExtras`.** `seedDemoProject` runs the
+extras, and it is also the fixture that the commercial, liquidity and Financial
+Control tests build on. Those tests work their figures by hand from a company
+with no cash, capacity or settings recorded. When the first version was put in
+the extras, ten of them failed. A company's financial position is
+presentation, not estate. The test pins that the fixture seed still starts
+from the starter template.
+
+**Also changed.**
+- `tools/fccwalk.mjs`: the threshold step's strict case is now 100% billable
+  instead of 50%. The old step only passed on a company with no time recorded.
+  It passes 16 of 16 against the seeded demonstration.
+- Fixed: `frontend/pages/fccpanels.js` wrote "`…} days`", which
+  `consolebindings.test.ts` reads as a call to the shared name `days` it never
+  imported. It now prints the unit name and the output is the same.
+
+- Fixed: the stress-test, what-if, sign-off gates and alerts panels were
+  drawn inside the narrow measures column beside the chart. The gates table,
+  which has five columns and a command on every row, wrapped word by word and
+  cut its own buttons off. `fcc.js` now draws the extension panels in a
+  full-width card under the chart. Seen on the seeded screenshot. Afterwards
+  `ONLY=owner` `tools/a11y.mjs` and `tools/screenreader.mjs` both found
+  nothing.
+
+**Reported, not fixed:** `derived()` in `backend/src/domain/fcc/forecast.ts`
+computes `remaining = committedMinor - recognisedMinor`. It may subtract
+recognised cost twice where committed cost already excludes it. Reported by
+the stress-test work and not yet examined.

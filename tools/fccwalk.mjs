@@ -190,8 +190,9 @@ await step('edits a threshold and the tile’s colour follows it', async () => {
     await settled(page);
     return tileBadge(page, 'unbillable_time');
   };
-  const strict = await set(50, 40);
-  if (!/red/i.test(strict)) throw new Error(`with nothing billable and green at 50%, the tile reads "${strict}"`);
+  // Green and amber only at 100% billable: any unbillable hour, or none billable, is red.
+  const strict = await set(100, 100);
+  if (!/red/i.test(strict)) throw new Error(`with green and amber both at 100% billable, the tile reads "${strict}"`);
   const lenient = await set(0, 0);
   if (lenient === strict) throw new Error(`the tile stayed "${strict}" after the threshold was eased`);
   return `${strict.replace(/\s+/g, ' ')} → ${lenient.replace(/\s+/g, ' ')}`;

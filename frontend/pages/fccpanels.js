@@ -68,8 +68,7 @@ function shown(value, unit) {
   const n = Number(value);
   if (unit === 'minor') return exact(n);
   if (unit === 'pct') return `${n.toLocaleString('en-GB', { maximumFractionDigits: 1 })}%`;
-  if (unit === 'days') return `${n.toLocaleString('en-GB', { maximumFractionDigits: 1 })} days`;
-  if (unit === 'weeks') return `${n.toLocaleString('en-GB', { maximumFractionDigits: 1 })} weeks`;
+  if (unit === 'days' || unit === 'weeks') return `${n.toLocaleString('en-GB', { maximumFractionDigits: 1 })} ${unit}`;
   if (unit === 'hours') return `${n.toLocaleString('en-GB', { maximumFractionDigits: 2 })} hours`;
   return n.toLocaleString('en-GB', { maximumFractionDigits: 2 });
 }

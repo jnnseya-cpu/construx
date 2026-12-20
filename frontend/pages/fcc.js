@@ -315,11 +315,12 @@ export async function fcc(root) {
         <section class="card" data-detail aria-label="${tile ? `${tile.label} in detail` : 'Detail'}">
           ${detail(tile, lensView, summary)}
         </section>
-        <aside class="card" aria-label="Measures and panels" data-panels>
+        <aside class="card" aria-label="Measures" data-panels>
           ${measures(tile, lensView)}
-          <div data-extension-panels></div>
         </aside>
       </div>
+
+      ${extensions.length ? html`<div class="card" style="margin-bottom:14px" data-extension-panels></div>` : ''}
 
       <section class="card" style="margin-bottom:14px" aria-label="Project league table">
         <h2>Project league table</h2>
@@ -848,7 +849,10 @@ async function drawExtensions(host, context) {
       panels.push({ title: 'A panel could not be drawn', content: notice(error.message ?? String(error), 'err') });
     }
   }
-  render(host, html`${panels.map((panel, index) => html`<section data-extension-panel="${index}" style="margin-top:16px"><h2>${panel.title}</h2>${panel.content ?? ''}</section>`)}`);
+  // Full width, one after another: the gates table has five columns and a
+  // command on every row, and squeezed into the measures column it wrapped
+  // word by word and cut its own buttons off.
+  render(host, html`${panels.map((panel, index) => html`<section data-extension-panel="${index}" aria-label="${panel.title}" style="${raw(index ? 'margin-top:20px' : '')}"><h2>${panel.title}</h2>${panel.content ?? ''}</section>`)}`);
   panels.forEach((panel, index) => {
     if (typeof panel.wire === 'function') panel.wire(host.querySelector(`[data-extension-panel="${index}"]`));
   });

@@ -1638,7 +1638,7 @@ export function getOrCreateConsoleSession(platform: Platform): Promise<{
   enterpriseName: string;
   portfolioName: string;
 }> {
-  consoleSession ??= import('../seed.ts').then(async ({ DEMO_TENANCY, seedDemoProject, ensureDemonstrationExtras }) => {
+  consoleSession ??= import('../seed.ts').then(async ({ DEMO_TENANCY, seedDemoProject, ensureDemonstrationExtras, ensureFinancialControlDemonstration }) => {
     // Adopt before seeding.
     //
     // The memo lives in this process, but the ledger lives on disk. A restart
@@ -1665,6 +1665,7 @@ export function getOrCreateConsoleSession(platform: Platform): Promise<{
         // worked. `ensureDemonstrationExtras` asks what is missing and adds only
         // that, so this is safe to run on every bootstrap.
         await ensureDemonstrationExtras(platform);
+        ensureFinancialControlDemonstration(platform);
         return {
           projectId: landingProject(platform, tenantId, DEMO_TENANCY.landingProjectName) ?? project.refId,
           email: DEMO_TENANCY.landingEmail,
@@ -1677,6 +1678,8 @@ export function getOrCreateConsoleSession(platform: Platform): Promise<{
     }
 
     const seed = await seedDemoProject(platform);
+    // Not part of `seedDemoProject`, which is also the test fixture: see the function.
+    ensureFinancialControlDemonstration(platform);
     return {
       projectId: landingProject(platform, seed.tenantId, DEMO_TENANCY.landingProjectName) ?? seed.projectId,
       email: DEMO_TENANCY.landingEmail,
