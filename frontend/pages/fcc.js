@@ -5,6 +5,7 @@ import { today } from '../lib/enums.js';
 import * as fccApi from '../lib/fccapi.js';
 import { badge, date, exact, html, money, notice, raw, reading, render, table, toast } from '../lib/ui.js';
 import { can, goTo, navigate } from '../app.js';
+import { groupOpen, groupScreen } from './fccgroup.js';
 
 /**
  * Financial Control — the Financial Control Centre's screen.
@@ -62,7 +63,7 @@ const STATUS_GROUPS = [
   { value: 'defects', label: 'Defects' },
   { value: 'closed', label: 'Closed' },
 ];
-const LEVEL_WORDS = { BUSINESS: 'Business', PORTFOLIO: 'Portfolio', PROJECT: 'Project' };
+const LEVEL_WORDS = { BUSINESS: 'Business', PORTFOLIO: 'Portfolio', PROJECT: 'Project', GROUP: 'Group' };
 const STRUCTURES = [
   { value: 'COMPANY', label: 'A limited company' },
   { value: 'SOLE_TRADER', label: 'A sole trader' },
@@ -236,6 +237,12 @@ const guarded = (promise) => promise.catch((error) => ({ error }));
 
 export async function fcc(root) {
   const state = readState();
+  if (state.level === 'GROUP' && groupOpen()) {
+    await groupScreen(root, state, { figure, ragBadge, setState, periods: PERIODS, scenarios: CORE_SCENARIOS, statuses: STATUS_GROUPS });
+    if (focusAfter) (root.querySelector(focusAfter) ?? root.querySelector('[data-group-level="GROUP"]'))?.focus();
+    focusAfter = null;
+    return;
+  }
   const query = queryOf(state);
   const summary = await guarded(fccApi.fccSummary(query));
 
@@ -386,6 +393,7 @@ function filterBar(summary, state, { portfolios, projects, snapshots }) {
   return html`<section class="card" style="margin-bottom:14px" aria-label="Filters">
     <div class="chips" role="group" aria-label="Level" style="margin-top:0;margin-bottom:12px">
       ${summary.levels.map((entry) => html`<button type="button" class="view-toggle ${raw(entry === level ? 'is-on' : '')}" aria-pressed="${entry === level ? 'true' : 'false'}" data-level="${entry}">${LEVEL_WORDS[entry]}</button>`)}
+      ${groupOpen() ? html`<button type="button" class="view-toggle" aria-pressed="false" data-level="GROUP">${LEVEL_WORDS.GROUP}</button>` : ''}
     </div>
     <div class="grid g4">
       ${scopes.length

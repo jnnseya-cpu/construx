@@ -39,11 +39,29 @@ export const REPORT_METRICS = {
 export type ReportMetric = keyof typeof REPORT_METRICS;
 export const REPORT_METRIC_KEYS = Object.keys(REPORT_METRICS) as ReportMetric[];
 
+/**
+ * Views a grant can open beside the scalar metrics. A view is not read by a
+ * report (`readMetric` and `runGroupReport` take metrics only); it is the
+ * company's saying-so for a screen that reads under the same grant — its
+ * roles, its period, its expiry, its revocation.
+ *
+ * `fcc.figures` opens the company's Financial Control Centre figures at the
+ * business level to the group's consolidated view (`domain/fcc/group.ts`):
+ * the eight lenses' values, numerators and denominators, never a record.
+ */
+export const REPORT_VIEWS = {
+  'fcc.figures': { label: 'Financial Control figures (business level; no records)', unit: 'view' },
+} as const;
+export type ReportView = keyof typeof REPORT_VIEWS;
+/** What a grant may name: a metric a report reads, or a view a screen reads. */
+export type Grantable = ReportMetric | ReportView;
+const GRANTABLE_KEYS = [...REPORT_METRIC_KEYS, ...(Object.keys(REPORT_VIEWS) as ReportView[])];
+
 export type ReportingGrant = {
   id: string;
   tenantId: string;
   groupId: string;
-  metrics: ReportMetric[];
+  metrics: Grantable[];
   roles: GroupRoleName[];
   exportAllowed: boolean;
   /** The period the grant covers, or open on either side. */
@@ -129,10 +147,10 @@ export function createReportingGrant(
 ): ReportingGrant {
   const group = groupOfTenant(platform, actor.tenantId);
   if (!group) throw new DomainError('NOT_IN_GROUP', 'A reporting grant is given to a group; this company is not in one', 422);
-  const metrics = [...new Set(input.metrics)] as ReportMetric[];
+  const metrics = [...new Set(input.metrics)] as Grantable[];
   if (metrics.length === 0) throw new DomainError('METRICS_REQUIRED', 'Name at least one metric');
   for (const metric of metrics) {
-    if (!(metric in REPORT_METRICS)) throw new DomainError('METRIC_UNKNOWN', `${metric} is not a metric. One of: ${REPORT_METRIC_KEYS.join(', ')}`);
+    if (!(metric in REPORT_METRICS) && !(metric in REPORT_VIEWS)) throw new DomainError('METRIC_UNKNOWN', `${metric} is not a metric or view. One of: ${GRANTABLE_KEYS.join(', ')}`);
   }
   const roles = (input.roles && input.roles.length > 0 ? [...new Set(input.roles)] : ['GROUP_ADMIN', 'GROUP_FINANCE']) as GroupRoleName[];
   for (const role of roles) {

@@ -39,6 +39,10 @@ export const fccMyTime = () => api.get('/v1/fcc/time/mine');
 export const fccPrelims = (projectId) => api.get(`/v1/fcc/prelims?${qs({ projectId })}`);
 export const fccContractTerms = (projectId) => api.get(`/v1/fcc/contract-terms?${qs({ projectId })}`);
 export const fccCommitments = () => api.get('/v1/fcc/commitments');
+/** The group level: the companies that shared their figures, consolidated. `query`: { period, scenario, status }. */
+export const fccGroupSummary = (query) => api.get(`/v1/fcc/group/summary?${qs(query)}`);
+/** The group's companies and whether each has shared; no figure is read. */
+export const fccGroupCompanies = () => api.get('/v1/fcc/group/companies');
 
 // --- Writes -------------------------------------------------------------------------------
 

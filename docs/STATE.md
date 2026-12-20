@@ -44413,3 +44413,170 @@ forecast, a notice says so, and the extension's panels render beside the chart.
 - The a11y and screen-reader tools audit the screen as it first opens. The
   records drawer and the register sections are checked by the walk (focus
   kept and returned) but not by those tools' full rule sets.
+
+## 2026-12 The Financial Control Centre at group level
+
+The group level of the centre: a group's companies consolidated, with trade
+between them eliminated where it can be identified. It follows GROUP_TENANCY:
+each company stays its own tenancy and isolation boundary, and the group sits
+above them.
+
+**Files.**
+- Backend: `backend/src/domain/fcc/group.ts`.
+- Screen: `frontend/pages/fccgroup.js`, drawn by `fcc.js` when the address bar
+  says `level=GROUP`. Paths are in `frontend/lib/fccapi.js`.
+- Tests: `backend/tests/fccgroup.test.ts`. Walk: `tools/fccgroupwalk.mjs`.
+- Shared code touched:
+  - `group/reporting.ts` gains `REPORT_VIEWS`.
+  - `fcc.js` gains the Group chip, the `GROUP` level word and the hand-off.
+  - `engine.ts` and `settings.ts` are unchanged.
+
+**Sharing reuses the reporting grant.** No `shareWithGroup` setting was added.
+- A grant may now name a view as well as metrics. `fcc.figures` is the
+  company's FCC figures at business level, and never a record.
+- The view is offered on the existing grant form under Team, because
+  `GET /v1/company/reporting-grants` lists it. The form is its door, so there
+  is no new write route and the doors ceiling is unchanged.
+- Grant and revoke are by the company administrator, as for every grant. The
+  grant's roles, period, expiry and revocation all apply.
+- `readMetric` and `runGroupReport` still take metrics only. A report asking
+  for `fcc.figures` is refused with 422.
+
+**Routes.**
+- `GET /v1/fcc/group/summary?period&scenario&status`. The period is week,
+  month, quarter, ytd or custom. A company's snapshot is refused as a group
+  period. The response holds:
+  - the group's eight tiles, each with every business-level metric;
+  - each company's own tiles;
+  - coverage;
+  - the elimination;
+  - the drill.
+- `GET /v1/fcc/group/companies` gives coverage and drill for each company, and
+  reads no figure.
+- Who may call them:
+  - a signed-in person, never an API key;
+  - holding GROUP_ADMIN, GROUP_FINANCE or GROUP_VIEWER, through
+    `requireGroupRole`;
+  - in a company that is in the group, and on a paid package.
+- Each company is read under the newest live grant that includes the
+  reader's strongest role, as `runGroupReport` does. All three roles may open
+  the view; the grants decide what is in it. A viewer whose role no grant
+  names sees every company as not shared.
+
+**Coverage.** Each company has one of these states:
+- `SHARED`: in the figures.
+- `NOT_SHARED`: no grant, the grant lacks the view, or today is outside the
+  grant's period. The reason is given.
+- `NO_FCC`: the company is not on a paid package.
+- `OTHER_CURRENCY`: the company reports in another currency than the group's
+  billing currency. Nothing is converted. Its own tiles are shown, but it is
+  not added.
+- `UNAVAILABLE`: the read failed, with the reason.
+
+A company outside the figures adds nothing and shows no tiles. It is never
+zero. A group tile with nothing shared reads NO_DATA.
+
+**How a company's figures are read.**
+- Each company is read live, by its id, through its own engine. The engine
+  runs `buildModel` → `metricsAt` at BUSINESS, as a read-only system reader
+  (`system:fcc-group`, COMMERCIAL_MANAGER), which is how the weekly snapshot
+  sweep reads.
+- Each company's own tiles are judged by that company's thresholds.
+- Every figure leaves with `sources.records` emptied. A test asserts that no
+  `FccPrelimLine:`, `PaymentCertificate:` or `PaymentRequest:` reference
+  appears in the response.
+- Another company's project is not opened through any FCC route; this is
+  tested.
+
+**Roll-up uses the engine's rules.**
+- Money and counts are summed.
+- Every ratio is Σnumerator ÷ Σdenominator. Tested: 26.67%, not the 25% mean
+  of 20% and 30%.
+- Peak funding uses the companies' 13-week project nets added week by week.
+  Peaks are never added. Its percentage is over the companies' funding pools
+  added, and is NO_DATA if any pool is unknown.
+- Lowest weekly cash and the first week below the floor use the companies'
+  weekly closings added, against their floors added. Both are NO_DATA, naming
+  the company, if any shared company's cash is unrecorded.
+- Weeks of cover and bond utilisation use summed numerators and denominators.
+- Bond headroom and collateral are summed.
+- Loss tests are Σlosses ÷ Σcapital. Single-project loss is the worst company,
+  against its own capital.
+- The group has no thresholds, so the starter template is used. Referenced
+  thresholds are resolved from the consolidated figures:
+  - the cash floor is the floors added;
+  - the tender margin is the consolidated tender margin;
+  - supplier days are used only if every company has the same; otherwise DPO
+    is unrated, with the reason.
+- Snapshots were not changed. The group reads live, so it needs no curves in
+  the snapshot. The group view has no weekly history or sparkline.
+
+**Intercompany elimination.** This covers trade between two companies that
+are both in the figures.
+- **How trade is identified.**
+  - A sale is a project of one company whose `client` matches another
+    company's registered name, ignoring case and spacing.
+  - A purchase is a supplier payable whose supplier matches by name. It also
+    matches where the supplier register's `companyNumber` equals the number in
+    the seller's finance settings. Tenants carry no company number.
+- **What is eliminated.**
+  - The sale's projects are removed whole from DSO, aged 61–90 and 90+,
+    applied-to-certified gap, valuation to cash, and retention receivable.
+  - The sale's forecast value is removed from the margin's value. Profit stays
+    the companies' profit summed. This is exact when the buyer's forecast cost
+    equals the seller's value.
+  - The purchase's open × 90 and its last-90-days purchases are removed from
+    DPO.
+- **Each pair reports** the seller's receivable, the buyer's payable, and the
+  unmatched difference when both sides are found.
+- **What is not eliminated.** Each of these is labelled
+  **"Aggregate, intercompany not eliminated."** wherever trade is identified,
+  and listed in `elimination.notEliminated`:
+  - cash curves;
+  - forecast final cost, tender margin and margin fade;
+  - net working capital;
+  - future liabilities;
+  - downstream certificates to a sister company;
+  - loss-absorbing capital (investments are not eliminated; always aggregate).
+- Trade with a company outside the figures is listed as not eliminated.
+- The engine's own `profit.intercompany_*` metrics are left out of the group
+  roll-up.
+
+**Drill.** Group › Company. A company's projects open only from inside that
+company. A company row offers "Switch to …" only to one of its own people.
+- The button drives the header's existing company switcher
+  (`POST /v1/auth/switch-company`) rather than repeating it.
+- The person's own company reads "This company".
+- Anyone else sees the reason they cannot drill.
+
+**Screen.** The Group chip appears only when `/v1/users/me` reports a group
+with roles; it is hidden otherwise, not disabled. It reuses `card`, `badge`,
+`table` and `notice`, with no new colour.
+
+**Verified.**
+- `backend/tests/fccgroup.test.ts` passes 15 of 15. It covers:
+  - one company sharing, then both;
+  - "not shared" coverage;
+  - the ratio recomputed;
+  - the viewer role and grant widening;
+  - refusal with no group role (403) and outside any group (404);
+  - no record crossing;
+  - the drill;
+  - a hand-worked elimination: DSO 28.8 days, not 31.5; margin 10.67% on £3m
+    of external value; DPO 25.7 days; peak 150, not the 200 that adding peaks
+    gives; cash floor −50 and the gap in week 2.
+- These suites also pass: fcc, grouptenancy, enterprisegroup (group
+  reporting), doors, catalogue, api, publicsurface and securityaudit.
+- The Meridian demonstration is not in a group. `tools/fccgroupwalk.mjs` runs
+  its own in-process two-company group in Chromium and passes 5 of 5:
+  - Group is offered to a group role;
+  - eight tiles, with the unshared company named;
+  - the switch reaches the switcher's sign-in prompt;
+  - no script error;
+  - a person with no group role sees no Group chip.
+
+**What is partial.**
+- `tools/a11y.mjs` and `tools/screenreader.mjs` do not walk the group view,
+  because the demonstration has no group. Only the walk above covers it.
+- A switch lands on `/app`, not on the centre, because the switcher reloads
+  there.

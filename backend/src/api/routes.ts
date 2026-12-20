@@ -305,7 +305,7 @@ import { closeSupportAccess, openSupportAccess, readUnderSupportAccess, supportG
 import { AGREEMENT_MODES, approveAgreement, BILLING_CADENCES, groupBilling, RATE_CARDS, setAgreement, tenantSubscriptionItems, type AgreementMode, type AgreementParty, type BillingCadence, type RateCardTerms } from '../group/agreement.ts';
 import { approveDocument, createDraft, documentOf, documentsOf, generateRevision, issuancesOf, issueDocument, issuedBytes, rejectDocument, submitForApproval, voidIssuance, type DocumentBody } from '../group/issuance.ts';
 import { legalReadiness, verifyIssuerProfile } from '../group/profile.ts';
-import { createReportingGrant, grantsGiven, groupReports, readGroupReport, REPORT_METRICS, revokeReportingGrant, runGroupReport } from '../group/reporting.ts';
+import { createReportingGrant, grantsGiven, groupReports, readGroupReport, REPORT_METRICS, REPORT_VIEWS, revokeReportingGrant, runGroupReport } from '../group/reporting.ts';
 import { approveTransferCase, cancelTransferCase, executeTransferCase, openTransferCase, reviewTransferCase, scheduleTransferCase, transferCases, transferCasesFor } from '../group/transfer.ts';
 import { addCompany, appointAdministrator, foundGroup, GROUP_COMPANY_PACKAGES, onboardGroup, readinessOf, type AddCompanyInput, type OnboardingInput } from '../group/onboarding.ts';
 import * as growthEngine from '../growth/engine.ts';
@@ -392,6 +392,7 @@ import * as contractAcceptance from '../domain/contractacceptance.ts';
 import * as riskDashboard from '../domain/commercialrisk/dashboard.ts';
 import * as fccEngine from '../domain/fcc/engine.ts';
 import * as fccExports from '../domain/fcc/exports.ts';
+import * as fccGroup from '../domain/fcc/group.ts';
 import * as fccRegisters from '../domain/fcc/registers.ts';
 import * as fccSettings from '../domain/fcc/settings.ts';
 import * as riskForecasts from '../domain/commercialrisk/forecasts.ts';
@@ -11795,7 +11796,7 @@ export const ROUTES: Route[] = [
     readOnly: true,
     handler: (platform, ctx) => {
       const actor = authoriseTenant(ctx, 'ENTERPRISE_STRUCTURE', 'R');
-      return { grants: grantsGiven(platform, actor.tenantId), metrics: Object.entries(REPORT_METRICS).map(([key, definition]) => ({ key, ...definition })), group: groupOfTenant(platform, actor.tenantId)?.displayName ?? null };
+      return { grants: grantsGiven(platform, actor.tenantId), metrics: [...Object.entries(REPORT_METRICS), ...Object.entries(REPORT_VIEWS)].map(([key, definition]) => ({ key, ...definition })), group: groupOfTenant(platform, actor.tenantId)?.displayName ?? null };
     },
   },
   {
@@ -16344,6 +16345,20 @@ export const ROUTES: Route[] = [
       ctx.query.get('view') === 'lenses'
         ? fccEngine.leagueTable(platform, fccContext(platform, ctx), fccEngine.parseQuery(ctx.query))
         : fccEngine.league(platform, fccContext(platform, ctx), fccEngine.parseQuery(ctx.query), ctx.query.get('metric')),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/fcc/group/summary',
+    readOnly: true,
+    description: "The group level of the Financial Control Centre (any group role): the eight tiles consolidated across the companies that shared their figures with the group, trade identified between them eliminated, each company's own tiles, coverage — a company that has not shared is named, never counted as zero — and the drill to a company, which is a switch into it",
+    handler: (platform, ctx) => fccGroup.groupSummary(platform, fccContext(platform, ctx), auth(ctx), ctx.query),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/fcc/group/companies',
+    readOnly: true,
+    description: "The group's companies for the Financial Control Centre (any group role): whether each has shared its figures with the reader's role and why not, and whether the reader can switch into it; no figure is read",
+    handler: (platform, ctx) => fccGroup.groupCompanies(platform, fccContext(platform, ctx), auth(ctx)),
   },
   {
     method: 'POST',
