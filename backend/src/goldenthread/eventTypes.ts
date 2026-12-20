@@ -1658,6 +1658,24 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('FCC_CONTRACT_TERM_SET', 'FccContractTerm', 'UPDATE', 'COMMERCIAL', { creates: true }),
   def('FCC_COMMITMENT_SET', 'FccCommitment', 'UPDATE', 'COMMERCIAL', { creates: true }),
   def('FCC_SNAPSHOT_TAKEN', 'FccSnapshot', 'CREATE', 'COMMERCIAL', { creates: true }),
+  // Stress tests, sign-off gates and alerts. A run, a fix, an approval and a
+  // release are a person's; the gate statuses, the colour of each tile, a
+  // forecast floor breach and an alert are the system's own reading of the
+  // record, kept so the change is on the audit log. None agent-written.
+  def('FCC_STRESS_TEST_RUN', 'FccStressRun', 'CREATE', 'COMMERCIAL', { creates: true }),
+  def('FCC_STRESS_FIX_PROPOSED', 'FccStressRun', 'UPDATE', 'COMMERCIAL'),
+  def('FCC_STRESS_FIX_APPROVED', 'FccStressRun', 'APPROVE', 'COMMERCIAL'),
+  def('FCC_GATE_APPROVED', 'FccGateRecord', 'APPROVE', 'COMMERCIAL', { creates: true }),
+  def('FCC_GATE_FIX_RECORDED', 'FccGateRecord', 'UPDATE', 'COMMERCIAL', { creates: true }),
+  def('FCC_TENDER_RELEASED', 'FccGateRecord', 'APPROVE', 'COMMERCIAL', { creates: true }),
+  def('FCC_GATE_STATUS_CHANGED', 'FccGateStatus', 'UPDATE', 'COMMERCIAL', { creates: true }),
+  def('FCC_METRIC_RAG_CHANGED', 'FccRagState', 'UPDATE', 'COMMERCIAL', { creates: true }),
+  def('FCC_ALERT_DIGEST_SENT', 'FccRagState', 'UPDATE', 'COMMERCIAL', { creates: true }),
+  def('FCC_FORECAST_FLOOR_BREACH', 'FccFloorBreach', 'UPDATE', 'COMMERCIAL', { creates: true }),
+  def('FCC_ALERT_CREATED', 'FccAlert', 'CREATE', 'COMMERCIAL', { creates: true }),
+  def('FCC_ALERT_UPDATED', 'FccAlert', 'UPDATE', 'COMMERCIAL'),
+  def('FCC_ALERT_SNOOZED', 'FccAlert', 'UPDATE', 'COMMERCIAL'),
+  def('FCC_ALERT_RESOLVED', 'FccAlert', 'UPDATE', 'COMMERCIAL'),
   def('BUYER_RATED', 'BuyerRecord', 'UPDATE', 'BUSINESS_DEVELOPMENT', { creates: true }),
   def('BUYER_ADVERSE_EVENT_RECORDED', 'BuyerRecord', 'UPDATE', 'BUSINESS_DEVELOPMENT'),
   def('OPPORTUNITY_SCORED', 'OpportunityEvaluation', 'UPDATE', 'BUSINESS_DEVELOPMENT', { creates: true }),

@@ -4,6 +4,7 @@ import { ulid } from '../core/ids.ts';
 import { authorise, currentPhase, registerEvidence, write, type EngineContext } from '../engines/context.ts';
 import { approveBudget } from '../engines/cost.ts';
 import type { EntityRecord } from '../goldenthread/ledger.ts';
+import { assertTenderReleased } from './fcc/gates.ts';
 
 /**
  * Submission, award, and the conversion that must not re-key anything.
@@ -99,6 +100,8 @@ export function recordSubmission(
   receipt: SubmissionReceipt,
 ): { packId: string; contentHash: string; receivedAt: string } {
   authorise(ctx, 'PROCUREMENT_AWARD', 'I', { lifecyclePhase: currentPhase(ctx), dataSensitivity: 'COMMERCIAL_L3' });
+  // Off unless the company enforces its Financial Control Centre sign-off gates.
+  assertTenderReleased(ctx);
 
   const pack = requirePack(ctx, packId);
 
@@ -181,6 +184,8 @@ export function recordExternalSubmission(
   input: { submittedOn: string; portalReference: string; channel?: SubmissionChannel },
 ): { packId: string; submittedOn: string; reference: string } {
   authorise(ctx, 'PROCUREMENT_AWARD', 'I', { lifecyclePhase: currentPhase(ctx), dataSensitivity: 'COMMERCIAL_L3' });
+  // Off unless the company enforces its Financial Control Centre sign-off gates.
+  assertTenderReleased(ctx);
 
   const project = ctx.ledger.require({ refType: 'Project', refId: ctx.projectId });
   const clientName = String(project.state.clientName ?? project.state.name ?? '');

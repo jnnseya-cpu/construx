@@ -390,9 +390,13 @@ import { replayProject, replayTimeline } from '../goldenthread/replay.ts';
 import { visiblePage } from '../goldenthread/visibility.ts';
 import * as contractAcceptance from '../domain/contractacceptance.ts';
 import * as riskDashboard from '../domain/commercialrisk/dashboard.ts';
+import * as fccAlerts from '../domain/fcc/alerts.ts';
 import * as fccEngine from '../domain/fcc/engine.ts';
+import * as fccGates from '../domain/fcc/gates.ts';
 import * as fccRegisters from '../domain/fcc/registers.ts';
 import * as fccSettings from '../domain/fcc/settings.ts';
+import * as fccStress from '../domain/fcc/stress.ts';
+import * as fccWhatIf from '../domain/fcc/whatif.ts';
 import * as riskForecasts from '../domain/commercialrisk/forecasts.ts';
 import * as riskOpportunity from '../domain/commercialrisk/opportunity.ts';
 import * as riskChanges from '../domain/commercialrisk/changes.ts';
@@ -16406,6 +16410,36 @@ export const ROUTES: Route[] = [
         // refused with the reason (settled decision 8) rather than a bare enum error.
         autonomy: { type: 'string', maxLength: 20 },
         staleCtcDays: { type: 'integer', minimum: 1, maximum: 90 },
+        // Ranges and gate limits are checked by the domain, field by field, with the reason.
+        shocks: {
+          type: 'object',
+          properties: {
+            clientPaysLateDays: { type: 'number' },
+            costOverrunPercent: { type: 'number' },
+            subcontractorDelayWeeks: { type: 'number' },
+            subcontractorPremiumPercent: { type: 'number' },
+            supplierUpfrontPercent: { type: 'number' },
+            programmeSlipWeeks: { type: 'number' },
+            suretyCollateralPercent: { type: 'number' },
+          },
+          additionalProperties: false,
+        },
+        gates: {
+          type: 'array',
+          maxItems: 7,
+          items: {
+            type: 'object',
+            required: ['key'],
+            properties: {
+              key: { type: 'string', enum: [...fccSettings.GATE_KEYS] },
+              active: { type: 'boolean' },
+              limits: { type: 'object' },
+              approverRoles: { type: 'array', maxItems: 40, items: { type: 'string', maxLength: 40 } },
+            },
+            additionalProperties: false,
+          },
+        },
+        gatesEnforced: { type: 'boolean' },
       },
       additionalProperties: false,
     },
@@ -16627,6 +16661,161 @@ export const ROUTES: Route[] = [
       additionalProperties: false,
     },
     handler: (platform, ctx) => fccRegisters.setCommitment(fccContext(platform, ctx), body(ctx)),
+  },
+  // Stress tests, what-if, sign-off gates and alerts. A stress test runs
+  // synchronously, in process: there is no queue (`domain/fcc/stress.ts`).
+  {
+    method: 'POST',
+    pattern: '/v1/fcc/stress-tests',
+    description: 'Run the stress test now — six shocks alone and all combined over the 13-week cash forecast — at the business, a portfolio, a project, or for a tender as if won; kept on the record. Synchronous: no queue',
+    schema: {
+      type: 'object',
+      properties: {
+        level: { type: 'string', maxLength: 20 },
+        scope: { type: ['string', 'null'], maxLength: 200 },
+        tenderId: { type: ['string', 'null'], maxLength: 120 },
+        tenderTerms: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', maxLength: 120 },
+            contractValueMinor: { type: 'integer', minimum: 1 },
+            startDate: { type: 'string', maxLength: 10 },
+            completionDate: { type: 'string', maxLength: 10 },
+            marginPercent: { type: 'number' },
+            paymentTermsDays: { type: 'integer', minimum: 0, maximum: 365 },
+            bondPercent: { type: 'number', minimum: 0, maximum: 100 },
+            winProbabilityPercent: { type: ['number', 'null'], minimum: 0, maximum: 100 },
+          },
+          additionalProperties: false,
+        },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fccStress.runStressTest(platform, fccContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/fcc/stress-tests',
+    readOnly: true,
+    description: 'The latest stress test runs, newest first, with whether each passed',
+    handler: (platform, ctx) => fccStress.stressRuns(fccContext(platform, ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/fcc/stress-tests/:id',
+    readOnly: true,
+    description: 'One stress test run: each shock and the combined case, with the minimum balance, weeks below the floor, peak funding and first breach week, and its fix',
+    handler: (platform, ctx) => fccStress.stressRun(fccContext(platform, ctx), String(ctx.params.id)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fcc/stress-tests/:id/fix',
+    description: 'Record the fix for a run whose combined case falls below the floor: an amount of at least the shortfall, by the end of the first breach week, and what it is',
+    schema: {
+      type: 'object',
+      required: ['amountMinor', 'date', 'note'],
+      properties: { amountMinor: { type: 'integer', minimum: 1 }, date: { type: 'string', maxLength: 10 }, note: { type: 'string', maxLength: 1000 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fccStress.proposeFix(fccContext(platform, ctx), String(ctx.params.id), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fcc/stress-tests/:id/fix/approve',
+    description: "Approve a run's fix: by somebody other than who recorded it, self-signed with a note in a one-person company, or as the outside reviewer's confirmation",
+    schema: {
+      type: 'object',
+      required: ['note'],
+      properties: {
+        mode: { type: 'string', enum: [...fccStress.SIGN_OFF_MODES] },
+        note: { type: 'string', maxLength: 1000 },
+        confirmedOn: { type: 'string', maxLength: 10 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fccStress.approveFix(platform, fccContext(platform, ctx), String(ctx.params.id), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fcc/whatif',
+    description: 'What a pipeline tender, or one typed in, would do to every lens if won: before, after and the difference. Writes nothing',
+    schema: {
+      type: 'object',
+      properties: {
+        level: { type: 'string', maxLength: 20 },
+        scope: { type: ['string', 'null'], maxLength: 200 },
+        tenderId: { type: ['string', 'null'], maxLength: 120 },
+        terms: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', maxLength: 120 },
+            contractValueMinor: { type: 'integer', minimum: 1 },
+            startDate: { type: 'string', maxLength: 10 },
+            completionDate: { type: 'string', maxLength: 10 },
+            marginPercent: { type: 'number' },
+            paymentTermsDays: { type: 'integer', minimum: 0, maximum: 365 },
+            bondPercent: { type: 'number', minimum: 0, maximum: 100 },
+            winProbabilityPercent: { type: ['number', 'null'], minimum: 0, maximum: 100 },
+          },
+          additionalProperties: false,
+        },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fccWhatIf.whatIf(platform, fccContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/fcc/gates/:tenderId',
+    readOnly: true,
+    description: "A tender's sign-off gates: each gate's pass or fail, the evidence it read, who approved it or recorded its fix, and whether the tender may be released",
+    handler: (platform, ctx) => fccGates.gatePanel(platform, fccContext(platform, ctx), String(ctx.params.tenderId)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fcc/gates/:tenderId/release',
+    description: 'Release the tender for submission: the owner or the enterprise administrator, once every active gate passes or carries a fix',
+    schema: { type: 'object', required: ['note'], properties: { note: { type: 'string', maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => fccGates.releaseTender(platform, fccContext(platform, ctx), String(ctx.params.tenderId), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fcc/gates/:tenderId/:gate/approve',
+    description: 'Approve a person’s gate with the evidence named, or record a fix against a gate read from the records that does not pass',
+    schema: {
+      type: 'object',
+      required: ['note'],
+      properties: {
+        kind: { type: 'string', enum: ['APPROVAL', 'FIX'] },
+        note: { type: 'string', maxLength: 1000 },
+        evidence: { type: 'string', maxLength: 1000 },
+        amountMinor: { type: 'integer', minimum: 1 },
+        date: { type: 'string', maxLength: 10 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fccGates.approveGate(platform, fccContext(platform, ctx), String(ctx.params.tenderId), String(ctx.params.gate), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/fcc/alerts',
+    readOnly: true,
+    description: 'The Financial Control Centre alerts, high first, filtered by status and severity',
+    handler: (platform, ctx) => fccAlerts.alertList(fccContext(platform, ctx), { status: ctx.query.get('status'), severity: ctx.query.get('severity') }),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fcc/alerts/:id/resolve',
+    description: 'Resolve an alert with the action taken',
+    schema: { type: 'object', required: ['note'], properties: { note: { type: 'string', maxLength: 2000 } }, additionalProperties: false },
+    handler: (platform, ctx) => fccAlerts.resolveAlert(fccContext(platform, ctx), String(ctx.params.id), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fcc/alerts/:id/snooze',
+    description: 'Snooze an alert for up to seven days, with a reason; its notices are silent until then',
+    schema: { type: 'object', required: ['until', 'reason'], properties: { until: { type: 'string', maxLength: 10 }, reason: { type: 'string', maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => fccAlerts.snoozeAlert(fccContext(platform, ctx), String(ctx.params.id), body(ctx)),
   },
   {
     method: 'GET',

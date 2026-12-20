@@ -22,8 +22,9 @@ import {
   type Unit,
 } from './catalogue.ts';
 import { companyFacts, DEFAULT_STATUS, projectFacts, STATUS_GROUPS, tenantProjects, type CompanyFacts, type ProjectFacts, type ProjectInfo, type StatusGroup } from './facts.ts';
-import { baseCurve, businessMovements, projectForecast, type ForecastContext, type ProjectMovements, type WeeklyCurve } from './forecast.ts';
-import { businessParts, LIABILITY_BUCKETS, missing, pipelineBondOf, projectParts, type Part, type RecordRow, type Window } from './lenses.ts';
+import { businessMovements, curveOf, projectForecast, type ForecastContext, type Movement, type ProjectMovements, type WeeklyCurve } from './forecast.ts';
+import { businessParts, LIABILITY_BUCKETS, missing, peakFundingParts, pipelineBondOf, projectParts, type Part, type PipelineBond, type RecordRow, type Window } from './lenses.ts';
+import { applyShocks, parseScenario, shockInputOf, shocksFor, tenderMovements, tenderTermsOf, type ModelAdjustment, type StressKey, type TenderInput } from './scenarios.ts';
 import { authoriseEntrance, customPortfolios, effectiveThresholds, requirePaid, type PortfolioRule, type PortfolioType, type ThresholdRule } from './settings.ts';
 
 /**
@@ -43,7 +44,15 @@ import { authoriseEntrance, customPortfolios, effectiveThresholds, requirePaid, 
  * counts say how many.
  */
 
-export type Scenario = 'actual' | 'forecast';
+/**
+ * `actual` and `forecast` are the record. `stressed:<shock>` and
+ * `stressed:combined` lay the stress-test shocks over the forecast's movements
+ * (`scenarios.ts`), and `whatif:<tenderId>` adds a pipeline tender, as if won,
+ * to every scope above a project. Both move the working-capital figures and,
+ * for a what-if, every figure the tender's own records carry; the other lenses
+ * read the forecast.
+ */
+export type Scenario = 'actual' | 'forecast' | `stressed:${StressKey}` | `whatif:${string}`;
 export type FccQuery = {
   level: Level;
   scope: string | null;
@@ -98,8 +107,8 @@ const TAG_KEYS = ['sector', 'client', 'country', 'continent', 'portfolio'] as co
 export function parseQuery(params: URLSearchParams): FccQuery {
   const level = (params.get('level') ?? 'BUSINESS').toUpperCase();
   if (!(LEVELS as readonly string[]).includes(level)) invalid('level', `One of ${LEVELS.join(', ')}`);
-  const scenario = params.get('scenario') ?? 'forecast';
-  if (scenario !== 'actual' && scenario !== 'forecast') invalid('scenario', 'actual or forecast');
+  const scenario = (params.get('scenario') ?? 'forecast') as Scenario;
+  if (!parseScenario(scenario)) invalid('scenario', 'actual, forecast, stressed:<shock> (client_pays_late, cost_overrun, subcontractor_fails, supplier_upfront, programme_slip, surety_collateral) or stressed:combined, or whatif:<tenderId>');
   const status = (params.get('status') ?? DEFAULT_STATUS.join(','))
     .split(',')
     .map((entry) => entry.trim().toLowerCase())
@@ -159,6 +168,12 @@ export type Model = {
   rules: Map<string, ThresholdRule>;
   levels: Level[];
   totalProjects: number;
+  /** The business's own movements, as the scenario leaves them. */
+  businessMoves: ReturnType<typeof businessMovements>;
+  /** Tenders a what-if adds to every scope above a project. */
+  included: string[];
+  /** What a stressed or what-if scenario did, and what it could not do. */
+  scenarioNotes: string[];
 };
 
 function matchesRule(info: ProjectInfo, rule: PortfolioRule): boolean {
@@ -202,7 +217,7 @@ function matchesTags(info: ProjectInfo, tags: FccQuery['tags'], portfolios: Port
  * Build everything one request reads. Refuses the trial package and anyone
  * without BUDGET_COST read; everything past that is read source by source.
  */
-export function buildModel(platform: Platform, ctx: EngineContext, query: FccQuery = DEFAULT_QUERY, day = today()): Model {
+export function buildModel(platform: Platform, ctx: EngineContext, query: FccQuery = DEFAULT_QUERY, day = today(), extra: { adjustment?: ModelAdjustment; tenderInput?: TenderInput } = {}): Model {
   requirePaid(platform, ctx);
   authoriseEntrance(ctx);
   const company = companyFacts(platform, ctx, day);
@@ -219,29 +234,97 @@ export function buildModel(platform: Platform, ctx: EngineContext, query: FccQue
       withheld.push({ projectId: info.projectId, name: info.name, reason: error.message });
     }
   }
+  const adjustment = extra.adjustment ?? adjustmentOf(company, reachable, query.scenario, extra.tenderInput ?? {});
   const reachableInfos = [...reachable.values()].map((facts) => facts.info);
   const portfolios = portfolioViews(ctx, reachableInfos, company.settings.structure);
   const inFilter = reachableInfos.filter((info) => query.status.includes(info.statusGroup) && matchesTags(info, query.tags, portfolios));
-  const options = { scenario: query.scenario, window: period.window };
+  const included = (adjustment?.include ?? []).filter((id) => reachable.has(id));
+  for (const id of included) if (!inFilter.some((info) => info.projectId === id)) inFilter.push(reachable.get(id)!.info);
+  const options = { scenario: query.scenario === 'actual' ? ('actual' as const) : ('forecast' as const), window: period.window };
   const forecasts = new Map<string, ProjectMovements>();
   const parts = new Map<string, Record<string, Part>>();
   for (const info of inFilter) {
     const facts = reachable.get(info.projectId)!;
-    const forecast = projectForecast(company, facts);
-    forecasts.set(info.projectId, forecast);
-    parts.set(info.projectId, projectParts(facts, company, forecast, options));
+    forecasts.set(info.projectId, adjustment?.forecasts.get(info.projectId) ?? projectForecast(company, facts));
   }
-  const combinedMovements = [...forecasts.values()].filter((entry) => entry.status === 'MEASURED').flatMap((entry) => entry.movements);
-  const notForecast = [...forecasts.values()].filter((entry) => entry.status !== 'MEASURED').length;
-  const pipelineBonds = [...reachable.values()].map(pipelineBondOf).filter((entry) => entry !== null);
-  const business = businessParts(company, { movements: combinedMovements, withheld: notForecast + withheld.length, measured: forecasts.size - notForecast }, businessMovements(company), pipelineBonds, inFilter.map((info) => reachable.get(info.projectId)!), options);
+  // A typed what-if tender has a forecast and nothing else on the record.
+  const typed = [...(adjustment?.forecasts.keys() ?? [])].filter((id) => !reachable.has(id));
+  for (const id of typed) forecasts.set(id, adjustment!.forecasts.get(id)!);
+
+  const businessMoves = businessMovements(company);
+  const notes = [...(adjustment?.notes ?? [])];
+  if (adjustment && adjustment.shocks.length > 0) {
+    const scopeIds = new Set(scopeTargets(query, inFilter, portfolios, included));
+    const targets = [...scopeIds].map((id) => reachable.get(id)).filter((facts): facts is ProjectFacts => Boolean(facts));
+    const input = shockInputOf(company, targets, { business: query.level === 'BUSINESS' });
+    const measuredIds = new Set([...scopeIds].filter((id) => forecasts.get(id)?.status === 'MEASURED'));
+    const shocked = applyShocks([...measuredIds].flatMap((id) => forecasts.get(id)!.movements), adjustment.shocks, input);
+    for (const id of measuredIds) forecasts.set(id, { ...forecasts.get(id)!, movements: shocked.movements.filter((movement) => movement.projectId === id) });
+    const loose: Movement[] = shocked.movements.filter((movement) => movement.projectId === null || !measuredIds.has(movement.projectId));
+    if (loose.length > 0 && businessMoves.status === 'MEASURED') businessMoves.movements = [...businessMoves.movements, ...loose];
+    for (const outcome of shocked.outcomes) notes.push(outcome.status === 'APPLIED' ? `${outcome.label}: ${outcome.detail}${outcome.assumptions.length ? ` ${outcome.assumptions.join(' ')}` : ''}` : `${outcome.label} not applied: ${outcome.reason}`);
+  }
+
+  for (const info of inFilter) parts.set(info.projectId, projectParts(reachable.get(info.projectId)!, company, forecasts.get(info.projectId)!, options));
+  for (const id of typed) parts.set(id, peakFundingParts(id, company, forecasts.get(id)!));
+  const contributing = [...inFilter.map((info) => info.projectId), ...typed].map((id) => forecasts.get(id)!);
+  const combinedMovements = contributing.filter((entry) => entry.status === 'MEASURED').flatMap((entry) => entry.movements);
+  const notForecast = contributing.filter((entry) => entry.status !== 'MEASURED').length;
+  let pipelineBonds: PipelineBond[] = [...reachable.values()].map(pipelineBondOf).filter((entry) => entry !== null);
+  for (const [id, bondMinor] of adjustment?.fullBonds ?? []) {
+    const name = reachable.get(id)?.info.name ?? id;
+    pipelineBonds = [...pipelineBonds.filter((entry) => entry.projectId !== id), { projectId: id, name, bondMinor, winProbabilityPercent: 100, weightedMinor: bondMinor }];
+  }
+  const business = businessParts(company, { movements: combinedMovements, withheld: notForecast + withheld.length, measured: contributing.length - notForecast }, businessMoves, pipelineBonds, inFilter.map((info) => reachable.get(info.projectId)!), options);
   const filtered = new Set(inFilter.map((info) => info.projectId));
   const scopedPortfolios = portfolios.map((portfolio) => ({ ...portfolio, projectIds: portfolio.projectIds.filter((id) => filtered.has(id)) }));
   const levels: Level[] = [];
   if (inFilter.length > 0) levels.push('PROJECT');
   if (scopedPortfolios.some((portfolio) => portfolio.projectIds.length > 0)) levels.push('PORTFOLIO');
   levels.push('BUSINESS');
-  return { platform, company, day, query, window: period.window, reachable, inFilter, withheld, forecasts, parts, business, portfolios: scopedPortfolios, rules: effectiveThresholds(ctx), levels, totalProjects: all.length };
+  return { platform, company, day, query, window: period.window, reachable, inFilter, withheld, forecasts, parts, business, portfolios: scopedPortfolios, rules: effectiveThresholds(ctx), levels, totalProjects: all.length, businessMoves, included: [...included, ...typed], scenarioNotes: notes };
+}
+
+/** The projects a stress scenario falls on: those in the query's scope. */
+function scopeTargets(query: FccQuery, inFilter: ProjectInfo[], portfolios: PortfolioView[], included: string[]): string[] {
+  const ids = new Set(inFilter.map((info) => info.projectId));
+  if (query.level === 'BUSINESS') return [...ids];
+  if (query.level === 'PORTFOLIO') return [...(portfolios.find((portfolio) => portfolio.id === query.scope)?.projectIds ?? []), ...included].filter((id) => ids.has(id));
+  return query.scope && ids.has(query.scope) ? [query.scope] : [];
+}
+
+/**
+ * What the query's scenario lays over the model. A what-if names a pipeline
+ * tender the identity can reach; its forecast is the record's own where it
+ * has one (a cash plan), else the tender's terms as the record holds them
+ * (`scenarios.tenderTermsOf`) — and where the record lacks a term the scenario
+ * is refused with the list, never filled in.
+ */
+function adjustmentOf(company: CompanyFacts, reachable: ReadonlyMap<string, ProjectFacts>, scenario: Scenario, tenderInput: TenderInput): ModelAdjustment | undefined {
+  const parsed = parseScenario(scenario);
+  if (!parsed || parsed.kind === 'actual' || parsed.kind === 'forecast') return undefined;
+  if (parsed.kind === 'stressed') return { kind: 'stressed', include: [], forecasts: new Map(), fullBonds: new Map(), shocks: shocksFor(parsed.key as StressKey), notes: [] };
+  const pf = reachable.get(parsed.key!);
+  if (!pf) throw new DomainError('FCC_WHATIF_TENDER_NOT_FOUND', `No pipeline project ${parsed.key} that you can reach.`, 404);
+  if (pf.info.statusGroup !== 'pipeline') throw new DomainError('FCC_WHATIF_NOT_A_TENDER', `${pf.info.name} is not in the pipeline; a what-if adds a tender that has not been won.`, 422, [{ field: 'scenario', message: 'A pipeline project' }]);
+  const own = projectForecast(company, pf);
+  const terms = tenderTermsOf(pf, tenderInput);
+  if (own.status !== 'MEASURED' && !terms.ok) {
+    throw new DomainError(terms.status === 'WITHHELD' ? 'FCC_WHATIF_WITHHELD' : 'FCC_WHATIF_TERMS_MISSING', terms.reason, terms.status === 'WITHHELD' ? 403 : 422, terms.missing.map((field) => ({ field, message: 'Not on the record' })));
+  }
+  const forecasts = new Map<string, ProjectMovements>();
+  if (own.status !== 'MEASURED' && terms.ok) forecasts.set(pf.info.projectId, tenderMovements(terms.terms, company.day));
+  const fullBonds = new Map<string, number>();
+  const bond = terms.ok ? Math.round((terms.terms.contractValueMinor * terms.terms.bondPercent) / 100) : (pipelineBondOf(pf)?.bondMinor ?? 0);
+  if (bond > 0) fullBonds.set(pf.info.projectId, bond);
+  return {
+    kind: 'whatif',
+    include: [pf.info.projectId],
+    forecasts,
+    fullBonds,
+    shocks: [],
+    notes: [`${pf.info.name} is added as if won${own.status === 'MEASURED' ? ', on its own cash plan' : ', on its terms as recorded'}${terms.ok && terms.terms.winProbabilityPercent !== null ? `; its recorded win probability is ${terms.terms.winProbabilityPercent}%` : ''}.`],
+  };
 }
 
 /** The forecast context Fork-built consumers (stress tests, what-if) read the base curve from. */
@@ -250,12 +333,12 @@ export function forecastContext(model: Model): ForecastContext {
 }
 
 export function scopeProjects(model: Model, level: Level, scope: string | null): { ref: ScopeRef; projectIds: string[] } {
-  if (level === 'BUSINESS') return { ref: { level, id: model.company.ctx.tenantId, name: model.platform.tenant(model.company.ctx.tenantId).legalName }, projectIds: model.inFilter.map((info) => info.projectId) };
+  if (level === 'BUSINESS') return { ref: { level, id: model.company.ctx.tenantId, name: model.platform.tenant(model.company.ctx.tenantId).legalName }, projectIds: [...new Set([...model.inFilter.map((info) => info.projectId), ...model.included])] };
   if (!scope) invalid('scope', `A ${level.toLowerCase()} id`);
   if (level === 'PORTFOLIO') {
     const portfolio = model.portfolios.find((entry) => entry.id === scope);
     if (!portfolio) throw new DomainError('FCC_SCOPE_NOT_FOUND', 'No such portfolio in the Financial Control Centre.', 404);
-    return { ref: { level, id: portfolio.id, name: portfolio.name }, projectIds: portfolio.projectIds };
+    return { ref: { level, id: portfolio.id, name: portfolio.name }, projectIds: [...new Set([...portfolio.projectIds, ...model.included])] };
   }
   const info = model.inFilter.find((entry) => entry.projectId === scope);
   if (!info) {
@@ -515,6 +598,8 @@ export type Summary = {
   tiles: Tile[];
   compare: { snapshotId: string; week: string } | null;
   withheld: Model['withheld'];
+  /** What a stressed or what-if scenario did, and any shock it could not apply. */
+  scenarioNotes: string[];
   coverage: { projects: number; reachable: number; inFilter: number; withheld: number };
 };
 
@@ -587,6 +672,7 @@ export function summary(platform: Platform, ctx: EngineContext, query: FccQuery,
     tiles,
     compare: against ? { snapshotId: against.id, week: against.week } : null,
     withheld: model.withheld,
+    scenarioNotes: model.scenarioNotes,
     coverage: { projects: model.totalProjects, reachable: model.reachable.size, inFilter: model.inFilter.length, withheld: model.withheld.length },
   };
 }
@@ -606,6 +692,8 @@ export type LensView = {
   breakdown: BreakdownRow[];
   series: Series[];
   withheld: Model['withheld'];
+  /** What a stressed or what-if scenario did, and any shock it could not apply. */
+  scenarioNotes: string[];
   coverage: Summary['coverage'];
 };
 
@@ -628,7 +716,11 @@ function seriesOf(model: Model, lens: LensKey, level: Level, projectIds: string[
   const group = (rows: RecordRow[], keys: readonly string[], pick: (row: RecordRow) => number) => keys.map((key) => ({ label: key, values: { amountMinor: rows.filter((row) => row.bucket === key).reduce((sum, row) => sum + pick(row), 0) } }));
   switch (lens) {
     case 'working_capital': {
-      const curve: WeeklyCurve = baseCurve(forecastContext(model), { projectIds, business: level === 'BUSINESS' });
+      // The model's own movements, so a stressed or what-if scenario's curve is the one its figures are read from.
+      const moves = projectIds.flatMap((id) => (model.forecasts.get(id)?.status === 'MEASURED' ? model.forecasts.get(id)!.movements : []));
+      const business = model.businessMoves;
+      const curve: WeeklyCurve =
+        level === 'BUSINESS' && business.status === 'MEASURED' ? curveOf([...moves, ...business.movements], model.day, business.openingCashMinor, business.weeklyOverheadMinor) : curveOf(moves, model.day);
       return [{ key: 'weekly_curve', label: 'Weekly cash, next 13 weeks', unit: 'minor', points: curve.weeks.map((week) => ({ label: week.from, values: { inMinor: week.inMinor, outMinor: week.outMinor, netMinor: week.netMinor, cumulativeMinor: week.cumulativeMinor, closingMinor: week.closingMinor } })) }];
     }
     case 'cash_collection':
@@ -692,6 +784,7 @@ export function lensView(platform: Platform, ctx: EngineContext, lensName: strin
     breakdown,
     series: seriesOf(model, lens, query.level, projectIds, breakdown),
     withheld: model.withheld,
+    scenarioNotes: model.scenarioNotes,
     coverage: { projects: model.totalProjects, reachable: model.reachable.size, inFilter: model.inFilter.length, withheld: model.withheld.length },
   };
 }

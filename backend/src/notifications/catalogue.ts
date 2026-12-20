@@ -315,6 +315,18 @@ def('commercial.liquidity_breach', 'Liquidity floor breached in a scenario', '{{
 def('commercial.facility_withdrawn', 'Credit facility withdrawn', '{{facility}}: {{removed}} of undrawn credit withdrawn', 'CRITICAL', [E, I], MANDATORY);
 def('commercial.collateral_unreturned', 'Collateral not returned', '{{reference}}: collateral held past expiry', 'WARNING', [E, I]);
 def('commercial.reservation_retained', 'Funding kept for an order', '{{project}}: funding kept past its expiry', 'WARNING', [E, I]);
+// Financial Control Centre alerts (`domain/fcc/alerts.ts`). Like every
+// commercial notice, the email names the metric, the scope and a link; the
+// figures stay in the centre behind commercial L3. A red metric reaches the
+// phone; a forecast floor breach cannot be muted, as a funding shortfall cannot.
+def('fcc.metric_red', 'Financial control metric red', '{{metric}} is red — {{scope}}', 'CRITICAL', [E, I, P]);
+def('fcc.amber_digest', 'Amber metrics today', '{{count}} financial control metric(s) amber today', 'WARNING', [E, I]);
+def('fcc.floor_breach', 'Cash forecast below the floor', 'The cash forecast falls below the floor — {{scope}}', 'CRITICAL', [E, I], MANDATORY);
+def('fcc.invoice_overdue', 'Invoice past due', '{{reference}} is {{days}} day(s) past due — {{project}}', 'WARNING', [E, I]);
+def('fcc.expiry_approaching', 'Expiry approaching', '{{item}} expires within {{days}} days', 'WARNING', [E, I]);
+def('fcc.ctc_stale', 'Cost forecast out of date', 'Cost-to-complete forecast out of date — {{project}}', 'WARNING', [E, I]);
+def('fcc.no_go_found', 'No-go term found', 'No-go term found — {{project}}', 'CRITICAL', [E, I]);
+def('fcc.pursuit_cap', 'Pursuit cap passed', 'Bid time past the pursuit cap — {{project}}', 'WARNING', [E, I]);
 // Subcontractor coordination (`ops/coordinationalerts.ts`): an exception routed
 // to its owner and the supplier people on the package, and the same exception
 // escalated. A critical one — a stop, work started on a reopened interface, a

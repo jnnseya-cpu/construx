@@ -577,6 +577,12 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   FccContractTerm: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
   FccCommitment: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
   FccSnapshot: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
+  FccStressRun: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
+  FccGateRecord: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
+  FccGateStatus: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
+  FccRagState: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
+  FccFloorBreach: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
+  FccAlert: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
   // The reading of the tender documents. Legal-L4: it carries the executed
   // contract wording verbatim, which is the same sensitivity as the contract.
   TenderReview: { area: 'ESTIMATE_TENDER', sensitivity: 'LEGAL_L4' },

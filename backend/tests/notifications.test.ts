@@ -60,8 +60,8 @@ before(async () => {
 });
 
 describe('the catalogue', () => {
-  it('holds 205 events across 15 categories', () => {
-    assert.equal(NOTIFICATION_EVENTS.length, 205);
+  it('holds 213 events across 15 categories', () => {
+    assert.equal(NOTIFICATION_EVENTS.length, 213);
     assert.equal(CATEGORIES.length, 15);
     assert.equal(new Set(CATEGORIES.map((c) => CATEGORY_TITLES[c])).size, 15, 'two categories share a title');
   });
@@ -112,9 +112,9 @@ describe('the catalogue', () => {
     assert.deepEqual(unreachable, NO_INAPP_RECIPIENT, 'an event skips in-app without being named here');
 
     assert.equal(coverage.INAPP, NOTIFICATION_EVENTS.length - NO_INAPP_RECIPIENT.length);
-    assert.equal(coverage.EMAIL, 158);
+    assert.equal(coverage.EMAIL, 166);
     assert.equal(coverage.SMS, 18);
-    assert.equal(coverage.PUSH, 28);
+    assert.equal(coverage.PUSH, 29);
   });
 
   it('declares WhatsApp and routes nothing to it, which is stated rather than hidden', () => {
@@ -125,8 +125,8 @@ describe('the catalogue', () => {
     assert.equal(channelCoverage().WHATSAPP, 0);
   });
 
-  it('carries 41 mandatory notices, and they are the ones that matter', () => {
-    assert.equal(mandatoryEvents().length, 41);
+  it('carries 42 mandatory notices, and they are the ones that matter', () => {
+    assert.equal(mandatoryEvents().length, 42);
 
     // Spot-checked by name rather than by count alone. A count stays green if
     // somebody moves the flag from "account locked" to "task assigned".
@@ -156,6 +156,7 @@ describe('the catalogue', () => {
       // A forecast inability to meet obligations, and a project forecasting a
       // loss: escalated immediately whatever the dashboard colour.
       'commercial.funding_shortfall',
+      'fcc.floor_breach',
       'commercial.forecast_loss',
       'commercial.change_deadline',
       'commercial.intervention',

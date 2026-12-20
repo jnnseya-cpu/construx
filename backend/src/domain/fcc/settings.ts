@@ -2,8 +2,10 @@ import { PACKAGES } from '../../billing/seats.ts';
 import { DomainError } from '../../core/errors.ts';
 import { ulid } from '../../core/ids.ts';
 import { authorise, write, type EngineContext } from '../../engines/context.ts';
+import { ALL_ROLES, OPERATOR_ONLY_ROLES, roleAllows, type CapabilityArea, type Role } from '../../identity/roles.ts';
 import type { Platform } from '../../platform.ts';
 import { governanceProject, invalid, minor, oneOf, optionalText, personOnly, text } from '../commercialrisk/common.ts';
+import { BUYER_RATINGS } from '../commercialrisk/opportunity.ts';
 import { capacityPositionOf } from '../commercialrisk/liquidity.ts';
 import { LENSES, METRICS, metricDef, type LensKey, type MetricDef, type Threshold } from './catalogue.ts';
 
@@ -77,6 +79,81 @@ export const NO_GO_KEYS = NO_GO_CLAUSES.map((clause) => clause.key) as readonly 
 export const AUTONOMY_LEVELS = ['ASSIST', 'STANDARD'] as const;
 export type Autonomy = (typeof AUTONOMY_LEVELS)[number];
 
+/**
+ * The six stress-test shocks' parameters (`stress.ts`, `scenarios.ts`). The
+ * starter values are the specification's; an account may change any of them,
+ * and the run records the parameters it was made with.
+ */
+export type ShockParameters = {
+  clientPaysLateDays: number;
+  costOverrunPercent: number;
+  subcontractorDelayWeeks: number;
+  subcontractorPremiumPercent: number;
+  supplierUpfrontPercent: number;
+  programmeSlipWeeks: number;
+  suretyCollateralPercent: number;
+};
+
+export const STARTER_SHOCKS: Readonly<ShockParameters> = Object.freeze({
+  clientPaysLateDays: 90,
+  costOverrunPercent: 15,
+  subcontractorDelayWeeks: 4,
+  subcontractorPremiumPercent: 10,
+  supplierUpfrontPercent: 50,
+  programmeSlipWeeks: 16,
+  suretyCollateralPercent: 25,
+});
+
+const SHOCK_RANGES: Record<keyof ShockParameters, [number, number, boolean]> = {
+  clientPaysLateDays: [1, 365, true],
+  costOverrunPercent: [0.1, 200, false],
+  subcontractorDelayWeeks: [0, 52, true],
+  subcontractorPremiumPercent: [0, 200, false],
+  supplierUpfrontPercent: [1, 100, false],
+  programmeSlipWeeks: [1, 104, true],
+  suretyCollateralPercent: [1, 100, false],
+};
+
+/**
+ * The sign-off gates a tender passes before it is released (`gates.ts`). Each
+ * has an active flag, its limits (null means the threshold in force for the
+ * metric it reads, named in the gate's evidence), and the roles that may
+ * approve it or record a fix against it.
+ */
+export const GATE_KEYS = ['BUYER_FUNDING', 'TECHNICAL_SCOPE', 'DELIVERY_CAPACITY', 'CONTRACT_ECONOMICS', 'WORKING_CAPITAL', 'PRICE_CHECK', 'LOSS_TEST'] as const;
+export type GateKey = (typeof GATE_KEYS)[number];
+export type GateLimits = Record<string, number | string | null>;
+export type GateTemplate = { key: GateKey; label: string; active: boolean; limits: GateLimits; approverRoles: Role[] };
+
+/** The roles the matrix gives an area's approve code: the starter approvers, read from the one matrix rather than listed. */
+const approversOf = (area: CapabilityArea): Role[] => ALL_ROLES.filter((role) => !OPERATOR_ONLY_ROLES.includes(role) && roleAllows(role, area, 'A'));
+
+/** Which limits each gate takes, and what a value may be. */
+const GATE_LIMITS: Record<GateKey, Record<string, 'percent' | 'count' | 'rating'>> = {
+  BUYER_FUNDING: { lowestBuyerRating: 'rating', minimumScore: 'percent' },
+  TECHNICAL_SCOPE: {},
+  DELIVERY_CAPACITY: {},
+  CONTRACT_ECONOMICS: { minimumMarginPercent: 'percent', maximumNoGoOpen: 'count' },
+  WORKING_CAPITAL: { maximumPeakFundingPercent: 'percent' },
+  PRICE_CHECK: { minimumCoveragePercent: 'percent' },
+  LOSS_TEST: { maximumSingleProjectLossPercent: 'percent', maximumPortfolioLossPercent: 'percent' },
+};
+
+export function starterGates(): GateTemplate[] {
+  return [
+    // The lowest rating the bid-decision gate accepts (anything but unacceptable), and the
+    // opportunity score's conditional band — both the opportunity register's own rules.
+    { key: 'BUYER_FUNDING', label: 'Buyer and funding', active: true, limits: { lowestBuyerRating: 'D', minimumScore: 75 }, approverRoles: approversOf('BUDGET_COST') },
+    { key: 'TECHNICAL_SCOPE', label: 'Technical scope', active: true, limits: {}, approverRoles: approversOf('DESIGN_INFORMATION') },
+    { key: 'DELIVERY_CAPACITY', label: 'Delivery capacity', active: true, limits: {}, approverRoles: approversOf('PROGRAMME_BASELINES') },
+    { key: 'CONTRACT_ECONOMICS', label: 'Contract economics', active: true, limits: { minimumMarginPercent: null, maximumNoGoOpen: 0 }, approverRoles: approversOf('BUDGET_COST') },
+    { key: 'WORKING_CAPITAL', label: 'Working capital', active: true, limits: { maximumPeakFundingPercent: null }, approverRoles: approversOf('BUDGET_COST') },
+    // The pricing rule's own coverage limit (`pricing.ts`, QUOTE_INVALID).
+    { key: 'PRICE_CHECK', label: 'Price check', active: true, limits: { minimumCoveragePercent: 90 }, approverRoles: approversOf('ESTIMATE_TENDER') },
+    { key: 'LOSS_TEST', label: 'Loss test', active: true, limits: { maximumSingleProjectLossPercent: null, maximumPortfolioLossPercent: null }, approverRoles: approversOf('BUDGET_COST') },
+  ];
+}
+
 export type FccSettings = {
   structure: Structure | null;
   lossAbsorbingCapitalMinor: number | null;
@@ -91,6 +168,10 @@ export type FccSettings = {
   outsideReviewer: { name: string; email: string } | null;
   autonomy: Autonomy;
   staleCtcDays: number;
+  shocks: ShockParameters;
+  gates: GateTemplate[];
+  /** Whether a tender's release waits on every active gate. Off by default, so existing tenancies submit as before. */
+  gatesEnforced: boolean;
 };
 
 export const STARTER_SETTINGS: Readonly<FccSettings> = Object.freeze({
@@ -107,6 +188,9 @@ export const STARTER_SETTINGS: Readonly<FccSettings> = Object.freeze({
   outsideReviewer: null,
   autonomy: 'ASSIST',
   staleCtcDays: 7,
+  shocks: STARTER_SHOCKS,
+  gates: starterGates(),
+  gatesEnforced: false,
 });
 
 export type SettingsRead = {
@@ -125,9 +209,13 @@ const settingsRef = (ctx: EngineContext) => ({ refType: 'FccSettings', refId: `$
 export function settingsOf(ctx: EngineContext): SettingsRead {
   const record = ctx.ledger.get(settingsRef(ctx));
   const base = { question: 'How is your business set up?', noGoCatalogue: NO_GO_CLAUSES };
-  if (!record || record.tenantId !== ctx.tenantId) return { settings: { ...STARTER_SETTINGS, noGoClauses: [...NO_GO_KEYS] }, source: 'STARTER_TEMPLATE', version: 0, ...base };
+  if (!record || record.tenantId !== ctx.tenantId) return { settings: { ...STARTER_SETTINGS, noGoClauses: [...NO_GO_KEYS], shocks: { ...STARTER_SHOCKS }, gates: starterGates() }, source: 'STARTER_TEMPLATE', version: 0, ...base };
   const state = record.state;
   const settings = Object.fromEntries(Object.keys(STARTER_SETTINGS).map((key) => [key, state[key] ?? STARTER_SETTINGS[key as keyof FccSettings]])) as unknown as FccSettings;
+  // Settings written before a key existed read it from the starter, key by key.
+  settings.shocks = { ...STARTER_SHOCKS, ...((state.shocks as Partial<ShockParameters> | undefined) ?? {}) };
+  const stored = (state.gates as GateTemplate[] | undefined) ?? [];
+  settings.gates = starterGates().map((gate) => stored.find((entry) => entry.key === gate.key) ?? gate);
   return { settings, source: 'ACCOUNT', version: Number(state.version), recordedBy: String(state.recordedBy), recordedAt: String(state.recordedAt), ...base };
 }
 
@@ -151,6 +239,50 @@ function subset<T extends string>(value: unknown, field: string, allowed: readon
     if (!out.includes(key)) out.push(key);
   }
   return out;
+}
+
+function shocksOf(value: unknown, current: ShockParameters): ShockParameters {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) invalid('shocks', 'An object of shock parameters');
+  const input = value as Record<string, unknown>;
+  const next = { ...current };
+  for (const key of Object.keys(input)) {
+    const range = SHOCK_RANGES[key as keyof ShockParameters];
+    if (!range) invalid(`shocks.${key}`, `Not a shock parameter: one of ${Object.keys(SHOCK_RANGES).join(', ')}`);
+    next[key as keyof ShockParameters] = numberIn(input[key], `shocks.${key}`, range[0], range[1], range[2]);
+  }
+  return next;
+}
+
+/** A partial list of gates, each by key, merged onto the template in force. */
+function gatesOf(value: unknown, current: GateTemplate[]): GateTemplate[] {
+  if (!Array.isArray(value)) invalid('gates', 'A list of gates, each by key');
+  const next = current.map((gate) => ({ ...gate, limits: { ...gate.limits }, approverRoles: [...gate.approverRoles] }));
+  value.forEach((raw: unknown, index: number) => {
+    const entry = (raw ?? {}) as Record<string, unknown>;
+    const key = oneOf(entry.key, `gates[${index}].key`, GATE_KEYS);
+    const gate = next.find((candidate) => candidate.key === key)!;
+    if (entry.active !== undefined) {
+      if (typeof entry.active !== 'boolean') invalid(`gates[${index}].active`, 'true or false');
+      gate.active = entry.active;
+    }
+    if (entry.limits !== undefined) {
+      if (!entry.limits || typeof entry.limits !== 'object' || Array.isArray(entry.limits)) invalid(`gates[${index}].limits`, 'An object of limits');
+      for (const [name, limit] of Object.entries(entry.limits as Record<string, unknown>)) {
+        const kind = GATE_LIMITS[key][name];
+        const field = `gates[${index}].limits.${name}`;
+        if (!kind) invalid(field, Object.keys(GATE_LIMITS[key]).length ? `Not a limit of this gate: one of ${Object.keys(GATE_LIMITS[key]).join(', ')}` : 'This gate is approved by a person and takes no limits');
+        if (limit === null) gate.limits[name] = null;
+        else if (kind === 'rating') gate.limits[name] = oneOf(limit, field, BUYER_RATINGS.filter((rating) => rating !== 'UNACCEPTABLE'));
+        else gate.limits[name] = numberIn(limit, field, 0, kind === 'count' ? 100 : 1000, kind === 'count');
+      }
+    }
+    if (entry.approverRoles !== undefined) {
+      const roles = subset(entry.approverRoles, `gates[${index}].approverRoles`, ALL_ROLES.filter((role) => !OPERATOR_ONLY_ROLES.includes(role) && role !== 'VIEWER' && role !== 'SUPPLIER'));
+      if (roles.length === 0) invalid(`gates[${index}].approverRoles`, 'At least one role must be able to approve the gate');
+      gate.approverRoles = roles;
+    }
+  });
+  return next;
 }
 
 /**
@@ -189,6 +321,12 @@ export function writeSettings(ctx: EngineContext, input: Record<string, unknown>
   if (input.noGoClauses !== undefined) next.noGoClauses = subset(input.noGoClauses, 'noGoClauses', NO_GO_KEYS);
   if (input.hiddenLenses !== undefined) next.hiddenLenses = subset(input.hiddenLenses, 'hiddenLenses', LENSES);
   if (input.staleCtcDays !== undefined) next.staleCtcDays = numberIn(input.staleCtcDays, 'staleCtcDays', 1, 90, true);
+  if (input.shocks !== undefined) next.shocks = shocksOf(input.shocks, next.shocks);
+  if (input.gates !== undefined) next.gates = gatesOf(input.gates, next.gates);
+  if (input.gatesEnforced !== undefined) {
+    if (typeof input.gatesEnforced !== 'boolean') invalid('gatesEnforced', 'true or false');
+    next.gatesEnforced = input.gatesEnforced;
+  }
   if (input.outsideReviewer !== undefined) {
     if (input.outsideReviewer === null) next.outsideReviewer = null;
     else {
