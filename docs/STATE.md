@@ -44422,7 +44422,8 @@ chart.
 ## 2026-12 Stress tests, what-if, sign-off gates and alerts
 
 The Financial Control Centre's stress tests, what-if, the seven sign-off gates
-before a tender is released, and its eight alert rules. Code:
+before a tender is released, and its eight alert rules (a ninth, `AGENT_CAP`,
+came later with the agent). Code:
 `backend/src/domain/fcc/` — `scenarios.ts` (the six shocks as pure transforms
 over the forecast movements), `stress.ts` (runs, fixes, sign-off), `whatif.ts`,
 `gates.ts`, `alerts.ts`. Screen panels: `frontend/pages/fccpanels.js`, loaded
