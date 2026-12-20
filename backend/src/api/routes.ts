@@ -390,6 +390,9 @@ import { replayProject, replayTimeline } from '../goldenthread/replay.ts';
 import { visiblePage } from '../goldenthread/visibility.ts';
 import * as contractAcceptance from '../domain/contractacceptance.ts';
 import * as riskDashboard from '../domain/commercialrisk/dashboard.ts';
+import * as fccEngine from '../domain/fcc/engine.ts';
+import * as fccRegisters from '../domain/fcc/registers.ts';
+import * as fccSettings from '../domain/fcc/settings.ts';
 import * as riskForecasts from '../domain/commercialrisk/forecasts.ts';
 import * as riskOpportunity from '../domain/commercialrisk/opportunity.ts';
 import * as riskChanges from '../domain/commercialrisk/changes.ts';
@@ -1031,6 +1034,17 @@ function consolidationScope(platform: Platform, ctx: RequestContext, roles: read
   requireGroupRole(platform, actor, groupId, roles);
   const group = groupOf(platform, groupId);
   return { actor, groupId, scope: { groupId, groupName: group.displayName, companies: group.costCentres.map((centre) => ({ tenantId: centre.tenantId, name: platform.tenant(centre.tenantId).legalName })) } };
+}
+
+/**
+ * The company context for a Financial Control Centre route: the tenant gate,
+ * then the paid-package gate. The centre is part of every paid package; the
+ * trial is refused with FCC_NEEDS_PAID_PACKAGE before anything is read or written.
+ */
+function fccContext(platform: Platform, ctx: RequestContext) {
+  const company = tenantContext(platform, ctx);
+  fccSettings.requirePaid(platform, company);
+  return company;
 }
 
 function tenantContext(platform: Platform, ctx: RequestContext) {
@@ -16292,6 +16306,328 @@ export const ROUTES: Route[] = [
     schema: { type: 'object', properties: {}, additionalProperties: false },
     handler: (platform, ctx) => riskDashboard.takeSnapshot(tenantContext(platform, ctx)),
   },
+  // --- The Financial Control Centre (`domain/fcc/`) -------------------------------------
+  {
+    method: 'GET',
+    pattern: '/v1/fcc/summary',
+    readOnly: true,
+    description: 'The Financial Control Centre: eight lens tiles at the business, a portfolio or a project, each with its headline, colour, change since the last snapshot and 13-week sparkline',
+    handler: (platform, ctx) => fccEngine.summary(platform, fccContext(platform, ctx), fccEngine.parseQuery(ctx.query)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/fcc/lens/:lens',
+    readOnly: true,
+    description: "One lens of the Financial Control Centre: every metric at the scope, the breakdown by child scope worst first, and the lens's chart series",
+    handler: (platform, ctx) => fccEngine.lensView(platform, fccContext(platform, ctx), String(ctx.params.lens), fccEngine.parseQuery(ctx.query)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/fcc/lens/:lens/records',
+    readOnly: true,
+    description: 'The records behind one metric of a lens, by scope and bucket, a page at a time (at most 500)',
+    handler: (platform, ctx) =>
+      fccEngine.lensRecords(platform, fccContext(platform, ctx), String(ctx.params.lens), fccEngine.parseQuery(ctx.query), {
+        metric: ctx.query.get('metric'),
+        bucket: ctx.query.get('bucket'),
+        cursor: ctx.query.get('cursor'),
+        limit: ctx.query.get('limit'),
+      }),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/fcc/league',
+    readOnly: true,
+    description: 'Projects or portfolios ranked on one metric, worst first',
+    handler: (platform, ctx) => fccEngine.league(platform, fccContext(platform, ctx), fccEngine.parseQuery(ctx.query), ctx.query.get('metric')),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/fcc/portfolios',
+    readOnly: true,
+    description: "The Financial Control Centre's portfolio groupings: the company's own and its structure portfolios, with the projects in each",
+    handler: (platform, ctx) => fccEngine.portfolioList(platform, fccContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fcc/portfolios',
+    description: 'Create a portfolio grouping by sector, region, client, framework, entity or a custom list, or revise one by id',
+    schema: {
+      type: 'object',
+      required: ['name', 'type', 'rule'],
+      properties: {
+        id: { type: 'string', maxLength: 120 },
+        name: { type: 'string', maxLength: 120 },
+        type: { type: 'string', enum: [...fccSettings.PORTFOLIO_TYPES] },
+        archived: { type: 'boolean' },
+        rule: {
+          type: 'object',
+          properties: {
+            sectors: { type: 'array', maxItems: 50, items: { type: 'string', maxLength: 200 } },
+            continentCodes: { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 10 } },
+            countryCodes: { type: 'array', maxItems: 300, items: { type: 'string', maxLength: 10 } },
+            clients: { type: 'array', maxItems: 200, items: { type: 'string', maxLength: 200 } },
+            projectIds: { type: 'array', maxItems: 1000, items: { type: 'string', maxLength: 120 } },
+            structurePortfolioIds: { type: 'array', maxItems: 200, items: { type: 'string', maxLength: 120 } },
+          },
+          additionalProperties: false,
+        },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fccSettings.savePortfolio(fccContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/fcc/settings',
+    readOnly: true,
+    description: 'The Financial Control Centre settings in force, or the starter template where none are set',
+    handler: (platform, ctx) => fccSettings.readSettings(fccContext(platform, ctx)),
+  },
+  {
+    method: 'PUT',
+    pattern: '/v1/fcc/settings',
+    description: 'Change the Financial Control Centre settings; the first change says how the business is set up',
+    schema: {
+      type: 'object',
+      properties: {
+        structure: { type: 'string', enum: [...fccSettings.STRUCTURES] },
+        lossAbsorbingCapitalMinor: { type: ['integer', 'null'], minimum: 0 },
+        lossAbsorbingCapitalBasis: { type: 'string', maxLength: 1000 },
+        cashFloorWeeks: { type: 'number', minimum: 0, maximum: 52 },
+        supplierPaymentDays: { type: 'integer', minimum: 0, maximum: 365 },
+        pursuitDivisor: { type: 'number', minimum: 0.5, maximum: 100 },
+        targetMarginPercent: { type: ['number', 'null'], minimum: 0, maximum: 99 },
+        rechargeRatePercent: { type: ['number', 'null'], minimum: 0, maximum: 100 },
+        noGoClauses: { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 60 } },
+        hiddenLenses: { type: 'array', maxItems: 8, items: { type: 'string', maxLength: 60 } },
+        outsideReviewer: { type: ['object', 'null'], properties: { name: { type: 'string', maxLength: 200 }, email: { type: 'string', maxLength: 320 } }, additionalProperties: false },
+        // Checked by the domain rather than enumerated here, so that EXTENDED is
+        // refused with the reason (settled decision 8) rather than a bare enum error.
+        autonomy: { type: 'string', maxLength: 20 },
+        staleCtcDays: { type: 'integer', minimum: 1, maximum: 90 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fccSettings.writeSettings(fccContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/fcc/thresholds',
+    readOnly: true,
+    description: "Every Financial Control Centre metric's threshold in force, starter or the account's own",
+    handler: (platform, ctx) => fccSettings.thresholdRules(fccContext(platform, ctx)),
+  },
+  {
+    method: 'PUT',
+    pattern: '/v1/fcc/thresholds',
+    description: "Override one metric's threshold; every change is kept",
+    schema: {
+      type: 'object',
+      required: ['metricId', 'green'],
+      properties: {
+        metricId: { type: 'string', maxLength: 80 },
+        green: { type: ['number', 'null'] },
+        amber: { type: ['number', 'null'] },
+        upper: { type: ['number', 'null'] },
+        reason: { type: 'string', maxLength: 1000 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fccSettings.setThreshold(fccContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/fcc/snapshots',
+    readOnly: true,
+    description: 'The weekly Financial Control Centre snapshots, newest first',
+    handler: (platform, ctx) => fccEngine.snapshotList(platform, fccContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fcc/snapshots',
+    description: "Freeze this week's Financial Control Centre at every level and scope (once per ISO week; the sweep takes it on Monday morning if nobody does)",
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => fccEngine.takeFccSnapshot(platform, fccContext(platform, ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/fcc/cost-rates',
+    readOnly: true,
+    description: 'The cost rates time is priced at, by role and effective date',
+    handler: (platform, ctx) => fccRegisters.costRates(fccContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fcc/cost-rates',
+    description: 'Record the cost rate of a role from a date',
+    schema: {
+      type: 'object',
+      required: ['role', 'costRateMinorPerHour', 'effectiveFrom'],
+      properties: { role: { type: 'string', maxLength: 120 }, entity: { type: 'string', maxLength: 200 }, costRateMinorPerHour: { type: 'integer', minimum: 1 }, effectiveFrom: { type: 'string', maxLength: 10 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fccRegisters.recordCostRate(fccContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/fcc/time',
+    readOnly: true,
+    description: "Everybody's recorded time, for those who read commercial costs; filter by person or project",
+    handler: (platform, ctx) =>
+      fccRegisters.timeRegister(fccContext(platform, ctx), { ...(ctx.query.get('personId') ? { personId: ctx.query.get('personId')! } : {}), ...(ctx.query.get('projectId') ? { projectId: ctx.query.get('projectId')! } : {}) }),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/fcc/time/mine',
+    readOnly: true,
+    description: 'The time I have recorded',
+    handler: (platform, ctx) => fccRegisters.myTime(fccContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fcc/time',
+    description: 'Record time: my own, or somebody else\'s with BUDGET_COST update. Priced at the cost rate in force for the role on the day',
+    schema: {
+      type: 'object',
+      required: ['role', 'date', 'hours'],
+      properties: {
+        personId: { type: 'string', maxLength: 120 },
+        projectId: { type: ['string', 'null'], maxLength: 120 },
+        role: { type: 'string', maxLength: 120 },
+        date: { type: 'string', maxLength: 10 },
+        hours: { type: 'number', minimum: 0.25, maximum: 24 },
+        billable: { type: 'boolean' },
+        recoveryRoute: { type: 'string', enum: [...fccRegisters.RECOVERY_ROUTES] },
+        note: { type: 'string', maxLength: 1000 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => {
+      const company = fccContext(platform, ctx);
+      return fccRegisters.recordTime(company, body(ctx), (id) => platform.users(company.tenantId).some((user) => user.id === id && user.status === 'ACTIVE'));
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fcc/time/:entryId/amend',
+    description: 'Amend a time entry, with the reason; the earlier version is kept',
+    schema: {
+      type: 'object',
+      required: ['reason'],
+      properties: {
+        projectId: { type: ['string', 'null'], maxLength: 120 },
+        role: { type: 'string', maxLength: 120 },
+        date: { type: 'string', maxLength: 10 },
+        hours: { type: 'number', minimum: 0.25, maximum: 24 },
+        billable: { type: 'boolean' },
+        recoveryRoute: { type: 'string', enum: [...fccRegisters.RECOVERY_ROUTES] },
+        note: { type: 'string', maxLength: 1000 },
+        reason: { type: 'string', maxLength: 1000 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fccRegisters.amendTime(fccContext(platform, ctx), String(ctx.params.entryId), body(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fcc/time/:entryId/withdraw',
+    description: 'Withdraw a time entry, with the reason; it stays on the record',
+    schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => fccRegisters.withdrawTime(fccContext(platform, ctx), String(ctx.params.entryId), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/fcc/prelims',
+    readOnly: true,
+    description: 'The preliminary lines: budget, recovered, spent, weeks planned and actual, extensions submitted',
+    handler: (platform, ctx) => fccRegisters.prelimRegister(fccContext(platform, ctx), ctx.query.get('projectId') ?? undefined),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fcc/prelims',
+    description: 'Record a preliminary line on a project, or revise one by id',
+    schema: {
+      type: 'object',
+      required: ['projectId', 'item', 'basis', 'budgetMinor'],
+      properties: {
+        id: { type: 'string', maxLength: 120 },
+        projectId: { type: 'string', maxLength: 120 },
+        item: { type: 'string', maxLength: 200 },
+        basis: { type: 'string', enum: [...fccRegisters.PRELIM_BASES] },
+        budgetMinor: { type: 'integer', minimum: 0 },
+        recoveredToDateMinor: { type: 'integer', minimum: 0 },
+        spendToDateMinor: { type: 'integer', minimum: 0 },
+        weeksPlanned: { type: 'number', minimum: 0, maximum: 1000 },
+        weeksActual: { type: 'number', minimum: 0, maximum: 1000 },
+        namedRoleAllowance: { type: ['object', 'null'], properties: { role: { type: 'string', maxLength: 120 }, hours: { type: 'number', minimum: 0 } }, additionalProperties: false },
+        eotSubmitted: { type: 'boolean' },
+        eotReference: { type: 'string', maxLength: 200 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fccRegisters.setPrelimLine(fccContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/fcc/contract-terms',
+    readOnly: true,
+    description: 'The contract term register: no-go terms and their status, mitigation and source',
+    handler: (platform, ctx) => fccRegisters.contractTermRegister(fccContext(platform, ctx), ctx.query.get('projectId') ?? undefined),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fcc/contract-terms',
+    description: 'Register a contract term on a project, or revise one by id',
+    schema: {
+      type: 'object',
+      required: ['projectId', 'clauseType', 'valueText'],
+      properties: {
+        id: { type: 'string', maxLength: 120 },
+        projectId: { type: 'string', maxLength: 120 },
+        clauseType: { type: 'string', enum: [...fccSettings.NO_GO_KEYS, 'OTHER'] },
+        otherText: { type: 'string', maxLength: 400 },
+        clauseRef: { type: 'string', maxLength: 200 },
+        valueText: { type: 'string', maxLength: 1000 },
+        valueMinor: { type: ['integer', 'null'], minimum: 0 },
+        capPercent: { type: ['number', 'null'], minimum: 0, maximum: 1000 },
+        noGo: { type: 'boolean' },
+        mitigation: { type: 'string', maxLength: 2000 },
+        status: { type: 'string', enum: [...fccRegisters.TERM_STATUSES] },
+        source: { type: 'string', enum: [...fccRegisters.TERM_SOURCES] },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fccRegisters.setContractTerm(fccContext(platform, ctx), body(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/fcc/commitments',
+    readOnly: true,
+    description: 'Future commitments: leases, tax, loans, claims and others, with their dates and likelihood',
+    handler: (platform, ctx) => fccRegisters.commitmentRegister(fccContext(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fcc/commitments',
+    description: 'Record a future commitment, or revise one by id',
+    schema: {
+      type: 'object',
+      required: ['kind', 'amountMinor', 'note'],
+      properties: {
+        id: { type: 'string', maxLength: 120 },
+        kind: { type: 'string', enum: [...fccRegisters.COMMITMENT_KINDS] },
+        projectId: { type: ['string', 'null'], maxLength: 120 },
+        amountMinor: { type: 'integer', minimum: 1 },
+        dueDate: { type: ['string', 'null'], maxLength: 10 },
+        probabilityPercent: { type: 'number', minimum: 0, maximum: 100 },
+        note: { type: 'string', maxLength: 1000 },
+        status: { type: 'string', enum: [...fccRegisters.COMMITMENT_STATUSES] },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fccRegisters.setCommitment(fccContext(platform, ctx), body(ctx)),
+  },
   {
     method: 'GET',
     pattern: '/v1/commercial-risk/financial-position',
@@ -16344,6 +16680,7 @@ export const ROUTES: Route[] = [
         issuer: { type: 'string', maxLength: 200 },
         amountMinor: { type: 'integer', minimum: 1 },
         cashCollateralMinor: { type: 'integer', minimum: 0 },
+        onDemand: { type: 'boolean' },
         issuedOn: { type: 'string', maxLength: 10 },
         expiresOn: { type: 'string', maxLength: 10 },
       },

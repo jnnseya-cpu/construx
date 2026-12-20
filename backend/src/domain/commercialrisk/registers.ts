@@ -133,6 +133,12 @@ export type BondGuarantee = {
   cashCollateralMinor: number;
   /** A parent company guarantee is the group's promise, not a draw on the bonding facility. */
   usesFacility: boolean;
+  /**
+   * Whether the beneficiary may call it on demand, without proving default.
+   * Absent where nobody has said — unknown, never assumed conditional. The
+   * Financial Control Centre treats an on-demand bond as a no-go term.
+   */
+  onDemand?: boolean;
   issuedOn: string;
   expiresOn?: string;
   status: 'ACTIVE' | 'RELEASED';
@@ -152,6 +158,7 @@ export function recordBond(
     issuer: string;
     amountMinor: number;
     cashCollateralMinor?: number;
+    onDemand?: boolean;
     issuedOn: string;
     expiresOn?: string;
   },
@@ -181,6 +188,7 @@ export function recordBond(
     amountMinor,
     cashCollateralMinor,
     usesFacility: kind !== 'PARENT_COMPANY_GUARANTEE',
+    ...(typeof input.onDemand === 'boolean' ? { onDemand: input.onDemand } : {}),
     issuedOn,
     ...(expiresOn ? { expiresOn } : {}),
     status: 'ACTIVE',

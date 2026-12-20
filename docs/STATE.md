@@ -44110,3 +44110,189 @@ environment's proxy).
 **Not verified, stated.** Nothing has been sent to HMRC. Nothing on the
 screen claims HMRC recognises CONSTRUX; the screen repeats that HMRC lists
 software only after its own tests.
+
+## 2026-12 The Financial Control Centre — engine, registers and the eight lenses
+
+The core of the Financial Control Centre from the uploaded product
+specification: the engine, the settings, the threshold catalogue, the registers
+nothing else holds, and all eight lenses at project, portfolio and business
+level. It is part of **every paid package**, not an add-on. Code:
+`backend/src/domain/fcc/` — `catalogue.ts` (the metrics, their roll-up rules
+and the one RAG judge), `settings.ts` (the paid gate, settings, thresholds,
+portfolios), `registers.ts`, `facts.ts` (the readers), `forecast.ts` (the
+13-week movements and curve), `lenses.ts`, `engine.ts` (roll-up, summary,
+lens, records, league, snapshots). API client: `frontend/lib/fccapi.js`.
+Tests: `backend/tests/fcc.test.ts`.
+
+**Built in a later pass:** the stress tests, what-if, the sign-off gates,
+alerts, exports, the screen, the agent and the group-consolidated view. They
+read this engine — `buildModel`, `forecastContext` and `baseCurve` are the
+entry points. Until then nothing in the navigation opens the centre, and
+`fccapi.js` has no screen importing it.
+
+**Deliberate divergence from the specification's stack.** The specification
+names `/api/v1/fcc`, React, ECharts, Postgres materialised views, Redis and a
+job queue. The settled zero-dependency stack replaces them:
+- the routes are `/v1/fcc/...`, like every other route;
+- figures are computed per request from the ledger;
+- the weekly snapshot is an event on the ledger, taken by the commercial-risk sweep.
+
+**Who sees it.**
+- The trial package is refused with `FCC_NEEDS_PAID_PACKAGE` (402). A package
+  granted free (the demonstration, a covered group member), or a company the
+  add-on exemption treats as free, counts as paid.
+- Opening the centre needs BUDGET_COST read.
+- Every figure is read through its own source's commercial-L3 check. An
+  executive or a viewer opens it and sees each figure **WITHHELD** with the
+  reason, never zero and never a refused page.
+- A project the identity cannot reach is listed under `withheld` and left out
+  of every roll-up.
+- Absent data is NO_DATA, and the reason names what is missing (for example
+  "No bonds or facilities recorded — add one").
+
+**Settings** (`FccSettings`, one per company, versioned, `FCC_SETTINGS_SET`).
+- The first write must answer "How is your business set up?": sole trader,
+  company, partnership or LLP. Until then the starter template applies and the
+  summary says so (`settingsSource`).
+- The settings are:
+  - `cashFloorWeeks` 4, `supplierPaymentDays` 30, `pursuitDivisor` 3, `staleCtcDays` 7;
+  - `targetMarginPercent` and `rechargeRatePercent`, both unset until set;
+  - the eleven no-go clauses, all on by default;
+  - `hiddenLenses` and `outsideReviewer`;
+  - autonomy ASSIST or STANDARD.
+- EXTENDED autonomy is refused, `FCC_AUTONOMY_NOT_PERMITTED`, citing settled
+  decision 8.
+- Loss-absorbing capital is, in order:
+  1. the finance-approved loss capital on a KNOWN funding capacity;
+  2. else the owner's own figure, which needs a written basis;
+  3. else NO_DATA.
+
+  The source is always returned.
+- Changing settings needs BUDGET_COST approval at L3 and a person.
+
+**Thresholds.**
+- `catalogue.ts` is the one source: 50 metrics, each with a formula, unit,
+  roll-up rule, direction, starter threshold and calculation version.
+- `FccThresholdRule` holds a company's override per metric: versioned, never
+  overwritten in place, and refused on a trend metric or a disordered bound.
+- One function, `judge`, colours every figure. Some bounds are read from the
+  scope (the tender margin, the supplier payment days, the cash floor, the
+  profit floor). Where the scope lacks one, the other bound applies; with
+  neither, there is no colour, and never a guessed green.
+
+**Registers** (each on the governance record, one event per change, versioned):
+- **Cost rates** (`FccCostRate`) — none pre-filled. Resolution: the latest
+  effective on or before the date; a named entity's rate is preferred; on a
+  tie, the later recorded wins.
+- **Time** (`FccTimeEntry`, own routes only):
+  - Own time can be recorded by anyone. Recording for somebody else needs
+    BUDGET_COST update.
+  - Hours go in quarter-hour steps, with at most 24 a day per person across
+    entries (`FCC_DAY_OVER_24_HOURS`).
+  - The rate is fixed at write time; an entry with no rate is refused with
+    `FCC_NO_COST_RATE`.
+  - An amendment needs a reason and is re-priced. Withdrawal keeps the entry.
+- **Preliminary lines** (`FccPrelimLine`): time, fixed or quantity; weeks
+  planned and actual; a named-role allowance; an extension of time with its
+  reference.
+- **Contract terms** (`FccContractTerm`): a no-go clause or other; a clause
+  reference, so a clause-library finding is not counted twice.
+- **Future commitments** (`FccCommitment`): lease, tax, loan, claim or other,
+  dated or undated, with a probability.
+- **Portfolios** (`FccPortfolio`): by sector, region, client, project list or
+  structure portfolio; archivable.
+- **Bonds** gained `onDemand` (yes / no / not stated) on the existing bond
+  register and its form.
+
+**The eight lenses**:
+- working capital;
+- cash collection;
+- profitability;
+- bonding;
+- contractual risk;
+- preliminaries;
+- unbillable time;
+- future liabilities.
+
+Each metric is rolled up by its catalogue rule, never by averaging:
+- **ratios** are recomputed from summed numerators and denominators;
+- **peak funding** is recomputed on the combined weekly curve (two projects a
+  week apart need one peak, not the sum of two);
+- the **loss tests** divide summed losses by the loss-absorbing capital;
+- **single-project loss** takes the worst project.
+
+Every figure carries:
+- its numerator, denominator, threshold, rule source and version;
+- its formula, calculation version and source records (capped at 50, with the
+  full count);
+- above a project, coverage counts.
+
+**Snapshots** (`FccSnapshot`).
+- Every metric at every scope is frozen once per ISO week, with its
+  calculation versions.
+- A snapshot is never replaced: asking again returns the one taken.
+- The commercial-risk sweep takes it on the first run from Monday 06:00
+  Europe/London (read through `Intl`), for every paid company with a project.
+  A trial company is passed over, not reported as a failure.
+- `period=<snapshot id>` serves the frozen figures.
+- Tiles compare with the previous snapshot and carry a 13-week sparkline.
+
+**Routes.**
+- Reads: GET `/v1/fcc/summary`, `/v1/fcc/lens/:lens`, `/v1/fcc/lens/:lens/records`
+  and `/v1/fcc/league`.
+- Grouping and thresholds:
+  - GET/POST `/v1/fcc/portfolios`;
+  - GET/PUT `/v1/fcc/settings` and `/v1/fcc/thresholds`;
+  - GET/POST `/v1/fcc/snapshots`.
+- Registers:
+  - GET/POST `/v1/fcc/cost-rates`, `/v1/fcc/prelims`, `/v1/fcc/contract-terms`
+    and `/v1/fcc/commitments`;
+  - GET/POST `/v1/fcc/time`, GET `/v1/fcc/time/mine`, POST
+    `/v1/fcc/time/:entryId/amend` and `/v1/fcc/time/:entryId/withdraw`.
+- Query parameters: `level`, `scope`, `period` (week, month, quarter, ytd,
+  `custom:A..B`, a snapshot id), `scenario` (forecast or actual), `compare`,
+  `status` (pipeline, live, defects, closed) and `tags` (`key:value`).
+- Eleven event types and nine entity types are added. All are commercial L3
+  on BUDGET_COST, except time, which is served only by its own routes.
+
+**Deviations from the specification, and why:**
+- **Status group.** It comes from the lifecycle state once the award gate has
+  moved it. Before that, it comes from the phase, as the commercial-risk
+  dashboard's does: a project that joined already on site never passes the
+  award gate here.
+- **Period.** It moves only the flow figures (time). Positions are as at today.
+- **Actual scenario.** It changes only the margin, to certified less cost to
+  date over certified.
+- **Ageing.** The ageing ladder is split into two metrics (61–90 days and over
+  90 days past the final date for payment), plus a ladder for the chart.
+- **Retention receivable.** It is computed from upstream certificates, because
+  the existing retention position sums both directions (reported below).
+- **Peak funding** is the projects' requirement. The business curve adds
+  overhead and opening cash for the floor.
+- **Overdue amounts.** Overdue payments fall in week 1. Overdue receipts are
+  listed, not forecast.
+- **Business overhead.** The weekly overhead (monthly × 12 ÷ 52) is left out
+  when the cash plan already carries overhead in the horizon.
+- **Cost forecast fallback.** Without a cost-to-complete forecast, the forecast
+  margin uses the reported forecast's cost.
+- **Pipeline bonds** count across every reachable pipeline project, whatever
+  the status filter.
+- **No-go count.** It includes clause-library walk-away findings not yet
+  registered. A role without legal clearance gets the count from the register
+  and the tender review, and the reason says so.
+- **Sole trader.** The structure portfolio is not shown. Groupings the company
+  creates are.
+
+**What is partial:**
+- **The intercompany rate check is always NO_DATA.** The recharge's cost sits
+  in the sister company's books, which this company cannot read.
+- **No manager reads a team's time.** The platform has no line-manager
+  relation, so a person reads their own time and BUDGET_COST read at L3 reads
+  everybody's.
+- **One legal entity per tenancy.** The ENTITY portfolio type groups by rule,
+  not by a separate legal entity.
+
+**Reported, not fixed:** `retentionPosition` (`backend/src/domain/retention.ts`)
+computes `heldMinor` from every payment certificate on the project, whatever
+its contract or direction. A project with a subcontract therefore overstates
+the retention held on the main contract. The centre does not read that figure.

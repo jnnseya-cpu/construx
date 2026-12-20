@@ -929,10 +929,11 @@ export async function commercialRisk(root) {
           { name: 'issuer', label: 'Issued by', type: 'text', required: true },
           { name: 'amount', label: 'Amount (£)', type: 'number', step: '0.01', required: true },
           { name: 'collateral', label: 'Cash held against it (£)', type: 'number', step: '0.01', value: 0, required: false },
+          { name: 'onDemand', label: 'Callable on demand?', type: 'select', options: [{ value: '', label: 'Not stated' }, { value: 'yes', label: 'Yes — on demand' }, { value: 'no', label: 'No — conditional on default' }], required: false },
           { name: 'issuedOn', label: 'Issued on', type: 'date', value: today(), required: true },
           { name: 'expiresOn', label: 'Expires on', type: 'date', required: false },
         ],
-        transform: (values) => ({ kind: values.kind, reference: values.reference, ...(values.projectId ? { projectId: values.projectId } : {}), beneficiary: values.beneficiary, issuer: values.issuer, amountMinor: toMinor(values.amount), cashCollateralMinor: toMinor(values.collateral || 0), issuedOn: values.issuedOn, ...(values.expiresOn ? { expiresOn: values.expiresOn } : {}) }),
+        transform: (values) => ({ kind: values.kind, reference: values.reference, ...(values.projectId ? { projectId: values.projectId } : {}), beneficiary: values.beneficiary, issuer: values.issuer, amountMinor: toMinor(values.amount), cashCollateralMinor: toMinor(values.collateral || 0), ...(values.onDemand ? { onDemand: values.onDemand === 'yes' } : {}), issuedOn: values.issuedOn, ...(values.expiresOn ? { expiresOn: values.expiresOn } : {}) }),
       }),
     buyer: () =>
       run({

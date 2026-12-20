@@ -566,6 +566,17 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   StressTest: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
   ExecutiveDashboardSnapshot: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
   FundingEscalation: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
+  // The Financial Control Centre. A person's time is personal: read through
+  // its own routes, which show it to that person and to commercial-L3 readers.
+  FccSettings: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
+  FccThresholdRule: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
+  FccPortfolio: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
+  FccCostRate: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
+  FccTimeEntry: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3', ownRoutesOnly: true },
+  FccPrelimLine: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
+  FccContractTerm: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
+  FccCommitment: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
+  FccSnapshot: { area: 'BUDGET_COST', sensitivity: 'COMMERCIAL_L3' },
   // The reading of the tender documents. Legal-L4: it carries the executed
   // contract wording verbatim, which is the same sensitivity as the contract.
   TenderReview: { area: 'ESTIMATE_TENDER', sensitivity: 'LEGAL_L4' },

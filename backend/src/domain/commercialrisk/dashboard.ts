@@ -233,7 +233,8 @@ function attempt(key: string, read: () => Reading): Reading {
   }
 }
 
-function contractValueOf(ctx: EngineContext): number | null {
+/** The executed contract sum plus agreed variations, or null where no contract is executed. Shared with the Financial Control Centre. */
+export function contractValueOf(ctx: EngineContext): number | null {
   const contract = ctx.ledger
     .list(ctx.projectId, 'Contract')
     .filter((record) => record.state.status === 'EXECUTED')

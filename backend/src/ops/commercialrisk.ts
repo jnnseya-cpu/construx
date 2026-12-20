@@ -10,6 +10,8 @@ import { raiseIssue } from '../domain/commercialrisk/issues.ts';
 import { collateralPositionsOf } from '../domain/commercialrisk/collateral.ts';
 import { expireReservations, reservations, releaseEvaluationOf } from '../domain/commercialrisk/liquidity.ts';
 import type { Facility } from '../domain/commercialrisk/facilities.ts';
+import { snapshotDue, takeFccSnapshot } from '../domain/fcc/engine.ts';
+import { DomainError } from '../core/errors.ts';
 import { liveProjects } from '../domain/structure.ts';
 import { lookupEventType } from '../goldenthread/eventTypes.ts';
 import type { GoldenThreadEvent } from '../goldenthread/types.ts';
@@ -50,7 +52,7 @@ import { PLATFORM_TENANT_ID, type Platform } from '../platform.ts';
 export const COMMERCIAL_RISK_ACTOR = 'system:commercial-risk';
 const DIRECTOR_ROLES = ['OWNER', 'EXECUTIVE', 'ENTERPRISE_ADMIN', 'PROJECT_DIRECTOR', 'COMMERCIAL_MANAGER'];
 /** Written by the evaluation itself, so they never trigger another one. */
-const OWN_EVENTS = new Set(['FUNDING_SHORTFALL_ESCALATED', 'FUNDING_SHORTFALL_CLEARED', 'PROJECT_LOSS_ESCALATED', 'PROJECT_LOSS_CLEARED', 'EXECUTIVE_DASHBOARD_TAKEN']);
+const OWN_EVENTS = new Set(['FUNDING_SHORTFALL_ESCALATED', 'FUNDING_SHORTFALL_CLEARED', 'PROJECT_LOSS_ESCALATED', 'PROJECT_LOSS_CLEARED', 'EXECUTIVE_DASHBOARD_TAKEN', 'FCC_SNAPSHOT_TAKEN']);
 
 export type EscalationOutcome = { tenantId: string; kind: 'FUNDING' | 'LOSS'; projectId?: string; action: 'OPENED' | 'CLEARED'; recipients: number };
 
@@ -328,7 +330,7 @@ export async function evaluateTenant(platform: Platform, tenantId: string, proje
   return outcomes;
 }
 
-export type SweepOutcome = { at: string; tenants: number; snapshots: string[]; escalations: EscalationOutcome[]; overdueChanges: number; closeoutReminders: number; scenarioAlerts: number; collateralAlerts: number; reservationsExpired: number; reservationsRetained: number; failures: Array<{ tenantId: string; because: string }> };
+export type SweepOutcome = { at: string; tenants: number; snapshots: string[]; fccSnapshots: string[]; escalations: EscalationOutcome[]; overdueChanges: number; closeoutReminders: number; scenarioAlerts: number; collateralAlerts: number; reservationsExpired: number; reservationsRetained: number; failures: Array<{ tenantId: string; because: string }> };
 
 let last: SweepOutcome | undefined;
 let timer: NodeJS.Timeout | undefined;
@@ -348,7 +350,7 @@ function tenantsInScope(platform: Platform): string[] {
 export async function sweepCommercialRisk(platform: Platform, now = new Date()): Promise<SweepOutcome> {
   const day = now.toISOString().slice(0, 10);
   const week = isoWeek(day);
-  const outcome: SweepOutcome = { at: now.toISOString(), tenants: 0, snapshots: [], escalations: [], overdueChanges: 0, closeoutReminders: 0, scenarioAlerts: 0, collateralAlerts: 0, reservationsExpired: 0, reservationsRetained: 0, failures: [] };
+  const outcome: SweepOutcome = { at: now.toISOString(), tenants: 0, snapshots: [], fccSnapshots: [], escalations: [], overdueChanges: 0, closeoutReminders: 0, scenarioAlerts: 0, collateralAlerts: 0, reservationsExpired: 0, reservationsRetained: 0, failures: [] };
   for (const tenantId of tenantsInScope(platform)) {
     await new Promise<void>((resolve) => setImmediate(resolve));
     try {
@@ -367,8 +369,35 @@ export async function sweepCommercialRisk(platform: Platform, now = new Date()):
       outcome.failures.push({ tenantId, because: error instanceof Error ? error.message : String(error) });
     }
   }
+  await sweepFccSnapshots(platform, now, outcome);
   last = outcome;
   return outcome;
+}
+
+/**
+ * The Financial Control Centre's weekly snapshot, for every paid company with a
+ * project: taken on the first sweep from Monday 06:00 Europe/London if that ISO
+ * week has none. Every paid package has the centre, so this does not wait for
+ * the company to use the commercial-risk module. A company on the trial is
+ * passed over, not reported as a failure.
+ */
+async function sweepFccSnapshots(platform: Platform, now: Date, outcome: SweepOutcome): Promise<void> {
+  const due = snapshotDue(now);
+  if (!due.due) return;
+  for (const tenant of platform.tenants()) {
+    if (tenant.closedAt || tenant.id === PLATFORM_TENANT_ID) continue;
+    if (liveProjects(platform.ledger, tenant.id).length === 0) continue;
+    if (platform.ledger.get({ refType: 'FccSnapshot', refId: `${tenant.id}-fcc-${due.week}` })) continue;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    try {
+      const governance = platform.context(systemAuth(tenant.id), `${tenant.id}-governance`, { source: 'SYSTEM', correlationId: `fcc-snapshot-${ulid()}` });
+      const taken = takeFccSnapshot(platform, governance, due.londonDay);
+      if (taken.created) outcome.fccSnapshots.push(taken.snapshotId);
+    } catch (error) {
+      if (error instanceof DomainError && error.code === 'FCC_NEEDS_PAID_PACKAGE') continue;
+      outcome.failures.push({ tenantId: tenant.id, because: `Financial Control Centre snapshot: ${error instanceof Error ? error.message : String(error)}` });
+    }
+  }
 }
 
 export function commercialRiskSweepPosition(): { enabled: boolean; intervalMinutes: number; last?: SweepOutcome } {
