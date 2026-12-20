@@ -255,6 +255,11 @@ jobs:
       # header, words left in a tooltip, a separator spoken, a toast not heard.
       - name: Every screen voiced by a screen reader
         run: node tools/screenreader.mjs
+      # The Financial Control group view, which the demonstration (in no group)
+      # cannot reach: its own two companies in a group, and the same checks as
+      # the two steps above, on each state a group role can reach.
+      - name: The group view, audited and voiced
+        run: node tools/fccgroupa11y.mjs
       # The subcontract agreement screens, which the demonstration tenancy does
       # not reach: its own seeded server, a supplier and the host signing
       # through the real panel, every host action opened once.

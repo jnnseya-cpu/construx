@@ -1391,6 +1391,15 @@ input:focus, select:focus, textarea:focus {
   .user-chip { flex: 0 0 auto; padding: 4px 5px; }
   .user-chip > span:last-of-type { display: none; }
   .sign-out { margin-left: 0; }
+  /* The company switcher, shown to a person in more than one company of a
+     group, was not in the row when it was measured above: at 320px it pushed
+     the sign-out button 43px past the edge (found by tools/fccgroupa11y.mjs,
+     on the group view). It gives up its margin and the word beside it — the
+     select is named "Active company" on its own — and narrows; the list it
+     opens still shows every company in full. */
+  .company-switch { margin-right: 0; gap: 0; flex: 0 1 auto; min-width: 0; }
+  .company-switch > span { display: none; }
+  .company-switch select { max-width: 112px; }
 }
 
 @media (hover: none) and (pointer: coarse) {

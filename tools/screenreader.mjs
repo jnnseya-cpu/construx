@@ -46,16 +46,13 @@ try {
   process.stderr.write('This tool needs a browser driver, which is not a project dependency.\n  npm install --no-save playwright-core\n');
   process.exit(1);
 }
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { existsSync, writeFileSync } from 'node:fs';
+import { collector } from './a11ychecks.mjs';
+import { announceCheck, judge, LISTEN, MAX_STEPS, printFindings, readerBundle, serveReader } from './srchecks.mjs';
 import { log, signIn } from './walklib.mjs';
 
-let bundle;
-try {
-  const require = createRequire(import.meta.url);
-  // The package's own self-contained browser build.
-  bundle = readFileSync(require.resolve('@guidepup/virtual-screen-reader/browser.js'), 'utf8');
-} catch {
+const bundle = readerBundle();
+if (!bundle) {
   process.stderr.write(
     'This tool needs the virtual screen reader, which is not a project dependency.\n  npm install --no-save @guidepup/virtual-screen-reader@0.33.0\n',
   );
@@ -64,14 +61,12 @@ try {
 
 const BASE = process.env.WALK_BASE ?? 'http://localhost:8123';
 const SETTLE_MS = Number(process.env.SETTLE_MS ?? 1500);
-// The command catalogue is the longest screen there is: every command, its method and its body.
-const MAX_STEPS = 60000;
 const preinstalled = process.env.CHROMIUM_PATH ?? '/opt/pw-browsers/chromium';
 const browser = await chromium.launch({ ...(existsSync(preinstalled) ? { executablePath: preinstalled } : {}), args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'] });
 // The offline worker answers requests itself, and a request it answers never
 // reaches the route that serves the reader into the page.
 const context = await browser.newContext({ serviceWorkers: 'block' });
-await context.route(`${BASE}/__screenreader.js`, (route) => route.fulfill({ status: 200, contentType: 'application/javascript', body: bundle }));
+await serveReader(context, BASE, bundle);
 
 const only = process.env.ONLY ? process.env.ONLY.split(',') : null;
 const picker = await context.newPage();
@@ -82,54 +77,7 @@ const identities = (await picker.$$eval('.identity[data-email]', (rows) => [...n
 );
 await picker.close();
 
-/** findings[check] = Map(detail -> Set(where)) */
-const findings = {};
-const finding = (check, detail, where) => {
-  findings[check] ??= new Map();
-  if (!findings[check].has(detail)) findings[check].set(detail, new Set());
-  findings[check].get(detail).add(where);
-};
-
-/** Read the whole document, top to bottom, as a screen reader in reading mode does. */
-const LISTEN = async (maxSteps) => {
-  const { virtual } = await import('/__screenreader.js');
-  await virtual.start({ container: document.body });
-  let steps = 0;
-  while ((await virtual.lastSpokenPhrase()) !== 'end of document' && steps < maxSteps) {
-    await virtual.next();
-    steps += 1;
-  }
-  const spoken = await virtual.spokenPhraseLog();
-  await virtual.stop();
-  return { spoken, finished: steps < maxSteps };
-};
-
-const CONTROLS = 'button|link|textbox|searchbox|combobox|checkbox|radio|switch|slider|spinbutton|tab|menuitem|option|listbox|img|image';
-const STATES =
-  '(not )?(checked|selected|expanded|pressed|disabled|required|invalid|busy|readonly)|current [a-z]+|has popup [a-z]+|position \\d+|set size \\d+|\\d+ items?|orientation [a-z]+|(max|min|current) value [\\d.]+';
-const bareControl = new RegExp(`^(${CONTROLS})(, (${STATES}))*$`);
-const SEPARATORS = new Set(['›', '»', '•', '·', '|', '/', '→']);
-
-function judge(spoken, where) {
-  if (spoken.length < 12) finding('silent', `only ${spoken.length} things said`, where);
-  if (!spoken.includes('main')) finding('landmarks', 'no main region to jump to', where);
-  if (!spoken.some((phrase) => phrase.startsWith('navigation'))) finding('landmarks', 'no navigation region to jump to', where);
-  const h1 = spoken.filter((phrase) => /^heading, .*, level 1$/.test(phrase));
-  if (h1.length !== 1) finding('heading', `${h1.length} level-one headings`, where);
-  spoken.forEach((phrase, index) => {
-    if (bareControl.test(phrase)) finding('unnamed', `“${phrase}” with no name`, where);
-    else if (phrase === 'table') finding('table', 'a table voiced with no name', where);
-    else if (phrase === 'figure') finding('figure', 'a figure voiced with no name', where);
-    else if (phrase === 'columnheader' || phrase === 'rowheader') finding('header', `an empty ${phrase}`, where);
-    else if (phrase.startsWith('end, ')) {
-      // The virtual reader reports the name as it leaves the element. Whether a
-      // person heard the words is whether they were also said as text inside it.
-      const label = phrase.slice(5);
-      const inside = spoken.slice(Math.max(0, index - 12), index);
-      if (!inside.some((said) => said.includes(label))) finding('unspoken', `“${label.slice(0, 90)}” is a name on something with no role`, where);
-    } else if (SEPARATORS.has(phrase.trim())) finding('glyph', `“${phrase}” spoken on its own`, where);
-  });
-}
+const { findings, finding } = collector();
 
 const transcripts = {};
 const counted = { screens: 0, phrases: 0 };
@@ -146,7 +94,7 @@ for (const email of identities) {
       if (!(await page.evaluate((navId) => location.pathname.endsWith(`/${navId}`), id))) continue;
       const { spoken, finished } = await page.evaluate(LISTEN, MAX_STEPS);
       if (!finished) finding('silent', `the reader did not reach the end in ${MAX_STEPS} steps`, where);
-      judge(spoken, where);
+      judge(spoken, where, finding);
       transcripts[where] = spoken;
       counted.screens += 1;
       counted.phrases += spoken.length;
@@ -164,19 +112,7 @@ for (const email of identities) {
   const page = await context.newPage();
   try {
     await signIn(page, BASE, identities.find((email) => email.startsWith('pm@')) ?? identities[0]);
-    const heard = await page.evaluate(async () => {
-      const { virtual } = await import('/__screenreader.js');
-      await virtual.start({ container: document.body });
-      const { toast } = await import('/lib/ui.js');
-      toast('Screen reader check', 'This message is spoken when it appears.');
-      await new Promise((resolve) => setTimeout(resolve, 600));
-      const spoken = await virtual.spokenPhraseLog();
-      await virtual.stop();
-      return spoken;
-    });
-    if (!heard.some((phrase) => phrase.includes('This message is spoken when it appears'))) {
-      finding('announce', 'a toast was shown and never spoken', 'toast');
-    }
+    await announceCheck(page, finding, 'toast');
   } finally {
     await page.close();
   }
@@ -186,12 +122,7 @@ await browser.close();
 if (process.env.TRANSCRIPTS) writeFileSync(process.env.TRANSCRIPTS, JSON.stringify(transcripts, null, 1));
 
 log(`\n${counted.screens} screens voiced for ${identities.length} identities — ${counted.phrases} things said\n`);
-let total = 0;
-for (const [check, details] of Object.entries(findings)) {
-  log(`${check} (${details.size})`);
-  for (const [detail, where] of [...details].slice(0, 12)) log(`  ${detail}\n      ${[...where].slice(0, 3).join('; ')}${where.size > 3 ? ` and ${where.size - 3} more` : ''}`);
-  total += details.size;
-}
+const total = printFindings(findings, log);
 if (total > 0) {
   log(`\n${total} finding${total === 1 ? '' : 's'}`);
   process.exit(1);

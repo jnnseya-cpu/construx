@@ -44750,10 +44750,45 @@ with roles; it is hidden otherwise, not disabled. It reuses `card`, `badge`,
   - a person with no group role sees no Group chip.
 
 **What is partial.**
-- `tools/a11y.mjs` and `tools/screenreader.mjs` do not walk the group view,
-  because the demonstration has no group. Only the walk above covers it.
 - A switch lands on `/app`, not on the centre, because the switcher reloads
   there.
+- The sign-in prompt of a switch into a sister company is the browser's own
+  dialog, which no check here can see.
+
+**Audited and voiced since** (`tools/fccgroupa11y.mjs`, CI `browser`).
+The demonstration is in no group, so `tools/a11y.mjs` and
+`tools/screenreader.mjs` never reached the group view. This tool runs its own
+two companies in a group, from `tools/fccgroupfixture.mjs`, which is the setup
+moved out of `fccgroupwalk.mjs` so the walk uses it too. It applies both tools'
+checks unchanged. The checks now live in `tools/a11ychecks.mjs` and
+`tools/srchecks.mjs`, and the two tools import them, so there is one copy of
+every rule. It covers four states:
+- the group view as group finance, one company sharing and one not;
+- the group view as a group viewer no grant names, where nothing has been
+  shared with the role;
+- the server's refusal of the group read, served to the page;
+- the drill back to the company's business level, with its thresholds open
+  and one threshold's command dialog.
+
+Each state is audited at 1280px, reflowed at 320px and read top to bottom by
+the virtual screen reader. Result: 4 states and 1 dialog, nothing found;
+2,330 phrases voiced, nothing found. `ONLY=owner` `a11y.mjs` (35 screens, 1
+dialog) and `screenreader.mjs` (35 screens) give the same results as before
+the move. `dialog()` can now be told which controls open a command, because
+the centre's commands are opened by their own buttons (`[data-threshold]`),
+not `lib/command.js`'s `button[data-command]`. The default is unchanged.
+
+- **Fixed: the header at 320px for a person in two companies.** The company
+  switcher, shown only to a person in more than one company of a group, was
+  not in the header row when it was fitted to 320px. It pushed the sign-out
+  button 43px past the edge, on every screen, for every such person. The
+  demonstration has nobody in two companies, so `a11y.mjs` never saw it; the
+  group audit found it.
+
+  Within the existing `max-width: 620px` rule, the switcher now drops its
+  margin and the word "Company" (the select is named "Active company" on its
+  own) and narrows to 112px. The list it opens still names every company in
+  full. One CSS change in `frontend/app.css`, no new colour or component.
 
 ## 2026-12 The Financial Control Centre on the Meridian demonstration
 
