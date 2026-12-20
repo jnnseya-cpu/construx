@@ -218,6 +218,16 @@ describe('who may read the group view', () => {
     const { status } = await send('GET', `/v1/fcc/group/summary?period=${alder.tenantId}-fcc-2026-W01`, alder.admin);
     assert.equal(status, 422);
   });
+
+  it('refuses a stressed or what-if scenario: those are run inside one company', async () => {
+    for (const scenario of ['stressed:combined', 'whatif:some-tender']) {
+      const { status } = await send('GET', `/v1/fcc/group/summary?scenario=${encodeURIComponent(scenario)}`, alder.admin);
+      assert.equal(status, 422, scenario);
+    }
+    const actual = await send('GET', `/v1/fcc/group/summary?scenario=actual&${ALL_STATUSES}`, alder.admin);
+    assert.equal(actual.status, 200);
+    assert.equal(actual.body.filters.scenario, 'actual');
+  });
 });
 
 describe('no record crosses, and a company opens only from inside it', () => {

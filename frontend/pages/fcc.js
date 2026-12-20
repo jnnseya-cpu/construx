@@ -29,9 +29,11 @@ import { groupOpen, groupScreen } from './fccgroup.js';
  * `pages/index.js`. Nothing here imports it, so this screen is whole without it.
  *
  * - `scenarios`: `[{ value, label }]`, offered after Actual and Forecast (for
- *   example stressed, what-if). A scenario the server does not know is never
- *   sent to `/v1/fcc/*`: the tiles stay on the forecast, the screen says so,
- *   and the extension's panels draw the scenario.
+ *   example stressed, what-if). The scenario is sent to `/v1/fcc/summary` and
+ *   `/v1/fcc/lens`, which lay it over the record (`stressed:<shock>`,
+ *   `stressed:combined`, `whatif:<tender>`). Where the server refuses it, the
+ *   tiles stay on the forecast and the screen says why, in the server's words:
+ *   the grammar of a scenario is the server's, not repeated here.
  * - `panels(context)`: returns (or resolves to) `[{ title, content, wire? }]`,
  *   drawn in the slot beside the chart after the lens's own measures. `content`
  *   is markup from `html```; `wire(element)` is called with the panel's element
@@ -166,7 +168,7 @@ function setState(patch, focus) {
   document.dispatchEvent(new CustomEvent('construx:refilter'));
 }
 
-/** The query the server is asked, from the address bar. An extension's scenario is never sent. */
+/** The query the server is asked, from the address bar. */
 function queryOf(state) {
   const level = ['PORTFOLIO', 'PROJECT'].includes(state.level) ? state.level : 'BUSINESS';
   const period = state.snapshot || (state.period === 'custom' ? (state.from && state.to ? `custom:${state.from}..${state.to}` : 'month') : state.period);
@@ -174,7 +176,7 @@ function queryOf(state) {
     level,
     scope: level === 'BUSINESS' ? '' : state.scope,
     period,
-    scenario: CORE_SCENARIOS.some((entry) => entry.value === state.scenario) ? state.scenario : '',
+    scenario: state.scenario,
     compare: state.compare,
     status: state.status,
     tags: state.tags,
@@ -243,8 +245,15 @@ export async function fcc(root) {
     focusAfter = null;
     return;
   }
-  const query = queryOf(state);
-  const summary = await guarded(fccApi.fccSummary(query));
+  let query = queryOf(state);
+  let summary = await guarded(fccApi.fccSummary(query));
+  // An extension's scenario the server will not lay over the record: say so, and stay on the forecast.
+  let scenarioRefused = null;
+  if (summary.error && summary.error.status === 422 && state.scenario && !CORE_SCENARIOS.some((entry) => entry.value === state.scenario)) {
+    scenarioRefused = summary.error;
+    query = { ...query, scenario: '' };
+    summary = await guarded(fccApi.fccSummary(query));
+  }
 
   if (summary.error) {
     renderRefusal(root, summary.error, state);
@@ -266,7 +275,7 @@ export async function fcc(root) {
   const snapshots = snapshotsRead.snapshots ?? [];
   const govern = can('BUDGET_COST', 'A', company);
   const registerWrite = govern || can('BUDGET_COST', 'U', company);
-  const extensionScenario = state.scenario && !CORE_SCENARIOS.some((entry) => entry.value === state.scenario) ? allScenarios().find((entry) => entry.value === state.scenario) : null;
+  const extensionScenario = state.scenario && !CORE_SCENARIOS.some((entry) => entry.value === state.scenario) ? (allScenarios(state).find((entry) => entry.value === state.scenario) ?? null) : null;
   const tile = summary.tiles.find((entry) => entry.lens === lens);
 
   render(
@@ -292,7 +301,8 @@ export async function fcc(root) {
       </div>
 
       ${firstUse(settingsRead, govern)}
-      ${extensionScenario ? notice(html`<b>${extensionScenario.label}.</b> The tiles below stay on the forecast; the ${extensionScenario.label.toLowerCase()} view is drawn in the panels beside the chart.`, 'info') : ''}
+      ${extensionScenario && scenarioRefused ? notice(html`<b>${extensionScenario.label}.</b> ${scenarioRefused.message} The tiles below stay on the forecast.`, 'warn') : ''}
+      ${extensionScenario && !scenarioRefused ? notice(html`<b>${extensionScenario.label}.</b> Every tile, chart and measure below is this scenario, not the forecast as recorded.${(summary.scenarioNotes ?? []).length ? html` ${summary.scenarioNotes.join(' ')}` : ''}`, 'info') : ''}
       ${summary.withheld.length ? notice(`${summary.withheld.length} project${summary.withheld.length === 1 ? ' is' : 's are'} withheld from you and left out of every figure: ${summary.withheld.map((entry) => entry.name).join(', ')}.`, 'warn') : ''}
 
       ${filterBar(summary, state, { portfolios, projects, snapshots })}
@@ -338,8 +348,11 @@ export async function fcc(root) {
   }
 }
 
-function allScenarios() {
-  return [...CORE_SCENARIOS, ...extensions.flatMap((extension) => (Array.isArray(extension.scenarios) ? extension.scenarios : []))];
+/** The scenarios offered: the core two, every extension's, and the one in the address bar if a panel set it (a what-if on one tender). */
+function allScenarios(state = readState()) {
+  const offered = [...CORE_SCENARIOS, ...extensions.flatMap((extension) => (Array.isArray(extension.scenarios) ? extension.scenarios : []))];
+  if (state.scenario && !offered.some((entry) => entry.value === state.scenario)) offered.push({ value: state.scenario, label: `Scenario ${state.scenario}` });
+  return offered;
 }
 
 function renderRefusal(root, error, state) {

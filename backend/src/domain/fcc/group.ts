@@ -391,10 +391,12 @@ function figuresOnly(metric: MetricValue): MetricValue {
 
 const PERIODS = /^(week|month|quarter|ytd|custom:\d{4}-\d{2}-\d{2}\.\.\d{4}-\d{2}-\d{2})$/;
 
-/** The filters the group view takes: project status, scenario and a period by name. A company’s snapshot cannot be a group period. */
+/** The filters the group view takes: project status, the forecast or actual scenario, and a period by name. A company’s snapshot cannot be a group period. */
 export function groupQuery(params: URLSearchParams): FccQuery {
   const parsed = parseQuery(params);
   if (!PERIODS.test(parsed.period)) invalid('period', 'week, month, quarter, ytd or custom:YYYY-MM-DD..YYYY-MM-DD; a snapshot belongs to one company, not the group');
+  // A stressed or what-if scenario is laid over one company's record (a what-if names one company's tender); the group view does not apply it across companies.
+  if (parsed.scenario !== 'forecast' && parsed.scenario !== 'actual') invalid('scenario', 'forecast or actual; stressed and what-if scenarios are run inside one company');
   return { ...DEFAULT_QUERY, status: parsed.status, scenario: parsed.scenario, period: parsed.period };
 }
 

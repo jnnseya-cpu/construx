@@ -10,12 +10,17 @@
  * cost rate and the owner's own time recorded; a preliminary line and a
  * contract term added; the billable-share threshold made strict and then
  * lenient, and the unbillable-time tile's colour following it; the view
- * exported as CSV. Then a construction manager, whose role is not cleared
+ * exported as CSV; a stress test run and its combined case laid over the
+ * tiles; a typed-in tender asked "what if we win" with the tiles unmoved; a
+ * tender gate approved; an alert resolved. Then a construction manager, whose role is not cleared
  * for commercial figures, sees every tile withheld — never a zero. And a
  * company on the free trial (its own in-process server, since the demo holds
  * none) is shown the refusal and the way to a paid package, not a blank screen.
  *
- *   PORT=8123 DEMO_TENANCY_ENABLED=true AI_MODE=local LOG_LEVEL=error COMMERCIAL_RISK_SWEEP_ENABLED=false npm start
+ *   PORT=8123 DEMO_TENANCY_ENABLED=true AI_MODE=local LOG_LEVEL=error npm start
+ *
+ * (The commercial-risk watcher stays on: it is what raises the alerts the walk
+ * resolves, on the writes the walk makes.)
  *   npm install --no-save playwright-core
  *   node tools/fccwalk.mjs
  */
@@ -202,6 +207,93 @@ await step('exports the view as CSV', async () => {
   if (!text.startsWith('Financial Control Centre')) throw new Error(text.slice(0, 80));
   const lines = text.trim().split('\r\n').length;
   return `${download.suggestedFilename()}, ${lines} lines`;
+});
+
+// --- Stress test, what-if, gates and alerts (`pages/fccpanels.js`) -----------------------------
+
+const panelText = (key) => page.locator(`[data-fccp-body="${key}"]`).innerText();
+const plus = (days) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+
+/** A failed step can leave its panel open over the screen; close it so the next step starts clean. */
+async function closePanel() {
+  if (await page.locator('form.modal').count()) await page.keyboard.press('Escape');
+}
+
+await step('records the company’s cash and fixed overhead on Commercial Risk, which every stress test starts from', async () => {
+  await openScreen(page, 'commercialRisk', 'Commercial Risk');
+  await runCommand(page, '[data-risk="position"]', { cash: '250000', cashAsAt: new Date().toISOString().slice(0, 10), overhead: '40000', source: 'Walked: the bank statement and the management accounts' });
+  await openScreen(page, 'fcc', 'Financial Control');
+  await settled(page);
+  await page.waitForSelector('[data-fccp-body="stress"]', { timeout: 25000 });
+  return '£250,000.00 cash; £40,000.00 a month fixed overhead';
+});
+
+await step('runs the stress test: six shocks and all six together, each against the floor', async () => {
+  await closePanel();
+  await runCommand(page, '[data-fccp="stress-run"]', {});
+  await page.waitForFunction(() => /All six together/.test(document.querySelector('[data-fccp-body="stress"]')?.innerText ?? ''), null, { timeout: 25000 });
+  const text = await panelText('stress');
+  const rows = await page.locator('[data-fccp-body="stress"] table').first().locator('tbody tr').count();
+  if (rows !== 8) throw new Error(`${rows} rows, not the forecast, six shocks and the combined case`);
+  const verdict = /Passes with a fix|Passes|Fails/.exec(text)?.[0];
+  if (!verdict) throw new Error('no verdict');
+  await page.locator('[data-fccp-scenario="stressed:combined"]').click();
+  await settled(page);
+  const scenario = await page.locator('#fcc-scenario').inputValue();
+  if (scenario !== 'stressed:combined') throw new Error(`the scenario picker reads ${scenario}`);
+  const said = await page.locator('.notice').filter({ hasText: /Stressed: all six shocks together/ }).first().innerText();
+  if (/stay on the forecast/.test(said)) throw new Error(`the server refused the scenario: ${said}`);
+  await page.locator('#fcc-scenario').selectOption('forecast');
+  await settled(page);
+  return `${verdict}; the tiles were redrawn under all six shocks and back`;
+});
+
+await step('asks what a typed-in tender would do if won, and nothing is recorded', async () => {
+  await closePanel();
+  const before = await page.locator('[data-tile] .metric').allInnerTexts();
+  await runCommand(page, '[data-fccp="whatif"]', {
+    tenderId: '',
+    'terms.name': 'Walk tender',
+    'terms.contractValueMinor': '2000000',
+    'terms.startDate': plus(30),
+    'terms.completionDate': plus(300),
+    'terms.marginPercent': '8',
+    'terms.paymentTermsDays': '30',
+    'terms.bondPercent': '10',
+  });
+  await page.waitForFunction(() => /Walk tender/.test(document.querySelector('[data-fccp-body="whatif"]')?.innerText ?? ''), null, { timeout: 25000 });
+  const rows = await page.locator('[data-fccp-body="whatif"] table tbody tr').count();
+  if (!rows) throw new Error('no measure moved');
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await settled(page);
+  const after = await page.locator('[data-tile] .metric').allInnerTexts();
+  if (after.join('|') !== before.join('|')) throw new Error(`the tiles moved: ${before.join(', ')} → ${after.join(', ')}`);
+  return `${rows} measure${rows === 1 ? '' : 's'} moved; the tiles are as they were`;
+});
+
+await step('approves a tender’s technical-scope gate with the evidence named', async () => {
+  await closePanel();
+  await page.waitForSelector('[data-fccp-body="gates"] table', { timeout: 25000 });
+  const approve = page.locator('[data-fccp-body="gates"] [data-fccp="gate-approve"]').first();
+  if ((await approve.count()) === 0) throw new Error('no gate is offered for approval');
+  const gate = await approve.getAttribute('data-id');
+  await runCommand(page, `[data-fccp="gate-approve"][data-id="${gate}"]`, { evidence: 'Scope review minutes, walked', note: 'Scope checked against the drawings (walked).' });
+  await page.waitForFunction(() => /\(walked\)/.test(document.querySelector('[data-fccp-body="gates"]')?.innerText ?? ''), null, { timeout: 25000 });
+  return `${gate.toLowerCase().replaceAll('_', ' ')} approved`;
+});
+
+await step('resolves an alert with the action taken', async () => {
+  await closePanel();
+  await page.waitForSelector('[data-fccp-body="alerts"] table', { timeout: 25000 });
+  const resolve = page.locator('[data-fccp-body="alerts"] [data-fccp="alert-resolve"]').first();
+  if ((await resolve.count()) === 0) throw new Error(`no open alert to resolve: ${(await panelText('alerts')).slice(0, 160)}`);
+  const id = await resolve.getAttribute('data-id');
+  const title = (await page.locator('[data-fccp-body="alerts"] tbody tr').first().locator('b').innerText()).trim();
+  await runCommand(page, `[data-fccp="alert-resolve"][data-id="${id}"]`, { note: 'Spoken to the project lead; walked.' });
+  await page.waitForFunction((alertId) => !document.querySelector(`[data-fccp-body="alerts"] [data-fccp="alert-resolve"][data-id="${alertId}"]`), id, { timeout: 25000 });
+  await page.locator('[data-fccp-alerts="RESOLVED"]').click();
+  await page.waitForFunction(() => /walked\./.test(document.querySelector('[data-fccp-body="alerts"]')?.innerText ?? ''), null, { timeout: 25000 });
+  return title;
 });
 
 await step('the owner’s pages raised no script error', async () => {

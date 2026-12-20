@@ -10,6 +10,7 @@ import { raiseIssue } from '../domain/commercialrisk/issues.ts';
 import { collateralPositionsOf } from '../domain/commercialrisk/collateral.ts';
 import { expireReservations, reservations, releaseEvaluationOf } from '../domain/commercialrisk/liquidity.ts';
 import type { Facility } from '../domain/commercialrisk/facilities.ts';
+import { evaluateFccAlerts, type AlertOutcome } from '../domain/fcc/alerts.ts';
 import { snapshotDue, takeFccSnapshot } from '../domain/fcc/engine.ts';
 import { DomainError } from '../core/errors.ts';
 import { liveProjects } from '../domain/structure.ts';
@@ -52,7 +53,25 @@ import { PLATFORM_TENANT_ID, type Platform } from '../platform.ts';
 export const COMMERCIAL_RISK_ACTOR = 'system:commercial-risk';
 const DIRECTOR_ROLES = ['OWNER', 'EXECUTIVE', 'ENTERPRISE_ADMIN', 'PROJECT_DIRECTOR', 'COMMERCIAL_MANAGER'];
 /** Written by the evaluation itself, so they never trigger another one. */
-const OWN_EVENTS = new Set(['FUNDING_SHORTFALL_ESCALATED', 'FUNDING_SHORTFALL_CLEARED', 'PROJECT_LOSS_ESCALATED', 'PROJECT_LOSS_CLEARED', 'EXECUTIVE_DASHBOARD_TAKEN', 'FCC_SNAPSHOT_TAKEN']);
+const OWN_EVENTS = new Set([
+  'FUNDING_SHORTFALL_ESCALATED',
+  'FUNDING_SHORTFALL_CLEARED',
+  'PROJECT_LOSS_ESCALATED',
+  'PROJECT_LOSS_CLEARED',
+  'EXECUTIVE_DASHBOARD_TAKEN',
+  'FCC_SNAPSHOT_TAKEN',
+  // The Financial Control Centre's alerts and the colours they read: written by
+  // the evaluation, or acts on an alert that move no figure.
+  'FCC_METRIC_RAG_CHANGED',
+  'FCC_ALERT_DIGEST_SENT',
+  'FCC_FORECAST_FLOOR_BREACH',
+  'FCC_GATE_STATUS_CHANGED',
+  'FCC_ALERT_CREATED',
+  'FCC_ALERT_UPDATED',
+  'FCC_ALERT_SNOOZED',
+  'FCC_ALERT_RESOLVED',
+  'FCC_STRESS_TEST_RUN',
+]);
 
 export type EscalationOutcome = { tenantId: string; kind: 'FUNDING' | 'LOSS'; projectId?: string; action: 'OPENED' | 'CLEARED'; recipients: number };
 
@@ -330,7 +349,7 @@ export async function evaluateTenant(platform: Platform, tenantId: string, proje
   return outcomes;
 }
 
-export type SweepOutcome = { at: string; tenants: number; snapshots: string[]; fccSnapshots: string[]; escalations: EscalationOutcome[]; overdueChanges: number; closeoutReminders: number; scenarioAlerts: number; collateralAlerts: number; reservationsExpired: number; reservationsRetained: number; failures: Array<{ tenantId: string; because: string }> };
+export type SweepOutcome = { at: string; tenants: number; snapshots: string[]; fccSnapshots: string[]; fccAlerts: AlertOutcome[]; escalations: EscalationOutcome[]; overdueChanges: number; closeoutReminders: number; scenarioAlerts: number; collateralAlerts: number; reservationsExpired: number; reservationsRetained: number; failures: Array<{ tenantId: string; because: string }> };
 
 let last: SweepOutcome | undefined;
 let timer: NodeJS.Timeout | undefined;
@@ -350,7 +369,7 @@ function tenantsInScope(platform: Platform): string[] {
 export async function sweepCommercialRisk(platform: Platform, now = new Date()): Promise<SweepOutcome> {
   const day = now.toISOString().slice(0, 10);
   const week = isoWeek(day);
-  const outcome: SweepOutcome = { at: now.toISOString(), tenants: 0, snapshots: [], fccSnapshots: [], escalations: [], overdueChanges: 0, closeoutReminders: 0, scenarioAlerts: 0, collateralAlerts: 0, reservationsExpired: 0, reservationsRetained: 0, failures: [] };
+  const outcome: SweepOutcome = { at: now.toISOString(), tenants: 0, snapshots: [], fccSnapshots: [], fccAlerts: [], escalations: [], overdueChanges: 0, closeoutReminders: 0, scenarioAlerts: 0, collateralAlerts: 0, reservationsExpired: 0, reservationsRetained: 0, failures: [] };
   for (const tenantId of tenantsInScope(platform)) {
     await new Promise<void>((resolve) => setImmediate(resolve));
     try {
@@ -370,6 +389,7 @@ export async function sweepCommercialRisk(platform: Platform, now = new Date()):
     }
   }
   await sweepFccSnapshots(platform, now, outcome);
+  await sweepFccAlerts(platform, now, outcome);
   last = outcome;
   return outcome;
 }
@@ -396,6 +416,42 @@ async function sweepFccSnapshots(platform: Platform, now: Date, outcome: SweepOu
     } catch (error) {
       if (error instanceof DomainError && error.code === 'FCC_NEEDS_PAID_PACKAGE') continue;
       outcome.failures.push({ tenantId: tenant.id, because: `Financial Control Centre snapshot: ${error instanceof Error ? error.message : String(error)}` });
+    }
+  }
+}
+
+/** Tenancies the Financial Control Centre has something to read for: a project on record. */
+function fccTenants(platform: Platform): string[] {
+  const ids = new Set<string>();
+  for (const record of platform.ledger.entitiesOfType('Project')) if (record.tenantId !== PLATFORM_TENANT_ID) ids.add(record.tenantId);
+  return platform
+    .tenants()
+    .filter((tenant) => !tenant.closedAt && ids.has(tenant.id))
+    .map((tenant) => tenant.id);
+}
+
+/** One company's Financial Control Centre alerts, under the system's own commercial identity. */
+export function evaluateFccAlertsFor(platform: Platform, tenantId: string, now = new Date(), options: { gates?: boolean } = {}): Promise<AlertOutcome> {
+  const governance = platform.context(systemAuth(tenantId), `${tenantId}-governance`, { source: 'SYSTEM', correlationId: `fcc-alerts-${ulid()}` });
+  return evaluateFccAlerts(platform, governance, now, options);
+}
+
+/**
+ * The Financial Control Centre's alerts on the timer: what no write announces —
+ * an invoice reaching day 14, a bond 60 days from expiry, the amber digest at
+ * 07:30 and the stale-forecast notice on Monday at 09:00 UK time — and the gate
+ * status of every open tender. A company on the trial is passed over.
+ */
+async function sweepFccAlerts(platform: Platform, now: Date, outcome: SweepOutcome): Promise<void> {
+  for (const tenantId of fccTenants(platform)) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    try {
+      const result = await evaluateFccAlertsFor(platform, tenantId, now, { gates: true });
+      if (result.skipped) continue;
+      outcome.fccAlerts.push(result);
+      for (const failure of result.failures) outcome.failures.push({ tenantId, because: `Financial Control Centre: ${failure}` });
+    } catch (error) {
+      outcome.failures.push({ tenantId, because: `Financial Control Centre alerts: ${error instanceof Error ? error.message : String(error)}` });
     }
   }
 }
@@ -429,6 +485,10 @@ export function watchCommercialEvents(platform: Platform): void {
       pending.delete(event.tenantId);
       void evaluateTenant(platform, event.tenantId, touched ? [...touched] : []).catch((error: unknown) => {
         process.stderr.write(`[commercial-risk] evaluation failed: ${error instanceof Error ? error.message : String(error)}\n`);
+      });
+      // The centre's alerts on the same write: a metric turning red is told now, not at the next sweep.
+      void evaluateFccAlertsFor(platform, event.tenantId).catch((error: unknown) => {
+        process.stderr.write(`[fcc-alerts] evaluation failed: ${error instanceof Error ? error.message : String(error)}\n`);
       });
     });
   });

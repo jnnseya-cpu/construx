@@ -78,7 +78,12 @@ function forecastCost(pf: ProjectFacts): Src<number> {
 
 // --- Working capital -----------------------------------------------------------------------
 
-function workingCapital(pf: ProjectFacts, company: CompanyFacts, forecast: ProjectMovements): Record<string, Part> {
+/**
+ * A project's peak funding and its share of the funding pool, from its
+ * forecast movements. Shared by the working-capital lens and by a what-if
+ * tender typed in rather than held on a project (`engine.ts`).
+ */
+export function peakFundingParts(projectId: string, company: CompanyFacts, forecast: ProjectMovements): Record<string, Part> {
   const out: Record<string, Part> = {};
   if (forecast.status !== 'MEASURED') {
     const part = missing(forecast.status, forecast.reason ?? 'No forecast.');
@@ -89,8 +94,8 @@ function workingCapital(pf: ProjectFacts, company: CompanyFacts, forecast: Proje
     const nets = curve.weeks.map((week) => week.netMinor);
     const rows: RecordRow[] = forecast.movements
       .filter((movement) => movement.date <= addDays(company.day, HORIZON_WEEKS * 7 - 1))
-      .map((movement) => ({ ref: movement.source, projectId: pf.info.projectId, label: movement.label, amountMinor: movement.amountMinor, date: movement.date, bucket: movement.kind }));
-    const overdueRows: RecordRow[] = forecast.overdueNotForecast.map((entry) => ({ ref: entry.source, projectId: pf.info.projectId, label: entry.label, amountMinor: entry.amountMinor, date: entry.date, bucket: 'OVERDUE_NOT_FORECAST' }));
+      .map((movement) => ({ ref: movement.source, projectId, label: movement.label, amountMinor: movement.amountMinor, date: movement.date, bucket: movement.kind }));
+    const overdueRows: RecordRow[] = forecast.overdueNotForecast.map((entry) => ({ ref: entry.source, projectId, label: entry.label, amountMinor: entry.amountMinor, date: entry.date, bucket: 'OVERDUE_NOT_FORECAST' }));
     const detail = forecast.absent.length > 0 ? `Not forecast: ${forecast.absent.join(' ')}` : undefined;
     out['wc.peak_funding_minor'] = measured(curve.peakFundingMinor, forecast.records, { curve: nets, rows: [...rows, ...overdueRows], ...(detail ? { reason: detail } : {}) });
     const capacity = company.capacity();
@@ -102,6 +107,11 @@ function workingCapital(pf: ProjectFacts, company: CompanyFacts, forecast: Proje
       out['wc.peak_funding_pct'] = measured((curve.peakFundingMinor / remaining) * 100, forecast.records, { numerator: curve.peakFundingMinor, denominator: remaining, curve: nets });
     }
   }
+  return out;
+}
+
+function workingCapital(pf: ProjectFacts, company: CompanyFacts, forecast: ProjectMovements): Record<string, Part> {
+  const out: Record<string, Part> = peakFundingParts(pf.info.projectId, company, forecast);
   const certificates = pf.certificates();
   const payables = pf.payables();
   if (!certificates.ok) out['wc.net_working_capital_minor'] = failed(certificates);

@@ -35,6 +35,7 @@ import { team } from './team.js';
 import { authority } from './authority.js';
 import { commercialRisk } from './commercialrisk.js';
 import { fcc } from './fcc.js';
+import './fccpanels.js';
 import { finance } from './finance.js';
 import { expenses } from './expenses.js';
 import { purchasing } from './purchasing.js';

@@ -44128,7 +44128,8 @@ Tests: `backend/tests/fcc.test.ts`.
 alerts, exports, the screen, the agent and the group-consolidated view. They
 read this engine — `buildModel`, `forecastContext` and `baseCurve` are the
 entry points. The screen and the exports are built — see "The Financial
-Control screen and its exports" below.
+Control screen and its exports" below — and so are the stress tests, what-if,
+gates and alerts — see "Stress tests, what-if, sign-off gates and alerts".
 
 **Deliberate divergence from the specification's stack.** The specification
 names `/api/v1/fcc`, React, ECharts, Postgres materialised views, Redis and a
@@ -44385,11 +44386,15 @@ The context is `{ state, query, summary, lens, lensView, setState(patch),
 openRecords({lens, metric, bucket, title}) }`. To load it, add
 `import './fccpanels.js';` to `frontend/pages/index.js`.
 
-An extension's scenario is never sent to the summary. The tiles stay on the
-forecast, a notice says so, and the extension's panels render beside the chart.
+An extension's scenario is sent to `/v1/fcc/summary` and `/v1/fcc/lens`,
+which lay `stressed:<shock>`, `stressed:combined` and `whatif:<tender>` over
+the record (see "Stress tests, what-if, sign-off gates and alerts" below).
+Where the server refuses one (422), the tiles stay on the forecast and a
+notice gives the server's reason. The extension's panels render beside the
+chart.
 
 **Verified.**
-- `tools/fccwalk.mjs` passes 11 of 11 steps against the demonstration
+- `tools/fccwalk.mjs` passed 11 of 11 steps (16 of 16 with the panels' steps, below) against the demonstration
   server. They cover: open, level switch, a three-click drill to records,
   account structure, cost rate and own time, prelim and contract term, a
   threshold turning the tile red and then green, CSV export, the construction
@@ -44413,6 +44418,172 @@ forecast, a notice says so, and the extension's panels render beside the chart.
 - The a11y and screen-reader tools audit the screen as it first opens. The
   records drawer and the register sections are checked by the walk (focus
   kept and returned) but not by those tools' full rule sets.
+
+## 2026-12 Stress tests, what-if, sign-off gates and alerts
+
+The Financial Control Centre's stress tests, what-if, the seven sign-off gates
+before a tender is released, and its eight alert rules. Code:
+`backend/src/domain/fcc/` — `scenarios.ts` (the six shocks as pure transforms
+over the forecast movements), `stress.ts` (runs, fixes, sign-off), `whatif.ts`,
+`gates.ts`, `alerts.ts`. Screen panels: `frontend/pages/fccpanels.js`, loaded
+through the screen's `extendFcc` hook from `pages/index.js`. Tests:
+`backend/tests/fccstress.test.ts`. Walk: `tools/fccwalk.mjs`.
+
+**Stress tests.**
+- Six shocks, sized in the settings (`shocks` on `PUT /v1/fcc/settings`;
+  starter sizes in `STARTER_SHOCKS`): the client pays late, a cost overrun, a
+  key subcontractor fails (with a delay and a replacement premium), a supplier
+  wants cash up front, a programme slip, and the surety wants collateral.
+- Each is run alone and all six together over the 13-week cash forecast.
+  Every case reports the lowest balance, the weeks below the floor, the first
+  breach week and the peak funding (as an amount and a percentage).
+- The floor is `cashFloorWeeks` × the weekly fixed cost — the same figure as
+  the working-capital lens's `wc.cash_floor_minor`. The balance is always the
+  company's: a portfolio, project or tender run lays its shocked movements
+  over the rest of the business.
+- A run **passes** when the combined case never closes below the floor, or
+  when a fix is recorded and approved. A fix has an amount (at least the
+  shortfall), a date (no later than the end of the first breach week) and an
+  approver.
+- The approver is one of: a second person; the person themselves with a note
+  of at least twenty characters, in a one-person company only; or the outside
+  reviewer's recorded confirmation, when the settings name one.
+- Runs are kept as `FccStressRun`, with rows keyed `base`, each shock id and
+  `combined`.
+- The summary and every lens accept `stressed:<shock>` and
+  `stressed:combined` as a scenario.
+- Runs are synchronous, in process — no queue. 200 projects × 13 weeks × 7
+  cases run in well under the 5 s the specification asks (`runScenarios`,
+  tested).
+- Routes: `POST /v1/fcc/stress-tests`, `GET /v1/fcc/stress-tests`,
+  `GET /v1/fcc/stress-tests/:id`, `POST /v1/fcc/stress-tests/:id/fix`,
+  `POST /v1/fcc/stress-tests/:id/fix/approve`.
+- Events: `FCC_STRESS_TEST_RUN`, `FCC_STRESS_FIX_PROPOSED`,
+  `FCC_STRESS_FIX_APPROVED`.
+
+**What-if.**
+- `POST /v1/fcc/whatif` takes a pipeline tender (`tenderId`, with any terms
+  overridden) or a tender typed in (`terms`). It returns before, after and
+  the difference on every measure of every lens, and **writes nothing** —
+  tested by reading the summary before and after, and by counting the ledger.
+- A typed-in tender carries no records, so only the working-capital and
+  bonding lenses move for it; the others are read on the same projects before
+  and after, and the answer says so.
+- `whatif:<tenderId>` is a scenario on the summary and the lens. It needs the
+  tender's record terms or its own cash plan; otherwise it is refused with
+  `FCC_WHATIF_TERMS_MISSING` (422), and the screen stays on the forecast with
+  the server's reason.
+
+**Sign-off gates.**
+- Seven gates, templated in the settings (`gates`: active, limits, approver
+  roles):
+  - read from the records: buyer and funding, contract economics, working
+    capital, price check, loss test;
+  - approved by a person with the evidence named: technical scope, delivery
+    capacity.
+- A gate read from the records that fails can carry a fix: an amount, the
+  date it takes effect, and what it is. A gate whose records are withheld from
+  the reader shows as withheld, never as a pass.
+- The tender is released by the owner or the enterprise administrator, once
+  every active gate passes or carries a fix. In a one-person company every
+  sign-off is self-signed, with a note of at least twenty characters.
+- **Enforcement** is on the existing submission path. `recordSubmission` and
+  `recordExternalSubmission` in `domain/award.ts` refuse with
+  `FCC_RELEASE_REQUIRED` until the tender is released — **only when the
+  settings' `gatesEnforced` is true**. It is false by default, so every
+  existing tenancy submits as before.
+- Routes: `GET /v1/fcc/gates/:tenderId`,
+  `POST /v1/fcc/gates/:tenderId/:gate/approve`,
+  `POST /v1/fcc/gates/:tenderId/release`.
+- Events: `FCC_GATE_APPROVED`, `FCC_GATE_FIX_RECORDED`,
+  `FCC_TENDER_RELEASED`, `FCC_GATE_STATUS_CHANGED`.
+
+**Alerts.**
+- Eight rules:
+  1. a measure turns red;
+  2. amber measures, in a digest at 07:30 UK time;
+  3. the cash forecast falls below the floor — told at once, then weekly
+     while it lasts;
+  4. an invoice past due, at days 1, 14 and 30, with a chaser drafted from a
+     template (a person copies it; nobody is sent it);
+  5. a bond, guarantee or credit facility expiring, at 60 and 30 days;
+  6. cost-to-complete forecasts stale, on Monday at 09:00 UK time;
+  7. a no-go contract term found;
+  8. a bid past its pursuit-time cap.
+- One alert per measure per scope (`FccAlert`, keyed by rule, level, scope
+  and measure). A cleared condition leaves the alert open but marked cleared.
+  Amber turning red upgrades the alert and tells people again.
+- Snoozed for up to seven days, with a reason; resolved only with a note of
+  the action taken. Both stay on the ledger.
+- Notices go through the notification outbox (`fcc.metric_red`,
+  `fcc.amber_digest`, `fcc.floor_breach` — mandatory, `fcc.invoice_overdue`,
+  `fcc.expiry_approaching`, `fcc.ctc_stale`, `fcc.no_go_found`,
+  `fcc.pursuit_cap`). Email carries **no figures** — the measure's name, the
+  scope and a link (decision 10).
+- Who is told:
+  - a project's "lead" is its active project managers and project
+    directors — there is no project membership model;
+  - "finance" is whoever holds approval on finance;
+  - the bid lead is the commercial manager or quantity surveyor;
+  - the managing director is the owner.
+- Evaluated on every commercial write, by the commercial-risk watcher, and in
+  the hourly sweep. Gate statuses are recorded only by the sweep.
+- A threshold change re-rates every tile. It is on the audit log as
+  `FCC_THRESHOLD_SET`, and a measure it turns red raises its alert (tested).
+- Routes: `GET /v1/fcc/alerts?status&severity`,
+  `POST /v1/fcc/alerts/:id/resolve`, `POST /v1/fcc/alerts/:id/snooze`.
+- Events: `FCC_METRIC_RAG_CHANGED`, `FCC_FORECAST_FLOOR_BREACH`,
+  `FCC_ALERT_CREATED`, `FCC_ALERT_UPDATED`, `FCC_ALERT_SNOOZED`,
+  `FCC_ALERT_RESOLVED`, `FCC_ALERT_DIGEST_SENT`.
+
+**The panels.** `fccpanels.js` registers the seven stressed scenarios and
+four panels beside the chart:
+- **Stress test** — run, the eight cases, and a chart of closing cash with
+  and without all six shocks, a floor line and its data table. A failing run
+  offers the fix form, then the approval form.
+- **What if we win** — a pipeline tender or typed terms; before, after and
+  change; "show it on the tiles".
+- **Sign-off gates** — per tender: approve, record a fix, release.
+- **Alerts** — open, snoozed or resolved; resolve and snooze.
+
+Exports: `loadPanels(api, state)`, `panelsView(data, may)`,
+`panelsCommands(name, data, item)` and `panelsClick(event, root, redraw)`.
+Which projects are tenders is the server's rule, read from
+`/v1/fcc/league?status=pipeline`.
+
+**Verified.**
+- `backend/tests/fccstress.test.ts`, 41 tests.
+  - The six shocks and the combined case, each against a hand-worked
+    spreadsheet.
+  - The performance bound, the platform runs, fixes and every sign-off mode.
+  - What-if writing nothing.
+  - Gates and enforcement.
+  - Every alert rule but the pursuit cap.
+  - The watcher queuing `fcc.metric_red` on the write that turns a measure
+    red.
+  - The HTTP routes.
+- `tools/fccwalk.mjs`, 16 of 16 steps, adds five steps: record the cash
+  position, run the stress test and lay the combined case over the tiles, ask
+  a typed what-if with the tiles unmoved after a reload, approve a gate, and
+  resolve an alert raised by the walk's own no-go term.
+- `ONLY=owner` `tools/a11y.mjs` and `tools/screenreader.mjs`: nothing found.
+
+**Deviations from the specification.**
+- No job queue: stress runs are synchronous (the settled zero-dependency
+  stack).
+- The performance test covers the scenario engine (`runScenarios`) on 200
+  projects, not building the model from the ledger.
+- A supply with no order date is assumed ordered now.
+- A failed subcontract's replacement costs its remaining fraction plus the
+  premium.
+- A tender's stress run is laid over the business as if won.
+
+**What is not built.**
+- The pursuit-cap alert has no integration test. It needs offer and time
+  fixtures; the rule is exercised only through the sweep's code path.
+- Writes outside the commercial event group (e.g. recorded time) raise their
+  alerts at the next hourly sweep, not on the write.
+- No recipient preference beyond the notification catalogue's own.
 
 ## 2026-12 The Financial Control Centre at group level
 
@@ -44445,7 +44616,8 @@ above them.
 **Routes.**
 - `GET /v1/fcc/group/summary?period&scenario&status`. The period is week,
   month, quarter, ytd or custom. A company's snapshot is refused as a group
-  period. The response holds:
+  period. The scenario is forecast or actual; a stressed or what-if scenario
+  is refused, because those are run inside one company. The response holds:
   - the group's eight tiles, each with every business-level metric;
   - each company's own tiles;
   - coverage;
@@ -44554,19 +44726,20 @@ with roles; it is hidden otherwise, not disabled. It reuses `card`, `badge`,
 `table` and `notice`, with no new colour.
 
 **Verified.**
-- `backend/tests/fccgroup.test.ts` passes 15 of 15. It covers:
+- `backend/tests/fccgroup.test.ts` passes 16 of 16. It covers:
   - one company sharing, then both;
   - "not shared" coverage;
   - the ratio recomputed;
   - the viewer role and grant widening;
   - refusal with no group role (403) and outside any group (404);
+  - a snapshot period and a stressed or what-if scenario refused (422);
   - no record crossing;
   - the drill;
   - a hand-worked elimination: DSO 28.8 days, not 31.5; margin 10.67% on £3m
     of external value; DPO 25.7 days; peak 150, not the 200 that adding peaks
     gives; cash floor −50 and the gap in week 2.
-- These suites also pass: fcc, grouptenancy, enterprisegroup (group
-  reporting), doors, catalogue, api, publicsurface and securityaudit.
+- These suites also pass: fcc, fccstress, grouptenancy, enterprisegroup
+  (group reporting), doors, catalogue, api, publicsurface and securityaudit.
 - The Meridian demonstration is not in a group. `tools/fccgroupwalk.mjs` runs
   its own in-process two-company group in Chromium and passes 5 of 5:
   - Group is offered to a group role;
