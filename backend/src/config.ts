@@ -2298,6 +2298,27 @@ export const config = {
    * contract sizes and risk classes, and the dashboard says which value it
    * applied to which project.
    */
+  /**
+   * The Financial Control Centre's live model check (`ops/livecheck.ts`).
+   *
+   * Once per build, after boot and only where a real AI provider is
+   * configured, the server has a real model read the held-out half of the
+   * labelled corpus of public contracts (`backend/tests/fixtures/fcc-real-contracts.json`)
+   * through the orchestrator, scores it against the labels and records the
+   * outcome on the ledger; `/readyz` publishes it without a figure that could
+   * identify anyone. The platform's own wallet pays, never a company's.
+   *
+   * `budgetMinor` is the hard ceiling on what one build's check may charge
+   * that wallet: it stops before a call whose estimate would take the spend
+   * past it. A wallet that cannot carry the first call is waited for, and
+   * retried every `retryMinutes`, without a charge.
+   */
+  fccLiveCheck: {
+    enabled: bool('FCC_LIVE_CHECK_ENABLED', true),
+    budgetMinor: num('FCC_LIVE_CHECK_BUDGET_MINOR', 300),
+    delaySeconds: num('FCC_LIVE_CHECK_DELAY_SECONDS', 60),
+    retryMinutes: num('FCC_LIVE_CHECK_RETRY_MINUTES', 60),
+  },
   commercialRisk: {
     /**
      * How far apart a project's three forecasts — the project manager's, the

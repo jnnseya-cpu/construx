@@ -1682,6 +1682,10 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   // person's, by construction: applying one goes through the command it names.
   def('FCC_AGENT_RUN_RECORDED', 'FccAgentRun', 'CREATE', 'COMMERCIAL', { creates: true, aiAllowed: true }),
   def('FCC_AGENT_PROPOSAL_DECIDED', 'FccAgentRun', 'UPDATE', 'COMMERCIAL'),
+  // The live model check (`ops/livecheck.ts`): the platform's own record of a
+  // real model reading the public held-out contracts, once per build. Written
+  // by the system on the platform tenancy; no company's data is in it.
+  def('FCC_LIVE_CHECK_RECORDED', 'FccLiveCheck', 'UPDATE', 'GOVERNANCE', { creates: true }),
   def('BUYER_RATED', 'BuyerRecord', 'UPDATE', 'BUSINESS_DEVELOPMENT', { creates: true }),
   def('BUYER_ADVERSE_EVENT_RECORDED', 'BuyerRecord', 'UPDATE', 'BUSINESS_DEVELOPMENT'),
   def('OPPORTUNITY_SCORED', 'OpportunityEvaluation', 'UPDATE', 'BUSINESS_DEVELOPMENT', { creates: true }),

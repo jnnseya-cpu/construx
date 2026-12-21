@@ -44900,7 +44900,9 @@ guardrails, the tools table and the acceptance criteria). Code:
 `backend/src/domain/fcc/agent.ts`. Screen panel: `frontend/pages/fccagent.js`,
 loaded through `extendFcc` from `pages/index.js`, beside `fccpanels.js`.
 Tests: `backend/tests/fccagent.test.ts`, with the contract fixtures in
-`backend/tests/fixtures/fcccontracts.ts`. Walk: `tools/fccwalk.mjs`.
+`backend/tests/fixtures/fcccontracts.ts`; `backend/tests/fcclivecheck.test.ts`
+with the real-contract corpus in `backend/tests/fixtures/fcc-real-contracts.json`.
+The live model check: `backend/src/ops/livecheck.ts`. Walk: `tools/fccwalk.mjs`.
 
 **What it may do.**
 - Autonomy is Assist or Standard (`autonomy` on `PUT /v1/fcc/settings`).
@@ -44947,10 +44949,31 @@ Tests: `backend/tests/fccagent.test.ts`, with the contract fixtures in
   - Nothing is sent: the person copies the draft.
 - **Read a contract** (`extract_contract_terms`) —
   `POST /v1/fcc/agent/contract-terms`, from a filed document's extracted text
-  or pasted text. It is a deterministic lexicon over the company's no-go
-  list. No model reads it, nothing leaves the platform and nothing is
-  charged. Only excerpts of up to 300 characters, the length and a
-  fingerprint are kept, never the text.
+  or pasted text, metered as `fcc_contract_terms` (quotable, `quoteScope`
+  TENANT). Two readers:
+  - the **keyword rules** (`extractTerms`), a deterministic lexicon over the
+    company's no-go list, always;
+  - a **model** the company has cleared for Commercial-L3, on request only,
+    through `runAI` with `requireModel`. It is sent the document and the list
+    (`modelTermsRequest`, each term with what it means and does not mean) and
+    returns `{key, quote}` pairs. `checkModelTerms` keeps a term only if its
+    quote is in the document **word for word once whitespace is folded**
+    (12–600 characters, a key on the company's list); every other term is
+    dropped and the reason kept in `dropped`.
+  - `mergeTerms` unions the two. A model quote overlapping a rules excerpt of
+    the same term is one term; each term carries `source` MODEL, RULES or
+    BOTH, shown on the screen.
+  - Outcomes: ASSISTED (the model read it); OUTPUT_REJECTED (it returned terms
+    and every one was dropped: the rules' terms are shown, the call is still
+    charged); MANUAL_FALLBACK (no model read it — none cleared, the wallet
+    cannot carry it, the month's cap is reached, or the provider gave only the
+    local stand-in or failed — the rules read it alone, nothing is charged,
+    and the reason says which).
+  - The same document read again while its proposals wait returns the run on
+    record, uncharged.
+  - Only excerpts of up to 300 characters, the length and a fingerprint are
+    kept, never the text. A person still confirms each term before
+    `setContractTerm`.
 - **Bid check** (`prepare_gate`) — `POST /v1/fcc/agent/bid-checks`, for a
   pipeline tender, with optional typed terms. It runs the stress test with
   the tender as if won (unless a run from today exists and no terms were
@@ -44986,7 +45009,7 @@ Tests: `backend/tests/fccagent.test.ts`, with the contract fixtures in
   local stand-in), and nothing is charged.
 
 **Metering and the cap.**
-- Ask and Draft go through `runAI`, using the orchestrator's routing,
+- Ask, Draft and a model reading a contract go through `runAI`, using the orchestrator's routing,
   provider clearance by sensitivity, wallet reservation and ledger write.
   `acuConsumed` on the run is the wallet's billed charge.
 - A repeated identical request returns the earlier run uncharged, while that
@@ -44994,8 +45017,9 @@ Tests: `backend/tests/fccagent.test.ts`, with the contract fixtures in
 - `agentMonthlyCapMinor` in the settings is the monthly cap in pence of
   wallet charge, `null` (no cap) by default. It is checked before a run,
   never mid-run: a run the cap cannot carry is refused as `FCC_AGENT_PAUSED`
-  (409) with no reservation and no provider call. Every other tool and every
-  figure keep working.
+  (409) with no reservation and no provider call. A contract is still read at
+  the cap, by the rules alone and free, and the run says why. Every other tool
+  and every figure keep working.
 - A new alert rule, `AGENT_CAP`, fires at 80% (MEDIUM) and again at 100%
   (HIGH, once each per month). It goes through the existing alerts and
   notification path as `fcc.agent_cap` to the directors, with no figure in
@@ -45013,12 +45037,21 @@ Tests: `backend/tests/fccagent.test.ts`, with the contract fixtures in
   - a digest.
 - It emails `fcc.agent_digest` to the directors with **no figures** in it
   (settled decision 10).
-- Run ids are week-keyed, so each runs once a week. It calls no model,
-  charges nothing, and writes nothing but its own runs and that email.
+- Run ids are week-keyed, so each runs once a week. It calls no model — its
+  contract reading is the keyword rules' alone (pinned by a test that the
+  weekly path holds no call to the model) — charges nothing, and writes nothing
+  but its own runs and that email.
 
 **The screen.** An Assistant panel under the chart shows:
 - autonomy and the cap position, with a paused notice;
-- the price of each tool, from the estimate;
+- the price of each tool, from the estimate. Contract reading says the
+  model's price, or why the rules will read it alone at no charge. It does
+  not use the panel's quote gate, because that gate would stop the free rules
+  reading whenever the wallet could not carry a model;
+- the latest measured contract-reading figure from the live model check
+  ("measured at X% recall and Y% precision on N real public contracts on
+  <date>"), or, until one exists, a sentence saying none has been measured.
+  No unmeasured number is shown;
 - a button per tool, shown only where the role may use it;
 - the latest twelve runs: lines grouped by section, "where each figure came
   from" (fact, value, formula, records), struck-out lines, proposals with
@@ -45031,7 +45064,7 @@ reads go through `api.read` with BUDGET_COST read at Commercial-L3, so an
 uncleared role makes no request.
 
 **Verified.**
-- `backend/tests/fccagent.test.ts`, 24 tests, covering:
+- `backend/tests/fccagent.test.ts`, 27 tests, covering:
   - the catalogues;
   - Extended refused; executive, project director and viewer refused; an
     API key refused for asking and deciding; a PM may not draft; a trial
@@ -45043,21 +45076,42 @@ uncleared role makes no request.
     and the run, and sending nothing;
   - contract recall and confirm, dismiss and DONE; a forged
     `AGENT_EXTRACTION` term refused;
+  - contract reading with no cleared model (rules alone, nothing sent or
+    charged), with a cleared stub model (a whitespace-different quote kept as
+    BOTH, a paraphrase, an unknown key and a fragment dropped, a real passage
+    kept as MODEL, the wallet debit equal to `acuConsumed`, the same document
+    not read twice), every term dropped (OUTPUT_REJECTED, charged, rules
+    shown), the stand-in only (free fallback), and at the cap (rules alone,
+    nothing sent);
   - the bid check approving no gate;
   - threshold propose, refuse, approve and stale;
   - the cap at 80% and 100%, paused with no debit and no provider call, and
     a negative cap refused;
   - the weekly work: skipped on Assist; on Standard, figure-free email, no
-    charge, once a week; and the commercial-risk sweep running it for the
-    next week once, not twice;
+    charge, once a week, and no path to the model in its contract reading;
+    and the commercial-risk sweep running it for the next week once, not
+    twice;
   - tenant isolation, and the routes over HTTP.
-- `tools/fccwalk.mjs`, 25 of 25 steps. Nine are new: the panel and its
+- `backend/tests/fcclivecheck.test.ts`, 15 tests: the corpus (size, near
+  misses, sources and licences, every label's quote in its extract, the
+  rules' held-out figures pinned), the quote check and the merge, and the
+  live check against a stub provider — not run when off or with no real
+  provider; WAITING on an unfunded platform wallet, written once; MEASURED
+  once funded, one call per contract, the platform wallet charged and the
+  company's not, scores equal to an independent calculation; once per build;
+  PARTIAL at the budget; FAILED after one call when only the stand-in
+  answers, then measured on retry; nothing published but outcomes and
+  percentages; on `/readyz` unsigned and on `GET /v1/fcc/agent`.
+- `tools/fccwalk.mjs`, 25 of 25 steps (re-run for this change against a
+  local server). Nine are new: the panel and its
   prices, setting the cap, asking (with the sources table), marking the
   answer used, drafting a chaser, reading a pasted contract and confirming a
   term, a bid check with typed terms, a threshold review with one approval,
   and the digest.
 - `ONLY=owner` `tools/a11y.mjs` (35 screens) and `tools/screenreader.mjs`:
-  nothing found.
+  nothing found, and again after the model reading and the measured-figure
+  line were added. `tools/refusals.mjs` for every identity: no screen asks
+  for anything its role is refused.
 
 **Also changed.**
 - The notification catalogue has two more events, `fcc.agent_digest` and
@@ -45070,15 +45124,18 @@ uncleared role makes no request.
   re-run them, which is how the cap alert fires on the run that crosses 80%.
 
 **Deviations from the specification.**
-- **Contract reading is a lexicon, not a model.** Recall on the 20 written
-  contract extracts in the fixtures is 51 of 51 planted terms, with no hit on
-  the 10 near-miss clauses. Those extracts were written alongside the
-  lexicon, so this proves the rules do what they say. **Recall on real
-  contracts is unmeasured**, and the 95% acceptance criterion is not shown
-  for them. The run says it is a reading aid, not a legal review.
-- The cap is a refusal before a run, applies only to the two metered tools,
-  and is in pence of wallet charge (one ACU is one minor unit), not a
-  separate ACU count.
+- **The 95% acceptance criterion is not met on real contracts.** On the 20
+  written extracts in the fixtures the rules find 51 of 51 planted terms with
+  no hit on the 10 near misses, but those were written alongside the lexicon.
+  On real public contracts the keyword rules score **44.4% recall and 57.1%
+  precision** on the held-out half (below). The model's figure on the same
+  half is measured only on the live server (below). The run says it is a
+  reading aid, not a legal review.
+- The cap is in pence of wallet charge (one ACU is one minor unit), not a
+  separate ACU count. It refuses Ask and Draft before a run; for contract
+  reading it stops the model and the rules read alone — a deliberate reading
+  of "subject to the cap", so that a free reading the company always had is
+  not taken away at the cap.
 - Starter autonomy is Standard (see above).
 - The agent is not registered in `backend/src/agents/registry.ts`. Its
   mandate is enforced by `personOnly` on every write and by the decide route,
@@ -45090,9 +45147,127 @@ uncleared role makes no request.
 - `recalc_project` from the tools table: the engine recalculates on every
   read, so there is nothing to trigger.
 - Auto-sending chasers: that is Extended autonomy, refused by design.
-- No real reasoning model has been called. The model path is tested against
-  a stub provider adapter only, because provider keys are not set here (the
-  user's standing instruction).
+- No real reasoning model has been called **from this environment**: provider
+  keys are not set here (the user's standing instruction). The live model
+  check below makes the first real call on the live server, after the next
+  deploy, if the platform wallet is funded. Until `/readyz` on
+  www.construxvg.com shows `liveModelCheck.thisBuild.realModelAnswered: true`,
+  "a real model answers" is unproven.
+
+### Contract reading measured on real contracts, and the live model check
+
+**The corpus** — `backend/tests/fixtures/fcc-real-contracts.json`, 34 real
+clause extracts, each with its source, URL, licence and retrieval date
+(2026-12-20):
+- 17 from the US Federal Acquisition Regulation at acquisition.gov — public
+  domain (17 U.S.C. 105): 52.211-11, 52.211-12, 52.212-4(o), 52.228-2,
+  52.228-15(b), 52.232-5(e), 52.232-27(c)(1) and (d)(1), 52.236-2, -3(a), -4,
+  -8, 52.242-14(b), 52.246-17(a)(4), 52.246-21(i), 52.249-10(b) and
+  52.250-1(b)–(c);
+- 17 from UK government model contracts on gov.uk — Open Government Licence
+  v3.0: 6 from the Model Services Contract core terms v2.2A, 7 from the Short
+  Form Contract v1.5A and 4 from the Environment Agency's standard terms for
+  £10k–£50k.
+- The extracts are cut from the published text with whitespace folded; one
+  duplicated heading left by the page's markup (FAR 52.228-15) was removed.
+  No words were changed.
+- 18 carry a no-go term (18 labels: uncapped indemnity 7, set-off across
+  contracts 3, liquidated damages 3, bond 2, fitness for purpose 2,
+  pay-when-paid 1); 16 are near misses (a cap, carve-outs the law requires,
+  an indemnity received, relief for differing site conditions, retainage
+  permitted, fitness for purpose excluded).
+- Four no-go terms have no real example in it (retention with no release
+  date, ground risk without a site investigation, guarantees for equipment
+  not supplied, completion tied to third parties): those are measured only on
+  the written fixtures.
+- **The labels are mine** — written by the AI coding agent that built this,
+  from the side of the party doing the work, before the rules or any model
+  were run on the extracts, and not reviewed by a lawyer. They are a
+  judgement, and a reviewer may disagree with some.
+- Split by me before any run: 16 to tune on, 18 held out.
+
+**The keyword rules on it.**
+- Before tuning: tune half 77.8% recall, 100% precision; held-out half
+  **44.4% recall (4 of 9), 57.1% precision (4 of 7)**.
+- Two changes, each from a miss on the tune half only: a bond rule that now
+  reads "bonds" in the plural, and fitness for purpose now read in "fit for
+  use for the particular purpose". The tune half is now 100% and 100%.
+- After tuning the held-out half is unchanged: **44.4% recall, 57.1%
+  precision**. The held-out errors were seen in the first run's output but
+  not tuned against. Pinned in `fcclivecheck.test.ts`; a change to the rules
+  that moves it must be recorded here.
+- What it misses on real text: pay-when-paid phrased as "7 days from receipt
+  of payment out of such amounts as are paid to the Contractor", a letter of
+  credit the officer may "immediately draw on", "Delay Payments" (not called
+  liquidated damages) with no cap, "does not limit or exclude its liability
+  for any indemnity", and "fit for any purpose held out". What it wrongly
+  flags: a capped property-damage liability ("Unlimited Liability" is the
+  heading of a clause it cross-refers to), an indemnity the buyer gives, and
+  retainage the officer "shall release" at substantial completion.
+
+**The live model check** — `backend/src/ops/livecheck.ts`, started from
+`main.ts` on the primary only.
+- Once per build (`BUILD_COMMIT`), `FCC_LIVE_CHECK_DELAY_SECONDS` after boot,
+  and only when `FCC_LIVE_CHECK_ENABLED` is on (default on), `AI_MODE` is not
+  local and a transmitting provider is configured.
+- It runs on the platform tenancy under a system identity, so the **platform
+  wallet pays**, never a company's. Each held-out contract is one metered call
+  through `runAI` with the same request and quote check a company's reading
+  uses; the first proves a real model answered.
+- `FCC_LIVE_CHECK_BUDGET_MINOR` (default 300 pence) is the hard ceiling per
+  build: it stops before a call whose estimate would pass it, and the result
+  is PARTIAL over the contracts read.
+- The material is classified INTERNAL (`FccLiveCheck` in `entityAccess.ts`),
+  because the text is public, so the default provider clearance allows it.
+- It records `FCC_LIVE_CHECK_RECORDED` on the platform tenancy with: commit,
+  when, status (MEASURED, PARTIAL, FAILED, WAITING), a reason code, whether a
+  real model answered, calls, the charge, the budget, and recall and
+  precision for the model alone, the rules alone and the two together. The
+  providers and raw failure messages are kept on the record for the operator
+  only.
+- WAITING (the platform wallet cannot carry the first call, no provider is
+  cleared, or one call is above the budget) and FAILED (only the stand-in
+  answered, or the first call failed: one call, then stop) are retried every
+  `FCC_LIVE_CHECK_RETRY_MINUTES`. Each is written once per reason. MEASURED
+  and PARTIAL are final for the build.
+- **Published without sign-in** in `/readyz` as `liveModelCheck`:
+  `thisBuild` and `latestMeasured`, each with commit, `checkedAt`, outcome, a
+  fixed explanation, `realModelAnswered` and `contractReading`
+  (`realPublicContractsRead`, `labelledTermsInThem`,
+  `modelAndKeywordRulesTogether`, `modelAlone`, `keywordRulesAlone`,
+  `modelTermsDroppedBecauseTheirQuoteIsNotInTheDocument`, `contractsAre`,
+  `labelsWrittenBy`). No provider name, no clause text, no company data.
+  `GET /v1/fcc/agent` carries `latestMeasured` as `contractReadingMeasured`
+  for the panel.
+
+**What still needs the live server** (none of it can be done from here):
+1. Deploy this build to www.construxvg.com.
+2. Fund the platform wallet (SEO & content, "Fund the platform wallet") if
+   it is empty. Until then `/readyz` says WAITING and why. One build's check
+   is expected to cost far below the 300p budget.
+3. Read `/readyz`. `liveModelCheck.thisBuild.outcome` MEASURED with
+   `realModelAnswered: true` is the first proof that a real model answers
+   through the platform. The model's recall and precision on the 18 held-out
+   contracts are the measured figures; record them here.
+4. For a company's own contract reading to use the model, that company must
+   clear a provider for Commercial-L3 (AI clearance), or the server's
+   `AI_PROVIDER_CLEARANCE` must allow it. Until then it is read by the rules
+   alone, free, and the run says so.
+
+**Fixed: wrapped lines read as separate clauses.** `clausesOf` split on every
+line break, so a sentence wrapped across two lines — usual in text taken from
+a PDF — was read as two clauses, and a term split by the wrap was missed. A
+paragraph now ends only at a blank line or at a line that opens a new clause.
+Wrapped lines are joined; a line ending in a hyphen joins the next without a
+space and keeps the hyphen ("set-" / "off" is set-off). A number that a wrap
+happens to put first ("…a penal sum of / 100 percent", "…in Clause / 14.9
+(Income Tax)") opens a clause only after a finished sentence or a blank line,
+or as a capitalised heading that is not the tail of a reference.
+`fcclivecheck.test.ts` wraps every one of the 34 real extracts at 60, 72 and
+80 characters and requires the same terms in the same clauses as the
+unwrapped text. The held-out figures are unchanged (the corpus is stored with
+its whitespace folded). A soft hyphen a PDF inserts inside a word ("repa-" /
+"yment") is kept as a hyphen, because it cannot be told from a real one.
 
 ## 2026-12 Public information: the Financial Control Centre
 

@@ -30,6 +30,7 @@ import { startConsistencySweep, stopConsistencySweep } from './ops/consistencysw
 import { startTenderReminderSweep } from './ops/tenderreminders.ts';
 import { startPaymentDeadlineSweep } from './ops/paymentdeadlines.ts';
 import { startCommercialRiskSweep } from './ops/commercialrisk.ts';
+import { startLiveCheck } from './ops/livecheck.ts';
 import { startCoordinationAlertSweep } from './ops/coordinationalerts.ts';
 import { startAgreementSweep } from './domain/subcoord/agreementsigning.ts';
 import { startTrustedListSync } from './signing/trustedlist.ts';
@@ -720,6 +721,9 @@ const paymentDeadlineTimer = follower ? (): void => undefined : startPaymentDead
 // funding deficit or a forecast loss. Primary only, like every sweep that writes.
 const commercialRiskTimer = follower ? (): void => undefined : startCommercialRiskSweep(platform);
 const coordinationAlertTimer = follower ? (): void => undefined : startCoordinationAlertSweep(platform);
+// The live model check: once a build, a real model reads the public held-out contracts,
+// paid for by the platform's own wallet. Primary only: it writes its outcome.
+const liveCheckTimer = follower ? (): void => undefined : startLiveCheck(platform);
 // Subcontract agreements left unfinished — finalisation after a crash, unsent
 // deliveries, lapsed signing windows, quarantined scans. Primary only.
 const agreementTimer = follower ? (): void => undefined : startAgreementSweep(platform);
@@ -918,6 +922,7 @@ const shutdown = (signal: string): void => {
   tenderReminderTimer();
   paymentDeadlineTimer();
   commercialRiskTimer();
+  liveCheckTimer();
   coordinationAlertTimer();
   agreementTimer();
   trustedListTimer();
