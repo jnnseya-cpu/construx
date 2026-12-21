@@ -1,0 +1,500 @@
+[
+ {
+  "id": "far-52.211-12",
+  "split": "TUNE",
+  "source": "FAR 52.211-12",
+  "url": "https://www.acquisition.gov/far/52.211-12",
+  "licence": "Public domain: US Federal Acquisition Regulation, a work of the US Government (17 U.S.C. 105)",
+  "retrieved": "2026-12-20",
+  "title": "Liquidated Damages—Construction",
+  "text": "(a) If the Contractor fails to complete the work within the time specified in the contract, the Contractor shall pay liquidated damages to the Government in the amount of ____________ [Contracting Officer insert amount] for each calendar day of delay until the work is completed or accepted. (b) If the Government terminates the Contractor’s right to proceed, liquidated damages will continue to accrue until the work is completed. These liquidated damages are in addition to excess costs of repurchase under the Termination clause.",
+  "labels": [
+   {
+    "key": "LDS_ABOVE_10",
+    "quote": "the Contractor shall pay liquidated damages to the Government in the amount of"
+   }
+  ],
+  "note": "A daily rate and no cap anywhere in the clause."
+ },
+ {
+  "id": "far-52.211-11",
+  "split": "HELD_OUT",
+  "source": "FAR 52.211-11",
+  "url": "https://www.acquisition.gov/far/52.211-11",
+  "licence": "Public domain: US Federal Acquisition Regulation, a work of the US Government (17 U.S.C. 105)",
+  "retrieved": "2026-12-20",
+  "title": "Liquidated Damages—Supplies, Services, or R&D",
+  "text": "(a) If the Contractor fails to deliver the supplies or perform the services within the time specified in this contract, the Contractor shall, in place of actual damages, pay to the Government liquidated damages of $__________ per calendar day of delay [Contracting Officer insert amount]. (b) If the Government terminates this contract in whole or in part under the Default-Fixed-Price Supply and Service clause, the Contractor is liable for liquidated damages accruing until the Government reasonably obtains delivery or performance of similar supplies or services. These liquidated damages are in addition to excess costs of repurchase under the Termination clause. (c) The Contractor will not be charged with liquidated damages when the delay in delivery or performance is beyond the control and without the fault or negligence of the Contractor as defined in the Default-Fixed-Price Supply and Service clause in this contract.",
+  "labels": [
+   {
+    "key": "LDS_ABOVE_10",
+    "quote": "pay to the Government liquidated damages of $__________ per calendar day of delay"
+   }
+  ],
+  "note": "A daily rate and no cap; (c) excuses delay beyond the contractor's control, which does not cap it."
+ },
+ {
+  "id": "far-52.232-27-c1",
+  "split": "HELD_OUT",
+  "source": "FAR 52.232-27(c)(1)",
+  "url": "https://www.acquisition.gov/far/52.232-27",
+  "licence": "Public domain: US Federal Acquisition Regulation, a work of the US Government (17 U.S.C. 105)",
+  "retrieved": "2026-12-20",
+  "title": "Prompt Payment for Construction Contracts — subcontract clause",
+  "text": "(c) Subcontract clause requirements. The Contractor shall include in each subcontract for property or services (including a material supplier) for the purpose of performing this contract the following: (1) Prompt payment for subcontractors. A payment clause that obligates the Contractor to pay the subcontractor for satisfactory performance under its subcontract not later than 7 days from receipt of payment out of such amounts as are paid to the Contractor under this contract.",
+  "labels": [
+   {
+    "key": "PAY_WHEN_PAID",
+    "quote": "not later than 7 days from receipt of payment out of such amounts as are paid to the Contractor under this contract"
+   }
+  ],
+  "note": "The term it requires in every subcontract times the subcontractor's payment by the contractor's own receipt."
+ },
+ {
+  "id": "far-52.232-27-d1",
+  "split": "TUNE",
+  "source": "FAR 52.232-27(d)(1)",
+  "url": "https://www.acquisition.gov/far/52.232-27",
+  "licence": "Public domain: US Federal Acquisition Regulation, a work of the US Government (17 U.S.C. 105)",
+  "retrieved": "2026-12-20",
+  "title": "Prompt Payment for Construction Contracts — retainage permitted",
+  "text": "(1) Retainage permitted. Permit the Contractor or a subcontractor to retain (without cause) a specified percentage of each progress payment otherwise due to a subcontractor for satisfactory performance under the subcontract without incurring any obligation to pay a late payment interest penalty, in accordance with terms and conditions agreed to by the parties to the subcontract, giving such recognition as the parties deem appropriate to the ability of a subcontractor to furnish a performance bond and a payment bond;",
+  "labels": [],
+  "note": "Near miss: permits retention on terms the parties agree; it does not itself retain anything."
+ },
+ {
+  "id": "far-52.236-2",
+  "split": "HELD_OUT",
+  "source": "FAR 52.236-2",
+  "url": "https://www.acquisition.gov/far/52.236-2",
+  "licence": "Public domain: US Federal Acquisition Regulation, a work of the US Government (17 U.S.C. 105)",
+  "retrieved": "2026-12-20",
+  "title": "Differing Site Conditions",
+  "text": "(a) The Contractor shall promptly, and before the conditions are disturbed, give a written notice to the Contracting Officer of- (1) Subsurface or latent physical conditions at the site which differ materially from those indicated in this contract; or (2) Unknown physical conditions at the site, of an unusual nature, which differ materially from those ordinarily encountered and generally recognized as inhering in work of the character provided for in the contract. (b) The Contracting Officer shall investigate the site conditions promptly after receiving the notice. If the conditions do materially so differ and cause an increase or decrease in the Contractor’s cost of, or the time required for, performing any part of the work under this contract, whether or not changed as a result of the conditions, an equitable adjustment shall be made under this clause and the contract modified in writing accordingly.",
+  "labels": [],
+  "note": "Near miss: subsurface conditions that differ give an equitable adjustment — relief, not risk."
+ },
+ {
+  "id": "far-52.236-3-a",
+  "split": "TUNE",
+  "source": "FAR 52.236-3(a)",
+  "url": "https://www.acquisition.gov/far/52.236-3",
+  "licence": "Public domain: US Federal Acquisition Regulation, a work of the US Government (17 U.S.C. 105)",
+  "retrieved": "2026-12-20",
+  "title": "Site Investigation and Conditions Affecting the Work",
+  "text": "(a) The Contractor acknowledges that it has taken steps reasonably necessary to ascertain the nature and location of the work, and that it has investigated and satisfied itself as to the general and local conditions which can affect the work or its cost, including but not limited to (1) conditions bearing upon transportation, disposal, handling, and storage of materials; (2) the availability of labor, water, electric power, and roads; (3) uncertainties of weather, river stages, tides, or similar physical conditions at the site; (4) the conformation and conditions of the ground; and (5) the character of equipment and facilities needed preliminary to and during work performance. The Contractor also acknowledges that it has satisfied itself as to the character, quality, and quantity of surface and subsurface materials or obstacles to be encountered insofar as this information is reasonably ascertainable from an inspection of the site, including all exploratory work done by the Government, as well as from the drawings and specifications made a part of this contract. Any failure of the Contractor to take the actions described and acknowledged in this paragraph will not relieve the Contractor from responsibility for estimating properly the difficulty and cost of successfully performing the work, or for proceeding to successfully perform the work without additional expense to the Government.",
+  "labels": [],
+  "note": "Near miss: the risk taken is what is reasonably ascertainable from inspection and from the Government's own exploratory work — a site investigation exists."
+ },
+ {
+  "id": "far-52.228-15-b",
+  "split": "TUNE",
+  "source": "FAR 52.228-15(b)",
+  "url": "https://www.acquisition.gov/far/52.228-15",
+  "licence": "Public domain: US Federal Acquisition Regulation, a work of the US Government (17 U.S.C. 105)",
+  "retrieved": "2026-12-20",
+  "title": "Performance and Payment Bonds—Construction — penal amounts",
+  "text": "(1) Performance bonds (Standard Form 25). The penal amount of performance bonds at the time of contract award shall be 100 percent of the original contract price. (2) Payment Bonds (Standard Form 25A). The penal amount of payment bonds at the time of contract award shall be 100 percent of the original contract price.",
+  "labels": [
+   {
+    "key": "ON_DEMAND_OR_LARGE_BOND",
+    "quote": "The penal amount of performance bonds at the time of contract award shall be 100 percent of the original contract price"
+   }
+  ],
+  "note": "A performance bond of 100% of the price."
+ },
+ {
+  "id": "far-52.228-2",
+  "split": "HELD_OUT",
+  "source": "FAR 52.228-2",
+  "url": "https://www.acquisition.gov/far/52.228-2",
+  "licence": "Public domain: US Federal Acquisition Regulation, a work of the US Government (17 U.S.C. 105)",
+  "retrieved": "2026-12-20",
+  "title": "Additional Bond Security",
+  "text": "The Contractor shall promptly furnish additional security required to protect the Government and persons supplying labor or materials under this contract if- (a) Any surety upon any bond, or issuing financial institution for other security, furnished with this contract becomes unacceptable to the Government; (b) Any surety fails to furnish reports on its financial condition as required by the Government; (c) The contract price is increased so that the penal sum of any bond becomes inadequate in the opinion of the Contracting Officer; or (d) An irrevocable letter of credit (ILC) used as security will expire before the end of the period of required security. If the Contractor does not furnish an acceptable extension or replacement ILC, or other acceptable substitute, at least 30 days before an ILC’s scheduled expiration, the Contracting officer has the right to immediately draw on the ILC.",
+  "labels": [
+   {
+    "key": "ON_DEMAND_OR_LARGE_BOND",
+    "quote": "the Contracting officer has the right to immediately draw on the ILC"
+   }
+  ],
+  "note": "An irrevocable letter of credit the Government may draw immediately: on-demand security."
+ },
+ {
+  "id": "far-52.232-5-e",
+  "split": "HELD_OUT",
+  "source": "FAR 52.232-5(e)",
+  "url": "https://www.acquisition.gov/far/52.232-5",
+  "licence": "Public domain: US Federal Acquisition Regulation, a work of the US Government (17 U.S.C. 105)",
+  "retrieved": "2026-12-20",
+  "title": "Payments under Fixed-Price Construction Contracts — retainage",
+  "text": "(e) Retainage. If the Contracting Officer finds that satisfactory progress was achieved during any period for which a progress payment is to be made, the Contracting Officer shall authorize payment to be made in full. However, if satisfactory progress has not been made, the Contracting Officer may retain a maximum of 10 percent of the amount of the payment until satisfactory progress is achieved. When the work is substantially complete, the Contracting Officer may retain from previously withheld funds and future progress payments that amount the Contracting Officer considers adequate for protection of the Government and shall release to the Contractor all the remaining withheld funds. Also, on completion and acceptance of each separate building, public work, or other division of the contract, for which the price is stated separately in the contract, payment shall be made for the completed work without retention of a percentage.",
+  "labels": [],
+  "note": "Near miss: retention is capped at 10% and released at substantial completion."
+ },
+ {
+  "id": "far-52.246-21-i",
+  "split": "TUNE",
+  "source": "FAR 52.246-21(i)",
+  "url": "https://www.acquisition.gov/far/52.246-21",
+  "licence": "Public domain: US Federal Acquisition Regulation, a work of the US Government (17 U.S.C. 105)",
+  "retrieved": "2026-12-20",
+  "title": "Warranty of Construction — Government-furnished items",
+  "text": "(i) Unless a defect is caused by the negligence of the Contractor or subcontractor or supplier at any tier, the Contractor shall not be liable for the repair of any defects of material or design furnished by the Government nor for the repair of any damage that results from any defect in Government-furnished material or design.",
+  "labels": [],
+  "note": "Near miss: excludes, rather than guarantees, what the Government furnishes."
+ },
+ {
+  "id": "far-52.246-17-a4",
+  "split": "HELD_OUT",
+  "source": "FAR 52.246-17(a)(4)",
+  "url": "https://www.acquisition.gov/far/52.246-17",
+  "licence": "Public domain: US Federal Acquisition Regulation, a work of the US Government (17 U.S.C. 105)",
+  "retrieved": "2026-12-20",
+  "title": "Warranty of Supplies of a Noncomplex Nature — implied warranties",
+  "text": "(4) All implied warranties of merchantability and \"fitness for a particular purpose\" are excluded from any obligation contained in this contract.",
+  "labels": [],
+  "note": "Near miss: fitness for a particular purpose is excluded."
+ },
+ {
+  "id": "far-52.212-4-o",
+  "split": "TUNE",
+  "source": "FAR 52.212-4(o)",
+  "url": "https://www.acquisition.gov/far/52.212-4",
+  "licence": "Public domain: US Federal Acquisition Regulation, a work of the US Government (17 U.S.C. 105)",
+  "retrieved": "2026-12-20",
+  "title": "Contract Terms and Conditions—Commercial Products — warranty",
+  "text": "(o) Warranty. The Contractor warrants and implies that the items delivered hereunder are merchantable and fit for use for the particular purpose described in this contract.",
+  "labels": [
+   {
+    "key": "FITNESS_FOR_PURPOSE",
+    "quote": "fit for use for the particular purpose described in this contract"
+   }
+  ],
+  "note": "An express warranty of fitness for the particular purpose."
+ },
+ {
+  "id": "far-52.249-10-b",
+  "split": "HELD_OUT",
+  "source": "FAR 52.249-10(b)",
+  "url": "https://www.acquisition.gov/far/52.249-10",
+  "licence": "Public domain: US Federal Acquisition Regulation, a work of the US Government (17 U.S.C. 105)",
+  "retrieved": "2026-12-20",
+  "title": "Default (Fixed-Price Construction) — excusable delays",
+  "text": "(b) The Contractor’s right to proceed shall not be terminated nor the Contractor charged with damages under this clause, if- (1) The delay in completing the work arises from unforeseeable causes beyond the control and without the fault or negligence of the Contractor. Examples of such causes include- (i) Acts of God or of the public enemy, (ii) Acts of the Government in either its sovereign or contractual capacity, (iii) Acts of another Contractor in the performance of a contract with the Government, (iv) Fires, (v) Floods, (vi) Epidemics, (vii) Quarantine restrictions, (viii) Strikes, (ix) Freight embargoes, (x) Unusually severe weather, or (xi) Delays of subcontractors or suppliers at any tier arising from unforeseeable causes beyond the control and without the fault or negligence of both the Contractor and the subcontractors or suppliers; and (2) The Contractor, within 10 days from the beginning of any delay (unless extended by the Contracting Officer), notifies the Contracting Officer in writing of the causes of delay. The Contracting Officer shall ascertain the facts and the extent of delay. If, in the judgment of the Contracting Officer, the findings of fact warrant such action, the time for completing the work shall be extended. The findings of the Contracting Officer shall be final and conclusive on the parties, but subject to appeal under the Disputes clause.",
+  "labels": [],
+  "note": "Near miss: delay by another contractor is excused — relief is given."
+ },
+ {
+  "id": "far-52.236-8",
+  "split": "TUNE",
+  "source": "FAR 52.236-8",
+  "url": "https://www.acquisition.gov/far/52.236-8",
+  "licence": "Public domain: US Federal Acquisition Regulation, a work of the US Government (17 U.S.C. 105)",
+  "retrieved": "2026-12-20",
+  "title": "Other Contracts",
+  "text": "The Government may undertake or award other contracts for additional work at or near the site of the work under this contract. The Contractor shall fully cooperate with the other contractors and with Government employees and shall carefully adapt scheduling and performing the work under this contract to accommodate the additional work, heeding any direction that may be provided by the Contracting Officer. The Contractor shall not commit or permit any act that will interfere with the performance of work by any other contractor or by Government employees.",
+  "labels": [],
+  "note": "Near miss: cooperation with other contractors, with no completion tied to them."
+ },
+ {
+  "id": "far-52.250-1-bc",
+  "split": "HELD_OUT",
+  "source": "FAR 52.250-1(b)–(c)",
+  "url": "https://www.acquisition.gov/far/52.250-1",
+  "licence": "Public domain: US Federal Acquisition Regulation, a work of the US Government (17 U.S.C. 105)",
+  "retrieved": "2026-12-20",
+  "title": "Indemnification Under Public Law 85-804",
+  "text": "(b) Under Public Law85-804 (50 U.S.C. 1431-1435) and Executive Order 10789, as amended, and regardless of any other provisions of this contract, the Government shall, subject to the limitations contained in the other paragraphs of this clause, indemnify the Contractor against- (1) Claims (including reasonable expenses of litigation or settlement) by third persons (including employees of the Contractor) for death; personal injury; or loss of, damage to, or loss of use of property; (2) Loss of, damage to, or loss of use of Contractor property, excluding loss of profit; and (3) Loss of, damage to, or loss of use of Government property, excluding loss of profit. (c) This indemnification applies only to the extent that the claim, loss, or damage (1) arises out of or results from a risk defined in this contract as unusually hazardous or nuclear and (2)is not compensated for by insurance or otherwise. Any such claim, loss, or damage, to the extent that it is within the deductible amounts of the Contractor’s insurance, is not covered under this clause. If insurance coverage or other financial protection in effect on the date the approving official authorizes use of this clause is reduced, the Government’s liability under this clause shall not increase as a result.",
+  "labels": [],
+  "note": "Near miss: the Government indemnifies the contractor — an indemnity received, not given."
+ },
+ {
+  "id": "far-52.236-4",
+  "split": "TUNE",
+  "source": "FAR 52.236-4",
+  "url": "https://www.acquisition.gov/far/52.236-4",
+  "licence": "Public domain: US Federal Acquisition Regulation, a work of the US Government (17 U.S.C. 105)",
+  "retrieved": "2026-12-20",
+  "title": "Physical Data",
+  "text": "Data and information furnished or referred to below is for the Contractor’s information. The Government shall not be responsible for any interpretation of or conclusion drawn from the data or information by the Contractor. (a) The indications of physical conditions on the drawings and in the specifications are the result of site investigations by __________ [insert a description of investigational methods used, such as surveys, auger borings, core borings, test pits, probings, test tunnels].",
+  "labels": [],
+  "note": "Near miss: site investigation data is furnished."
+ },
+ {
+  "id": "far-52.242-14-b",
+  "split": "HELD_OUT",
+  "source": "FAR 52.242-14(b)",
+  "url": "https://www.acquisition.gov/far/52.242-14",
+  "licence": "Public domain: US Federal Acquisition Regulation, a work of the US Government (17 U.S.C. 105)",
+  "retrieved": "2026-12-20",
+  "title": "Suspension of Work",
+  "text": "(b) If the performance of all or any part of the work is, for an unreasonable period of time, suspended, delayed, or interrupted (1)by an act of the Contracting Officer in the administration of this contract, or (2)by the Contracting Officer’s failure to act within the time specified in this contract (or within a reasonable time if not specified), an adjustment shall be made for any increase in the cost of performance of this contract (excluding profit) necessarily caused by the unreasonable suspension, delay, or interruption, and the contract modified in writing accordingly. However, no adjustment shall be made under this clause for any suspension, delay, or interruption to the extent that performance would have been so suspended, delayed, or interrupted by any other cause, including the fault or negligence of the Contractor, or for which an equitable adjustment is provided for or excluded under any other term or condition of this contract.",
+  "labels": [],
+  "note": "Near miss: an adjustment for suspension; no no-go term."
+ },
+ {
+  "id": "msc-10.7-setoff",
+  "split": "TUNE",
+  "source": "Model Services Contract v2.2A, core terms (set-off)",
+  "url": "https://www.gov.uk/government/publications/the-model-services-contract-core-terms-england-wales",
+  "licence": "Open Government Licence v3.0 — contains public sector information licensed under the OGL v3.0",
+  "retrieved": "2026-12-20",
+  "title": "Set-off and Withholding",
+  "text": "14. The Authority may set off any amount owed by the Supplier to the Crown or any part of the Crown (including the Authority) against any amount due to the Supplier under this Contract or under any other agreement between the Supplier and the Authority.",
+  "labels": [
+   {
+    "key": "CROSS_CONTRACT_SET_OFF",
+    "quote": "or under any other agreement between the Supplier and the Authority"
+   }
+  ],
+  "note": "Set-off of sums owed to any part of the Crown, and under other agreements."
+ },
+ {
+  "id": "msc-23.1",
+  "split": "HELD_OUT",
+  "source": "Model Services Contract v2.2A, clause 23.1",
+  "url": "https://www.gov.uk/government/publications/the-model-services-contract-core-terms-england-wales",
+  "licence": "Open Government Licence v3.0 — contains public sector information licensed under the OGL v3.0",
+  "retrieved": "2026-12-20",
+  "title": "Unlimited liability — statutory carve-outs",
+  "text": "1. Neither Party limits its liability for: 1. death or personal injury caused by its negligence, or that of its employees, agents or sub-contractors (as applicable); 2. bribery, fraud or fraudulent misrepresentation by it or its employees; 3. breach of any obligation as to title implied by section 12 of the Sale of Goods Act 1979 or section 2 of the Supply of Goods and Services Act 1982; or 4. any liability to the extent it cannot be limited or excluded by Law.",
+  "labels": [],
+  "note": "Near miss: the carve-outs the law does not allow to be limited."
+ },
+ {
+  "id": "msc-23.2",
+  "split": "TUNE",
+  "source": "Model Services Contract v2.2A, clause 23.2",
+  "url": "https://www.gov.uk/government/publications/the-model-services-contract-core-terms-england-wales",
+  "licence": "Open Government Licence v3.0 — contains public sector information licensed under the OGL v3.0",
+  "retrieved": "2026-12-20",
+  "title": "Unlimited liability — the Supplier's indemnities",
+  "text": "2. The Supplier's liability in respect of the indemnities in Clause 10.7 (VAT), Clause 14.8 (Employment Indemnity), Clause 14.9 (Income Tax and National Insurance Contributions), Clause 17 (IPRs Indemnity), Schedule 24 (Staff Transfer) and the Annexes to Schedule 24 (Staff Transfer) shall be unlimited.",
+  "labels": [
+   {
+    "key": "UNCAPPED_INDEMNITY",
+    "quote": "The Supplier's liability in respect of the indemnities"
+   }
+  ],
+  "note": "Liability under the Supplier's indemnities is unlimited."
+ },
+ {
+  "id": "msc-23.4.1",
+  "split": "HELD_OUT",
+  "source": "Model Services Contract v2.2A, clause 23.4.1",
+  "url": "https://www.gov.uk/government/publications/the-model-services-contract-core-terms-england-wales",
+  "licence": "Open Government Licence v3.0 — contains public sector information licensed under the OGL v3.0",
+  "retrieved": "2026-12-20",
+  "title": "Financial limits — property damage",
+  "text": "Subject to Clauses 23.1 and 23.2 (Unlimited Liability) and Clauses 23.7 (Consequential losses): 1. the Supplier's aggregate liability in respect of loss of or damage to the Authority Premises or other property or assets of the Authority (including technical infrastructure, assets or equipment but excluding any loss or damage to the Authority's Data or any other data) that is caused by Defaults of the Supplier occurring in each and any Contract Year shall in no event exceed [£10 million];",
+  "labels": [],
+  "note": "Near miss: a capped liability."
+ },
+ {
+  "id": "msc-26",
+  "split": "HELD_OUT",
+  "source": "Model Services Contract v2.2A, clause 26",
+  "url": "https://www.gov.uk/government/publications/the-model-services-contract-core-terms-england-wales",
+  "licence": "Open Government Licence v3.0 — contains public sector information licensed under the OGL v3.0",
+  "retrieved": "2026-12-20",
+  "title": "Delay Payments",
+  "text": "26. Delay Payments 1. If a Key Milestone has not been Achieved by its relevant Milestone Date, the provisions of Paragraph 1 of Part C of Schedule 11 (Charges and Invoicing) shall apply in relation to the payment of Delay Payments. 2. Delay Payments shall be the Authority's exclusive financial remedy for the Supplier's failure to Achieve a Key Milestone by its Milestone Date except where: 1. the Authority is entitled to or does terminate this Contract pursuant to Clause 31.1.2 (Termination by the Authority); or 2. the Delay exceeds the Delay Deduction Period.",
+  "labels": [
+   {
+    "key": "LDS_ABOVE_10",
+    "quote": "the payment of Delay Payments"
+   }
+  ],
+  "note": "Pre-set damages for a missed milestone with no cap in the clause."
+ },
+ {
+  "id": "msc-17.1",
+  "split": "HELD_OUT",
+  "source": "Model Services Contract v2.2A, clause 17.1",
+  "url": "https://www.gov.uk/government/publications/the-model-services-contract-core-terms-england-wales",
+  "licence": "Open Government Licence v3.0 — contains public sector information licensed under the OGL v3.0",
+  "retrieved": "2026-12-20",
+  "title": "IPRs Indemnity",
+  "text": "1. The Supplier shall at all times, during and after the Term, on written demand indemnify the Authority and each other Indemnified Person, and keep the Authority and each other Indemnified Person indemnified, against all Losses incurred by, awarded against or agreed to be paid by an Indemnified Person arising from an IPRs Claim.",
+  "labels": [
+   {
+    "key": "UNCAPPED_INDEMNITY",
+    "quote": "indemnify the Authority and each other Indemnified Person"
+   }
+  ],
+  "note": "An indemnity against all losses with no cap in the clause."
+ },
+ {
+  "id": "sfc-11.6",
+  "split": "HELD_OUT",
+  "source": "Short Form Contract v1.5A, clause 11.6",
+  "url": "https://www.gov.uk/government/publications/the-short-form-contract",
+  "licence": "Open Government Licence v3.0 — contains public sector information licensed under the OGL v3.0",
+  "retrieved": "2026-12-20",
+  "title": "Paying the Supplier — set-off",
+  "text": "6. The Buyer may retain or set-off payment of any amount owed to it by the Supplier under this Contract or any other agreement between the Supplier and the Buyer if notice and reasons are provided.",
+  "labels": [
+   {
+    "key": "CROSS_CONTRACT_SET_OFF",
+    "quote": "under this Contract or any other agreement between the Supplier and the Buyer"
+   }
+  ],
+  "note": "Set-off under any other agreement."
+ },
+ {
+  "id": "sfc-12.1",
+  "split": "TUNE",
+  "source": "Short Form Contract v1.5A, clause 12.1",
+  "url": "https://www.gov.uk/government/publications/the-short-form-contract",
+  "licence": "Open Government Licence v3.0 — contains public sector information licensed under the OGL v3.0",
+  "retrieved": "2026-12-20",
+  "title": "How much you can be held responsible for — cap",
+  "text": "1. Each Party's total aggregate liability under or in connection with the Contract (whether in tort, contract or otherwise) is no more than 125% of the Charges paid or payable to the Supplier.",
+  "labels": [],
+  "note": "Near miss: liability capped at 125% of the charges."
+ },
+ {
+  "id": "sfc-12.3",
+  "split": "TUNE",
+  "source": "Short Form Contract v1.5A, clause 12.3",
+  "url": "https://www.gov.uk/government/publications/the-short-form-contract",
+  "licence": "Open Government Licence v3.0 — contains public sector information licensed under the OGL v3.0",
+  "retrieved": "2026-12-20",
+  "title": "Statutory carve-outs",
+  "text": "3. In spite of clause 12.1, neither Party limits or excludes any of the following: 1. its liability for death or personal injury caused by its negligence, or that of its employees, agents or Subcontractors; 2. its liability for bribery or fraud or fraudulent misrepresentation by it or its employees; or 3. any liability that cannot be excluded or limited by Law.",
+  "labels": [],
+  "note": "Near miss: the carve-outs the law does not allow to be limited."
+ },
+ {
+  "id": "sfc-12.4",
+  "split": "HELD_OUT",
+  "source": "Short Form Contract v1.5A, clause 12.4",
+  "url": "https://www.gov.uk/government/publications/the-short-form-contract",
+  "licence": "Open Government Licence v3.0 — contains public sector information licensed under the OGL v3.0",
+  "retrieved": "2026-12-20",
+  "title": "Indemnities outside the cap",
+  "text": "4. In spite of clause 12.1, the Supplier does not limit or exclude its liability for any indemnity given under clauses 8.4, 9.3.2, 10.6, or 31.2.2.",
+  "labels": [
+   {
+    "key": "UNCAPPED_INDEMNITY",
+    "quote": "the Supplier does not limit or exclude its liability for any indemnity"
+   }
+  ],
+  "note": "The Supplier's indemnities sit outside the liability cap."
+ },
+ {
+  "id": "sfc-8.4",
+  "split": "TUNE",
+  "source": "Short Form Contract v1.5A, clause 8.4",
+  "url": "https://www.gov.uk/government/publications/the-short-form-contract",
+  "licence": "Open Government Licence v3.0 — contains public sector information licensed under the OGL v3.0",
+  "retrieved": "2026-12-20",
+  "title": "Staff indemnity — Supplier",
+  "text": "4. The Supplier indemnifies the Buyer against all claims brought by any person employed or engaged by the Supplier caused by an act or omission of the Supplier or any Supplier Staff.",
+  "labels": [
+   {
+    "key": "UNCAPPED_INDEMNITY",
+    "quote": "The Supplier indemnifies the Buyer against all claims"
+   }
+  ],
+  "note": "An indemnity against all claims with no cap in the clause."
+ },
+ {
+  "id": "sfc-8.5",
+  "split": "HELD_OUT",
+  "source": "Short Form Contract v1.5A, clause 8.5",
+  "url": "https://www.gov.uk/government/publications/the-short-form-contract",
+  "licence": "Open Government Licence v3.0 — contains public sector information licensed under the OGL v3.0",
+  "retrieved": "2026-12-20",
+  "title": "Staff indemnity — Buyer",
+  "text": "5. The Buyer indemnifies the Supplier against all claims brought by any person employed or engaged by the Buyer caused by an act or omission of the Buyer or any of the Buyer's employees, agents, consultants and contractors.",
+  "labels": [],
+  "note": "Near miss: the buyer indemnifies the supplier — an indemnity received, not given."
+ },
+ {
+  "id": "sfc-10.6",
+  "split": "HELD_OUT",
+  "source": "Short Form Contract v1.5A, clause 10.6",
+  "url": "https://www.gov.uk/government/publications/the-short-form-contract",
+  "licence": "Open Government Licence v3.0 — contains public sector information licensed under the OGL v3.0",
+  "retrieved": "2026-12-20",
+  "title": "IPR indemnity",
+  "text": "6. If any claim is made against the Buyer for actual or alleged infringement of a third party's intellectual property arising out of, or in connection with, the supply or use of the Deliverables (an \"IPR Claim\"), then the Supplier indemnifies the Buyer against all losses, damages, costs or expenses (including professional fees and fines) incurred as a result of the IPR Claim.",
+  "labels": [
+   {
+    "key": "UNCAPPED_INDEMNITY",
+    "quote": "the Supplier indemnifies the Buyer against all losses, damages, costs or expenses"
+   }
+  ],
+  "note": "An indemnity against all losses with no cap in the clause."
+ },
+ {
+  "id": "ea-5.9",
+  "split": "TUNE",
+  "source": "Environment Agency standard terms, clause 5.9",
+  "url": "https://www.gov.uk/government/publications/environment-agency-terms-and-conditions-for-goods-and-services/standard-goods-and-services-terms-and-conditions-10000-to-50000",
+  "licence": "Open Government Licence v3.0 — contains public sector information licensed under the OGL v3.0",
+  "retrieved": "2026-12-20",
+  "title": "Recovery of sums — set-off",
+  "text": "5.9 If any sum of money is recoverable from or payable by the Contractor under the Agreement (including any sum which the Contractor is liable to pay to the Customer or a member of Defra Group in respect of any breach of the Agreement), that sum may be deducted unilaterally by the Customer from any sum then due, or which may come due, to the Contractor under the Agreement or under any other agreement or contract with the Customer. The Contractor shall not be entitled to assert any credit, set-off or counterclaim against the Customer in order to justify withholding payment of any such amount in whole or in part.",
+  "labels": [
+   {
+    "key": "CROSS_CONTRACT_SET_OFF",
+    "quote": "under the Agreement or under any other agreement or contract with the Customer"
+   }
+  ],
+  "note": "Deduction of sums due under any other agreement or contract."
+ },
+ {
+  "id": "ea-13.4",
+  "split": "TUNE",
+  "source": "Environment Agency standard terms, clause 13.4",
+  "url": "https://www.gov.uk/government/publications/environment-agency-terms-and-conditions-for-goods-and-services/standard-goods-and-services-terms-and-conditions-10000-to-50000",
+  "licence": "Open Government Licence v3.0 — contains public sector information licensed under the OGL v3.0",
+  "retrieved": "2026-12-20",
+  "title": "The Contractor's liability under indemnities",
+  "text": "13.4 The Contractor’s liability: under the indemnities in clause 8.5 and (if applicable) paragraph 3.3 of Annex 1 shall be unlimited for breach of clause 12 or under any other indemnity set out in this Agreement (or both) shall in each case be limited to the higher of: £5,000,000 per claim where applicable, the financial cap on liability specified in section 19 (Special Terms) of the Order",
+  "labels": [
+   {
+    "key": "UNCAPPED_INDEMNITY",
+    "quote": "under the indemnities in clause 8.5 and (if applicable) paragraph 3.3 of Annex 1 shall be unlimited"
+   }
+  ],
+  "note": "Some indemnities are unlimited; the rest are capped."
+ },
+ {
+  "id": "ea-annex1-2.2.5",
+  "split": "HELD_OUT",
+  "source": "Environment Agency standard terms, Annex 1 paragraph 2.2.5",
+  "url": "https://www.gov.uk/government/publications/environment-agency-terms-and-conditions-for-goods-and-services/standard-goods-and-services-terms-and-conditions-10000-to-50000",
+  "licence": "Open Government Licence v3.0 — contains public sector information licensed under the OGL v3.0",
+  "retrieved": "2026-12-20",
+  "title": "Goods — fitness for purpose",
+  "text": "2.2.5 Be fit for any purpose held out by the Contractor or made known to the Contractor by the Customer expressly or by implication, and in this respect the Customer relies on the Contractor’s skill and judgement. The Contractor acknowledges and agrees that the approval by the Customer of any designs provided by the Contractor shall not relieve the Contractor of any of its obligations under this sub-paragraph; and the Contractor itself shall comply with all applicable laws.",
+  "labels": [
+   {
+    "key": "FITNESS_FOR_PURPOSE",
+    "quote": "Be fit for any purpose held out by the Contractor or made known to the Contractor by the Customer"
+   }
+  ],
+  "note": "An express fitness-for-purpose warranty, with design approval no defence."
+ },
+ {
+  "id": "ea-annex1-3.3",
+  "split": "TUNE",
+  "source": "Environment Agency standard terms, Annex 1 paragraph 3.3",
+  "url": "https://www.gov.uk/government/publications/environment-agency-terms-and-conditions-for-goods-and-services/standard-goods-and-services-terms-and-conditions-10000-to-50000",
+  "licence": "Open Government Licence v3.0 — contains public sector information licensed under the OGL v3.0",
+  "retrieved": "2026-12-20",
+  "title": "Delivery and installation — indemnity",
+  "text": "3.3 The Contractor shall indemnify and hold harmless the Customer in respect of any Losses which the Customer may suffer or incur as a result of or in connection with any damage or injury (whether fatal or otherwise) occurring in the course of Delivery or installation to the extent that any such damage or injury is attributable to any act or omission of the Contractor or any of its sub-contractors.",
+  "labels": [
+   {
+    "key": "UNCAPPED_INDEMNITY",
+    "quote": "The Contractor shall indemnify and hold harmless the Customer in respect of any Losses"
+   }
+  ],
+  "note": "An indemnity against any losses with no cap in the paragraph."
+ }
+]

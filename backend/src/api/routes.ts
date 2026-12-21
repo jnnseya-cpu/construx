@@ -1,5 +1,6 @@
 import { CHANGE_ORIGIN, CONTINENT, CONTRACT_FORM, COUNTRY, DELAY_CAUSE, NOTICE_TYPE, SECTOR, SITE_OBSERVATION_CATEGORY, WEATHER_CONDITION, values } from '../../../shared/vocabulary.js';
 import * as issueFiling from '../ops/issuefiling.ts';
+import * as liveCheck from '../ops/livecheck.ts';
 import { ask, explainPlainly } from '../ai/conversation.ts';
 import * as storage from '../billing/storage.ts';
 import * as stripe from '../billing/stripe.ts';
@@ -2437,7 +2438,7 @@ export const ROUTES: Route[] = [
     method: 'GET',
     pattern: '/readyz',
     public: true,
-    description: 'Readiness probe: 200 while this process can extend the record, 503 with the reasons when it cannot',
+    description: 'Readiness probe: 200 while this process can extend the record, 503 with the reasons when it cannot. Carries the live model check: whether a real model answered on this build, and how well contract reading scored on public contracts — no provider, clause or company data',
     handler: (platform) => {
       const health = platform.health();
       // A probe that can only ever say yes is furniture. The container health
@@ -2446,7 +2447,9 @@ export const ROUTES: Route[] = [
       if (health.status !== 'ok') {
         throw new DomainError('NOT_READY', (health.reasons ?? []).join('; ') || 'not ready', 503);
       }
-      return health;
+      // Published here because it is the one page anybody can read to check a
+      // build: what `publicLiveCheck` copies is outcomes and percentages only.
+      return { ...health, liveModelCheck: liveCheck.publicLiveCheck(platform) };
     },
   },
 
@@ -16878,14 +16881,14 @@ export const ROUTES: Route[] = [
     method: 'GET',
     pattern: '/v1/fcc/agent',
     readOnly: true,
-    description: 'The Financial Control Centre agent: its autonomy, the month’s spend against the cap, what each metered tool would cost, what it can draft or check, and its runs with their proposals',
-    handler: (platform, ctx) => fccAgent.agentOverview(platform, fccContext(platform, ctx)),
+    description: 'The Financial Control Centre agent: its autonomy, the month’s spend against the cap, what each metered tool would cost, what it can draft or check, its runs with their proposals, and contract reading as last measured on public contracts by a real model',
+    handler: (platform, ctx) => ({ ...fccAgent.agentOverview(platform, fccContext(platform, ctx)), contractReadingMeasured: liveCheck.publicLiveCheck(platform).latestMeasured }),
   },
   {
     method: 'GET',
     pattern: '/v1/fcc/agent/estimate',
     readOnly: true,
-    description: 'What asking the agent and asking it for a draft would cost before either is run: priced against the provider cleared for the company’s commercial figures, with the month’s spend against the cap. The quote the agent’s metered routes are shown against',
+    description: 'What asking the agent, asking it for a draft and having a model read a contract would cost before any is run: priced against the provider cleared for the company’s commercial figures, with the month’s spend against the cap. The quote the agent’s metered routes are shown against',
     handler: (platform, ctx) => fccAgent.agentEstimate(fccContext(platform, ctx)),
   },
   {
@@ -16909,7 +16912,9 @@ export const ROUTES: Route[] = [
   {
     method: 'POST',
     pattern: '/v1/fcc/agent/contract-terms',
-    description: 'Have the agent read a contract (a filed document of the project, or pasted text) for the company’s no-go terms. Each term found is a proposal a person confirms into the clause register or dismisses; no model reads it and nothing is charged',
+    ai: { engine: 'RESOURCE_COST', taskType: 'fcc_contract_terms', capability: 'REASONING' },
+    quoteScope: 'TENANT',
+    description: 'Have the agent read a contract (a filed document of the project, or pasted text) for the company’s no-go terms: the keyword rules, and a model the company has cleared for its commercial documents, metered and within the monthly cap. A model’s term is kept only if its quote is in the document word for word; each term says who found it. Each is a proposal a person confirms into the clause register or dismisses. With no cleared model the rules read it alone and nothing is charged',
     schema: { type: 'object', required: ['projectId'], properties: { projectId: { type: 'string', maxLength: 120 }, ingestionId: { type: 'string', maxLength: 120 }, text: { type: 'string', maxLength: 200000 } }, additionalProperties: false },
     handler: (platform, ctx) => fccAgent.extractContractTerms(platform, fccContext(platform, ctx), body(ctx)),
   },
