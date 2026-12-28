@@ -70,7 +70,7 @@ export const ENGINES = [
   ['Contracts', 'The Construction Act position — which notice established the notified sum and what a missed one cost.'],
   ['Risk', 'Expected value, P80 contingency, and thresholds proportionate to the contract rather than fixed.'],
   ['Quality', 'Inspection and test plans with acceptance criteria, hold points witnessed rather than asserted.'],
-  ['Design', 'Revisions, clash closeout with evidence, and clause extraction from the specification as supplied.'],
+  ['Design', 'Revisions, clashes computed from the models’ own geometry and closed out with evidence, and clause extraction from the specification as supplied.'],
   ['Operations', 'Reliability-adjusted maintenance forecasting against the asset the record actually describes.'],
   // The eighth, and it was missing from this page for as long as it existed —
   // built, contracted, running, and advertised nowhere. `docfacts.test.ts` now

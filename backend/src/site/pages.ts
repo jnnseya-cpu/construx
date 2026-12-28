@@ -303,10 +303,15 @@ export function howItWorks(): string {
       fonts, and the tables in a bill or a specification are recovered as rows from where the text sits on the page —
       left-, right- and centre-aligned columns alike, a wrapped description joined, a blank cell kept blank. A bill's rows
       go onto a measurement schedule as items sourced to the document and page; a specification's clauses go into the
-      register straight from the file. An IFC model is read for its structure and a geometry fingerprint per element, in
-      a plain file or an <code>.ifczip</code>. A scan or a photograph has no text to read, and the platform says so and
-      routes it to a model that can see, whose transcription a person confirms before it is indexed. Prose set in two
-      columns is not called a table, and a table with the wrong columns is refused rather than guessed at.
+      register straight from the file. An IFC model is read for its structure and where every element sits, in a plain
+      file or an <code>.ifczip</code>; a 3D DXF for its geometry; a DWG for its layers, blocks, entities and text; a
+      Revit file for its release, its family and the files it references. Clashes are computed between two models, IFC
+      or 3D DXF, either way round. Where a deployment has Autodesk's own conversion service configured, a person can send
+      a Revit or Navisworks model to it, and the IFC that comes back is read like any other — the file leaves the
+      deployment only on that request. A scan or a photograph has no text to read, and the platform says so and routes it
+      to a model that can see, whose transcription a person confirms before it is indexed; a site photograph can be read
+      into the digital twin the same way, element by element, confirmed before it is recorded. Prose set in two columns
+      is not called a table, and a table with the wrong columns is refused rather than guessed at.
     </p>
 
     <h2>7 · The record is durable, and off the box</h2>
@@ -715,7 +720,7 @@ export function developers(): string {
     <h2>Files in, records out</h2>
     <p>
       A file is stored behind the hash the record already names, then read: its type from its bytes, a PDF's text and
-      tables, an IFC's structure and geometry fingerprints. What was read is on the ingestion record and can be put to
+      tables, an IFC's structure and geometry, a DWG's layers and text, a Revit file's release and references. What was read is on the ingestion record and can be put to
       use in one call — a bill's table onto a measurement schedule, a specification's text into the clause register —
       each item sourced to the document, the page and the table it came from. A scan is reported as needing a model
       that can see; nothing is invented for it.
@@ -1200,9 +1205,9 @@ function legal(meta: { title: string; description: string; path: string; updated
  * Move only the one whose document actually changed.
  */
 const UPDATED = {
-  terms: '16 December 2026',
-  privacy: '17 November 2026',
-  policies: '6 September 2026',
+  terms: '28 December 2026',
+  privacy: '28 December 2026',
+  policies: '28 December 2026',
 } as const;
 
 export function terms(): string {
@@ -1226,6 +1231,13 @@ export function terms(): string {
       terms you supply, against the rules in force for the jurisdiction you select. If the inputs are wrong, the output
       is wrong. Where the platform lacks a fact it does not invent one: no exchange rate is assumed, no interest rate is
       supplied, and a figure that depends on an unpublished rate appears in its own currency with the reason.
+    </p>
+    <p>
+      The same holds for a company's own books, payroll, tax returns and accounts. They are prepared from the records
+      and figures the company supplies, against the rates the platform holds for the tax year, and are not accounting or
+      tax advice. The company and its directors remain responsible for what is filed with HMRC or Companies House, which
+      is filed only by a named person at the company. CONSTRUX is not yet recognised by HMRC or Companies House as filing
+      software.
     </p>
 
     <h2>3. Your account and your people</h2>
@@ -1324,7 +1336,17 @@ export function privacy(): string {
     <p>
       For each identity: a name, an email address, the roles held, and the tenancy. Optionally a mobile number, where
       one has been given for notices that ride SMS. Where a person was invited from another organisation, which
-      organisation that is and on what basis they hold access here. Nothing else about a person is asked for.
+      organisation that is and on what basis they hold access here. Nothing else about a person is asked for by the
+      platform itself.
+    </p>
+    <p>
+      A company that keeps its own books here, with the Commercial &amp; Finance add-on, also holds what an employer has
+      to keep about its people: for those it pays, name, date of birth, gender, address, National Insurance number, tax
+      code, National Insurance category, student loan and pension, and their pay; expense claims with their receipts
+      and journeys; the company's vehicles and who drives them; and for subcontractors paid under CIS, their tax
+      reference and verification. The company decides what is entered and is the controller of it. We hold it on the
+      company's behalf, behind the same permissions as everything else, and it is sent to HMRC only when a named person
+      at the company files a return.
     </p>
     <p>
       Security records accumulate against an identity because they are what protects it: the devices a sign-in has
@@ -1385,7 +1407,7 @@ export function privacy(): string {
     </p>
     <p>
       Depending on how a deployment is configured, these others may also receive data. Each is listed with what it
-      receives, because a list naming two of nine is not a disclosure:
+      receives, because a list naming two of eleven is not a disclosure:
     </p>
     <ul class="rules">
       <li><b>Payment processor.</b> Card details are entered on the processor's own page and never reach us. What we keep is the customer and payment-method reference, the card brand, its last four digits and its expiry, so a subscription can be collected each month and you can see which card it is.</li>
@@ -1394,7 +1416,16 @@ export function privacy(): string {
       <li><b>Shared cache.</b> Where more than one process runs, sign-in failure counts are held centrally so a lockout cannot be escaped by reaching a different replica. It holds counters against an identity, not content.</li>
       <li><b>Telemetry collector.</b> Where configured, counters, request timings and the security event stream, so a fault can be diagnosed after it has happened.</li>
       <li><b>Uptime monitor and alert channel.</b> A heartbeat carrying the commit and event count, and alerts naming the on-call person. No project data is in either.</li>
+      <li><b>Autodesk Platform Services.</b> Where configured, a Revit or Navisworks model a person asks to convert is uploaded to Autodesk's service and its converted form downloaded. Nothing is sent without that request, and the request is on the record with who made it.</li>
+      <li><b>Open banking provider.</b> Where configured and where a company has given its bank consent, the company's bank transactions are read, read-only, into its bank reconciliation. The provider holds the consent; we hold the transactions.</li>
+      <li><b>The company's payroll provider.</b> Where a company links its own payroll provider, its pay runs — the employee details and pay described above — are read from that provider with the company's own credentials, which are kept sealed.</li>
     </ul>
+    <p>
+      Two public bodies receive data that are not our sub-processors, because the law, not we, decides what goes to
+      them: <b>HMRC</b> receives the CIS, PAYE, VAT and corporation tax returns a company files, and <b>Companies
+      House</b> the accounts it files. Each is sent only when a named person at the company files it, only where the
+      operator holds that body's credentials, and CONSTRUX is not yet recognised by either as filing software.
+    </p>
     <p class="note">
       Anything not configured on a deployment receives nothing and is not a sub-processor of it. Which are configured
       on yours is answerable from the platform rather than from this page.
@@ -1445,7 +1476,7 @@ export function policies(): string {
     [
       'Sub-processors',
       '/policies',
-      'The SMTP relay, and the AI providers named on each AI event with model class and cost. Any channel with no provider configured records as dispatched-not-transmitted.',
+      'The SMTP relay, and the AI providers named on each AI event with model class and cost. Any channel with no provider configured records as dispatched-not-transmitted. The full list, with what each receives — including the model conversion service, the open banking provider and a company’s own payroll provider — is in the Privacy Policy.',
     ],
     [
       'AI usage',
@@ -1613,7 +1644,7 @@ const DEMO_ROLES: Record<string, { lead: string; shows: string }> = {
   },
   BIM: {
     lead: 'Design coordination as a record rather than a meeting',
-    shows: 'Federated model revisions, clash runs, and a clash closed out with the evidence attached to the closure.',
+    shows: 'Federated model revisions, clashes computed between IFC and 3D DXF models, and a clash closed out with the evidence attached to the closure.',
   },
   DESIGNER: {
     lead: 'Design information under control',

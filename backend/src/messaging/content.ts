@@ -104,7 +104,7 @@ export const FEATURES: Feature[] = [
     id: 'design',
     title: 'Drawings, revisions and the RFI that came from a markup',
     blurb:
-      'A drawing register with supersession, markups that become RFIs, and model records carrying hash, discipline and LOD — an IFC read for its structure and a geometry fingerprint per element, revisions compared by GlobalId. Quantities are governed and priced against the sheet, revision or bill they came from, and a bill’s rows come off the PDF as rows.',
+      'A drawing register with supersession, markups that become RFIs, and model records carrying hash, discipline and LOD — IFC, DWG, DXF and Revit files read for what they hold, revisions compared by GlobalId, and clashes computed from the geometry of two models. Quantities are governed and priced against the sheet, revision or bill they came from, and a bill’s rows come off the PDF as rows.',
     path: '/app/design',
     cta: 'Open design and BIM',
     roles: ['DESIGNER', 'BIM', 'PM', 'QAQC'],
@@ -144,6 +144,24 @@ export const FEATURES: Feature[] = [
     path: '/app/enterprise',
     cta: 'Open enterprise and portfolio',
     roles: ['OWNER', 'ENTERPRISE_ADMIN', 'PM'],
+  },
+  {
+    id: 'financialcontrol',
+    title: 'The company’s cash, margin and exposure, worked out from the record',
+    blurb:
+      'The Financial Control Centre reads the money from what the projects already hold: cash, margin against the tender, what is committed and still to pay, bonds and liabilities, and a weekly cash forecast nobody typed in. It runs shocks against it, shows what winning a tender would do, and holds a tender to the company’s own sign-off gates. In every paid package.',
+    path: '/app/fcc',
+    cta: 'Open Financial Control',
+    roles: ['OWNER', 'QS', 'EPC'],
+  },
+  {
+    id: 'finance',
+    title: 'The company’s own books, kept from the work itself',
+    blurb:
+      'The Commercial & Finance add-on posts a double-entry ledger only from approved records — expenses, sales, payroll, assets, VAT and CIS among them — closes the month, consolidates a group and prepares small-company accounts. A named person files; the AI proposes and never posts, pays or files.',
+    path: '/app/finance',
+    cta: 'Open Commercial & Finance',
+    roles: ['OWNER', 'QS'],
   },
   {
     id: 'billing',

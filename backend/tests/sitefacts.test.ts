@@ -9,10 +9,15 @@ import { seedDemoProject } from '../src/seed.ts';
 import { AGENTS } from '../src/agents/registry.ts';
 import { DEMO_TENANCY } from '../src/seed.ts';
 import { abbreviateMoney } from '../src/domain/locale.ts';
-import { demo, developers, about, getStarted, policies, privacy, terms } from '../src/site/pages.ts';
+import { demo, developers, about, getStarted, howItWorks, policies, privacy, terms } from '../src/site/pages.ts';
 import { demoInput, renderLanding } from '../src/site/index.ts';
 import { sitemap } from '../src/site/discovery.ts';
 import { config } from '../src/config.ts';
+import * as liveCheck from '../src/ops/livecheck.ts';
+import { HELD_OUT_RULES_PRECISION, HELD_OUT_RULES_RECALL, POSTS } from '../src/site/posts.ts';
+import { FEATURES } from '../src/messaging/content.ts';
+import { TOPICS } from '../src/site/visibility.ts';
+import { seoReport } from '../src/site/blog.ts';
 import { MODULES } from '../src/identity/modules.ts';
 import { channelStatus } from '../src/notifications/notify.ts';
 
@@ -346,5 +351,51 @@ describe('the add-ons, as the site sells them', () => {
   it('describes commercial risk with the tolerance the forecasts are held to', () => {
     assert.ok(landing.includes('id="commercial-risk"'));
     assert.ok(landing.includes(`wider than ${config.commercialRisk.forecastRangeTolerancePercent}% of the`));
+  });
+  it('states the contract-reading figures the corpus actually gives, and no model figure', () => {
+    const heldOut = liveCheck.loadCorpus().filter((entry) => entry.split === 'HELD_OUT');
+    const rules = liveCheck.scoreReading(heldOut, liveCheck.rulesRead);
+    assert.equal(HELD_OUT_RULES_RECALL, rules.recallPercent);
+    assert.equal(HELD_OUT_RULES_PRECISION, rules.precisionPercent);
+    const note = POSTS.find((post) => post.slug === 'contract-reading-measured-on-contracts-nobody-wrote-for-us')!;
+    const text = note.body.join(' ');
+    assert.ok(text.includes(`${rules.recallPercent}% of the terms`) && text.includes(`${rules.precisionPercent}% of what they flag`));
+    // The model is measured only on the live server; the site claims no figure for it.
+    assert.doesNotMatch(text.replace(/\d+(?:\.\d+)?% of (?:the terms|what they flag)/g, ''), /\d+(?:\.\d+)?%/);
+  });
+
+  it('never calls the platform recognised filing software, and says it is not, wherever filing is described', () => {
+    const flat = (text: string) => text.replace(/\s+/g, ' ');
+    const pages = [landing, getStarted(), terms(), privacy(), policies(), MODULES.FINANCE.summary, ...FEATURES.map((feature) => feature.blurb)].map(flat);
+    for (const page of pages) {
+      assert.doesNotMatch(page, /(?<!not yet )(?<!not )recognised by (?:HMRC|Companies House)/i);
+      assert.doesNotMatch(page, /HMRC[- ]recognised|recognised filing software/i);
+    }
+    for (const page of [terms(), privacy(), MODULES.FINANCE.summary].map(flat)) assert.match(page, /not yet recognised by (?:HMRC or Companies House|either) as filing software/);
+  });
+
+  it('names every outside service the platform can send personal data to in the Privacy Policy', () => {
+    const policy = privacy().replace(/\s+/g, ' ');
+    for (const name of ['Autodesk Platform Services', 'Open banking provider', 'payroll provider', 'HMRC', 'Companies House', 'Payment processor', 'Object storage']) {
+      assert.ok(policy.includes(name), `${name} is missing from the sub-processors`);
+    }
+    assert.ok(policy.includes('National Insurance number'), 'the payroll data a company holds is disclosed');
+    // "two of eleven": the relay and the AI providers, then one list item for each of the others.
+    const listed = policy.slice(policy.indexOf('id="sub-processors"')).split('</ul>')[0]!.match(/<li>/g)!.length;
+    assert.ok(policy.includes(`a list naming two of ${['nine', 'ten', 'eleven', 'twelve'][listed + 2 - 9]} is not a disclosure`), `${listed} listed`);
+  });
+
+  it('describes model reading as the code does it: IFC, DXF, DWG and Revit, clashes from IFC and 3D DXF', () => {
+    const how = howItWorks();
+    for (const phrase of ['3D DXF', 'DWG', 'Revit', 'Navisworks', 'digital twin']) assert.ok(how.includes(phrase), `${phrase} is missing`);
+  });
+
+  it('gives every marketing topic a real catalogue entry, and every engineering note a passing search check', () => {
+    const ids = new Set(FEATURES.map((feature) => feature.id));
+    for (const topic of TOPICS) for (const feature of topic.features) assert.ok(ids.has(feature), `${topic.id} draws on ${feature}`);
+    for (const post of POSTS.filter((entry) => entry.date >= '2026-12-28')) {
+      const findings = seoReport({ title: post.title, metaDescription: post.metaDescription ?? post.standfirst, slug: post.slug, body: post.body, keyword: '', standfirst: post.standfirst });
+      for (const finding of findings.filter((entry) => ['Title length', 'Meta description', 'Slug'].includes(entry.check))) assert.ok(finding.ok, `${post.slug}: ${finding.check} — ${finding.detail}`);
+    }
   });
 });

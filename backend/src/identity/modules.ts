@@ -307,10 +307,12 @@ export const MODULES = {
     name: 'CONSTRUX Commercial & Finance',
     summary:
       'The company’s own books, kept from the Golden Thread: a double-entry ledger posted only from approved records, ' +
-      'employee expenses and mileage, company vehicles, sales invoices and receipts, revenue and CVR, bank ' +
-      'reconciliation, payroll journals, fixed assets and leases, VAT, CIS and corporation tax workpapers, month-end ' +
-      'close, intercompany and group consolidation, and statutory packs for an accountant — with AI that proposes ' +
-      'and never posts, pays or files.',
+      'employee expenses and mileage with receipts read for the claimant to check, company vehicles, sales invoices ' +
+      'and receipts, revenue and CVR, bank reconciliation, UK payroll calculated or brought in from a payroll ' +
+      'provider, fixed assets and leases, foreign currency, VAT, CIS and corporation tax, month-end close, ' +
+      'intercompany and group consolidation, and small-company and micro-entity accounts in iXBRL. Returns and ' +
+      'accounts are prepared in the formats HMRC and Companies House publish, for a named person to file; CONSTRUX ' +
+      'is not yet recognised by either as filing software. AI proposes and never posts, pays or files.',
     restricted: `Released company by company. ${BILLED}`,
     /** Charged monthly on the subscription (`billing/modules.ts`). */
     billed: true,

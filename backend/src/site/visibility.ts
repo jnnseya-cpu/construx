@@ -208,6 +208,8 @@ export const TOPICS: readonly Topic[] = [
   { id: 'design', title: 'A drawing register with supersession and the RFI trail', keyword: 'drawing register', tag: 'Design & BIM', features: ['design', 'audit', 'autopilot'] },
   { id: 'handover', title: 'A handover pack that starts on day one', keyword: 'handover pack', tag: 'Handover', features: ['handover', 'audit', 'enterprise'] },
   { id: 'governance', title: 'The golden thread that detects its own tampering', keyword: 'golden thread', tag: 'Governance', features: ['audit', 'autopilot', 'copilot'] },
+  { id: 'cashforecast', title: 'Construction cash flow forecasting from the record', keyword: 'construction cash flow forecasting', tag: 'Commercial', features: ['financialcontrol', 'payments', 'commercial'] },
+  { id: 'accounting', title: 'Construction accounting kept from the work itself', keyword: 'construction accounting', tag: 'Finance', features: ['finance', 'payments', 'audit'] },
 
   /*
    * Ten more, each written rather than composed.

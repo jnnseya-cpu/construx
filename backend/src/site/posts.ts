@@ -59,6 +59,13 @@ type Post = {
  * cannot be indexed as a document in its own right — and cannot be counted,
  * because every measurement tool in existence counts URLs.
  */
+/**
+ * The keyword rules' held-out figures, as the contract-reading note states them.
+ * `sitefacts.test.ts` recomputes them from the corpus and fails if they differ.
+ */
+export const HELD_OUT_RULES_RECALL = 44.4;
+export const HELD_OUT_RULES_PRECISION = 57.1;
+
 export const POSTS: Post[] = [
   {
     slug: 'a-pay-less-notice-with-no-way-to-give-one',
@@ -464,6 +471,40 @@ export const POSTS: Post[] = [
       'The refusal names what is actually wrong: the questions where answers are the problem, the appendices where documents are. A gate that reported red answers when the real problem was an unsigned order form would send somebody to re-read answers that were fine.',
       'And rendering is refused unless that gate has passed, rather than producing a file with a disclaimer on it. A pack that exists is a pack that gets emailed.',
       'One thing is deliberately absent from the file: the returnables checklist and our own internal dates. They are how the provider runs the job, and a buyer should not read them off the front page of a submission.',
+    ],
+  },  {
+    slug: 'contract-reading-measured-on-contracts-nobody-wrote-for-us',
+    title: 'Contract reading, measured on contracts nobody wrote for us',
+    standfirst:
+      'Our keyword rules found every planted term in the extracts we wrote for them. On real public contracts, held out from any tuning, they find fewer than half — and that is the figure we publish.',
+    metaDescription:
+      'Contract reading scored on real public contracts held out from tuning: what the keyword rules find, what they miss, and how the model is measured.',
+    date: '2026-12-28',
+    tag: 'Engineering',
+    body: [
+      'The Financial Control Centre reads a contract for the terms a contractor should not sign blind: an uncapped indemnity, set-off across other contracts, liquidated damages without a cap, an on-demand bond, fitness for purpose, pay-when-paid. The first version did it with keyword rules, and on the twenty extracts written to test them, the rules found every planted term and none of the near misses.',
+      'That result was worth nothing, and for a reason that has nothing to do with the rules. The extracts were written alongside the lexicon, by the same hand, so they used its words. A test written by the author of the thing it tests measures how well the author agrees with themselves.',
+      'So the rules were put in front of text nobody here wrote: clauses from the US Federal Acquisition Regulation, which is public domain, and from UK government model contracts under the Open Government Licence. Thirty-four extracts, each with its source, its address and its licence, labelled before any reader was run on them, and split into a half the rules could be tuned on and a half they could not be.',
+      `On the held-out half the keyword rules find <b>${HELD_OUT_RULES_RECALL}% of the terms</b>, and <b>${HELD_OUT_RULES_PRECISION}% of what they flag is a term</b>. They miss pay-when-paid written as payment out of sums received, a letter of credit the officer may draw on immediately, and delay payments that are liquidated damages in all but name. They flag a capped liability because its clause cross-refers to one headed “Unlimited Liability”.`,
+      'Tuning on the other half fixed what it showed and moved the held-out figure not at all. That is the point of holding it out: the figure is pinned in a test, and a change to the rules that moves it has to be written down.',
+      'The model now reads the contract as well, through the same metered route as every other AI call, and every term it returns must quote the document word for word or it is dropped — a model that paraphrases a clause has stopped reading it. How well the model does on the same held-out half is measured on the live server, once per build, on the platform’s own wallet, and published at <code>/readyz</code>. Until that check has run, no figure for it appears anywhere on this site.',
+      'The labels are ours, not a lawyer’s, and a reviewer may disagree with some of them. The reading is a reading aid. It is not a legal review, and it says so on every run.',
+    ],
+  },
+  {
+    slug: 'the-cost-the-forecast-took-away-twice',
+    title: 'The cost the cash forecast took away twice',
+    standfirst:
+      'A commitment still to pay is what was ordered less what has already been recognised. Three readers subtracted the recognised part a second time, and every one of them made the company look better off than it was.',
+    metaDescription:
+      'Three readers subtracted recognised cost from a commitment that was already net of it, understating what was still to pay. Found, fixed and pinned by test.',
+    date: '2026-12-28',
+    tag: 'Engineering',
+    body: [
+      'A subcontract or a purchase order sits in the budget position in four disjoint buckets: what is reserved, what is committed, what has been recognised as cost, and what is still available. Committed is already net of recognised. An order of 100 with 40 recognised is 60 committed — the 60 still to pay.',
+      'Three readers did not know that. The cash forecast, the future-liabilities lens and the cost-to-complete reader each took the committed figure and subtracted the recognised cost from it again. The order of 100 with 40 recognised went into the forecast as 20 still to pay instead of 60.',
+      'The direction of the error is the part worth writing down. Every one of the three understated what the company still owed, so the forecast showed more cash and the lens fewer liabilities than the record supported. An error that makes the position look worse gets noticed at the first board meeting; one that makes it look better gets noticed when the money is not there.',
+      'Each reader was fixed, and each has a test that fails on the old arithmetic: a commitment still to pay is counted once, in the cash forecast, in the liabilities lens and in cost to complete. The budget position now says in its own type that its buckets are disjoint, so the next reader is told rather than left to guess.',
     ],
   },
 ];

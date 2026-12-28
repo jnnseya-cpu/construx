@@ -461,14 +461,14 @@ describe('what if we win this tender', () => {
     // The scenario reads the tender from its record alone: with no terms on record and no cash plan, it says which are missing.
     throwsCode(() => engine.summary(platform, gov(owner), query({ scenario: `whatif:${tender}` }), day), 'FCC_WHATIF_TERMS_MISSING');
     // With its own cash plan, the tender is laid over the record as if won.
-    liquidity.recordCashEvent(gov(qs), { sourceId: 'stress-tender-out', projectId: secondTender, date: addDays(day, 21), amountMinor: gbp(-40_000), category: 'DIRECT_COST', status: 'EXPECTED', evidence: 'Tender cash plan' });
+    liquidity.recordCashEvent(gov(qs), { sourceId: 'stress-tender-out', projectId: secondTender, date: addDays(day, 2), amountMinor: gbp(-40_000), category: 'DIRECT_COST', status: 'EXPECTED', evidence: 'Tender cash plan' });
     const plain = engine.lensView(platform, gov(owner), 'working_capital', query(), day);
     const view = engine.lensView(platform, gov(owner), 'working_capital', query({ scenario: `whatif:${secondTender}` }), day);
     assert.ok(view.scenarioNotes.some((note) => /as if won, on its own cash plan/.test(note)));
     const lowest = (lens: engine.LensView) => lens.metrics.find((metric) => metric.id === 'wc.cash_floor_minor')!.value!;
-    // £40,000 out in week 4 lowers every close from then on: the lowest close falls, by no more than £40,000.
-    assert.ok(lowest(view) < lowest(plain));
-    assert.ok(lowest(view) >= lowest(plain) - gbp(40_000));
+    // £40,000 out in week 1 lowers every close by £40,000, so the lowest close falls by exactly that, whatever the
+    // date: a payment later in the quarter would miss a low point that falls before it.
+    assert.equal(lowest(view), lowest(plain) - gbp(40_000));
     throwsCode(() => whatif.whatIf(platform, gov(owner), { tenderId: alpha }, day), 'FCC_WHATIF_NOT_A_TENDER');
     throwsCode(() => whatif.whatIf(platform, gov(viewer), { tenderId: tender, terms: TENDER_TERMS }, day), 'ACCESS_DENIED');
   });

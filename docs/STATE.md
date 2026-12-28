@@ -45296,3 +45296,67 @@ The public site described commercial risk and the add-ons, but not the centre.
 job of their own, `fcc-browser` in `.github/workflows/ci.yaml`, beside
 `browser`. That job runs close to its 50-minute limit (41 minutes on its last
 run), so the walks were not added to it.
+
+## 2026-12 Public information brought up to date
+
+An audit of every public page against what is built. What was stale, and what
+it says now:
+- **Commercial & Finance** (`MODULES.FINANCE.summary`, the card on the home
+  page, Get started and Billing). It said "workpapers" and "statutory packs for
+  an accountant". It now names receipt reading, UK payroll (calculated or from a
+  payroll provider), foreign currency and small-company and micro-entity
+  accounts in iXBRL. It says that returns and accounts are prepared in HMRC's and
+  Companies House's formats for a named person to file, and that CONSTRUX is not
+  yet recognised by either as filing software.
+- **Models** (How it works §6, Developers, the Design engine card, the BIM
+  role line, the newsletter's design entry). They said only IFC is read. They
+  now say that IFC, 3D DXF, DWG and Revit files are read for what they hold. Clashes are
+  computed between IFC and 3D DXF models in either order. Revit and Navisworks
+  go through Autodesk's service on a person's request where it is configured.
+  A site photograph can be read into the digital twin and confirmed.
+- **Privacy Policy** (updated 28 December 2026).
+  - "Nothing else about a person is asked for" was no longer true of a company
+    keeping its books here. It now discloses the employer data the finance
+    add-on holds (pay, National Insurance number, tax code and the rest, expense
+    claims and receipts, vehicles and drivers, CIS tax references), with the
+    company as controller.
+  - The sub-processors gain Autodesk Platform Services, the open banking
+    provider and a company's own payroll provider. HMRC and Companies House are
+    named as recipients that are not sub-processors.
+  - "two of nine" is now "two of eleven", held by a test to the list's length.
+- **Terms** (28 December 2026): the books, payroll, returns and accounts are
+  not accounting or tax advice. The company and its directors stay responsible
+  for what is filed, and the platform is not yet recognised filing software.
+- **Policies** (28 December 2026): the sub-processor entry points to the full
+  list.
+- **Feature catalogue** (`messaging/content.ts`, read by the newsletter and the
+  blog composer): `financialcontrol` (`/app/fcc`) and `finance`
+  (`/app/finance`) added.
+- **Marketing topics**: "Construction cash flow forecasting from the record"
+  and "Construction accounting kept from the work itself", composed from those
+  entries. The daily release publishes them in turn.
+- **Engineering notes**:
+  - "Contract reading, measured on contracts nobody wrote for us" gives the
+    keyword rules' held-out figures (`HELD_OUT_RULES_RECALL` /
+    `_PRECISION`, recomputed from the corpus by `sitefacts.test.ts`) and no
+    model figure.
+  - "The cost the cash forecast took away twice" covers the counted-once fix.
+
+`sitefacts.test.ts` gains five tests:
+- the contract-reading figures equal the corpus's;
+- no page calls the platform recognised by HMRC or Companies House, and the
+  three that describe filing say it is not;
+- every outside service is named in the Privacy Policy;
+- the model-reading phrases are on How it works;
+- every topic's features exist, and the new notes pass the title, description
+  and slug checks.
+
+The live model check was still WAITING on 28 December (the platform wallet is
+unfunded), so no model figure appears anywhere on the site.
+
+**Fixed (test only): the what-if cash-floor test depended on the date.**
+`fccstress.test.ts` laid a £40,000 tender payment in week 4 and expected the
+lowest weekly close to fall. That holds only when the low point is week 4 or
+later. On 28 December the seeded record's low point was week 3, so the test
+failed while the product was right. The payment is now in week 1, which lowers
+every close, and the test asserts the lowest close falls by exactly £40,000.
