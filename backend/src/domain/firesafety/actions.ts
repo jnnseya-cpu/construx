@@ -1,4 +1,5 @@
 import { EVENT_TYPES, type EventAction, type EventGroup, type EventTypeDefinition } from '../../goldenthread/eventTypes.ts';
+import { ENTITY_ACCESS } from '../../identity/entityAccess.ts';
 
 /**
  * The action registry: every way the platform can change a record, classified
@@ -231,7 +232,8 @@ export const GROUP_DEFAULTS: Record<EventGroup, string> = {
 };
 
 /** The fire safety register's own events: records of the regime itself. */
-const OWN_ENTITIES = new Set(['FireBuilding', 'FireBuildingProfile', 'FireDutyholder']);
+/** The fire safety register's own record types: every entity the access table puts in the FIRE_SAFETY area. */
+const OWN_ENTITIES = new Set(Object.entries(ENTITY_ACCESS).filter(([, access]) => access.area === 'FIRE_SAFETY').map(([entity]) => entity));
 
 const APPROVAL_ACTIONS = new Set<EventAction>(['APPROVE', 'ISSUE', 'EXECUTE', 'FREEZE']);
 

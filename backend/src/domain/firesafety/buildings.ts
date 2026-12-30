@@ -1,10 +1,10 @@
 import { ConflictError, DomainError, ForbiddenError, NotFoundError } from '../../core/errors.ts';
 import { ulid } from '../../core/ids.ts';
-import { authorise, write, type EngineContext } from '../../engines/context.ts';
-import type { PermissionCode } from '../../identity/roles.ts';
+import type { EngineContext } from '../../engines/context.ts';
 import { invalid, isoDate, oneOf, optionalText, personOnly, text } from '../commercialrisk/common.ts';
 import { evaluateRules, type Applicability } from './applicability.ts';
 import { ADVISORY_NOTICE } from './inventory.ts';
+import { commit, companyRecord, guard, now } from './record.ts';
 import { checkFacts, classify, DUTY_SCOPES, FactError, JURISDICTIONS, londonDate, type BuildingFacts, type Classification, type DutyScope, type Jurisdiction, LABELS } from './predicates.ts';
 
 /**
@@ -120,36 +120,6 @@ export type FireDutyholder = {
 
 // --- Guards ------------------------------------------------------------------------------
 
-function companyRecord(ctx: EngineContext): string {
-  return `${ctx.tenantId}-governance`;
-}
-
-function guard(ctx: EngineContext, code: PermissionCode): void {
-  authorise(ctx, 'FIRE_SAFETY', code);
-  if (ctx.projectId !== companyRecord(ctx)) {
-    throw new DomainError('FIRE_SAFETY_COMPANY_RECORD', 'Buildings are kept on the company’s record, not on a project, because they outlive the projects that work on them.', 409);
-  }
-}
-
-function now(): string {
-  return new Date().toISOString();
-}
-
-/** One ledger write, and the version the entity is at after it. */
-/** One ledger write, returning the event and the entity's version after it. */
-function commit(
-  ctx: EngineContext,
-  { eventType, refType, refId, state, causationId }: { eventType: string; refType: string; refId: string; state: object; causationId?: string },
-): { event: { eventId: string }; version: number } {
-  const { event } = write(ctx, {
-    eventType,
-    entity: { refType, refId },
-    nextState: state as Record<string, unknown>,
-    ...(causationId ? { causationId } : {}),
-  });
-  return { event, version: ctx.ledger.get({ refType, refId })!.version };
-}
-
 function profileRef(buildingId: string, revision: number): string {
   return `${buildingId}~${revision}`;
 }
@@ -202,6 +172,20 @@ export type BuildingSummary = FireBuilding & {
 };
 
 /** Every building in the company, with the verified position of each. */
+/** A building's verified current position, or null where no profile is verified. */
+export function currentPosition(ctx: EngineContext, buildingId: string, asOf = londonDate()): ProfilePosition | null {
+  const current = verifiedFor(profilesOf(ctx, buildingId), 'CURRENT');
+  return current ? position(current, asOf) : null;
+}
+
+/** Every building of the company, for the reads that span them. */
+export function allBuildings(ctx: EngineContext): Array<FireBuilding & { version: number }> {
+  return ctx.ledger
+    .list(companyRecord(ctx), 'FireBuilding')
+    .filter((record) => record.tenantId === ctx.tenantId)
+    .map((record) => ({ ...(record.state as unknown as FireBuilding), version: record.version }));
+}
+
 export function listBuildings(ctx: EngineContext, asOf = londonDate()): { asOf: string; notice: string; labels: typeof LABELS; buildings: BuildingSummary[] } {
   guard(ctx, 'R');
   const buildings = ctx.ledger

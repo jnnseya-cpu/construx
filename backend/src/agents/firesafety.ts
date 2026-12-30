@@ -1,4 +1,5 @@
 import type { EngineContext } from '../engines/context.ts';
+import { scheduleOf } from '../domain/firesafety/assets.ts';
 import type { FireBuilding, FireBuildingProfile, FireDutyholder } from '../domain/firesafety/buildings.ts';
 import { classify, FACT_LABELS, PREDICATE_SHORT_LABELS } from '../domain/firesafety/predicates.ts';
 import type { AgentDefinition, AgentOutput, Finding } from './types.ts';
@@ -68,6 +69,28 @@ export function fireSafetyFindings(ctx: EngineContext, on: string): Finding[] {
       });
     }
 
+    const schedule = scheduleOf(ctx, building.buildingId, on);
+    const owed = schedule.counts.OVERDUE + schedule.counts.NO_HISTORY;
+    if (owed > 0) {
+      findings.push({
+        key: `fire:checks-owed:${building.buildingId}`,
+        severity: 'ATTENTION',
+        summary: `${building.name}: ${schedule.counts.OVERDUE} check${schedule.counts.OVERDUE === 1 ? ' is' : 's are'} overdue and ${schedule.counts.NO_HISTORY} asset${schedule.counts.NO_HISTORY === 1 ? ' has' : 's have'} no check on record, under regimes that apply on the verified profile.`,
+        consequence: 'An asset with no check on record is due now; an overdue check stays overdue until one is made, and the late period stays on the record.',
+        evidence: [{ refType: 'FireBuilding', refId: building.buildingId, note: `Schedule as of ${on}` }],
+      });
+    }
+    const undesignated = schedule.regimes.flatMap((regime) => (regime.applicability === 'ACTIVE' ? regime.items : [])).filter((item) => item.state === 'DESIGNATION_UNKNOWN');
+    if (undesignated.length > 0) {
+      findings.push({
+        key: `fire:lift-designation-unknown:${building.buildingId}`,
+        severity: 'INFO',
+        summary: `${building.name}: ${undesignated.map((item) => item.reference).join(', ')} ${undesignated.length === 1 ? 'has' : 'have'} no recorded designation, so whether a monthly check is owed is not known.`,
+        consequence: 'A lift for firefighters or evacuation is owed a monthly routine check; an ordinary lift is not. A person records which it is.',
+        evidence: undesignated.map((item) => ({ refType: 'FireAsset', refId: item.assetId, note: item.location })),
+      });
+    }
+
     if (current) {
       const unknown = Object.values(classify(current.profile.facts, on).predicates).filter((predicate) => predicate.value === 'UNKNOWN');
       if (unknown.length > 0) {
@@ -91,20 +114,24 @@ export const fireSafetyWatchAgent: AgentDefinition = {
   division: 'COMPLIANCE',
   purpose:
     'Watches the company’s fire safety register and says where it is not being kept: buildings people live in with no ' +
-    'verified profile, drafts waiting for a second person, no Responsible Person in force, and positions resting on unverified facts.',
+    'verified profile, drafts waiting for a second person, no Responsible Person in force, positions resting on unverified facts, ' +
+    'and checks overdue or never made.',
   activeIn: 'ANY',
   triggers: [
     { kind: 'SCHEDULE', at: '06:40' },
     { kind: 'EVENT', eventType: 'FIRE_BUILDING_REGISTERED' },
     { kind: 'EVENT', eventType: 'FIRE_PROFILE_DRAFTED' },
     { kind: 'EVENT', eventType: 'FIRE_DUTYHOLDER_ENDED' },
+    { kind: 'EVENT', eventType: 'FIRE_INSPECTION_RECORDED' },
   ],
-  inputs: ['Buildings in the fire safety register', 'Profile revisions and their verification', 'Dutyholder assignments'],
+  inputs: ['Buildings in the fire safety register', 'Profile revisions and their verification', 'Dutyholder assignments', 'Fire safety assets and their checks'],
   outputs: [
     'Buildings people live in with no verified current profile',
     'Profile drafts waiting more than two weeks for verification',
     'Buildings people live in with no Responsible Person in force',
     'Verified positions with predicates still unknown, and the facts that would settle them',
+    'Checks overdue or never recorded, under regimes that apply on the verified profile',
+    'Lifts with no recorded designation in a building where monthly checks apply',
   ],
   emits: [],
   hitl: 'REVIEW',

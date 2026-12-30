@@ -8,9 +8,7 @@ registry and per-building applicability (E2, read-only), and the screen.
 
 Deferred, in the order they depend on each other:
 
-1. **Assets, inspections and the schedule** (E3/E4) — fire doors, lifts,
-   firefighting equipment, the monthly and annual checks, with their own
-   deadlines computed from the rule's deadline type.
+1. **Assets, inspections and the schedule** (E3/E4) — **built**, see ADR 0007.
 2. **Regulation 7 faults and reports** (E5) — the 24-hour condition is ported
    and tested (`reportCondition`), the workflow around it is not built.
 3. **Residents and REP25** (E6) — information to residents, PEEPs and

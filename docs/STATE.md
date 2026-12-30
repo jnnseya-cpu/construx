@@ -12852,14 +12852,15 @@ parsing work, not wiring.
   banner says so in those words. What is absent is a collector and a dashboard
   to point it at, which is infrastructure rather than code
 
-- **Fire safety beyond the register and the classifier** (FS-RIEE v1.0
-  epics E3–E7). Fire safety assets, the inspection schedule, the regulation 7
-  fault workflow, residents and REP25 plans, guard enforcement and AI
-  assistance are not built. No rule can be published: the review workflow that
+- **Fire safety beyond the register, the classifier, the assets and the
+  inspection schedule** (FS-RIEE v1.0 epics E5–E7). The regulation 7 fault
+  workflow, residents and REP25 plans, guard enforcement, AI assistance, the
+  floor plans and single-page building plan of §6.2, and evidence files on a
+  check are not built. No rule can be published: the review workflow that
   needs a named legal reviewer and a named technical reviewer does not exist,
   so every guard is in shadow mode. Nothing is ever sent to an authority. See
   `docs/fire-safety/adr/0006-what-is-deferred.md` and
-  *Fire safety — the register, the predicates and the draft rules* below
+  *Fire safety — the register, the predicates, the draft rules, the assets and the schedule* below
 
 ### What ETABLIX does not do
 
@@ -45370,7 +45371,7 @@ later. On 28 December the seeded record's low point was week 3, so the test
 failed while the product was right. The payment is now in week 1, which lowers
 every close, and the test asserts the lowest close falls by exactly £40,000.
 
-### Fire safety — the register, the predicates and the draft rules (FS-RIEE v1.0, phase 1)
+### Fire safety — the register, the predicates, the draft rules, the assets and the schedule (FS-RIEE v1.0)
 
 Built from the CONSTRUX Fire Safety Implementation Specification and its
 developer pack. The pack's README says every rule needs qualified legal and
@@ -45421,13 +45422,14 @@ spec-to-code map in `docs/fire-safety/traceability.csv`.
     and labelled advisory.
   - There is no overall score, and the platform never calls a building
     compliant.
-- **The action registry** (`actions.ts`). Every one of the 1,593 event types is
-  classified:
+- **The action registry** (`actions.ts`). Every one of the 1,599 event types is
+  classified (the register's own record types are every entity the access
+  table puts in `FIRE_SAFETY`):
 
   | Gate | Event types |
   |---|---:|
-  | Allow | 1,374 |
-  | Allow with action | 129 |
+  | Allow | 1,380 |
+  | Allow with action | 135 |
   | Hold candidate | 51 |
   | Never blocked | 39 |
 
@@ -45447,12 +45449,47 @@ spec-to-code map in `docs/fire-safety/traceability.csv`.
     that would settle them.
 
   It says nothing about what the law requires.
-- **The API** (`/v1/fire-safety/*`, nine routes) and the **Fire Safety screen**
+- **Fire safety assets and the inspection schedule** (`assets.ts`,
+  `schedule.ts`, ADR 0007). Assets are held against the building, never a
+  project; an `aliases` field carries the handover asset register reference,
+  IFC GUID or QR code.
+  - Kinds: fire doors (flat entrance or communal, self-closing device), lifts
+    (firefighters, evacuation, ordinary or unknown — never defaulted to
+    ordinary), key equipment, additional essential equipment, the secure
+    information box, wayfinding, external walls, fire-stopping and structural
+    protection. A reference is unique among assets in service; a removed asset
+    keeps its record and its checks.
+  - **Coverage** per category: not yet inventoried until a person with approval
+    rights records it inventoried or verified absent, with what they checked.
+    The record refuses to say both.
+  - **Checks** record the actual day, result (pass, fail, partial, no access,
+    not tested), who made them and their competence. A door check states each
+    of four recommended observations; one left out is partial, one defective is
+    a fail, neither can be a pass. A fail names the defect. No access records
+    how access was sought. Future dates are refused.
+  - **Best endeavours** (flat entrance doors only): a person who recorded none
+    of the attempts reviews them. Shown as its own state; the owed date does
+    not move.
+  - **The schedule** is computed on any day asked (`?asOf=`): monthly routine
+    checks, communal doors every three months, flat doors every twelve, the
+    box every twelve. Calendar months on the Europe/London calendar, the last
+    day of a shorter month (assumption 17). No check on record is due now. A
+    fail is a check, with the defect open; partial, untested and no access
+    never count. Every late check is kept with the date it was owed. Whether a
+    regime applies is the draft rule's state on the verified profile; with none,
+    *needs review*, and the checks are still listed.
+  - The commencement-anchored annual period (23 January 2023, half-open) is
+    computed and tested for the resident information duties to use.
+  - Six more events, all `aiAllowed: false`. The watch also reports checks
+    overdue or never made, and lifts with no designation.
+- **The API** (`/v1/fire-safety/*`, seventeen routes) and the **Fire Safety screen**
   (*Assure* → *Fire Safety*, `frontend/pages/firesafety.js`).
   - Buildings with their verified position.
   - One building: drafts with their classification for the verifier, the
     current and proposed positions with every predicate's reason, the facts and
     the per-rule meaning, dutyholders and history.
+  - The building's inspection schedule and assets, and one asset with its
+    checks and best-endeavours reviews.
   - Rules and the action registry.
   - Every write is a form panel.
   - The predicate and fact names come from the API (`LABELS` in
@@ -45463,13 +45500,23 @@ spec-to-code map in `docs/fire-safety/traceability.csv`.
 - `tests/firesafety.test.ts` (35): logic, fixtures, thresholds, refusals,
   registry tampering, applicability, the register flow, cross-company
   isolation, the routes over HTTP, and the watch.
+- `tests/firesafetyassets.test.ts` (23): calendar months, leap years, the
+  clock change and the commencement periods; one asset's schedule (no history,
+  late checks kept, a fail counted, partial and no access never counted, best
+  endeavours for flat doors only); the register, coverage, the door-check
+  refusals, regimes on a verified high-rise and a low-rise, lift designation,
+  removal, the watch, cross-company isolation and the routes over HTTP. The
+  IDs are FS-RIEE §14's R07, R08, R19–R22 and C01.
 - `tests/firesafetyinventory.test.ts` (5): every event classified, no
   fire-named entity left unreviewed, every touchpoint's rules exist, money
   never held, and the document equals the code.
 - `tools/firesafetywalk.mjs`, now in CI's `fcc-browser` job: registered,
   drafted, refused to its drafter, verified by a second person, rules shown,
-  a dutyholder recorded and ended, and the rules tab. Each view is audited, with
-  0 findings.
+  a dutyholder recorded and ended; a lift with no designation put to a person,
+  a flat door due now, coverage recorded, a no-access attempt not offered for
+  review to its recorder, best endeavours reviewed by a second person, a
+  partial door check refused as a pass and a full one putting the door in date;
+  and the rules tab. Seven views are audited, with 0 findings.
 - `tools/a11y.mjs` and `tools/screenreader.mjs` were run for the facilities
   manager across 20 screens: nothing found, and nothing a listener would hear
   wrong.

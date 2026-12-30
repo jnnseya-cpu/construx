@@ -57,3 +57,31 @@ They are listed so the review knows exactly what to check.
     decide who the Responsible Person is.
 16. The platform **does not decide competence**. A verifier states theirs, in
     words, and is accountable for it.
+
+## Assets and the schedule
+
+17. **End of month.** A check owed a calendar month after 31 January is owed on
+    the last day of February (28th, or 29th in a leap year), and likewise for
+    any day the later month lacks. This is the earlier, conservative date. A
+    competent reviewer confirms the policy.
+18. **What counts as a check undertaken.** A PASS or a FAIL. A FAIL is a check
+    that found a fault. PARTIAL, NOT_TESTED and NO_ACCESS are not checks
+    undertaken and never move the next due date.
+19. **"At least every N months"** is read as: the next check is owed on or
+    before the date N calendar months after the last check actually made. It
+    is overdue the day after.
+20. **Door observations** are the four recommended in the FS22 fire door
+    guidance — damage, gaps and seals, the self-closing device, obstruction.
+    They are not a legal threshold. A self-closing device recorded as *not
+    fitted* on a door registered with one is treated as a defect.
+21. **Best endeavours** has no number of attempts in law. The platform requires
+    at least one recorded attempt since the last check and a review by a person
+    who recorded none of them. Whether the attempts amount to best endeavours
+    is that person's judgement.
+22. **Reminder windows** (7 days monthly, 14 quarterly, 30 annual) are internal
+    reminders. They are shown as such and are not legal dates.
+23. **Monthly regime scope.** Lifts designated for firefighters or evacuation,
+    all key equipment and all additional essential equipment registered on a
+    building where FS22-07-MONTHLY applies. Whether a particular system is in
+    scope is the Responsible Person's judgement, recorded by registering it.
+

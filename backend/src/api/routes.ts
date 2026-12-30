@@ -243,6 +243,7 @@ import * as imsDocuments from '../domain/ims/documents.ts';
 import * as imsOverview from '../domain/ims/overview.ts';
 import * as imsAudits from '../domain/ims/audits.ts';
 import * as imsActions from '../domain/ims/actions.ts';
+import * as fireAssets from '../domain/firesafety/assets.ts';
 import * as fireBuildings from '../domain/firesafety/buildings.ts';
 import * as fireInventory from '../domain/firesafety/inventory.ts';
 import * as imsRegisters from '../domain/ims/registers.ts';
@@ -38362,6 +38363,153 @@ export const ROUTES: Route[] = [
     },
     handler: (platform, ctx) =>
       fireBuildings.endDutyholder(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.assignmentId as string, body<{ endedOn: string; reason: string }>(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/fire-safety/buildings/:buildingId/assets',
+    readOnly: true,
+    description: 'A building’s fire safety assets — fire doors, lifts, key and essential equipment, the secure information box, wayfinding, external walls, fire-stopping and structural protection — with each one’s last check, and for every category whether it is inventoried, verified absent or not yet inventoried',
+    handler: (platform, ctx) => fireAssets.listAssets(fireContext(platform, ctx), ctx.params.buildingId as string, contractNames(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/assets',
+    description: 'Register a fire safety asset on a building: its kind, its reference in the building, where it is, and for a door its type, for a lift its designation, for equipment its system',
+    schema: {
+      type: 'object',
+      required: ['kind', 'reference', 'location'],
+      properties: {
+        kind: { type: 'string', enum: [...fireAssets.ASSET_KINDS] },
+        reference: { type: 'string', minLength: 1, maxLength: 80 },
+        floor: { type: 'string', maxLength: 40 },
+        location: { type: 'string', minLength: 2, maxLength: 300 },
+        doorType: { type: 'string', enum: [...fireAssets.DOOR_TYPES] },
+        selfClosingDevice: { type: ['boolean', 'null'] },
+        liftDesignation: { type: 'string', enum: [...fireAssets.LIFT_DESIGNATIONS] },
+        system: { type: 'string', enum: [...fireAssets.KEY_SYSTEMS, ...fireAssets.ESSENTIAL_SYSTEMS] },
+        specification: { type: 'string', maxLength: 2000 },
+        aliases: { type: 'string', maxLength: 400 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fireAssets.registerAsset(fireContext(platform, ctx), ctx.params.buildingId as string, body<fireAssets.AssetInput>(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/fire-safety/buildings/:buildingId/assets/:assetId',
+    readOnly: true,
+    description: 'One fire safety asset: what it is, where it is, every check made on it with what was found and by whom, the best-endeavours reviews for a flat door, and where its schedule stands',
+    handler: (platform, ctx) => fireAssets.assetDetail(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.assetId as string, fireAsOf(ctx), contractNames(platform, ctx)),
+  },
+  {
+    method: 'PATCH',
+    pattern: '/v1/fire-safety/buildings/:buildingId/assets/:assetId',
+    description: 'Change a fire safety asset’s reference, location, door type, self-closing device, lift designation, system, specification or aliases. Its kind never changes',
+    schema: {
+      type: 'object',
+      required: ['reference', 'location'],
+      properties: {
+        kind: { type: 'string', enum: [...fireAssets.ASSET_KINDS] },
+        reference: { type: 'string', minLength: 1, maxLength: 80 },
+        floor: { type: 'string', maxLength: 40 },
+        location: { type: 'string', minLength: 2, maxLength: 300 },
+        doorType: { type: 'string', enum: [...fireAssets.DOOR_TYPES] },
+        selfClosingDevice: { type: ['boolean', 'null'] },
+        liftDesignation: { type: 'string', enum: [...fireAssets.LIFT_DESIGNATIONS] },
+        system: { type: 'string', enum: [...fireAssets.KEY_SYSTEMS, ...fireAssets.ESSENTIAL_SYSTEMS] },
+        specification: { type: 'string', maxLength: 2000 },
+        aliases: { type: 'string', maxLength: 400 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fireAssets.amendAsset(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.assetId as string, body<fireAssets.AssetInput>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/assets/:assetId/remove',
+    description: 'Record that a fire safety asset was removed from service, on the day it happened and why. Its record and its checks are kept',
+    schema: {
+      type: 'object',
+      required: ['removedOn', 'reason'],
+      properties: { removedOn: { type: 'string', minLength: 10, maxLength: 10 }, reason: { type: 'string', minLength: 5, maxLength: 1000 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) =>
+      fireAssets.removeAsset(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.assetId as string, body<{ removedOn: string; reason: string }>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/coverage',
+    description: 'Record, for one category of fire safety asset on a building, that everything there is has been inventoried, that there is verifiably none, or that it is not yet inventoried — with what was checked',
+    schema: {
+      type: 'object',
+      required: ['category', 'state', 'note'],
+      properties: {
+        category: { type: 'string', enum: [...fireAssets.COVERAGE_CATEGORIES] },
+        state: { type: 'string', enum: [...fireAssets.COVERAGE_STATES] },
+        note: { type: 'string', minLength: 10, maxLength: 2000 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fireAssets.recordCoverage(fireContext(platform, ctx), ctx.params.buildingId as string, body<{ category: string; state: string; note: string }>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/assets/:assetId/inspections',
+    description: 'Record a check of a fire safety asset on the day it was made: the result, who made it and their competence, for a door each observation, for a fail the defect, for no access how access was sought',
+    schema: {
+      type: 'object',
+      required: ['performedOn', 'result', 'inspectorName', 'inspectorCompetence'],
+      properties: {
+        performedOn: { type: 'string', minLength: 10, maxLength: 10 },
+        result: { type: 'string', enum: [...fireAssets.VOCABULARY.results] },
+        inspectorName: { type: 'string', minLength: 2, maxLength: 200 },
+        inspectorCompetence: { type: 'string', minLength: 5, maxLength: 1000 },
+        observations: {
+          type: 'object',
+          required: ['damage', 'gapsAndSeals', 'selfClosing', 'obstruction'],
+          properties: {
+            damage: { type: 'string', enum: [...fireAssets.DOOR_OBSERVATIONS.damage] },
+            gapsAndSeals: { type: 'string', enum: [...fireAssets.DOOR_OBSERVATIONS.gapsAndSeals] },
+            selfClosing: { type: 'string', enum: [...fireAssets.DOOR_OBSERVATIONS.selfClosing] },
+            obstruction: { type: 'string', enum: [...fireAssets.DOOR_OBSERVATIONS.obstruction] },
+          },
+          additionalProperties: false,
+        },
+        findings: { type: 'string', maxLength: 4000 },
+        defect: { type: 'string', maxLength: 2000 },
+        access: {
+          type: 'object',
+          required: ['channel', 'note'],
+          properties: { channel: { type: 'string', enum: [...fireAssets.ACCESS_CHANNELS] }, note: { type: 'string', minLength: 5, maxLength: 1000 } },
+          additionalProperties: false,
+        },
+        evidence: { type: 'string', maxLength: 400 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) =>
+      fireAssets.recordInspection(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.assetId as string, body<fireAssets.InspectionInput>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/assets/:assetId/best-endeavours',
+    description: 'For a flat entrance door that could not be reached: a second person reviews the recorded attempts and records that best endeavours were used. Never a pass; the check is still owed',
+    schema: {
+      type: 'object',
+      required: ['reviewedOn', 'note'],
+      properties: { reviewedOn: { type: 'string', minLength: 10, maxLength: 10 }, note: { type: 'string', minLength: 20, maxLength: 2000 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) =>
+      fireAssets.reviewBestEndeavours(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.assetId as string, body<{ reviewedOn: string; note: string }>(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/fire-safety/buildings/:buildingId/schedule',
+    readOnly: true,
+    description: 'The checks owed on a building on a day, regime by regime — monthly routine checks, communal fire doors, flat entrance doors, the secure information box — each asset with its last check, the date the next is owed, what is overdue and every check made late',
+    handler: (platform, ctx) => fireAssets.buildingSchedule(fireContext(platform, ctx), ctx.params.buildingId as string, fireAsOf(ctx)),
   },
   {
     method: 'GET',

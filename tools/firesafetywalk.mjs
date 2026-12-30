@@ -8,8 +8,14 @@
  * door checks UNKNOWN, the height named as the fact to verify), verifies it
  * with a stated competence, and the building's position appears with the
  * advisory notice and every rule marked a draft. A dutyholder is recorded and
- * ended. The rules tab shows the rule set and the action registry in shadow
- * mode. Each view is audited with the same checks `tools/a11y.mjs` runs.
+ * ended. A lift with no designation is put to a person; a flat door with no
+ * check on record is due now; coverage is recorded with what was checked. The
+ * safety lead records a no-access attempt and is not offered the review of it;
+ * the facilities manager reviews it as best endeavours (shown as still owed),
+ * is refused a door check that left the self-closing device out as a pass, and
+ * records a full check that puts the door in date. The rules tab shows the
+ * rule set and the action registry in shadow mode. Each view is audited with
+ * the same checks `tools/a11y.mjs` runs.
  *
  *   npm install --no-save playwright-core
  *   node tools/firesafetywalk.mjs
@@ -65,7 +71,7 @@ async function as(person, ready) {
   return { page, errors, close: () => context.close() };
 }
 
-async function submitForm(page, values) {
+async function fillForm(page, values) {
   await page.waitForSelector('form.modal', { timeout: 10_000 });
   for (const [name, value] of Object.entries(values)) {
     const field = page.locator(`form.modal [name="${name}"]`).first();
@@ -75,6 +81,10 @@ async function submitForm(page, values) {
     else await field.fill(String(value));
   }
   await page.locator('form.modal button[type="submit"]').last().click();
+}
+
+async function submitForm(page, values) {
+  await fillForm(page, values);
   await page.waitForFunction(() => !document.querySelector('form.modal'), null, { timeout: 15_000 });
 }
 
@@ -153,6 +163,61 @@ try {
   await submitForm(second.page, { reason: 'Management transferred to the new RMC' });
   await second.page.waitForFunction(() => /Ended: Management transferred/i.test(document.body.innerText), null, { timeout: 10_000 });
   ok('an assignment is ended and kept on the record');
+
+  // --- Assets, checks and the schedule -------------------------------------------------
+  const schedule = await text(second.page);
+  if (/Inspection schedule/i.test(schedule) && /No asset registered under this regime/i.test(schedule) && /not yet inventoried/i.test(schedule)) ok('the schedule and the asset register are shown, with nothing inventoried said as such');
+  else fail('the schedule and assets cards', schedule.slice(0, 400));
+  await second.page.click('[data-command="fs-add-lift"]');
+  await submitForm(second.page, { reference: 'L1', location: 'Core A', liftDesignation: 'UNKNOWN' });
+  await second.page.waitForFunction(() => /Designation unknown — a person decides/i.test(document.body.innerText), null, { timeout: 10_000 });
+  ok('a lift with no designation is put to a person, not left out of the monthly checks');
+  await second.page.click('[data-command="fs-add-door"]');
+  await submitForm(second.page, { reference: 'Flat 12', floor: '3', location: 'Flat 12 entrance, third floor', doorType: 'FLAT_ENTRANCE', selfClosingDevice: 'true' });
+  await second.page.waitForFunction(() => /No check on record — due now/i.test(document.body.innerText), null, { timeout: 10_000 });
+  ok('a door with no check on record is due now, not given a fresh year');
+  await second.page.click('[data-command="fs-coverage"]');
+  await submitForm(second.page, { category: 'FLAT_ENTRANCE_DOORS', state: 'INVENTORIED', note: 'Door schedule DS-2 rev C matched on site' });
+  await second.page.waitForFunction(() => /Door schedule DS-2 rev C matched on site/i.test(document.body.innerText), null, { timeout: 10_000 });
+  ok('coverage is recorded with what was checked');
+  await audit(second.page, 'fire safety: building with assets and a schedule', true);
+  await second.page.locator('[data-fs-asset][aria-label="Open Flat 12"]').first().click();
+  await second.page.waitForSelector('[data-command="fs-inspect"]', { timeout: 10_000 });
+  await second.page.click('[data-command="fs-inspect"]');
+  await submitForm(second.page, { result: 'NO_ACCESS', inspectorName: 'Marie Okonkwo', inspectorCompetence: 'Fire safety lead, door inspection trained', accessChannel: 'VISIT', accessNote: 'Called at the agreed time; no answer' });
+  await second.page.waitForFunction(() => /Access sought by visit/i.test(document.body.innerText), null, { timeout: 10_000 });
+  const attempt = await text(second.page);
+  if (/You recorded one of the attempts, so somebody else reviews them/i.test(attempt) && (await second.page.locator('[data-command="fs-best-endeavours"]').count()) === 0) ok('whoever recorded an attempt is not offered the best-endeavours review');
+  else fail('the recorder is not offered the review', attempt.slice(0, 400));
+  await audit(second.page, 'fire safety: one asset with a no-access attempt', true);
+  if (second.errors.length) fail('no script errors on the assets', second.errors.join('; '));
+
+  const reviewer = await as(fm, '[data-fs-open]');
+  await reviewer.page.click('[data-fs-open]');
+  await reviewer.page.waitForSelector('[data-fs-asset][aria-label="Open Flat 12"]', { timeout: 10_000 });
+  await reviewer.page.click('[data-fs-asset][aria-label="Open Flat 12"]');
+  await reviewer.page.waitForSelector('[data-command="fs-best-endeavours"]', { timeout: 10_000 });
+  await reviewer.page.click('[data-command="fs-best-endeavours"]');
+  await submitForm(reviewer.page, { note: 'One visit at an agreed time, unanswered; a letter and a phone call next' });
+  await reviewer.page.waitForFunction(() => /Best endeavours recorded — check still owed/i.test(document.body.innerText), null, { timeout: 10_000 });
+  ok('a second person records best endeavours, shown as owed, never as a pass');
+  await reviewer.page.click('[data-command="fs-inspect"]');
+  await fillForm(reviewer.page, { result: 'PASS', inspectorName: 'Sam Checks', inspectorCompetence: 'Trained door inspector, BWF course', obs_selfClosing: 'NOT_TESTED' });
+  const refusal = await reviewer.page
+    .waitForFunction(() => /partial, not a pass/i.test(document.querySelector('form.modal')?.innerText ?? ''), null, { timeout: 10_000 })
+    .then(() => true, () => false);
+  if (refusal) ok('a door check that left the self-closing device out is refused as a pass, and the form stays open');
+  else fail('a partial door check is refused as a pass', await reviewer.page.locator('body').innerText().then((t) => t.slice(0, 300)));
+  await reviewer.page.locator('form.modal [name="obs_selfClosing"]').selectOption('WORKING');
+  await reviewer.page.locator('form.modal button[type="submit"]').last().click();
+  await reviewer.page.waitForFunction(() => !document.querySelector('form.modal'), null, { timeout: 15_000 });
+  await reviewer.page.waitForFunction(() => /In date/i.test(document.body.innerText), null, { timeout: 10_000 });
+  ok('a full door check puts it in date');
+  await audit(reviewer.page, 'fire safety: one asset checked');
+  if (reviewer.errors.length) fail('no script errors for the reviewer', reviewer.errors.join('; '));
+  await reviewer.close();
+  await second.page.click('[data-fs-asset-back]');
+  await second.page.waitForSelector('#fs-schedule-h', { timeout: 10_000 });
 
   await second.page.click('[data-fs-tab="rules"]');
   await second.page.waitForFunction(() => /Action registry/i.test(document.body.innerText), null, { timeout: 10_000 });
