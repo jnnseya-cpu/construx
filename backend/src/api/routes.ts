@@ -244,6 +244,7 @@ import * as imsOverview from '../domain/ims/overview.ts';
 import * as imsAudits from '../domain/ims/audits.ts';
 import * as imsActions from '../domain/ims/actions.ts';
 import * as fireAssets from '../domain/firesafety/assets.ts';
+import * as fireFaults from '../domain/firesafety/faults.ts';
 import * as fireBuildings from '../domain/firesafety/buildings.ts';
 import * as fireInventory from '../domain/firesafety/inventory.ts';
 import * as imsRegisters from '../domain/ims/registers.ts';
@@ -38398,8 +38399,12 @@ export const ROUTES: Route[] = [
     method: 'GET',
     pattern: '/v1/fire-safety/buildings/:buildingId/assets/:assetId',
     readOnly: true,
-    description: 'One fire safety asset: what it is, where it is, every check made on it with what was found and by whom, the best-endeavours reviews for a flat door, and where its schedule stands',
-    handler: (platform, ctx) => fireAssets.assetDetail(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.assetId as string, fireAsOf(ctx), contractNames(platform, ctx)),
+    description: 'One fire safety asset: what it is, where it is, every check made on it with what was found and by whom, the best-endeavours reviews for a flat door, where its schedule stands, and its faults',
+    handler: (platform, ctx) => {
+      const company = fireContext(platform, ctx);
+      const detail = fireAssets.assetDetail(company, ctx.params.buildingId as string, ctx.params.assetId as string, fireAsOf(ctx), contractNames(platform, ctx));
+      return { ...detail, faults: fireFaults.faultsForAsset(company, ctx.params.buildingId as string, ctx.params.assetId as string), faultVocabulary: fireFaults.FAULT_VOCABULARY };
+    },
   },
   {
     method: 'PATCH',
@@ -38510,6 +38515,167 @@ export const ROUTES: Route[] = [
     readOnly: true,
     description: 'The checks owed on a building on a day, regime by regime — monthly routine checks, communal fire doors, flat entrance doors, the secure information box — each asset with its last check, the date the next is owed, what is overdue and every check made late',
     handler: (platform, ctx) => fireAssets.buildingSchedule(fireContext(platform, ctx), ctx.params.buildingId as string, fireAsOf(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/fire-safety/buildings/:buildingId/faults',
+    readOnly: true,
+    description: 'A building’s faults in lifts and fire-fighting equipment, each with its repair and its regulation 7(3) report tracked side by side: when it was identified, when the 24-hour condition is met, when a report became required, and where each report has got to',
+    handler: (platform, ctx) => fireFaults.listFaults(fireContext(platform, ctx), ctx.params.buildingId as string, Date.now(), contractNames(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/faults',
+    description: 'Record a fault in an asset at the time it was identified — London time, or an instant with its offset — with who or what identified it and what was found. The clock starts then, not when it is entered',
+    schema: {
+      type: 'object',
+      required: ['assetId', 'identifiedAt', 'source', 'description'],
+      properties: {
+        assetId: { type: 'string', minLength: 1, maxLength: 40 },
+        identifiedAt: { type: 'string', minLength: 16, maxLength: 40 },
+        source: { type: 'string', enum: [...fireFaults.IDENTIFICATION_SOURCES] },
+        description: { type: 'string', minLength: 10, maxLength: 2000 },
+        suspected: { type: 'boolean' },
+        inspectionId: { type: 'string', maxLength: 40 },
+        temporaryMeasures: { type: 'string', maxLength: 2000 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fireFaults.recordFault(fireContext(platform, ctx), ctx.params.buildingId as string, body<fireFaults.FaultInput>(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/fire-safety/buildings/:buildingId/faults/:faultId',
+    readOnly: true,
+    description: 'One fault: both tracks, every time in London and UTC, the corrections, the decision where one was needed, and each report with its text, its approval, what a person sent and any acknowledgement the authority sent',
+    handler: (platform, ctx) => fireFaults.faultDetail(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.faultId as string, Date.now(), contractNames(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/faults/:faultId/identification',
+    description: 'Correct the time a fault was identified, with the evidence. Only ever earlier: a correction can never take a fault out of the reporting condition',
+    schema: {
+      type: 'object',
+      required: ['identifiedAt', 'reason'],
+      properties: { identifiedAt: { type: 'string', minLength: 16, maxLength: 40 }, reason: { type: 'string', minLength: 10, maxLength: 1000 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fireFaults.correctIdentification(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.faultId as string, body<{ identifiedAt: string; reason: string }>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/faults/:faultId/rectification',
+    description: 'Record that the repair has started, the expected time it will be put right and the basis for it, and the measures in place meanwhile',
+    schema: {
+      type: 'object',
+      required: ['startedAt'],
+      properties: {
+        startedAt: { type: 'string', minLength: 16, maxLength: 40 },
+        expectedBy: { type: 'string', minLength: 16, maxLength: 40 },
+        forecastNote: { type: 'string', maxLength: 1000 },
+        temporaryMeasures: { type: 'string', maxLength: 2000 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fireFaults.startRectification(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.faultId as string, body<Record<string, string>>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/faults/:faultId/inability',
+    description: 'Record when it became known that a fault cannot be put right within 24 hours, and why. The report is required from that moment, and this cannot be withdrawn',
+    schema: {
+      type: 'object',
+      required: ['determinedAt', 'reason'],
+      properties: { determinedAt: { type: 'string', minLength: 16, maxLength: 40 }, reason: { type: 'string', minLength: 10, maxLength: 2000 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fireFaults.determineInability(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.faultId as string, body<{ determinedAt: string; reason: string }>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/faults/:faultId/restoration',
+    description: 'Record the actual time the equipment was working again and how that is known. A second person verifies it',
+    schema: {
+      type: 'object',
+      required: ['restoredAt', 'evidence'],
+      properties: { restoredAt: { type: 'string', minLength: 16, maxLength: 40 }, evidence: { type: 'string', minLength: 10, maxLength: 2000 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fireFaults.recordRestoration(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.faultId as string, body<{ restoredAt: string; evidence: string }>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/faults/:faultId/restoration/verify',
+    description: 'Verify a recorded restoration, as a second person: never the one who recorded it',
+    schema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: (platform, ctx) => fireFaults.verifyRestoration(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.faultId as string),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/faults/:faultId/report-decision',
+    description: 'Where the record leaves it to a person — put right at exactly 24 hours, or within 24 hours with no inability recorded — decide whether the fault is reported, with the reasons',
+    schema: {
+      type: 'object',
+      required: ['decision', 'reason'],
+      properties: { decision: { type: 'string', enum: ['REPORT', 'NO_REPORT'] }, reason: { type: 'string', minLength: 20, maxLength: 2000 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fireFaults.decideReport(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.faultId as string, body<{ decision: string; reason: string }>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/faults/:faultId/reports',
+    description: 'Draft the fault report or the restoration report from the record, as facts. Nothing is sent',
+    schema: { type: 'object', required: ['kind'], properties: { kind: { type: 'string', enum: [...fireFaults.REPORT_KINDS] } }, additionalProperties: false },
+    handler: (platform, ctx) => fireFaults.draftReport(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.faultId as string, body<{ kind: string }>(ctx).kind),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/faults/:faultId/reports/:kind/approval',
+    description: 'Approve a drafted report, stating your capacity — the Responsible Person, or whom you act for and on what authority. The text is written again from the record at approval. Approving does not send it',
+    schema: {
+      type: 'object',
+      required: ['capacity', 'attestation'],
+      properties: { capacity: { type: 'string', minLength: 10, maxLength: 500 }, attestation: { type: 'boolean' } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fireFaults.approveReport(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.faultId as string, ctx.params.kind, body<{ capacity: string; attestation: boolean }>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/faults/:faultId/reports/:kind/submission',
+    description: 'Record that a person sent an approved report: when, how and to whom, and their reference. CONSTRUX does not send it',
+    schema: {
+      type: 'object',
+      required: ['channel', 'recipient', 'submittedAt'],
+      properties: {
+        channel: { type: 'string', enum: [...fireFaults.SUBMISSION_CHANNELS] },
+        recipient: { type: 'string', minLength: 3, maxLength: 300 },
+        submittedAt: { type: 'string', minLength: 16, maxLength: 40 },
+        reference: { type: 'string', maxLength: 200 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fireFaults.recordSubmission(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.faultId as string, ctx.params.kind, body<Record<string, string>>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/faults/:faultId/reports/:kind/acknowledgement',
+    description: 'Record an acknowledgement the authority actually sent, with its reference. Never recorded unless one came',
+    schema: {
+      type: 'object',
+      required: ['receivedAt', 'reference'],
+      properties: { receivedAt: { type: 'string', minLength: 16, maxLength: 40 }, reference: { type: 'string', minLength: 2, maxLength: 200 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fireFaults.recordAcknowledgement(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.faultId as string, ctx.params.kind, body<{ receivedAt: string; reference: string }>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/faults/:faultId/close',
+    description: 'Close a fault once its restoration is verified and every report the record requires is recorded as sent. It stays on the record',
+    schema: { type: 'object', required: ['note'], properties: { note: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => fireFaults.closeFault(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.faultId as string, body<{ note: string }>(ctx)),
   },
   {
     method: 'GET',

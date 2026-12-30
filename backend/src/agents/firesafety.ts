@@ -1,6 +1,7 @@
 import type { EngineContext } from '../engines/context.ts';
-import { scheduleOf } from '../domain/firesafety/assets.ts';
+import { scheduleOf, type FireAsset, type FireInspection } from '../domain/firesafety/assets.ts';
 import type { FireBuilding, FireBuildingProfile, FireDutyholder } from '../domain/firesafety/buildings.ts';
+import { londonWallClock, positionOf, type FireFault } from '../domain/firesafety/faults.ts';
 import { classify, FACT_LABELS, PREDICATE_SHORT_LABELS } from '../domain/firesafety/predicates.ts';
 import type { AgentDefinition, AgentOutput, Finding } from './types.ts';
 
@@ -10,8 +11,12 @@ import type { AgentDefinition, AgentOutput, Finding } from './types.ts';
  * Observes and never acts. It reads the company's fire safety register — held
  * on the tenancy's governance record — and says where the record is not being
  * kept: a building people live in with no verified profile, a draft nobody has
- * verified, a building with no Responsible Person in force, and a verified
- * position that still rests on facts nobody has verified.
+ * verified, a building with no Responsible Person in force, a verified
+ * position that still rests on facts nobody has verified, checks owed, and a
+ * fault whose report is required and not yet recorded as sent.
+ *
+ * Fault findings are read against the present moment, not the day asked: the
+ * 24-hour condition runs on the clock, and a report owed now is owed now.
  *
  * It says nothing about what the law requires of a building. Every rule is an
  * unreviewed draft, so the watch reports only on the record: what is missing,
@@ -19,6 +24,8 @@ import type { AgentDefinition, AgentOutput, Finding } from './types.ts';
  */
 
 const DRAFT_WAITING_DAYS = 14;
+/** Half the 24-hour window: a fault still open after this is flagged before the condition is met. */
+const FAULT_APPROACHING_SECONDS = 12 * 3600;
 const LIVED_IN = new Set(['OCCUPIED', 'PARTLY_OCCUPIED']);
 
 export function fireSafetyFindings(ctx: EngineContext, on: string): Finding[] {
@@ -26,6 +33,10 @@ export function fireSafetyFindings(ctx: EngineContext, on: string): Finding[] {
   const list = (type: string) => ctx.ledger.list(register, type).filter((record) => record.tenantId === ctx.tenantId);
   const profiles = list('FireBuildingProfile').map((record) => ({ refId: record.refId, profile: record.state as unknown as FireBuildingProfile }));
   const dutyholders = list('FireDutyholder').map((record) => record.state as unknown as FireDutyholder);
+  const assets = list('FireAsset').map((record) => record.state as unknown as FireAsset);
+  const checks = list('FireInspection').map((record) => record.state as unknown as FireInspection);
+  const faults = list('FireFault').map((record) => record.state as unknown as FireFault);
+  const at = Date.now();
   const findings: Finding[] = [];
 
   for (const record of list('FireBuilding')) {
@@ -91,6 +102,70 @@ export function fireSafetyFindings(ctx: EngineContext, on: string): Finding[] {
       });
     }
 
+    const referenceOf = (assetId: string) => assets.find((asset) => asset.assetId === assetId)?.reference ?? 'an asset';
+    for (const fault of faults.filter((candidate) => candidate.buildingId === building.buildingId && candidate.closedAt === null)) {
+      const position = positionOf(fault, at);
+      const where = `${building.name}: the fault in ${referenceOf(fault.assetId)}, identified ${londonWallClock(fault.identifiedAt).replace('T', ' ')}`;
+      const evidence = [{ refType: 'FireFault', refId: fault.faultId, note: fault.description }];
+      if (position.faultReport === 'REQUIRED' || position.faultReport === 'DRAFTED' || position.faultReport === 'APPROVED') {
+        findings.push({
+          key: `fire:fault-report-required:${fault.faultId}`,
+          severity: 'URGENT',
+          summary: `${where}, needs a report to the fire and rescue authority, and none is recorded as sent (${position.faultReport === 'REQUIRED' ? 'not drafted' : position.faultReport.toLowerCase()}).`,
+          consequence: `Required since ${londonWallClock(position.requiredSince ?? position.conditionAt).replace('T', ' ')}. CONSTRUX sends nothing: the Responsible Person, or whoever acts for them, sends it and records it.`,
+          evidence,
+        });
+      } else if (position.faultReport === 'MONITORING' && position.secondsSinceIdentified >= FAULT_APPROACHING_SECONDS) {
+        findings.push({
+          key: `fire:fault-approaching:${fault.faultId}`,
+          severity: 'ATTENTION',
+          summary: `${where}, is not put right and the 24-hour condition is met at ${londonWallClock(position.conditionAt).replace('T', ' ')}.`,
+          consequence: 'If it will not be put right in time, record that now: the report is required from the moment that is known, not at 24 hours.',
+          evidence,
+        });
+      }
+      if (position.faultReport === 'DECISION_NEEDED') {
+        findings.push({
+          key: `fire:fault-decision:${fault.faultId}`,
+          severity: 'ATTENTION',
+          summary: `${where}, is put right and verified, and whether it is reported is left to a person.`,
+          consequence: 'Restored at exactly 24 hours, or within them with no inability recorded: a competent person records the decision and the reasons.',
+          evidence,
+        });
+      }
+      if (position.restorationReport === 'REQUIRED' || position.restorationReport === 'DRAFTED' || position.restorationReport === 'APPROVED') {
+        findings.push({
+          key: `fire:restoration-report-owed:${fault.faultId}`,
+          severity: 'ATTENTION',
+          summary: `${where}, is put right; the report that it is restored is not yet recorded as sent.`,
+          consequence: 'A reported fault is followed by a report that it has been put right. The fault cannot close until both are recorded as sent.',
+          evidence,
+        });
+      }
+      if (fault.scope === 'REVIEW_REQUIRED') {
+        findings.push({
+          key: `fire:fault-scope:${fault.faultId}`,
+          severity: 'INFO',
+          summary: `${where}, is on equipment whose place in the reporting regime is not settled.`,
+          consequence: `${fault.scopeReason} Its report track is run all the same, so nothing is missed.`,
+          evidence,
+        });
+      }
+    }
+    for (const asset of assets.filter((candidate) => candidate.buildingId === building.buildingId && candidate.status === 'IN_SERVICE')) {
+      const latest = checks.filter((check) => check.assetId === asset.assetId).sort((a, b) => b.performedOn.localeCompare(a.performedOn) || b.recordedAt.localeCompare(a.recordedAt))[0];
+      if (!latest || (latest.result !== 'FAIL' && latest.result !== 'PARTIAL')) continue;
+      const followed = faults.some((fault) => fault.assetId === asset.assetId && (fault.inspectionId === latest.inspectionId || londonWallClock(fault.identifiedAt).slice(0, 10) >= latest.performedOn));
+      if (followed) continue;
+      findings.push({
+        key: `fire:check-found-no-fault:${latest.inspectionId}`,
+        severity: 'ATTENTION',
+        summary: `${building.name}: the ${latest.result === 'FAIL' ? 'failed' : 'partial'} check of ${asset.reference} on ${latest.performedOn} found ${latest.defect ? `"${latest.defect}"` : 'something'}, and no fault is recorded for it.`,
+        consequence: 'If it is a fault in a lift or fire-fighting equipment, the 24 hours run from that check. Record the fault from the asset, at the time it was found.',
+        evidence: [{ refType: 'FireInspection', refId: latest.inspectionId, note: `${asset.reference}, ${latest.performedOn}` }],
+      });
+    }
+
     if (current) {
       const unknown = Object.values(classify(current.profile.facts, on).predicates).filter((predicate) => predicate.value === 'UNKNOWN');
       if (unknown.length > 0) {
@@ -115,7 +190,7 @@ export const fireSafetyWatchAgent: AgentDefinition = {
   purpose:
     'Watches the company’s fire safety register and says where it is not being kept: buildings people live in with no ' +
     'verified profile, drafts waiting for a second person, no Responsible Person in force, positions resting on unverified facts, ' +
-    'and checks overdue or never made.',
+    'checks overdue or never made, and faults whose report to the fire and rescue authority is required and not recorded as sent.',
   activeIn: 'ANY',
   triggers: [
     { kind: 'SCHEDULE', at: '06:40' },
@@ -123,8 +198,11 @@ export const fireSafetyWatchAgent: AgentDefinition = {
     { kind: 'EVENT', eventType: 'FIRE_PROFILE_DRAFTED' },
     { kind: 'EVENT', eventType: 'FIRE_DUTYHOLDER_ENDED' },
     { kind: 'EVENT', eventType: 'FIRE_INSPECTION_RECORDED' },
+    { kind: 'EVENT', eventType: 'FIRE_FAULT_IDENTIFIED' },
+    { kind: 'EVENT', eventType: 'FIRE_FAULT_INABILITY_DETERMINED' },
+    { kind: 'EVENT', eventType: 'FIRE_FAULT_RESTORATION_VERIFIED' },
   ],
-  inputs: ['Buildings in the fire safety register', 'Profile revisions and their verification', 'Dutyholder assignments', 'Fire safety assets and their checks'],
+  inputs: ['Buildings in the fire safety register', 'Profile revisions and their verification', 'Dutyholder assignments', 'Fire safety assets and their checks', 'Faults and their reports'],
   outputs: [
     'Buildings people live in with no verified current profile',
     'Profile drafts waiting more than two weeks for verification',
@@ -132,6 +210,8 @@ export const fireSafetyWatchAgent: AgentDefinition = {
     'Verified positions with predicates still unknown, and the facts that would settle them',
     'Checks overdue or never recorded, under regimes that apply on the verified profile',
     'Lifts with no recorded designation in a building where monthly checks apply',
+    'Faults whose report is required and not recorded as sent, faults twelve hours from the condition, decisions owed, restoration reports owed',
+    'Failed or partial checks with no fault recorded',
   ],
   emits: [],
   hitl: 'REVIEW',

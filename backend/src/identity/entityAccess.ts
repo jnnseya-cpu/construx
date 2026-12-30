@@ -777,6 +777,7 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   FireAssetCoverage: { area: 'FIRE_SAFETY', sensitivity: 'INTERNAL' },
   FireInspection: { area: 'FIRE_SAFETY', sensitivity: 'INTERNAL' },
   FireAccessReview: { area: 'FIRE_SAFETY', sensitivity: 'INTERNAL' },
+  FireFault: { area: 'FIRE_SAFETY', sensitivity: 'INTERNAL' },
   Incident: { area: 'SAFETY_RAMS' },
 
   // Field and quality

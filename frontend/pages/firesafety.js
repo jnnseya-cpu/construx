@@ -3,6 +3,7 @@ import { command } from '../lib/command.js';
 import { badge, date, html, humanise, metric, notice, raw, render, table } from '../lib/ui.js';
 import { can, draw, state } from '../app.js';
 import { assetCommands, assetsCard, assetView, scheduleCard } from './fireassets.js';
+import { assetFaultsCard, faultCommands, faultsCard, faultView } from './firefaults.js';
 
 /**
  * The company's fire safety register: its buildings, the verified facts the
@@ -20,6 +21,7 @@ import { assetCommands, assetsCard, assetView, scheduleCard } from './fireassets
 let tab = 'buildings';
 let selected = null;
 let selectedAsset = null;
+let selectedFault = null;
 
 const TRI_TONE = { YES: 'warn', NO: 'neutral', UNKNOWN: 'info' };
 const STATE_TONE = { ACTIVE_PENDING: 'warn', FORECAST: 'info', APPLICABILITY_UNKNOWN: 'info', NOT_APPLICABLE: 'neutral' };
@@ -221,7 +223,7 @@ function historyCard(detail) {
   </section>`;
 }
 
-function buildingView(detail, assets, schedule) {
+function buildingView(detail, assets, schedule, faults) {
   const b = detail.building;
   return html`
     <p><button class="btn ghost sm" data-fs-back>← All buildings</button></p>
@@ -245,6 +247,7 @@ function buildingView(detail, assets, schedule) {
     ${positionCard(detail, detail.current, 'CURRENT')}
     ${positionCard(detail, detail.proposed, 'PROPOSED')}
     ${dutyholdersCard(detail)}
+    ${faultsCard(faults)}
     ${scheduleCard(schedule)}
     ${assetsCard(assets)}
     ${historyCard(detail)}`;
@@ -433,7 +436,7 @@ function commands(detail) {
 
 export async function firesafety(root) {
   const head = html`<div class="view-head"><div><h1>Fire Safety</h1>
-    <p class="metric-sub">The company’s buildings against the statutory fire safety predicates — FSA21, FS22 and REP25 — on facts one person drafts and another verifies, who holds which duty, and the assets and checks the regimes ask for.</p></div></div>
+    <p class="metric-sub">The company’s buildings against the statutory fire safety predicates — FSA21, FS22 and REP25 — on facts one person drafts and another verifies, who holds which duty, the assets and checks the regimes ask for, and faults with the reports they need.</p></div></div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px" role="tablist" aria-label="Fire safety sections">
       ${[
         ['buildings', 'Buildings'],
@@ -445,37 +448,49 @@ export async function firesafety(root) {
   let detail = null;
   let assets = null;
   let asset = null;
+  let fault = null;
   try {
     if (tab === 'rules') {
       const view = await api.get('/v1/fire-safety/rules');
       labels = view.labels;
       body = rulesCard(view);
+    } else if (selected && selectedFault) {
+      const id = encodeURIComponent(selected);
+      [fault, asset] = await Promise.all([
+        api.get(`/v1/fire-safety/buildings/${id}/faults/${encodeURIComponent(selectedFault)}`),
+        selectedAsset ? api.get(`/v1/fire-safety/buildings/${id}/assets/${encodeURIComponent(selectedAsset)}`) : null,
+      ]);
+      body = html`${notice(fault.notice, 'warn')}${faultView(fault, asset ? asset.asset.reference : null)}`;
     } else if (selected && selectedAsset) {
       asset = await api.get(`/v1/fire-safety/buildings/${encodeURIComponent(selected)}/assets/${encodeURIComponent(selectedAsset)}`);
-      body = html`${notice(asset.notice, 'warn')}${assetView(asset)}`;
+      body = html`${notice(asset.notice, 'warn')}${assetView(asset)}${assetFaultsCard(asset)}`;
     } else if (selected) {
       const id = encodeURIComponent(selected);
       let schedule;
-      [detail, assets, schedule] = await Promise.all([
+      let faults;
+      [detail, assets, schedule, faults] = await Promise.all([
         api.get(`/v1/fire-safety/buildings/${id}`),
         api.get(`/v1/fire-safety/buildings/${id}/assets`),
         api.get(`/v1/fire-safety/buildings/${id}/schedule`),
+        api.get(`/v1/fire-safety/buildings/${id}/faults`),
       ]);
       labels = detail.labels;
-      body = html`${notice(detail.notice, 'warn')}${buildingView(detail, assets, schedule)}`;
+      body = html`${notice(detail.notice, 'warn')}${buildingView(detail, assets, schedule, faults)}`;
     } else {
       const view = await api.get('/v1/fire-safety/buildings');
       labels = view.labels;
       body = html`${notice(view.notice, 'warn')}${buildingsCard(view)}`;
     }
   } catch (error) {
-    if (selectedAsset && error.status === 404) selectedAsset = null;
+    if (selectedFault && error.status === 404) selectedFault = null;
+    else if (selectedAsset && error.status === 404) selectedAsset = null;
     else if (selected && error.status === 404) selected = null;
     body = notice(`The fire safety register could not be read: ${error.message ?? String(error)}`, 'err');
   }
   render(root, html`${head}${body}`);
 
-  const COMMANDS = { ...commands(detail), ...assetCommands({ building: detail?.building ?? asset?.building, assets, asset }) };
+  const building = detail?.building ?? asset?.building ?? fault?.building;
+  const COMMANDS = { ...commands(detail), ...assetCommands({ building, assets, asset: fault ? null : asset }), ...faultCommands({ building, fault, asset: fault ? null : asset }) };
   root.addEventListener('click', async (event) => {
     const tabButton = event.target.closest('[data-fs-tab]');
     if (tabButton) {
@@ -487,18 +502,31 @@ export async function firesafety(root) {
     if (open) {
       selected = open.dataset.fsOpen;
       selectedAsset = null;
+      selectedFault = null;
       await draw();
       return;
     }
     if (event.target.closest('[data-fs-back]')) {
       selected = null;
       selectedAsset = null;
+      selectedFault = null;
       await draw();
       return;
     }
     const openAsset = event.target.closest('[data-fs-asset]');
     if (openAsset) {
       selectedAsset = openAsset.dataset.fsAsset;
+      await draw();
+      return;
+    }
+    const openFault = event.target.closest('[data-fs-fault]');
+    if (openFault) {
+      selectedFault = openFault.dataset.fsFault;
+      await draw();
+      return;
+    }
+    if (event.target.closest('[data-fs-fault-back]')) {
+      selectedFault = null;
       await draw();
       return;
     }

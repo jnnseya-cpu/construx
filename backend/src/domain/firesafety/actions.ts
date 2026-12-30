@@ -231,9 +231,11 @@ export const GROUP_DEFAULTS: Record<EventGroup, string> = {
   HANDOVER_OM: 'Training, costs and manuals; handover, defects, assets and work orders are classified',
 };
 
-/** The fire safety register's own events: records of the regime itself. */
 /** The fire safety register's own record types: every entity the access table puts in the FIRE_SAFETY area. */
 const OWN_ENTITIES = new Set(Object.entries(ENTITY_ACCESS).filter(([, access]) => access.area === 'FIRE_SAFETY').map(([entity]) => entity));
+
+/** Of those, the records no rule may ever hold: a fault and its reports are how the regime is kept, not a step it gates. */
+const OWN_NEVER_BLOCKED = new Set(['FireFault']);
 
 const APPROVAL_ACTIONS = new Set<EventAction>(['APPROVE', 'ISSUE', 'EXECUTE', 'FREEZE']);
 
@@ -252,6 +254,9 @@ export type ActionClassification = {
 
 export function classifyEvent(definition: EventTypeDefinition): ActionClassification {
   const base = { code: definition.code, entity: definition.entity, group: definition.group, action: definition.action };
+  if (OWN_NEVER_BLOCKED.has(definition.entity)) {
+    return { ...base, gate: 'NEVER_BLOCKED', basis: 'FIRE_SAFETY_RECORD', stage: 'Fire safety register', rules: [], reason: 'A fault in fire safety equipment and its report to the fire and rescue authority: never held by any rule' };
+  }
   if (OWN_ENTITIES.has(definition.entity)) {
     return { ...base, gate: 'ALLOW_WITH_ACTION', basis: 'FIRE_SAFETY_RECORD', stage: 'Fire safety register', rules: [], reason: 'A record of the fire safety regime itself; re-evaluates the building it belongs to' };
   }

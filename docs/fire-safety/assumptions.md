@@ -85,3 +85,35 @@ They are listed so the review knows exactly what to check.
     building where FS22-07-MONTHLY applies. Whether a particular system is in
     scope is the Responsible Person's judgement, recorded by registering it.
 
+
+## Faults and the regulation 7(3) reports
+
+24. **London time.** A time a person enters is London wall-clock time. In the
+    hour the clocks skip in March no time exists, and one entered there is
+    refused. In the hour they repeat in October a time is ambiguous and is read
+    as the earlier instant, which starts the 24 hours sooner.
+25. **Twenty-four hours** is 86,400 seconds of elapsed time from the instant
+    the fault was identified, not the same clock time the next day: across a
+    clock change those differ by an hour. Restored at exactly 24 hours is put to
+    a person, because whether "within" includes the boundary is a legal question.
+26. **Which faults the condition reaches.** Equipment registered under the
+    monthly-check regime in a building where that regime applies on the verified
+    profile. An ordinary lift, a door or anything else is tracked for repair
+    only. Where scope is not settled (no verified profile, a lift of unknown
+    designation) the report track runs until a person settles it, rather than
+    being suppressed.
+27. **A fault found on a check** was identified on the London date of that
+    check; the time within the day is the person's.
+28. **Restoration needs a second person.** Until a different person verifies
+    the restoration, the clock runs as though the fault is unresolved. Once
+    verified, the restoration time recorded is the one used; a fault shown as
+    report required only because nobody had verified it then goes to a person's
+    decision, never silently to "not required".
+29. **The Responsible Person need not have an account.** Whoever approves a
+    report states their capacity in words — the Responsible Person, or whom they
+    act for and on what authority — and attests. The platform does not decide
+    whether that authority is real.
+30. **Nothing is sent and nothing is inferred.** A report is sent by a person
+    by whatever route the fire and rescue authority accepts. An acknowledgement
+    is recorded only when the authority sent one; sending is never taken as
+    receipt.

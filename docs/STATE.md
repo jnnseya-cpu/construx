@@ -12852,15 +12852,15 @@ parsing work, not wiring.
   banner says so in those words. What is absent is a collector and a dashboard
   to point it at, which is infrastructure rather than code
 
-- **Fire safety beyond the register, the classifier, the assets and the
-  inspection schedule** (FS-RIEE v1.0 epics E5–E7). The regulation 7 fault
-  workflow, residents and REP25 plans, guard enforcement, AI assistance, the
-  floor plans and single-page building plan of §6.2, and evidence files on a
-  check are not built. No rule can be published: the review workflow that
+- **Fire safety beyond the register, the classifier, the assets, the
+  inspection schedule and faults** (FS-RIEE v1.0 epics E6–E7). Residents and
+  REP25 plans, guard enforcement, AI assistance, the floor plans and
+  single-page building plan of §6.2, and evidence files on a check or a fault
+  are not built. No rule can be published: the review workflow that
   needs a named legal reviewer and a named technical reviewer does not exist,
   so every guard is in shadow mode. Nothing is ever sent to an authority. See
   `docs/fire-safety/adr/0006-what-is-deferred.md` and
-  *Fire safety — the register, the predicates, the draft rules, the assets and the schedule* below
+  *Fire safety — the register, the predicates, the draft rules, the assets, the schedule and faults* below
 
 ### What ETABLIX does not do
 
@@ -45371,7 +45371,7 @@ later. On 28 December the seeded record's low point was week 3, so the test
 failed while the product was right. The payment is now in week 1, which lowers
 every close, and the test asserts the lowest close falls by exactly £40,000.
 
-### Fire safety — the register, the predicates, the draft rules, the assets and the schedule (FS-RIEE v1.0)
+### Fire safety — the register, the predicates, the draft rules, the assets, the schedule and faults (FS-RIEE v1.0)
 
 Built from the CONSTRUX Fire Safety Implementation Specification and its
 developer pack. The pack's README says every rule needs qualified legal and
@@ -45422,18 +45422,19 @@ spec-to-code map in `docs/fire-safety/traceability.csv`.
     and labelled advisory.
   - There is no overall score, and the platform never calls a building
     compliant.
-- **The action registry** (`actions.ts`). Every one of the 1,599 event types is
+- **The action registry** (`actions.ts`). Every one of the 1,611 event types is
   classified (the register's own record types are every entity the access
   table puts in `FIRE_SAFETY`):
 
   | Gate | Event types |
   |---|---:|
-  | Allow | 1,380 |
+  | Allow | 1,374 |
   | Allow with action | 135 |
   | Hold candidate | 51 |
-  | Never blocked | 39 |
+  | Never blocked | 51 |
 
-  - Reports, incidents, defects, RFIs and remedial records are never blocked.
+  - Reports, incidents, defects, RFIs and remedial records are never blocked,
+    and nor is any fault in fire safety equipment or its report.
   - NCRs, snags and faults may always be raised; closing one is a hold
     candidate.
   - Money is never held.
@@ -45482,14 +45483,44 @@ spec-to-code map in `docs/fire-safety/traceability.csv`.
     computed and tested for the resident information duties to use.
   - Six more events, all `aiAllowed: false`. The watch also reports checks
     overdue or never made, and lifts with no designation.
-- **The API** (`/v1/fire-safety/*`, seventeen routes) and the **Fire Safety screen**
+- **Faults and the regulation 7(3) reports** (`faults.ts`, ADR 0008). A fault
+  in an asset is recorded at the time it was **identified** — London wall-clock
+  time, the skipped hour refused, the repeated hour read as the earlier — not
+  when it is entered. One open fault per asset.
+  - **Repair** and **report** are separate tracks. Repair: started (expected
+    time, its basis, measures meanwhile), restoration recorded with how it is
+    known, verified by a different person.
+  - **Report** is derived on every read from `reportCondition`: within 24 hours
+    and not yet required; required (at 24 hours from identification, or the
+    moment a person records it cannot be put right in time, which cannot be
+    withdrawn); a person's decision (restored inside 24 hours with no
+    inability, or at exactly 24); or not required. The identification time can
+    be corrected earlier only. An approved report is never withdrawn.
+  - **Scope** from the equipment and the verified profile: in scope,
+    out of scope (repair only — a door, an ordinary lift), or to be settled by a
+    person, in which case the report track runs rather than being suppressed.
+  - **Reports**, fault and restoration: drafted from the record as facts (London
+    times, the inability and its reason, measures meanwhile, the Responsible
+    Person from the dutyholder register); approved by a person with approval
+    rights who states their capacity and attests; then a person sends it and
+    records channel, recipient, time and reference. An acknowledgement is
+    recorded only if the authority sent one. **Nothing is transmitted** and no
+    authority API is invented.
+  - Closes only when verified restored, decided, and every required report is
+    recorded as sent.
+  - Twelve events, all `aiAllowed: false`, all *never blocked*. The watch
+    reports a required report not sent (urgent), a fault twelve hours from the
+    condition, a decision owed, a restoration report owed, unsettled scope, and
+    a failed or partial check with no fault recorded.
+- **The API** (`/v1/fire-safety/*`, thirty-one routes) and the **Fire Safety screen**
   (*Assure* → *Fire Safety*, `frontend/pages/firesafety.js`).
   - Buildings with their verified position.
   - One building: drafts with their classification for the verifier, the
     current and proposed positions with every predicate's reason, the facts and
     the per-rule meaning, dutyholders and history.
-  - The building's inspection schedule and assets, and one asset with its
-    checks and best-endeavours reviews.
+  - The building's faults, inspection schedule and assets; one asset with its
+    checks, best-endeavours reviews and faults; one fault with both tracks, its
+    times in London time and each report's text, approval and sending.
   - Rules and the action registry.
   - Every write is a form panel.
   - The predicate and fact names come from the API (`LABELS` in
@@ -45507,6 +45538,17 @@ spec-to-code map in `docs/fire-safety/traceability.csv`.
   refusals, regimes on a verified high-rise and a low-rise, lift designation,
   removal, the watch, cross-company isolation and the routes over HTTP. The
   IDs are FS-RIEE §14's R07, R08, R19–R22 and C01.
+- `tests/firesafetyfaults.test.ts` (21): London time through both clock
+  changes; the condition on a fault's record (R09–R15: inability at once, the
+  exact 24-hour edge from identification, restored inside or at 24 hours put
+  to a person, both reports owed, an approved report never withdrawn, repair
+  only out of scope); the workflow (entered 30 hours late is already
+  reportable, one open fault per asset, corrections earlier only, scope from
+  the equipment and profile, the report drafted from the record and approved
+  with a stated capacity, sent by a person, no receipt invented, restoration
+  verified by a second person, closing refused until both reports are sent, an
+  acknowledgement after closing, a fault linked to the check that found it);
+  the watch; cross-company isolation (C01); and the routes over HTTP.
 - `tests/firesafetyinventory.test.ts` (5): every event classified, no
   fire-named entity left unreviewed, every touchpoint's rules exist, money
   never held, and the document equals the code.
@@ -45516,7 +45558,13 @@ spec-to-code map in `docs/fire-safety/traceability.csv`.
   a flat door due now, coverage recorded, a no-access attempt not offered for
   review to its recorder, best endeavours reviewed by a second person, a
   partial door check refused as a pass and a full one putting the door in date;
-  and the rules tab. Seven views are audited, with 0 findings.
+  a fault in the lift recorded two hours after it was identified, made
+  reportable at once by recording it cannot be put right in time, the
+  restoration's recorder not offered its verification, the report drafted from
+  the record, refused approval without the attestation, approved and recorded as
+  sent with no receipt invented, the restoration verified by a second person
+  and the restoration report owed; and the rules tab. Nine views are audited,
+  with 0 findings.
 - `tools/a11y.mjs` and `tools/screenreader.mjs` were run for the facilities
   manager across 20 screens: nothing found, and nothing a listener would hear
   wrong.

@@ -9,8 +9,7 @@ registry and per-building applicability (E2, read-only), and the screen.
 Deferred, in the order they depend on each other:
 
 1. **Assets, inspections and the schedule** (E3/E4) — **built**, see ADR 0007.
-2. **Regulation 7 faults and reports** (E5) — the 24-hour condition is ported
-   and tested (`reportCondition`), the workflow around it is not built.
+2. **Regulation 7 faults and reports** (E5) — **built**, see ADR 0008.
 3. **Residents and REP25** (E6) — information to residents, PEEPs and
    evacuation plans hold personal data and need their own privacy assessment.
 4. **Guard enforcement** (E7) — holding an action needs a published rule, which

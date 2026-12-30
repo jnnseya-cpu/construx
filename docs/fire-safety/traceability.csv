@@ -14,13 +14,21 @@ R19,Commencement-anchored annual periods; leap and DST,BUILT,backend/src/domain/
 R20,Flat door no access: best endeavours reviewed; never a pass,BUILT,backend/src/domain/firesafety/assets.ts reviewBestEndeavours,tests/firesafetyassets.test.ts — R20; tools/firesafetywalk.mjs
 R21,Communal door no access: no best-endeavours exception,BUILT,backend/src/domain/firesafety/schedule.ts,tests/firesafetyassets.test.ts — R21
 R22,Door check missing the self-closing result is partial; defective is a fail,BUILT,backend/src/domain/firesafety/assets.ts recordInspection,tests/firesafetyassets.test.ts — R22; tools/firesafetywalk.mjs
-§7,Regulation 7(3) 24-hour condition,PARTIAL (calculation only),backend/src/domain/firesafety/predicates.ts reportCondition,tests/firesafety.test.ts — R09–R12
-§8,API,"BUILT (register, profiles, dutyholders, assets, checks, schedule, rules)",backend/src/api/routes.ts /v1/fire-safety/*,tests/firesafety.test.ts — the fire safety routes
+§7,Regulation 7(3) 24-hour condition and the fault workflow,BUILT,backend/src/domain/firesafety/predicates.ts reportCondition; backend/src/domain/firesafety/faults.ts,tests/firesafety.test.ts — R09–R12; tests/firesafetyfaults.test.ts
+R09,Inability known at hour 1: report required at once,BUILT,backend/src/domain/firesafety/faults.ts determineInability positionOf,tests/firesafetyfaults.test.ts — R09; tools/firesafetywalk.mjs
+R10,Unresolved at 24 h: clock from identification not entry,BUILT,backend/src/domain/firesafety/faults.ts recordFault positionOf,tests/firesafetyfaults.test.ts — R10
+R11,Repaired inside 24 h with no inability: a person records why no report,BUILT,backend/src/domain/firesafety/faults.ts decideReport,tests/firesafetyfaults.test.ts — R11
+R12,Restored at exactly 24 h: a person decides,BUILT,backend/src/domain/firesafety/faults.ts decideReport,tests/firesafetyfaults.test.ts — R12
+R13,Reported then repaired: both reports kept; manual route; no fabricated receipt,BUILT,backend/src/domain/firesafety/faults.ts recordSubmission recordAcknowledgement,tests/firesafetyfaults.test.ts — R13 R15; tools/firesafetywalk.mjs
+R14,One occurrence and one report intent; nothing transmitted,BUILT,backend/src/domain/firesafety/faults.ts recordFault (FIRE_FAULT_OPEN),tests/firesafetyfaults.test.ts — R14
+R15,Restored after a reported outage: restoration report linked and tracked,BUILT,backend/src/domain/firesafety/faults.ts draftReport RESTORATION,tests/firesafetyfaults.test.ts — R15; tools/firesafetywalk.mjs
+C14,No authority channel: manual route; no invented API or receipt,BUILT,backend/src/domain/firesafety/faults.ts,tests/firesafetyfaults.test.ts — C14
+§8,API,"BUILT (register, profiles, dutyholders, assets, checks, schedule, faults and reports, rules)",backend/src/api/routes.ts /v1/fire-safety/*,tests/firesafety.test.ts — the fire safety routes
 §8,Rule publish workflow,NOT BUILT (deliberately),—,—
-§9,Screen,"BUILT (buildings, assets, checks, schedule, rules and action registry)",frontend/pages/firesafety.js,tools/firesafetywalk.mjs
+§9,Screen,"BUILT (buildings, assets, checks, schedule, faults and reports, rules and action registry)",frontend/pages/firesafety.js,tools/firesafetywalk.mjs
 §10,AI assistance,NOT BUILT,—,—
 §12,RBAC,BUILT,backend/src/identity/roles.ts FIRE_SAFETY,tests/firesafety.test.ts — refusals
-§13 E5–E7,"Faults, residents, guard enforcement",NOT BUILT,docs/fire-safety/adr/0006-what-is-deferred.md,—
+§13 E6–E7,"Residents, guard enforcement",NOT BUILT,docs/fire-safety/adr/0006-what-is-deferred.md,—
 C02,New command without registry fails CI,BUILT,tests/firesafetyinventory.test.ts,tests/firesafetyinventory.test.ts
 C12,Payments never held,BUILT,backend/src/domain/firesafety/actions.ts GROUP_DEFAULTS,tests/firesafetyinventory.test.ts
 —,Transmission to any authority,NEVER AUTOMATIC,docs/fire-safety/adr/0004-rules-as-validated-data-all-draft.md,—

@@ -13,7 +13,14 @@
  * safety lead records a no-access attempt and is not offered the review of it;
  * the facilities manager reviews it as best endeavours (shown as still owed),
  * is refused a door check that left the self-closing device out as a pass, and
- * records a full check that puts the door in date. The rules tab shows the
+ * records a full check that puts the door in date. The safety lead records a
+ * fault in the lift two hours after it was identified, records that it cannot
+ * be put right in 24 hours (the report is required at once), records the
+ * restoration and is not offered its verification, drafts the report from the
+ * record, is refused approval without the attestation, approves, and records
+ * that a person sent it — no acknowledgement invented. The facilities manager
+ * verifies the restoration; the restoration report is owed and the fault
+ * cannot close. The rules tab shows the
  * rule set and the action registry in shadow mode. Each view is audited with
  * the same checks `tools/a11y.mjs` runs.
  *
@@ -216,6 +223,76 @@ try {
   await audit(reviewer.page, 'fire safety: one asset checked');
   if (reviewer.errors.length) fail('no script errors for the reviewer', reviewer.errors.join('; '));
   await reviewer.close();
+  await second.page.click('[data-fs-asset-back]');
+  await second.page.waitForSelector('#fs-schedule-h', { timeout: 10_000 });
+
+  // --- A fault and its report -------------------------------------------------------------
+  const londonAgo = (hours) => {
+    const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(Date.now() - hours * 3_600_000)).map((p) => [p.type, p.value]));
+    return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
+  };
+  if (/No fault recorded/i.test(await text(second.page))) ok('a building with no fault says so');
+  else fail('the faults card is shown empty');
+  await second.page.locator('[data-fs-asset][aria-label="Open L1"]').first().click();
+  await second.page.waitForSelector('[data-command="fs-fault-record"]', { timeout: 10_000 });
+  await second.page.click('[data-command="fs-fault-record"]');
+  await submitForm(second.page, { identifiedAt: londonAgo(2), source: 'STAFF', description: 'Lift L1 will not travel above level 4', temporaryMeasures: 'Residents told; stair B signed' });
+  await second.page.waitForFunction(() => /Within 24 hours — not yet required/i.test(document.body.innerText), null, { timeout: 10_000 });
+  if ((await second.page.locator('[data-command="fs-fault-record"]').count()) === 0) ok('a fault is recorded at the time it was identified, and a second clock is not offered');
+  else fail('a second fault is not offered while one is open');
+  await second.page.click('[data-fs-fault]');
+  await second.page.waitForSelector('#fs-fault-h', { timeout: 10_000 });
+  const scoped = await text(second.page);
+  if (/Scope to be settled by a person/i.test(scoped) && /does not send any report/i.test(scoped)) ok('an undesignated lift’s fault keeps its report track, and the screen says nothing is sent');
+  else fail('the fault view', scoped.slice(0, 500));
+  await second.page.click('[data-command="fs-fault-inability"]');
+  await submitForm(second.page, { reason: 'Controller board failed; the part is three days away' });
+  await second.page.waitForFunction(() => /Report required — not yet drafted/i.test(document.body.innerText), null, { timeout: 10_000 });
+  ok('recording that it cannot be put right in 24 hours makes the report required now');
+  await audit(second.page, 'fire safety: a fault whose report is required', true);
+  await second.page.click('[data-command="fs-fault-restored"]');
+  await submitForm(second.page, { evidence: 'New board fitted and tested by the lift engineer, job 4471' });
+  await second.page.waitForFunction(() => /somebody else verifies it/i.test(document.body.innerText), null, { timeout: 10_000 });
+  if ((await second.page.locator('[data-command="fs-fault-verify"]').count()) === 0) ok('whoever recorded the restoration is not offered its verification');
+  else fail('the recorder of a restoration is not offered its verification');
+  await second.page.locator('[data-command="fs-report-draft"]').first().click();
+  await submitForm(second.page, {});
+  await second.page.waitForFunction(() => /Drafted — awaiting approval/i.test(document.body.innerText), null, { timeout: 10_000 });
+  const draft = await text(second.page);
+  if (/Report of a fault in a lift or fire-fighting equipment/i.test(draft) && /\(London time\)/.test(draft) && /three days away/.test(draft)) ok('the report is drafted from the record as facts, with London times');
+  else fail('the drafted report', draft.slice(0, 500));
+  await second.page.locator('[data-command="fs-report-approve"]').first().click();
+  await fillForm(second.page, { capacity: 'Safety lead, delegate of the Responsible Person', attestation: false });
+  const unattested = await second.page
+    .waitForFunction(() => /confirm it/i.test(document.querySelector('form.modal')?.innerText ?? ''), null, { timeout: 10_000 })
+    .then(() => true, () => false);
+  if (unattested) ok('a report is not approved without the attestation, and the form stays open');
+  else fail('an unattested approval is refused');
+  await second.page.locator('form.modal [name="attestation"]').check();
+  await second.page.locator('form.modal button[type="submit"]').last().click();
+  await second.page.waitForFunction(() => /Approved — not yet recorded as sent/i.test(document.body.innerText), null, { timeout: 15_000 });
+  await second.page.locator('[data-command="fs-report-sent"]').first().click();
+  await submitForm(second.page, { channel: 'EMAIL', recipient: 'Avon Fire and Rescue Service, fire safety inbox', reference: 'HC-F-001' });
+  await second.page.waitForFunction(() => /Sent by a person/i.test(document.body.innerText), null, { timeout: 10_000 });
+  if (/None recorded\. Only an acknowledgement the authority actually sent is recorded/i.test(await text(second.page))) ok('a person’s sending is recorded, and no receipt is invented');
+  else fail('no acknowledgement is invented');
+  if (second.errors.length) fail('no script errors on the fault', second.errors.join('; '));
+
+  const verifier = await as(fm, '[data-fs-open]');
+  await verifier.page.click('[data-fs-open]');
+  await verifier.page.waitForSelector('[data-fs-fault][aria-label="Open the fault in L1"]', { timeout: 10_000 });
+  await verifier.page.click('[data-fs-fault][aria-label="Open the fault in L1"]');
+  await verifier.page.waitForSelector('[data-command="fs-fault-verify"]', { timeout: 10_000 });
+  await verifier.page.click('[data-command="fs-fault-verify"]');
+  await submitForm(verifier.page, {});
+  await verifier.page.waitForFunction(() => /Restored and verified/i.test(document.body.innerText) && /Restoration report/i.test(document.body.innerText), null, { timeout: 10_000 });
+  if ((await verifier.page.locator('[data-command="fs-fault-close"]').count()) === 0) ok('a second person verifies the restoration; the restoration report is owed and the fault cannot close yet');
+  else fail('a fault with a restoration report owed is not offered for closing');
+  await audit(verifier.page, 'fire safety: a restored fault with its restoration report owed');
+  if (verifier.errors.length) fail('no script errors for the verifier', verifier.errors.join('; '));
+  await verifier.close();
+  await second.page.click('[data-fs-fault-back]');
+  await second.page.waitForSelector('#fs-asset-faults-h', { timeout: 10_000 });
   await second.page.click('[data-fs-asset-back]');
   await second.page.waitForSelector('#fs-schedule-h', { timeout: 10_000 });
 
