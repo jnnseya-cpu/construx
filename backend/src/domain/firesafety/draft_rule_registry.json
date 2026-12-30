@@ -1,0 +1,1253 @@
+{
+  "schema_version": "reference-1",
+  "status": "DRAFT_NOT_APPROVED",
+  "research_date": "2026-12-30",
+  "notice": "Data seed for implementation; trigger lists are starting points per rule group and must be mapped to actual repository commands. Workflow/evidence descriptions are requirements, not compiled predicates. Validate all legal effect, scope and schedule before activation.",
+  "rules": [
+    {
+      "key": "FSA-SCOPE-01",
+      "category": "STATUTORY",
+      "source_provision": "FSA21 s.1; FSO art.6(1A),(1B) and art.9",
+      "applies_predicate": "REVIEW_REQUIRED",
+      "workflow_and_evidence": "FSA_SCOPE; FRA create/review, new facts, changes to structure, façade, common parts, doors | Competently verified inventory and suitable/sufficient risk assessment covers each relevant scope: structure, external walls incl openings and attached elements, common parts, home-to-common-parts doors. Unknown components recorded, investigated; no exclusion due to height.",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FSO-FRA-01",
+      "category": "STATUTORY",
+      "source_provision": "art.9",
+      "applies_predicate": "REVIEW_REQUIRED",
+      "workflow_and_evidence": "Actual FSO scope; onboarding, regular risk-based review and suspected invalidity/significant change | Full recorded FRA/review, hazards/relevant persons, existing controls, significant change evidence, measures and owners; overdue actions separately tracked. No universal annual FRA requirement; configurable risk-based target must be labelled.",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FSO-PRECAUTIONS-01",
+      "category": "STATUTORY",
+      "source_provision": "arts.8, 11, 13–15, 17",
+      "applies_predicate": "REVIEW_REQUIRED",
+      "workflow_and_evidence": "Premises/control scope; change, defects, incidents, inspection | General precautions, arrangements, escape, alarms/equipment, maintenance and emergency procedures; actual applicability; competent assessment and repair.",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FSO-RP-01",
+      "category": "STATUTORY",
+      "source_provision": "arts.3,5,22; s.156 changes",
+      "applies_predicate": "REVIEW_REQUIRED",
+      "workflow_and_evidence": "New scope, appointment/change, other RP discovered | Legal control basis, dutyholder UK contact and identified counterparts, cooperation/coordination record, full FRA and fire arrangements/assessor identity as applicable.",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FSO-TRANSFER-01",
+      "category": "STATUTORY",
+      "source_provision": "art.22A",
+      "applies_predicate": "REVIEW_REQUIRED",
+      "workflow_and_evidence": "Actual RP replacement | Transfer relevant FRA/review records, assessor identities, other RP/contact, known AP, applicable BR38 and HRB procedure 38/39 fire information; receipt or documented lawful transfer and follow-up. Preserve historical dutyholder.",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FSO-RESIDENT-01",
+      "category": "STATUTORY",
+      "source_provision": "art.21A as applicable",
+      "applies_predicate": "REVIEW_REQUIRED",
+      "workflow_and_evidence": "Multi-domestic premises subject to FSO; FRA/control changes | Provide comprehensible relevant risks identified by FRA, preventive/protective measures, RP name/UK address for notices, identity of FRA assistants and art.13(3)(b) nominated persons, risks communicated under art.22(1)(c), any other prescribed matters; keep records. Separate from FS22 instructions. Effective 1 Oct 2023 in England.",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FSO-AP-01",
+      "category": "STATUTORY",
+      "source_provision": "art.22B and building safety regime",
+      "applies_predicate": "REVIEW_REQUIRED",
+      "workflow_and_evidence": "England applicable higher-risk building | Reasonable steps to identify AP/PAP, cooperate, share necessary records with scoped permission.",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FSA-GUIDANCE-01",
+      "category": "STATUTORY_GUIDANCE",
+      "source_provision": "s.3 / FSO art.50",
+      "applies_predicate": "REVIEW_REQUIRED",
+      "workflow_and_evidence": "Relevant multi-premises risk prioritisation in England | When guidance applies, document prioritisation and rationale; deviation review not automatic statutory failure solely for guidance.",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FSA-FRAEW-01",
+      "category": "TECHNICAL_GUIDANCE",
+      "source_provision": "GOV/technical guidance",
+      "applies_predicate": "REVIEW_REQUIRED",
+      "workflow_and_evidence": "External wall assessment needs further investigation | Competent assessor determines proportional scope, whether FRAEW appropriate, technique/edition and recommendations. No blanket PAS survey, no auto EWS1 issuance; existing competent PAS 9980:2022 appraisal not automatically invalidated by 2026 update.",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FS22-04-INSTALL",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2022/547/regulation/4",
+      "source_provision": "4(1)–(2), HIGH_RISE",
+      "valid_from": "2023-01-23",
+      "applies_predicate": "HIGH_RISE",
+      "additional_condition": null,
+      "deadline": {
+        "type": "CONTINUOUS"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "secure_box.installed",
+        "secure_box.changed",
+        "dutyholder.changed",
+        "document.approved",
+        "scheduler.tick"
+      ],
+      "workflow": "First applicability; continuous availability; damage/relocation",
+      "evidence_requirements": "Secure information box location, accessible to authority, capacity incl REP25 documents from 6 Apr 2026, reasonably secure; physical verification.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FS22-04-CONTENTS",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2022/547/regulation/4",
+      "source_provision": "4(3), HIGH_RISE",
+      "valid_from": "2023-01-23",
+      "applies_predicate": "HIGH_RISE",
+      "additional_condition": null,
+      "deadline": {
+        "type": "ON_CHANGE"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "secure_box.installed",
+        "secure_box.changed",
+        "dutyholder.changed",
+        "document.approved",
+        "scheduler.tick"
+      ],
+      "workflow": "RP/contact/plan/required document change",
+      "evidence_requirements": "UK RP name/address/telephone and appropriate other permitted contacts, relevant current docs listed by requirement; physical contents revision confirmation.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FS22-04-ACCESS",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2022/547/regulation/4",
+      "source_provision": "4(4), HIGH_RISE",
+      "valid_from": "2023-01-23",
+      "applies_predicate": "HIGH_RISE",
+      "additional_condition": null,
+      "deadline": {
+        "type": "INITIAL_AND_ASAP_ON_CHANGE"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "secure_box.installed",
+        "secure_box.changed",
+        "dutyholder.changed",
+        "document.approved",
+        "scheduler.tick"
+      ],
+      "workflow": "Initial provision & changes as soon as reasonably practicable",
+      "evidence_requirements": "Access mechanism provided to local fire and rescue authority (FRAuthority); record acknowledgement or delivery evidence; credentials restricted.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FS22-04-ANNUAL",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2022/547/regulation/4",
+      "source_provision": "4(5), HIGH_RISE",
+      "valid_from": "2023-01-23",
+      "applies_predicate": "HIGH_RISE",
+      "additional_condition": null,
+      "deadline": {
+        "type": "PERIODIC",
+        "period": "P12M"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "secure_box.installed",
+        "secure_box.changed",
+        "dutyholder.changed",
+        "document.approved",
+        "scheduler.tick"
+      ],
+      "workflow": "At least annually; internal earlier reminders",
+      "evidence_requirements": "Inspection of condition, location, authority accessibility, security and capacity; defects corrected; contents reconciled.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FS22-05-RECORD",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2022/547/regulation/5",
+      "source_provision": "5(1)–(2), HIGH_RISE",
+      "valid_from": "2023-01-23",
+      "applies_predicate": "HIGH_RISE",
+      "additional_condition": null,
+      "deadline": {
+        "type": "INITIAL_AND_REVIEW"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "wall.actual_changed",
+        "fra.reviewed",
+        "wall_record.approved"
+      ],
+      "workflow": "Initial and risk-review dependency",
+      "evidence_requirements": "Wall design/material record, risk level identified in current FSO art.9 FRA, mitigating steps actually taken; evidence sources and explicit unknowns.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FS22-05-REVISE",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2022/547/regulation/5",
+      "source_provision": "5(3), HIGH_RISE",
+      "valid_from": "2023-01-23",
+      "applies_predicate": "HIGH_RISE",
+      "additional_condition": "SIGNIFICANT_ACTUAL_WALL_CHANGE",
+      "deadline": {
+        "type": "SIGNIFICANT_CHANGE"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "wall.actual_changed",
+        "fra.reviewed",
+        "wall_record.approved"
+      ],
+      "workflow": "Significant change to external walls",
+      "evidence_requirements": "New approved revision, changed material/system, revised risk assessment as applicable. Link FS22-11-WALL; do not close at drawing upload.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FS22-06-FLOORS",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2022/547/regulation/6",
+      "source_provision": "6(1)–(3),(7), HIGH_RISE",
+      "valid_from": "2023-01-23",
+      "applies_predicate": "HIGH_RISE",
+      "additional_condition": null,
+      "deadline": {
+        "type": "CONTINUOUS"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "building.layout.changed",
+        "equipment.location.changed",
+        "plan.approved",
+        "secure_box.contents_verified"
+      ],
+      "workflow": "First applicability; current floor coverage",
+      "evidence_requirements": "Floor plan coverage, all lifts with firefighters/evacuation identification, key equipment as defined. Identical materially equivalent floor plans allowed only with named floor mappings and sign-off.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FS22-06-BUILDING",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2022/547/regulation/6",
+      "source_provision": "6(4), HIGH_RISE",
+      "valid_from": "2023-01-23",
+      "applies_predicate": "HIGH_RISE",
+      "additional_condition": null,
+      "deadline": {
+        "type": "CONTINUOUS"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "building.layout.changed",
+        "equipment.location.changed",
+        "plan.approved",
+        "secure_box.contents_verified"
+      ],
+      "workflow": "First applicability; single-page plan",
+      "evidence_requirements": "All 15 building plan fields in §6 below; competent validation.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FS22-06-BOX",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2022/547/regulation/6",
+      "source_provision": "6(5), HIGH_RISE",
+      "valid_from": "2023-01-23",
+      "applies_predicate": "HIGH_RISE",
+      "additional_condition": null,
+      "deadline": {
+        "type": "INITIAL_AND_ON_REVISION"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "building.layout.changed",
+        "equipment.location.changed",
+        "plan.approved",
+        "secure_box.contents_verified"
+      ],
+      "workflow": "On initial and revised plan",
+      "evidence_requirements": "Hard copy of current floor/building plans physically placed in box; distinct from electronic copy.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FS22-06-UPDATE",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2022/547/regulation/6",
+      "source_provision": "6(6), HIGH_RISE",
+      "valid_from": "2023-01-23",
+      "applies_predicate": "HIGH_RISE",
+      "additional_condition": "ACTUAL_LAYOUT_OR_KEY_EQUIPMENT_LOCATION_CHANGE",
+      "deadline": {
+        "type": "ASAP_REASONABLE_ON_CHANGE"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "building.layout.changed",
+        "equipment.location.changed",
+        "plan.approved",
+        "secure_box.contents_verified"
+      ],
+      "workflow": "Layout or key equipment location changed; as soon as reasonably practicable",
+      "evidence_requirements": "Revised approved plans, new print placement task & electronic submission; old revisions superseded, not deleted.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FS22-07-MONTHLY",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2022/547/regulation/7",
+      "source_provision": "7(1),(5), HIGH_RISE",
+      "valid_from": "2023-01-23",
+      "applies_predicate": "HIGH_RISE",
+      "additional_condition": "ELIGIBLE_EQUIPMENT",
+      "deadline": {
+        "type": "PERIODIC",
+        "period": "P1M"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "fire_asset.registered",
+        "scheduler.tick",
+        "inspection.completed",
+        "fire_equipment.fault_identified",
+        "fire_equipment.forecast_changed",
+        "fire_equipment.restored_verified",
+        "disclosure.status_changed"
+      ],
+      "workflow": "Monthly routine checks on each applicable asset; distinguish missing inventory vs verified absence",
+      "evidence_requirements": "Firefighting/evacuation lift, essential equipment check using relevant standard/manufacturer; record actual result, date, inspector, faults.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FS22-07-REPAIR",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2022/547/regulation/7",
+      "source_provision": "7(2), HIGH_RISE",
+      "valid_from": "2023-01-23",
+      "applies_predicate": "HIGH_RISE",
+      "additional_condition": "QUALIFYING_FAULT",
+      "deadline": {
+        "type": "ON_FAULT"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "fire_asset.registered",
+        "scheduler.tick",
+        "inspection.completed",
+        "fire_equipment.fault_identified",
+        "fire_equipment.forecast_changed",
+        "fire_equipment.restored_verified",
+        "disclosure.status_changed"
+      ],
+      "workflow": "Fault identified, immediately initiate steps to rectify",
+      "evidence_requirements": "Repair task and competent interim risk assessment/controls per circumstances; restoration verification.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FS22-07-REPORT",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2022/547/regulation/7",
+      "source_provision": "7(3)(a), HIGH_RISE and qualifying fault cannot be remedied in 24h from identification",
+      "valid_from": "2023-01-23",
+      "applies_predicate": "HIGH_RISE",
+      "additional_condition": "QUALIFYING_FAULT_AND_CANNOT_RECTIFY_WITHIN_24H",
+      "deadline": {
+        "type": "CONDITION_24H_ASAP",
+        "condition_seconds": 86400,
+        "anchor": "IDENTIFIED_AT",
+        "trigger_on_early_known_inability": true
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "fire_asset.registered",
+        "scheduler.tick",
+        "inspection.completed",
+        "fire_equipment.fault_identified",
+        "fire_equipment.forecast_changed",
+        "fire_equipment.restored_verified",
+        "disclosure.status_changed"
+      ],
+      "workflow": "Immediately when inability known; if unresolved at 24h trigger even if estimate unknown; submit as soon as reasonably practicable",
+      "evidence_requirements": "Electronic report to correct local authority, content, timestamp, delivery record, failures/fallback. 24h is condition, not permission to delay or general 24h repair SLA.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FS22-07-RESTORE",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2022/547/regulation/7",
+      "source_provision": "7(3)(b), qualifying fault",
+      "valid_from": "2023-01-23",
+      "applies_predicate": "HIGH_RISE",
+      "additional_condition": "QUALIFYING_REPORTED_CONDITION_AND_RECTIFIED",
+      "deadline": {
+        "type": "ASAP_REASONABLE_ON_RESTORATION"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "fire_asset.registered",
+        "scheduler.tick",
+        "inspection.completed",
+        "fire_equipment.fault_identified",
+        "fire_equipment.forecast_changed",
+        "fire_equipment.restored_verified",
+        "disclosure.status_changed"
+      ],
+      "workflow": "Once rectified, as soon as reasonably practicable",
+      "evidence_requirements": "Verified restoration then electronic notification linked to original fault; if report delayed do not suppress reporting.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FS22-07-RES-RECORD",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2022/547/regulation/7",
+      "source_provision": "7(4), HIGH_RISE",
+      "valid_from": "2023-01-23",
+      "applies_predicate": "HIGH_RISE",
+      "additional_condition": null,
+      "deadline": {
+        "type": "ON_CHECK"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "fire_asset.registered",
+        "scheduler.tick",
+        "inspection.completed",
+        "fire_equipment.fault_identified",
+        "fire_equipment.forecast_changed",
+        "fire_equipment.restored_verified",
+        "disclosure.status_changed"
+      ],
+      "workflow": "Each monthly check record",
+      "evidence_requirements": "Record and make accessible to residents; record visibility/publication/access method without exposing sensitive details.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FS22-08-SIGNAGE",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2022/547/regulation/8",
+      "source_provision": "8(1),(2), HIGH_RISE",
+      "valid_from": "2023-01-23",
+      "applies_predicate": "HIGH_RISE",
+      "additional_condition": null,
+      "deadline": {
+        "type": "CONTINUOUS"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "building.layout.changed",
+        "signage.changed",
+        "signage.defect_reported"
+      ],
+      "workflow": "First applicability and changes/damage",
+      "evidence_requirements": "Correct floor and domestic premises identification, locations on stair landings/lift lobbies, low-light/torch visibility per ADB guidance; site verification.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FS22-09-DISPLAY",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2022/547/regulation/9",
+      "source_provision": "9(1),(2), BASE_INFO",
+      "valid_from": "2023-01-23",
+      "applies_predicate": "BASE_INFO",
+      "additional_condition": null,
+      "deadline": {
+        "type": "CONTINUOUS"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "resident.movein",
+        "strategy.materially_changed",
+        "instructions.approved",
+        "scheduler.tick",
+        "resident_delivery.recorded"
+      ],
+      "workflow": "Initial and continuous",
+      "evidence_requirements": "Conspicuous comprehensible instructions: evacuation strategy, report fire, action in fire; approved by RP with accessibility consideration, physical display evidence.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FS22-09-MOVEIN",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2022/547/regulation/9",
+      "source_provision": "9(3)(a), BASE_INFO",
+      "valid_from": "2023-01-23",
+      "applies_predicate": "BASE_INFO",
+      "additional_condition": null,
+      "deadline": {
+        "type": "ASAP_REASONABLE_ON_MOVEIN"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "resident.movein",
+        "strategy.materially_changed",
+        "instructions.approved",
+        "scheduler.tick",
+        "resident_delivery.recorded"
+      ],
+      "workflow": "New resident moves in, as soon as reasonably practicable",
+      "evidence_requirements": "Current instructions actually provided; channel/delivery evidence and accessible format.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FS22-09-ANNUAL",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2022/547/regulation/9",
+      "source_provision": "9(3)(b), BASE_INFO",
+      "valid_from": "2023-01-23",
+      "applies_predicate": "BASE_INFO",
+      "additional_condition": null,
+      "deadline": {
+        "type": "FIXED_COMMENCEMENT_PERIOD",
+        "period": "P12M",
+        "anchor_date": "2023-01-23"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "resident.movein",
+        "strategy.materially_changed",
+        "instructions.approved",
+        "scheduler.tick",
+        "resident_delivery.recorded"
+      ],
+      "workflow": "Each 12-month period anchored to commencement (23 Jan)",
+      "evidence_requirements": "All residents population snapshot, approved version, delivery per resident/household where sufficient, exceptions follow-up. Portal upload alone not proof of provision.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FS22-09-CHANGE",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2022/547/regulation/9",
+      "source_provision": "9(4), BASE_INFO",
+      "valid_from": "2023-01-23",
+      "applies_predicate": "BASE_INFO",
+      "additional_condition": "MATERIAL_INSTRUCTION_CHANGE",
+      "deadline": {
+        "type": "MATERIAL_CHANGE"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "resident.movein",
+        "strategy.materially_changed",
+        "instructions.approved",
+        "scheduler.tick",
+        "resident_delivery.recorded"
+      ],
+      "workflow": "Material instructions changed",
+      "evidence_requirements": "Redisplay and redistribute revised instructions to residents; no annual clock reset.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FS22-10-INFO",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2022/547/regulation/10",
+      "source_provision": "10(1)–(3), BASE_INFO",
+      "valid_from": "2023-01-23",
+      "applies_predicate": "BASE_INFO",
+      "additional_condition": null,
+      "deadline": {
+        "type": "MOVEIN_AND_FIXED_COMMENCEMENT_PERIOD",
+        "period": "P12M",
+        "anchor_date": "2023-01-23"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "fire_asset.registered",
+        "resident.movein",
+        "scheduler.tick",
+        "inspection.completed",
+        "door.access_attempted",
+        "resident_delivery.recorded",
+        "authority.channel_verified",
+        "consent.changed"
+      ],
+      "workflow": "New move-in as soon as reasonably practicable + each commencement-anchored 12-month period (split occurrences)",
+      "evidence_requirements": "Tell residents to keep fire doors shut when not in use; no interfering with closers; report damage/fault immediately to RP. Actual provision tracking.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FS22-10-FLAT",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2022/547/regulation/10",
+      "source_provision": "10(4),(5),(7),(8), DOOR_CHECKS",
+      "valid_from": "2023-01-23",
+      "applies_predicate": "DOOR_CHECKS",
+      "additional_condition": null,
+      "deadline": {
+        "type": "BEST_ENDEAVOURS_PERIOD",
+        "period": "P12M"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "fire_asset.registered",
+        "resident.movein",
+        "scheduler.tick",
+        "inspection.completed",
+        "door.access_attempted",
+        "resident_delivery.recorded",
+        "authority.channel_verified",
+        "consent.changed"
+      ],
+      "workflow": "Best endeavours to check every flat entrance fire door at least every 12 months; record steps",
+      "evidence_requirements": "Per-door check incl working self-closing device; if no access record attempts, alternatives, RP reviewed best-endeavours evidence; NOT PASS. Future access and action. No single failed attempt deemed best endeavours automatically.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FS22-10-COMMUNAL",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2022/547/regulation/10",
+      "source_provision": "10(6)–(8), DOOR_CHECKS",
+      "valid_from": "2023-01-23",
+      "applies_predicate": "DOOR_CHECKS",
+      "additional_condition": null,
+      "deadline": {
+        "type": "PERIODIC",
+        "period": "P3M"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "fire_asset.registered",
+        "resident.movein",
+        "scheduler.tick",
+        "inspection.completed",
+        "door.access_attempted",
+        "resident_delivery.recorded",
+        "authority.channel_verified",
+        "consent.changed"
+      ],
+      "workflow": "Each communal fire door checked at least every 3 months",
+      "evidence_requirements": "Condition, closer working where fitted/applicable, evidence; repairs tracked. Record NO_ACCESS as incomplete, not best-endeavours exception.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FS22-11-WALL",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2022/547/regulation/11",
+      "source_provision": "11(a), HIGH_RISE",
+      "valid_from": "2023-01-23",
+      "applies_predicate": "HIGH_RISE",
+      "additional_condition": null,
+      "deadline": {
+        "type": "INITIAL_AND_ON_REVISION"
+      },
+      "trigger_actions": [
+        "wall_record.approved",
+        "plan.approved",
+        "building.profile.verified",
+        "representative.authority_verified"
+      ],
+      "workflow": "Initial external wall record and applicable revision",
+      "evidence_requirements": "Approved record supplied electronically to local authority; proof of dispatch / acceptance status.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "FS22-11-PLANS",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2022/547/regulation/11",
+      "source_provision": "11(b), HIGH_RISE",
+      "valid_from": "2023-01-23",
+      "applies_predicate": "HIGH_RISE",
+      "additional_condition": null,
+      "deadline": {
+        "type": "INITIAL_AND_ON_REVISION"
+      },
+      "trigger_actions": [
+        "wall_record.approved",
+        "plan.approved",
+        "building.profile.verified",
+        "representative.authority_verified"
+      ],
+      "workflow": "Initial and updated floor/building plans",
+      "evidence_requirements": "Electronic provision separate from hard copy. Track exact revised file hashes and evidence.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "REP25-05-IDENTIFY",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2025/797/regulation/5",
+      "source_provision": "5",
+      "valid_from": "2026-04-06",
+      "applies_predicate": "SPECIFIED_REP",
+      "deadline": {
+        "type": "CONTINUOUS_REASONABLE_ENDEAVOURS"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "wall.actual_changed",
+        "fra.reviewed",
+        "wall_record.approved"
+      ],
+      "workflow_and_evidence": "SPECIFIED_REP; maintain reasonable endeavours to identify relevant residents, residents' only/principal home and compromised unassisted evacuation due to cognitive/physical impairment/condition; accessible opt-in contact and evidence.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "REP25-06-OFFER",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2025/797/regulation/6",
+      "source_provision": "6(1)(a)",
+      "valid_from": "2026-04-06",
+      "applies_predicate": "SPECIFIED_REP",
+      "deadline": {
+        "type": "ON_IDENTIFICATION"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "building.layout.changed",
+        "equipment.location.changed",
+        "plan.approved",
+        "secure_box.contents_verified"
+      ],
+      "workflow_and_evidence": "Each identified relevant resident; offer person-centred FRA, record offer/response; not compulsory participation.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "REP25-06-ASSESS",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2025/797/regulation/6",
+      "source_provision": "6(1)(b),(2)",
+      "valid_from": "2026-04-06",
+      "applies_predicate": "SPECIFIED_REP",
+      "deadline": {
+        "type": "ON_REQUEST"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "building.layout.changed",
+        "equipment.location.changed",
+        "plan.approved",
+        "secure_box.contents_verified"
+      ],
+      "workflow_and_evidence": "Requested assessment; competent person addresses compromised evacuation and other building risks related to person's condition; resident-sensitive process, restricted report.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "REP25-07-MITIGATE",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2025/797/regulation/7",
+      "source_provision": "7",
+      "valid_from": "2026-04-06",
+      "applies_predicate": "SPECIFIED_REP",
+      "deadline": {
+        "type": "ON_ASSESSMENT"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "fire_asset.registered",
+        "scheduler.tick",
+        "inspection.completed",
+        "fire_equipment.fault_identified",
+        "fire_equipment.forecast_changed",
+        "fire_equipment.restored_verified",
+        "disclosure.status_changed"
+      ],
+      "workflow_and_evidence": "After assessment and discussion implement reasonable/proportionate measures under cost provisions, RP/residents shared only where benefits majority; resident-borne measures subject to payment under reg.7(3). Capture options, discussion, cost basis/legal reviewer, decision and implementation; do NOT automate denial due to price or bill resident.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "REP25-08-STATEMENT",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2025/797/regulation/8",
+      "source_provision": "8",
+      "valid_from": "2026-04-06",
+      "applies_predicate": "SPECIFIED_REP",
+      "deadline": {
+        "type": "ON_ASSESSMENT_AND_DISCUSSION"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "building.layout.changed",
+        "signage.changed",
+        "signage.defect_reported"
+      ],
+      "workflow_and_evidence": "Reasonable endeavours to agree evacuation approach after review of risks and mitigation; if agreed record written emergency evacuation statement and give resident a copy; document no agreement rather than forge consent.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "REP25-09-REVIEW",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2025/797/regulation/9",
+      "source_provision": "9",
+      "valid_from": "2026-04-06",
+      "applies_predicate": "SPECIFIED_REP",
+      "deadline": {
+        "type": "PERIODIC_AND_EVENT_REVIEW",
+        "period": "P12M"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "resident.movein",
+        "strategy.materially_changed",
+        "instructions.approved",
+        "scheduler.tick",
+        "resident_delivery.recorded"
+      ],
+      "workflow_and_evidence": "Review assessment, measures and statement within 12 months of first recorded statement (or assessment if none agreed), then each 12 months. Trigger also reason to amend or reasonable request; qualifying early review resets subsequent periods per paragraphs (3)–(5). Update/withdraw statement or repeat agreement steps as appropriate.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "REP25-10-DISCLOSURE",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2025/797/regulation/10",
+      "source_provision": "10(1)–(3)",
+      "valid_from": "2026-04-06",
+      "applies_predicate": "SPECIFIED_REP",
+      "deadline": {
+        "type": "CONSENT_AND_CHANNEL"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "fire_asset.registered",
+        "resident.movein",
+        "scheduler.tick",
+        "inspection.completed",
+        "door.access_attempted",
+        "resident_delivery.recorded",
+        "authority.channel_verified",
+        "consent.changed"
+      ],
+      "workflow_and_evidence": "Provide only with explicit consent: flat number, floor, basic assistance degree, whether evacuation statement exists. Authority chooses electronic or secure box hard copy. No medical diagnoses or assessment dump; record current consent and recipient. Refusal/withdrawal stops that disclosure, not other duties.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "REP25-10-BOX",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2025/797/regulation/10",
+      "source_provision": "10(4) and FS22 4(2)–(5)",
+      "valid_from": "2026-04-06",
+      "applies_predicate": "SPECIFIED_REP",
+      "deadline": {
+        "type": "AUTHORITY_PAPER_CHANNEL"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "fire_asset.registered",
+        "resident.movein",
+        "scheduler.tick",
+        "inspection.completed",
+        "door.access_attempted",
+        "resident_delivery.recorded",
+        "authority.channel_verified",
+        "consent.changed"
+      ],
+      "workflow_and_evidence": "If authority chooses paper and no box, install/maintain conforming box even if NOT FS22 high-rise; apply required contacts/access/annual check. Dedupe with existing box obligations and retain both reasons.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "REP25-11-REPRESENTATIVE",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2025/797/regulation/11",
+      "source_provision": "11",
+      "valid_from": "2026-04-06",
+      "applies_predicate": "SPECIFIED_REP",
+      "deadline": {
+        "type": "REQUEST_DISCUSSION_STATEMENT_REVIEW_OR_CONSENT"
+      },
+      "trigger_actions": [
+        "wall_record.approved",
+        "plan.approved",
+        "building.profile.verified",
+        "representative.authority_verified"
+      ],
+      "workflow_and_evidence": "For reg.6(1)(b) request, reg.7(1) discussion, reg.8, reg.9(4)(b) request and reg.10(2) consent, recognize representative under reg.11: person with parental responsibility, or for relevant lack of capacity registered EPA attorney, LPA donee or Court of Protection deputy. Verify authority and scope; restrict permissions; no assumed power by relationship.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "REP25-12-PRIVACY",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2025/797/regulation/12",
+      "source_provision": "12",
+      "valid_from": "2026-04-06",
+      "applies_predicate": "SPECIFIED_REP",
+      "deadline": {
+        "type": "CONTINUOUS"
+      },
+      "trigger_actions": [
+        "resident_evacuation.case_changed",
+        "consent.changed",
+        "disclosure.dispatch_requested"
+      ],
+      "workflow_and_evidence": "All personal processing; data protection rules and explicit consent for reg.10 disclosure; retention/deletion decisions, secure delivery and role field boundaries.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "REP25-13-PLAN",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2025/797/regulation/13",
+      "source_provision": "13(1),(2)",
+      "valid_from": "2026-04-06",
+      "applies_predicate": "SPECIFIED_REP",
+      "deadline": {
+        "type": "INITIAL"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "strategy.materially_changed",
+        "resident.eligibility.changed",
+        "building_evacuation_plan.reviewed",
+        "building_evacuation_plan.approved",
+        "scheduler.tick"
+      ],
+      "workflow_and_evidence": "Building emergency evacuation plan includes building strategy instruction, whether relevant residents exist and other evacuation arrangements; provide to FRAuthority; hard copy in SIB if one exists. No personal health details by default.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "REP25-13-REVIEW",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2025/797/regulation/13",
+      "source_provision": "13(3)–(5)",
+      "valid_from": "2026-04-06",
+      "applies_predicate": "SPECIFIED_REP",
+      "deadline": {
+        "type": "PERIODIC_AND_EVENT_REVIEW",
+        "period": "P12M"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "strategy.materially_changed",
+        "resident.eligibility.changed",
+        "building_evacuation_plan.reviewed",
+        "building_evacuation_plan.approved",
+        "scheduler.tick"
+      ],
+      "workflow_and_evidence": "Review within 12 months first prepared, every 12 months thereafter and on reason to amend; qualifying early review resets anchor.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "REP25-13-UPDATE",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2025/797/regulation/13",
+      "source_provision": "13(6)",
+      "valid_from": "2026-04-06",
+      "applies_predicate": "SPECIFIED_REP",
+      "deadline": {
+        "type": "ASAP_REASONABLE_ON_AMENDMENT"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "strategy.materially_changed",
+        "resident.eligibility.changed",
+        "building_evacuation_plan.reviewed",
+        "building_evacuation_plan.approved",
+        "scheduler.tick"
+      ],
+      "workflow_and_evidence": "If amended, supply revised plan to authority and box if applicable as soon as reasonably practicable.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "REP25-14-BOX-CAPACITY",
+      "category": "STATUTORY",
+      "source_url": "https://www.legislation.gov.uk/uksi/2025/797/regulation/14",
+      "source_provision": "14",
+      "valid_from": "2026-04-06",
+      "applies_predicate": "HIGH_RISE_OR_REP25_REQUIRED_BOX",
+      "deadline": {
+        "type": "CONTINUOUS"
+      },
+      "trigger_actions": [
+        "building.profile.verified",
+        "secure_box.changed"
+      ],
+      "workflow_and_evidence": "Update FS22 4(2)(b) requirement from 6 April 2026, preserve pre-effective evidence history.",
+      "dutyholder": "RESPONSIBLE_PERSON",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "CT-FIRE-01",
+      "category": "PLATFORM_BRIDGE_REVIEW_REQUIRED",
+      "source_provision": "INTERNAL/CONTRACTUAL linked FSO/FSA/BR",
+      "applies_predicate": "REVIEW_REQUIRED",
+      "workflow_and_evidence": "Tender scope and preconstruction identify fire-critical trades/risks, exclusions, provisional requirements and review; incomplete data flagged before bid approval; offer gated only where configured safety-critical contractual commitment.",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "CT-FIRE-02",
+      "category": "PLATFORM_BRIDGE_REVIEW_REQUIRED",
+      "source_provision": "INTERNAL linked B1–B5 / approved strategy",
+      "applies_predicate": "REVIEW_REQUIRED",
+      "workflow_and_evidence": "Design/spec approval: reviewed fire strategy/compartmentation/escape/structure/external wall/equipment interface, drawings verified and change impact closed.",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "CT-FIRE-03",
+      "category": "PLATFORM_BRIDGE_REVIEW_REQUIRED",
+      "source_provision": "INTERNAL/CONTRACTUAL linked applicable design and product regime",
+      "applies_predicate": "REVIEW_REQUIRED",
+      "workflow_and_evidence": "Purchasing/installation: no unapproved system or substitute, correct product/system evidence, configuration and traceability.",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "CT-FIRE-04",
+      "category": "PLATFORM_BRIDGE_REVIEW_REQUIRED",
+      "source_provision": "INTERNAL/CONTRACTUAL linked quality and approved detail",
+      "applies_predicate": "REVIEW_REQUIRED",
+      "workflow_and_evidence": "Pre-concealment inspection before covering fire-stopping, cavity barriers or structural protection; scope-specific hold if evidence not available.",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "CT-FIRE-05",
+      "category": "PLATFORM_BRIDGE_REVIEW_REQUIRED",
+      "source_provision": "STATUTORY CDM where applicable + internal controls",
+      "applies_predicate": "REVIEW_REQUIRED",
+      "workflow_and_evidence": "RAMS, hot works authorization, escape/emergency control, detection and firefighting, equipment maintenance; dynamic site conditions and occupied building isolation.",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "CT-FIRE-06",
+      "category": "PLATFORM_BRIDGE_REVIEW_REQUIRED",
+      "source_provision": "INTERNAL/CONTRACTUAL linked FSO/CDM",
+      "applies_predicate": "REVIEW_REQUIRED",
+      "workflow_and_evidence": "Planned impairment: RP/site controller review, interim measures, affected occupants and restoration, fire-risk review. Actual failure always recordable.",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "CT-FIRE-07",
+      "category": "PLATFORM_BRIDGE_REVIEW_REQUIRED",
+      "source_provision": "STATUTORY BR10 reg.38 or applicable HRB procedures + internal readiness",
+      "applies_predicate": "REVIEW_REQUIRED",
+      "workflow_and_evidence": "For reg.38, determine actual erection/extension or relevant change of use plus Part B requirement and relevant building. In unoccupied work, deliver information by earlier of completion or occupation; if occupied during work by completion. RP acknowledges receipt and sufficiency under applicable version. Separate authority/certificate notices required by applicable procedure; do not treat receipt as regulatory approval.",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "CT-FIRE-08",
+      "category": "PLATFORM_BRIDGE_REVIEW_REQUIRED",
+      "source_provision": "INTERNAL linked building safety regime",
+      "applies_predicate": "REVIEW_REQUIRED",
+      "workflow_and_evidence": "HRB-specific gateway, change control, mandatory occurrence and golden thread workflows via existing classifier and rules; separate legal test and reviewer. Not a software-issued permission to occupy.",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "CT-FIRE-09",
+      "category": "PLATFORM_BRIDGE_REVIEW_REQUIRED",
+      "source_provision": "INTERNAL with statutory RP transfer",
+      "applies_predicate": "REVIEW_REQUIRED",
+      "workflow_and_evidence": "Handover readiness: unresolved critical defects, evidence gaps and required transfer tracked; physical occupancy decisions by legally authorized actors, no app falsely claiming permission.",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    },
+    {
+      "key": "CT-FIRE-10",
+      "category": "PLATFORM_BRIDGE_REVIEW_REQUIRED",
+      "source_provision": "CONTRACTUAL only",
+      "applies_predicate": "REVIEW_REQUIRED",
+      "workflow_and_evidence": "Commercial valuation/retention: flag undisclosed or outstanding fire-related deliverables, route to commercial reviewer; do not automatically withhold payment or violate notice/payment obligations.",
+      "version": 1,
+      "status": "DRAFT_REQUIRES_LEGAL_AND_TECHNICAL_REVIEW",
+      "production_activation": false,
+      "requires_human_verification": true
+    }
+  ]
+}

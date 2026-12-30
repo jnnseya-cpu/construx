@@ -1,0 +1,19 @@
+spec_ref,requirement,status,implementation,verification
+§2.2,"Building, profile and dutyholder data model",BUILT,backend/src/domain/firesafety/buildings.ts,tests/firesafety.test.ts — the building register
+§3 / §3.1,"Statutory predicates, three-valued",BUILT,backend/src/domain/firesafety/predicates.ts,tests/firesafety.test.ts — the statutory predicates (28 pack fixtures)
+§4,Rule registry as validated data,BUILT (all rules DRAFT),backend/src/domain/firesafety/registry.ts,tests/firesafety.test.ts — the draft rule registry
+§4,"Per-building rule applicability, advisory",BUILT,backend/src/domain/firesafety/applicability.ts,tests/firesafety.test.ts — what each rule would mean
+§5 / §5.1,Touchpoints and the action registry,BUILT (shadow mode),backend/src/domain/firesafety/actions.ts,tests/firesafetyinventory.test.ts
+§5,Integration inventory document,BUILT (generated),docs/fire-safety/integration-inventory.md,tests/firesafetyinventory.test.ts — the inventory document
+§6,Fire safety assets,NOT BUILT,—,—
+§7,Inspection schedule and timing,NOT BUILT,—,—
+§7,Regulation 7(3) 24-hour condition,PARTIAL (calculation only),backend/src/domain/firesafety/predicates.ts reportCondition,tests/firesafety.test.ts — R09–R12
+§8,API,"BUILT (register, profiles, dutyholders, rules)",backend/src/api/routes.ts /v1/fire-safety/*,tests/firesafety.test.ts — the fire safety routes
+§8,Rule publish workflow,NOT BUILT (deliberately),—,—
+§9,Screen,"BUILT (buildings, rules and action registry)",frontend/pages/firesafety.js,tools/firesafetywalk.mjs
+§10,AI assistance,NOT BUILT,—,—
+§12,RBAC,BUILT,backend/src/identity/roles.ts FIRE_SAFETY,tests/firesafety.test.ts — refusals
+§13 E3–E7,"Assets, inspections, faults, residents, guard enforcement",NOT BUILT,docs/fire-safety/adr/0006-what-is-deferred.md,—
+C02,New command without registry fails CI,BUILT,tests/firesafetyinventory.test.ts,tests/firesafetyinventory.test.ts
+C12,Payments never held,BUILT,backend/src/domain/firesafety/actions.ts GROUP_DEFAULTS,tests/firesafetyinventory.test.ts
+—,Transmission to any authority,NEVER AUTOMATIC,docs/fire-safety/adr/0004-rules-as-validated-data-all-draft.md,—

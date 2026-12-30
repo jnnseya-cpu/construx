@@ -220,7 +220,14 @@ export type CapabilityArea =
   // approve code is a project manager confirming the business purpose of a
   // colleague's claim within the company's approval limits. Finance's own
   // review of a claim is a finance function, not this code.
-  | 'FINANCE_EXPENSES';
+  | 'FINANCE_EXPENSES'
+  // The company's buildings as the fire safety regime sees them: the register,
+  // the profile facts the statutory predicates read, and who holds which duty
+  // (`domain/firesafety/`). Its own area because the authority is over occupied
+  // buildings and their Responsible Persons, which outlive any project and are
+  // not construction safety (SAFETY_RAMS). Approve is verifying a profile, and
+  // the engine refuses it to the person who drafted it.
+  | 'FIRE_SAFETY';
 
 export const ROLE_ACCOUNT_LAYER: Record<Role, AccountLayer> = {
   PLATFORM_ADMIN: 'PLATFORM_ADMIN',
@@ -335,6 +342,7 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
   },
 
   ENTERPRISE_ADMIN: {
+    FIRE_SAFETY: ['R'],
     BUSINESS_DEVELOPMENT: ['R', 'C', 'U', 'A'],
     ENTERPRISE_STRUCTURE: ['R', 'C', 'U', 'A', 'G'],
     PROJECT_SETUP: ['R', 'C', 'U', 'A'],
@@ -381,6 +389,7 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
   // The absence of 'C' and 'U' is the point — an executive who could author the
   // business case would be approving their own paper.
   EXECUTIVE: {
+    FIRE_SAFETY: ['R', 'A'],
     BUSINESS_DEVELOPMENT: ['R', 'A'],
     ENTERPRISE_STRUCTURE: ['R'],
     PROJECT_SETUP: ['R', 'A'],
@@ -415,6 +424,7 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
   // deliberately: the specification has this role edit the investment paper and
   // the Executive approve it, which is only meaningful if the matrix agrees.
   DEVELOPMENT_MANAGER: {
+    FIRE_SAFETY: ['R', 'C', 'U'],
     BUSINESS_DEVELOPMENT: ['R', 'C', 'U', 'X'],
     PROJECT_SETUP: ['R', 'C', 'U'],
     DESIGN_INFORMATION: ['R'],
@@ -452,6 +462,7 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
   // holds the lifecycle authority the specification requires for a reverse
   // transition. Not a second PM — it creates almost nothing.
   PROJECT_DIRECTOR: {
+    FIRE_SAFETY: ['R', 'C', 'U', 'A'],
     BUSINESS_DEVELOPMENT: ['R'],
     ENTERPRISE_STRUCTURE: ['R'],
     PROJECT_SETUP: ['R', 'U', 'A'],
@@ -487,6 +498,7 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
   // mirroring the QS having no 'A' there: one person must not be both ends of a
   // commercial decision.
   COMMERCIAL_MANAGER: {
+    FIRE_SAFETY: ['R'],
     BUSINESS_DEVELOPMENT: ['R'],
     PROJECT_SETUP: ['R'],
     DESIGN_INFORMATION: ['R'],
@@ -518,6 +530,7 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
   // approval before a design approval, and until this existed no role could give
   // one. Its safety authority is the duty itself, not a convenience.
   PRINCIPAL_DESIGNER: {
+    FIRE_SAFETY: ['R', 'C', 'U'],
     PROJECT_SETUP: ['R'],
     DESIGN_INFORMATION: ['R', 'C', 'U', 'A', 'I', 'X'],
     WORKPACKAGES_TASKS: ['R'],
@@ -544,6 +557,7 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
   },
 
   EPC: {
+    FIRE_SAFETY: ['R', 'C', 'U'],
     BUSINESS_DEVELOPMENT: ['R', 'C', 'U', 'A'],
     PROJECT_SETUP: ['R'],
     DESIGN_INFORMATION: ['R', 'C', 'U', 'I'],
@@ -578,6 +592,7 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
   // QS authors commercial documents but must not approve the budget baseline
   // they authored — separation of duties is enforced, not advisory.
   QS: {
+    FIRE_SAFETY: ['R'],
     BUSINESS_DEVELOPMENT: ['R', 'C', 'U'],
     PROJECT_SETUP: ['R'],
     DESIGN_INFORMATION: ['R'],
@@ -615,6 +630,7 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
   },
 
   PM: {
+    FIRE_SAFETY: ['R', 'C', 'U'],
     BUSINESS_DEVELOPMENT: ['R'],
     PROJECT_SETUP: ['R', 'U'],
     DESIGN_INFORMATION: ['R', 'C', 'U'],
@@ -647,6 +663,7 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
   },
 
   PLANNER: {
+    FIRE_SAFETY: ['R'],
     PROJECT_SETUP: ['R'],
     DESIGN_INFORMATION: ['R'],
     WORKPACKAGES_TASKS: ['R', 'C', 'U'],
@@ -668,6 +685,7 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
 
   // Safety approves RAMS but has no line of sight into Legal-L4 contract content.
   SAFETY: {
+    FIRE_SAFETY: ['R', 'C', 'U', 'A'],
     PROJECT_SETUP: ['R'],
     DESIGN_INFORMATION: ['R'],
     WORKPACKAGES_TASKS: ['R'],
@@ -688,6 +706,7 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
   },
 
   QAQC: {
+    FIRE_SAFETY: ['R', 'C', 'U'],
     PROJECT_SETUP: ['R'],
     DESIGN_INFORMATION: ['R'],
     WORKPACKAGES_TASKS: ['R'],
@@ -706,6 +725,7 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
   },
 
   DESIGNER: {
+    FIRE_SAFETY: ['R'],
     PROJECT_SETUP: ['R'],
     DESIGN_INFORMATION: ['R', 'C', 'U', 'A', 'I', 'X'],
     WORKPACKAGES_TASKS: ['R'],
@@ -722,6 +742,7 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
   },
 
   BIM: {
+    FIRE_SAFETY: ['R', 'C', 'U'],
     PROJECT_SETUP: ['R'],
     // Registers drawings and raises markups; approval of design content stays
     // with the designer.
@@ -753,6 +774,7 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
    * gave that authority to anybody actually on site.
    */
   CONSTRUCTION_MANAGER: {
+    FIRE_SAFETY: ['R', 'C', 'U'],
     PROJECT_SETUP: ['R'],
     DESIGN_INFORMATION: ['R', 'C', 'U'],
     WORKPACKAGES_TASKS: ['R', 'C', 'U', 'A'],
@@ -782,6 +804,7 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
   },
 
   SUPERVISOR: {
+    FIRE_SAFETY: ['R'],
     PROJECT_SETUP: ['R'],
     DESIGN_INFORMATION: ['R'],
     WORKPACKAGES_TASKS: ['R', 'U'],
@@ -801,6 +824,7 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
 
   // FM owns the asset after handover, and cannot reach back into tender baselines.
   FM: {
+    FIRE_SAFETY: ['R', 'C', 'U', 'A'],
     PROJECT_SETUP: ['R'],
     HANDOVER_OM: ['R', 'C', 'U', 'A', 'I', 'X'],
     BIM_TWIN: ['R'],
@@ -826,6 +850,7 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
   // record and changes nothing. Excluded by construction: the platform's own
   // administration, running AI (it spends the wallet) and billing.
   VIEWER: {
+    FIRE_SAFETY: ['R'],
     BUSINESS_DEVELOPMENT: ['R'],
     ENTERPRISE_STRUCTURE: ['R'],
     PROJECT_SETUP: ['R'],

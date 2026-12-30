@@ -767,6 +767,12 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   SafetyForecast: { area: 'SAFETY_RAMS' },
   Competency: { area: 'SAFETY_RAMS' },
   TrainingRecord: { area: 'SAFETY_RAMS' },
+  // The fire safety register: company-level, read by anyone holding FIRE_SAFETY.
+  // A dutyholder carries a named person's contact details for notices, which is
+  // why it is not PUBLIC; it is never resident data, which this build does not hold.
+  FireBuilding: { area: 'FIRE_SAFETY', sensitivity: 'INTERNAL' },
+  FireBuildingProfile: { area: 'FIRE_SAFETY', sensitivity: 'INTERNAL' },
+  FireDutyholder: { area: 'FIRE_SAFETY', sensitivity: 'INTERNAL' },
   Incident: { area: 'SAFETY_RAMS' },
 
   // Field and quality

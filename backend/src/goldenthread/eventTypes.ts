@@ -2191,6 +2191,18 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('RAMS_APPROVED', 'RAMS', 'APPROVE', 'RISK_SAFETY', { requiresEvidence: true }),
   def('RAMS_ACKNOWLEDGED', 'RAMS', 'UPDATE', 'RISK_SAFETY', { requiresEvidence: true }),
   def('SAFETY_OBSERVATION_LOGGED', 'SafetyObservation', 'CREATE', 'RISK_SAFETY', { aiAllowed: true, requiresEvidence: true }),
+  // The fire safety register (`domain/firesafety/`): the company's buildings,
+  // their verified profile revisions and who holds which duty. Human by
+  // construction — a building fact, its verification and a dutyholder are
+  // statements a person makes and answers for; no agent may author one.
+  def('FIRE_BUILDING_REGISTERED', 'FireBuilding', 'CREATE', 'RISK_SAFETY'),
+  def('FIRE_BUILDING_AMENDED', 'FireBuilding', 'UPDATE', 'RISK_SAFETY'),
+  def('FIRE_PROFILE_DRAFTED', 'FireBuildingProfile', 'CREATE', 'RISK_SAFETY'),
+  def('FIRE_PROFILE_VERIFIED', 'FireBuildingProfile', 'APPROVE', 'RISK_SAFETY'),
+  def('FIRE_PROFILE_REJECTED', 'FireBuildingProfile', 'REJECT', 'RISK_SAFETY'),
+  def('FIRE_PROFILE_SUPERSEDED', 'FireBuildingProfile', 'UPDATE', 'RISK_SAFETY'),
+  def('FIRE_DUTYHOLDER_ASSIGNED', 'FireDutyholder', 'CREATE', 'RISK_SAFETY'),
+  def('FIRE_DUTYHOLDER_ENDED', 'FireDutyholder', 'UPDATE', 'RISK_SAFETY'),
   def('INCIDENT_RECORDED', 'Incident', 'CREATE', 'RISK_SAFETY', { requiresEvidence: true }),
   def('SAFETY_FORECAST_PRODUCED', 'SafetyForecast', 'AI_EXECUTE', 'RISK_SAFETY', { aiAllowed: true }),
   def('COMPETENCY_RECORDED', 'Competency', 'CREATE', 'RISK_SAFETY', { requiresEvidence: true }),

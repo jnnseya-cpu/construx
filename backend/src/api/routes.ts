@@ -243,6 +243,8 @@ import * as imsDocuments from '../domain/ims/documents.ts';
 import * as imsOverview from '../domain/ims/overview.ts';
 import * as imsAudits from '../domain/ims/audits.ts';
 import * as imsActions from '../domain/ims/actions.ts';
+import * as fireBuildings from '../domain/firesafety/buildings.ts';
+import * as fireInventory from '../domain/firesafety/inventory.ts';
 import * as imsRegisters from '../domain/ims/registers.ts';
 import * as imsMonitoring from '../domain/ims/monitoring.ts';
 import * as riddor from '../domain/riddor.ts';
@@ -1053,6 +1055,26 @@ function fccContext(platform: Platform, ctx: RequestContext) {
   const company = tenantContext(platform, ctx);
   fccSettings.requirePaid(platform, company);
   return company;
+}
+
+/**
+ * The company's fire safety register. A guest invited onto one project is not
+ * shown the company's buildings: they are the host's, and an invitation onto
+ * a job is not a share in the estate.
+ */
+function fireContext(platform: Platform, ctx: RequestContext) {
+  externalsRefused(platform, auth(ctx), 'the company’s fire safety register');
+  return tenantContext(platform, ctx);
+}
+
+/** A calendar date asked for in `?asOf=`, or today in England. */
+function fireAsOf(ctx: RequestContext): string | undefined {
+  const asOf = ctx.query.get('asOf');
+  if (asOf === null || asOf === '') return undefined;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(asOf) || Number.isNaN(Date.parse(`${asOf}T00:00:00Z`))) {
+    throw new DomainError('FIELD_INVALID', 'asOf: a date, YYYY-MM-DD', 422, [{ field: 'asOf', message: 'A date, YYYY-MM-DD' }]);
+  }
+  return asOf;
 }
 
 function tenantContext(platform: Platform, ctx: RequestContext) {
@@ -38195,6 +38217,158 @@ export const ROUTES: Route[] = [
       additionalProperties: false,
     },
     handler: (platform, ctx) => planningagents.decideProposal(projectContext(platform, ctx), ctx.params.proposalId as string, body<{ decision: string; note?: string }>(ctx)),
+  },
+  // ------------------------------------------------------------------ fire safety register
+  {
+    method: 'GET',
+    pattern: '/v1/fire-safety/buildings',
+    readOnly: true,
+    description: 'The company’s buildings with the verified current and proposed position of each against the statutory fire safety predicates, drafts awaiting a second person, and how many Responsible Persons are recorded',
+    handler: (platform, ctx) => fireBuildings.listBuildings(fireContext(platform, ctx), fireAsOf(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings',
+    description: 'Register a building in the company’s fire safety register, with the projects that work on it',
+    schema: {
+      type: 'object',
+      required: ['name', 'address', 'jurisdiction', 'operationalStatus'],
+      properties: {
+        name: { type: 'string', minLength: 2, maxLength: 200 },
+        address: { type: 'string', minLength: 5, maxLength: 500 },
+        postcode: { type: 'string', maxLength: 10 },
+        uprn: { type: 'string', maxLength: 12 },
+        jurisdiction: { type: 'string', enum: ['ENGLAND', 'WALES', 'SCOTLAND', 'NORTHERN_IRELAND', 'OTHER'] },
+        operationalStatus: { type: 'string', enum: [...fireBuildings.OPERATIONAL_STATUSES] },
+        projectIds: { type: 'array', maxItems: 50, items: { type: 'string', maxLength: 100 } },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fireBuildings.registerBuilding(fireContext(platform, ctx), body<fireBuildings.RegisterBuildingInput>(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/fire-safety/buildings/:buildingId',
+    readOnly: true,
+    description: 'One building: its verified current and proposed profiles classified with the reason for every predicate, what each draft rule would mean for it, drafts awaiting verification, the profile history and the dutyholders',
+    handler: (platform, ctx) => fireBuildings.buildingDetail(fireContext(platform, ctx), ctx.params.buildingId as string, fireAsOf(ctx), contractNames(platform, ctx)),
+  },
+  {
+    method: 'PATCH',
+    pattern: '/v1/fire-safety/buildings/:buildingId',
+    description: 'Change a building’s name, address, UPRN, jurisdiction as registered, operational status or the projects that work on it',
+    schema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', minLength: 2, maxLength: 200 },
+        address: { type: 'string', minLength: 5, maxLength: 500 },
+        postcode: { type: 'string', maxLength: 10 },
+        uprn: { type: 'string', maxLength: 12 },
+        jurisdiction: { type: 'string', enum: ['ENGLAND', 'WALES', 'SCOTLAND', 'NORTHERN_IRELAND', 'OTHER'] },
+        operationalStatus: { type: 'string', enum: [...fireBuildings.OPERATIONAL_STATUSES] },
+        projectIds: { type: 'array', maxItems: 50, items: { type: 'string', maxLength: 100 } },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fireBuildings.amendBuilding(fireContext(platform, ctx), ctx.params.buildingId as string, body<fireBuildings.AmendBuildingInput>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/profiles',
+    description: 'Draft a new revision of a building’s current or proposed profile: the verified facts the statutory predicates read, each null where not yet verified, with how the height was measured and the evidence',
+    schema: {
+      type: 'object',
+      required: ['purpose', 'facts', 'dutyScope', 'measurementBasis'],
+      properties: {
+        purpose: { type: 'string', enum: [...fireBuildings.PROFILE_PURPOSES] },
+        facts: {
+          type: 'object',
+          properties: {
+            jurisdiction: { type: ['string', 'null'], enum: ['ENGLAND', 'WALES', 'SCOTLAND', 'NORTHERN_IRELAND', 'OTHER', null] },
+            domesticPremisesCount: { type: ['integer', 'null'], minimum: 0 },
+            topStoreyHeightMm: { type: ['integer', 'null'], minimum: 0 },
+            qualifyingStoreys: { type: ['integer', 'null'], minimum: 0 },
+            sharedEvacuationCommonParts: { type: ['boolean', 'null'] },
+            excluded2022: { type: ['boolean', 'null'] },
+            excluded2025: { type: ['boolean', 'null'] },
+            evacuationStrategy: { type: ['string', 'null'], enum: ['SIMULTANEOUS', 'STAY_PUT', 'OTHER', null] },
+            fsoApplicable: { type: ['boolean', 'null'] },
+          },
+          additionalProperties: false,
+        },
+        dutyScope: { type: 'string', enum: ['ACTUAL', 'FUTURE', 'UNCERTAIN'] },
+        measurementBasis: { type: 'string', minLength: 10, maxLength: 2000 },
+        evidence: {
+          type: 'array',
+          maxItems: 20,
+          items: { type: 'object', required: ['reference'], properties: { reference: { type: 'string', minLength: 2, maxLength: 300 }, note: { type: 'string', maxLength: 1000 } }, additionalProperties: false },
+        },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fireBuildings.draftProfile(fireContext(platform, ctx), ctx.params.buildingId as string, body<fireBuildings.DraftProfileInput>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/profiles/:revision/decision',
+    description: 'Verify or reject a drafted profile revision. A second person: never the one who drafted it. Verifying states your competence and attests the facts; rejecting gives the reason',
+    schema: {
+      type: 'object',
+      required: ['decision'],
+      properties: {
+        decision: { type: 'string', enum: ['VERIFY', 'REJECT'] },
+        competence: { type: 'string', maxLength: 1000 },
+        attestation: { type: 'boolean' },
+        note: { type: 'string', maxLength: 2000 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => {
+      const revision = Number(ctx.params.revision);
+      if (!Number.isSafeInteger(revision) || revision < 1) throw new NotFoundError('No such profile revision');
+      return fireBuildings.decideProfile(fireContext(platform, ctx), ctx.params.buildingId as string, revision, body<fireBuildings.DecideProfileInput>(ctx));
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/dutyholders',
+    description: 'Record who holds a fire safety role for a building — Responsible Person, Accountable Person, Principal Designer and others — with the basis, the part of the building and the date it runs from. No CONSTRUX account is needed',
+    schema: {
+      type: 'object',
+      required: ['role', 'organisation', 'scope', 'basis', 'effectiveFrom'],
+      properties: {
+        role: { type: 'string', enum: [...fireBuildings.DUTYHOLDER_ROLES] },
+        organisation: { type: 'string', minLength: 2, maxLength: 300 },
+        personName: { type: 'string', maxLength: 200 },
+        scope: { type: 'string', minLength: 3, maxLength: 500 },
+        basis: { type: 'string', minLength: 10, maxLength: 2000 },
+        ukAddress: { type: 'string', maxLength: 500 },
+        contact: { type: 'string', maxLength: 300 },
+        effectiveFrom: { type: 'string', minLength: 10, maxLength: 10 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fireBuildings.assignDutyholder(fireContext(platform, ctx), ctx.params.buildingId as string, body<fireBuildings.AssignDutyholderInput>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/dutyholders/:assignmentId/end',
+    description: 'End a dutyholder assignment on a date, with the reason. The assignment stays on the record',
+    schema: {
+      type: 'object',
+      required: ['endedOn', 'reason'],
+      properties: { endedOn: { type: 'string', minLength: 10, maxLength: 10 }, reason: { type: 'string', minLength: 5, maxLength: 1000 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) =>
+      fireBuildings.endDutyholder(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.assignmentId as string, body<{ endedOn: string; reason: string }>(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/fire-safety/rules',
+    readOnly: true,
+    description: 'The fire safety rule set this build carries — every rule a draft that no qualified person has reviewed, with its provision and source — and the action registry that classifies every way the platform changes a record for fire impact',
+    handler: (platform, ctx) => fireInventory.rulesView(fireContext(platform, ctx)),
   },
   // ------------------------------------------------------------------ integrated management system
   {

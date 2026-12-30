@@ -308,3 +308,9 @@ jobs:
         run: node tools/fccwalk.mjs
       - name: Financial Control at group level in the browser
         run: node tools/fccgroupwalk.mjs
+      # Fire safety: a building registered, its profile drafted by one person
+      # and verified by another through the forms, the draft rules shown by
+      # what they would mean, a dutyholder recorded and ended, the rules tab;
+      # every view audited with the a11y checks. Its own server, so here.
+      - name: Fire safety in the browser
+        run: node tools/firesafetywalk.mjs

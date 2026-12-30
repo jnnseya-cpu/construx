@@ -39,6 +39,7 @@ import './fccpanels.js';
 import './fccagent.js';
 import { finance } from './finance.js';
 import { expenses } from './expenses.js';
+import { firesafety } from './firesafety.js';
 import { purchasing } from './purchasing.js';
 import { earnedvalue } from './earnedvalue.js';
 import { coordination } from './coordination.js';
@@ -127,6 +128,7 @@ export const PAGES = {
   bidonguest,
   planning,
   ims,
+  firesafety,
   contractstudio,
   documents,
   commercial,

@@ -261,6 +261,9 @@ export const NAV = [
       // The company's ISO 9001/14001/45001 system. Company-level, so it needs
       // no project; `module` keeps it absent for a company not granted it.
       { id: 'ims', label: 'Management System', area: 'MANAGEMENT_SYSTEM', module: 'IMS', icon: 'checklist', tenantScoped: true, hostOnly: true },
+      // The company's buildings against the statutory fire safety predicates, on
+      // facts one person drafts and another verifies. Every rule is a draft.
+      { id: 'firesafety', label: 'Fire Safety', area: 'FIRE_SAFETY', icon: 'shield', tenantScoped: true, hostOnly: true },
       { id: 'handover', label: 'Handover & O&M', area: 'HANDOVER_OM', icon: 'key' },
       { id: 'audit', label: 'Golden Thread', area: 'EVIDENCE_AUDIT', icon: 'link' },
       // The fifteen generated document types. Under EVIDENCE_AUDIT read for the

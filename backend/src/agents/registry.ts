@@ -7,6 +7,7 @@ import { BID_ON_AGENTS } from './bidon.ts';
 import { PLANNING_AGENTS } from './planning.ts';
 import { FINANCE_AGENTS } from './finance.ts';
 import { IMS_AGENTS } from './ims.ts';
+import { FIRE_SAFETY_AGENTS } from './firesafety.ts';
 import { riddorPosition } from '../domain/riddor.ts';
 import { FIELD_AGENTS } from './field.ts';
 import { PLATFORM_AGENTS } from './platform.ts';
@@ -1474,6 +1475,9 @@ export const AGENTS: AgentDefinition[] = [
   ...PLANNING_AGENTS,
   // The management system watch, carrying `module: 'IMS'`.
   ...IMS_AGENTS,
+  // The fire safety register watch. Core platform, so no module: every company
+  // with a building on the register has it.
+  ...FIRE_SAFETY_AGENTS,
   ...FINANCE_AGENTS,
 ];
 

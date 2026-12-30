@@ -1,0 +1,618 @@
+[
+  {
+    "id": "A01-commercial",
+    "as_of": "2026-12-30",
+    "facts": {
+      "jurisdiction": "ENGLAND",
+      "domestic_premises_count": 0,
+      "top_storey_height_mm": 25000,
+      "qualifying_storeys": 8,
+      "shared_evacuation_common_parts": true,
+      "excluded2022": false,
+      "excluded2025": false,
+      "evacuation_strategy": "STAY_PUT",
+      "fso_applicable": true
+    },
+    "expected": {
+      "FSA_SCOPE": "NO",
+      "BASE_INFO": "NO",
+      "DOOR_CHECKS": "NO",
+      "HIGH_RISE": "NO",
+      "SPECIFIED_REP": "NO"
+    }
+  },
+  {
+    "id": "A02-low",
+    "as_of": "2026-12-30",
+    "facts": {
+      "jurisdiction": "ENGLAND",
+      "domestic_premises_count": 2,
+      "top_storey_height_mm": 10000,
+      "qualifying_storeys": 3,
+      "shared_evacuation_common_parts": true,
+      "excluded2022": false,
+      "excluded2025": false,
+      "evacuation_strategy": "STAY_PUT",
+      "fso_applicable": true
+    },
+    "expected": {
+      "FSA_SCOPE": "YES",
+      "BASE_INFO": "YES",
+      "DOOR_CHECKS": "NO",
+      "HIGH_RISE": "NO",
+      "SPECIFIED_REP": "NO"
+    }
+  },
+  {
+    "id": "A03-at-11m",
+    "as_of": "2026-12-30",
+    "facts": {
+      "jurisdiction": "ENGLAND",
+      "domestic_premises_count": 2,
+      "top_storey_height_mm": 11000,
+      "qualifying_storeys": 3,
+      "shared_evacuation_common_parts": true,
+      "excluded2022": false,
+      "excluded2025": false,
+      "evacuation_strategy": "SIMULTANEOUS",
+      "fso_applicable": true
+    },
+    "expected": {
+      "FSA_SCOPE": "YES",
+      "BASE_INFO": "YES",
+      "DOOR_CHECKS": "NO",
+      "HIGH_RISE": "NO",
+      "SPECIFIED_REP": "NO"
+    }
+  },
+  {
+    "id": "A03-over-11m",
+    "as_of": "2026-12-30",
+    "facts": {
+      "jurisdiction": "ENGLAND",
+      "domestic_premises_count": 2,
+      "top_storey_height_mm": 11001,
+      "qualifying_storeys": 3,
+      "shared_evacuation_common_parts": true,
+      "excluded2022": false,
+      "excluded2025": false,
+      "evacuation_strategy": "SIMULTANEOUS",
+      "fso_applicable": true
+    },
+    "expected": {
+      "FSA_SCOPE": "YES",
+      "BASE_INFO": "YES",
+      "DOOR_CHECKS": "YES",
+      "HIGH_RISE": "NO",
+      "SPECIFIED_REP": "YES"
+    }
+  },
+  {
+    "id": "A04-under-18m",
+    "as_of": "2026-12-30",
+    "facts": {
+      "jurisdiction": "ENGLAND",
+      "domestic_premises_count": 2,
+      "top_storey_height_mm": 17999,
+      "qualifying_storeys": 6,
+      "shared_evacuation_common_parts": true,
+      "excluded2022": false,
+      "excluded2025": false,
+      "evacuation_strategy": "STAY_PUT",
+      "fso_applicable": true
+    },
+    "expected": {
+      "FSA_SCOPE": "YES",
+      "BASE_INFO": "YES",
+      "DOOR_CHECKS": "YES",
+      "HIGH_RISE": "NO",
+      "SPECIFIED_REP": "NO"
+    }
+  },
+  {
+    "id": "A04-at-18m",
+    "as_of": "2026-12-30",
+    "facts": {
+      "jurisdiction": "ENGLAND",
+      "domestic_premises_count": 2,
+      "top_storey_height_mm": 18000,
+      "qualifying_storeys": 6,
+      "shared_evacuation_common_parts": true,
+      "excluded2022": false,
+      "excluded2025": false,
+      "evacuation_strategy": "STAY_PUT",
+      "fso_applicable": true
+    },
+    "expected": {
+      "FSA_SCOPE": "YES",
+      "BASE_INFO": "YES",
+      "DOOR_CHECKS": "YES",
+      "HIGH_RISE": "YES",
+      "SPECIFIED_REP": "YES"
+    }
+  },
+  {
+    "id": "A05-seven-storeys",
+    "as_of": "2026-12-30",
+    "facts": {
+      "jurisdiction": "ENGLAND",
+      "domestic_premises_count": 2,
+      "top_storey_height_mm": 16000,
+      "qualifying_storeys": 7,
+      "shared_evacuation_common_parts": true,
+      "excluded2022": false,
+      "excluded2025": false,
+      "evacuation_strategy": "STAY_PUT",
+      "fso_applicable": true
+    },
+    "expected": {
+      "FSA_SCOPE": "YES",
+      "BASE_INFO": "YES",
+      "DOOR_CHECKS": "YES",
+      "HIGH_RISE": "YES",
+      "SPECIFIED_REP": "YES"
+    }
+  },
+  {
+    "id": "A06-no-shared-escape",
+    "as_of": "2026-12-30",
+    "facts": {
+      "jurisdiction": "ENGLAND",
+      "domestic_premises_count": 2,
+      "top_storey_height_mm": 15000,
+      "qualifying_storeys": 3,
+      "shared_evacuation_common_parts": false,
+      "excluded2022": false,
+      "excluded2025": false,
+      "evacuation_strategy": "SIMULTANEOUS",
+      "fso_applicable": true
+    },
+    "expected": {
+      "FSA_SCOPE": "YES",
+      "BASE_INFO": "NO",
+      "DOOR_CHECKS": "YES",
+      "HIGH_RISE": "NO",
+      "SPECIFIED_REP": "YES"
+    }
+  },
+  {
+    "id": "A07-seven-unknown-height",
+    "as_of": "2026-12-30",
+    "facts": {
+      "jurisdiction": "ENGLAND",
+      "domestic_premises_count": 2,
+      "top_storey_height_mm": null,
+      "qualifying_storeys": 7,
+      "shared_evacuation_common_parts": true,
+      "excluded2022": false,
+      "excluded2025": false,
+      "evacuation_strategy": "STAY_PUT",
+      "fso_applicable": true
+    },
+    "expected": {
+      "FSA_SCOPE": "YES",
+      "BASE_INFO": "YES",
+      "DOOR_CHECKS": "UNKNOWN",
+      "HIGH_RISE": "YES",
+      "SPECIFIED_REP": "YES"
+    }
+  },
+  {
+    "id": "A08-uncertain",
+    "as_of": "2026-12-30",
+    "facts": {
+      "jurisdiction": "ENGLAND",
+      "domestic_premises_count": 2,
+      "top_storey_height_mm": null,
+      "qualifying_storeys": 5,
+      "shared_evacuation_common_parts": null,
+      "excluded2022": false,
+      "excluded2025": false,
+      "evacuation_strategy": "UNKNOWN",
+      "fso_applicable": true
+    },
+    "expected": {
+      "FSA_SCOPE": "YES",
+      "BASE_INFO": "UNKNOWN",
+      "DOOR_CHECKS": "UNKNOWN",
+      "HIGH_RISE": "UNKNOWN",
+      "SPECIFIED_REP": "UNKNOWN"
+    }
+  },
+  {
+    "id": "A09-wales",
+    "as_of": "2026-12-30",
+    "facts": {
+      "jurisdiction": "WALES",
+      "domestic_premises_count": 2,
+      "top_storey_height_mm": 20000,
+      "qualifying_storeys": 8,
+      "shared_evacuation_common_parts": true,
+      "excluded2022": false,
+      "excluded2025": false,
+      "evacuation_strategy": "STAY_PUT",
+      "fso_applicable": true
+    },
+    "expected": {
+      "FSA_SCOPE": "YES",
+      "BASE_INFO": "NO",
+      "DOOR_CHECKS": "NO",
+      "HIGH_RISE": "NO",
+      "SPECIFIED_REP": "NO"
+    }
+  },
+  {
+    "id": "A09-scotland",
+    "as_of": "2026-12-30",
+    "facts": {
+      "jurisdiction": "SCOTLAND",
+      "domestic_premises_count": 2,
+      "top_storey_height_mm": 20000,
+      "qualifying_storeys": 3,
+      "shared_evacuation_common_parts": true,
+      "excluded2022": false,
+      "excluded2025": false,
+      "evacuation_strategy": "STAY_PUT",
+      "fso_applicable": true
+    },
+    "expected": {
+      "FSA_SCOPE": "NO",
+      "BASE_INFO": "NO",
+      "DOOR_CHECKS": "NO",
+      "HIGH_RISE": "NO",
+      "SPECIFIED_REP": "NO"
+    }
+  },
+  {
+    "id": "A10-pre-FSA-England",
+    "as_of": "2022-05-15",
+    "facts": {
+      "jurisdiction": "ENGLAND",
+      "domestic_premises_count": 2,
+      "top_storey_height_mm": 10000,
+      "qualifying_storeys": 3,
+      "shared_evacuation_common_parts": true,
+      "excluded2022": false,
+      "excluded2025": false,
+      "evacuation_strategy": "STAY_PUT",
+      "fso_applicable": true
+    },
+    "expected": {
+      "FSA_SCOPE": "NO",
+      "BASE_INFO": "NO",
+      "DOOR_CHECKS": "NO",
+      "HIGH_RISE": "NO",
+      "SPECIFIED_REP": "NO"
+    }
+  },
+  {
+    "id": "A10-FSA-England-commencement",
+    "as_of": "2022-05-16",
+    "facts": {
+      "jurisdiction": "ENGLAND",
+      "domestic_premises_count": 2,
+      "top_storey_height_mm": 10000,
+      "qualifying_storeys": 3,
+      "shared_evacuation_common_parts": true,
+      "excluded2022": false,
+      "excluded2025": false,
+      "evacuation_strategy": "STAY_PUT",
+      "fso_applicable": true
+    },
+    "expected": {
+      "FSA_SCOPE": "YES",
+      "BASE_INFO": "NO",
+      "DOOR_CHECKS": "NO",
+      "HIGH_RISE": "NO",
+      "SPECIFIED_REP": "NO"
+    }
+  },
+  {
+    "id": "A10-pre-FS22",
+    "as_of": "2023-01-22",
+    "facts": {
+      "jurisdiction": "ENGLAND",
+      "domestic_premises_count": 2,
+      "top_storey_height_mm": 18000,
+      "qualifying_storeys": 3,
+      "shared_evacuation_common_parts": true,
+      "excluded2022": false,
+      "excluded2025": false,
+      "evacuation_strategy": "STAY_PUT",
+      "fso_applicable": true
+    },
+    "expected": {
+      "FSA_SCOPE": "YES",
+      "BASE_INFO": "NO",
+      "DOOR_CHECKS": "NO",
+      "HIGH_RISE": "NO",
+      "SPECIFIED_REP": "NO"
+    }
+  },
+  {
+    "id": "A10-FS22-start",
+    "as_of": "2023-01-23",
+    "facts": {
+      "jurisdiction": "ENGLAND",
+      "domestic_premises_count": 2,
+      "top_storey_height_mm": 18000,
+      "qualifying_storeys": 3,
+      "shared_evacuation_common_parts": true,
+      "excluded2022": false,
+      "excluded2025": false,
+      "evacuation_strategy": "STAY_PUT",
+      "fso_applicable": true
+    },
+    "expected": {
+      "FSA_SCOPE": "YES",
+      "BASE_INFO": "YES",
+      "DOOR_CHECKS": "YES",
+      "HIGH_RISE": "YES",
+      "SPECIFIED_REP": "NO"
+    }
+  },
+  {
+    "id": "A10-pre-REP",
+    "as_of": "2026-04-05",
+    "facts": {
+      "jurisdiction": "ENGLAND",
+      "domestic_premises_count": 2,
+      "top_storey_height_mm": 12000,
+      "qualifying_storeys": 3,
+      "shared_evacuation_common_parts": true,
+      "excluded2022": false,
+      "excluded2025": false,
+      "evacuation_strategy": "SIMULTANEOUS",
+      "fso_applicable": true
+    },
+    "expected": {
+      "FSA_SCOPE": "YES",
+      "BASE_INFO": "YES",
+      "DOOR_CHECKS": "YES",
+      "HIGH_RISE": "NO",
+      "SPECIFIED_REP": "NO"
+    }
+  },
+  {
+    "id": "A10-REP-start",
+    "as_of": "2026-04-06",
+    "facts": {
+      "jurisdiction": "ENGLAND",
+      "domestic_premises_count": 2,
+      "top_storey_height_mm": 12000,
+      "qualifying_storeys": 3,
+      "shared_evacuation_common_parts": true,
+      "excluded2022": false,
+      "excluded2025": false,
+      "evacuation_strategy": "SIMULTANEOUS",
+      "fso_applicable": true
+    },
+    "expected": {
+      "FSA_SCOPE": "YES",
+      "BASE_INFO": "YES",
+      "DOOR_CHECKS": "YES",
+      "HIGH_RISE": "NO",
+      "SPECIFIED_REP": "YES"
+    }
+  },
+  {
+    "id": "A10-Wales-before",
+    "as_of": "2021-09-30",
+    "facts": {
+      "jurisdiction": "WALES",
+      "domestic_premises_count": 2,
+      "top_storey_height_mm": 10000,
+      "qualifying_storeys": 3,
+      "shared_evacuation_common_parts": true,
+      "excluded2022": false,
+      "excluded2025": false,
+      "evacuation_strategy": "STAY_PUT",
+      "fso_applicable": true
+    },
+    "expected": {
+      "FSA_SCOPE": "NO",
+      "BASE_INFO": "NO",
+      "DOOR_CHECKS": "NO",
+      "HIGH_RISE": "NO",
+      "SPECIFIED_REP": "NO"
+    }
+  },
+  {
+    "id": "A10-Wales-start",
+    "as_of": "2021-10-01",
+    "facts": {
+      "jurisdiction": "WALES",
+      "domestic_premises_count": 2,
+      "top_storey_height_mm": 10000,
+      "qualifying_storeys": 3,
+      "shared_evacuation_common_parts": true,
+      "excluded2022": false,
+      "excluded2025": false,
+      "evacuation_strategy": "STAY_PUT",
+      "fso_applicable": true
+    },
+    "expected": {
+      "FSA_SCOPE": "YES",
+      "BASE_INFO": "NO",
+      "DOOR_CHECKS": "NO",
+      "HIGH_RISE": "NO",
+      "SPECIFIED_REP": "NO"
+    }
+  },
+  {
+    "id": "A12-independent-exclusion",
+    "as_of": "2026-12-30",
+    "facts": {
+      "jurisdiction": "ENGLAND",
+      "domestic_premises_count": 2,
+      "top_storey_height_mm": 19000,
+      "qualifying_storeys": 3,
+      "shared_evacuation_common_parts": true,
+      "excluded2022": true,
+      "excluded2025": false,
+      "evacuation_strategy": "STAY_PUT",
+      "fso_applicable": true
+    },
+    "expected": {
+      "FSA_SCOPE": "YES",
+      "BASE_INFO": "NO",
+      "DOOR_CHECKS": "NO",
+      "HIGH_RISE": "NO",
+      "SPECIFIED_REP": "YES"
+    }
+  },
+  {
+    "id": "A12-REP-exclusion",
+    "as_of": "2026-12-30",
+    "facts": {
+      "jurisdiction": "ENGLAND",
+      "domestic_premises_count": 2,
+      "top_storey_height_mm": 19000,
+      "qualifying_storeys": 3,
+      "shared_evacuation_common_parts": true,
+      "excluded2022": false,
+      "excluded2025": true,
+      "evacuation_strategy": "STAY_PUT",
+      "fso_applicable": true
+    },
+    "expected": {
+      "FSA_SCOPE": "YES",
+      "BASE_INFO": "YES",
+      "DOOR_CHECKS": "YES",
+      "HIGH_RISE": "YES",
+      "SPECIFIED_REP": "NO"
+    }
+  },
+  {
+    "id": "A12-unknown-exclusion",
+    "as_of": "2026-12-30",
+    "facts": {
+      "jurisdiction": "ENGLAND",
+      "domestic_premises_count": 2,
+      "top_storey_height_mm": 19000,
+      "qualifying_storeys": 3,
+      "shared_evacuation_common_parts": true,
+      "excluded2022": null,
+      "excluded2025": false,
+      "evacuation_strategy": "STAY_PUT",
+      "fso_applicable": true
+    },
+    "expected": {
+      "FSA_SCOPE": "YES",
+      "BASE_INFO": "UNKNOWN",
+      "DOOR_CHECKS": "UNKNOWN",
+      "HIGH_RISE": "UNKNOWN",
+      "SPECIFIED_REP": "YES"
+    }
+  },
+  {
+    "id": "A13-FSO-unknown",
+    "as_of": "2026-12-30",
+    "facts": {
+      "jurisdiction": "ENGLAND",
+      "domestic_premises_count": 2,
+      "top_storey_height_mm": 10000,
+      "qualifying_storeys": 3,
+      "shared_evacuation_common_parts": true,
+      "excluded2022": false,
+      "excluded2025": false,
+      "evacuation_strategy": "STAY_PUT",
+      "fso_applicable": null
+    },
+    "expected": {
+      "FSA_SCOPE": "UNKNOWN",
+      "BASE_INFO": "YES",
+      "DOOR_CHECKS": "NO",
+      "HIGH_RISE": "NO",
+      "SPECIFIED_REP": "NO"
+    }
+  },
+  {
+    "id": "A13-unknown-strategy",
+    "as_of": "2026-12-30",
+    "facts": {
+      "jurisdiction": "ENGLAND",
+      "domestic_premises_count": 2,
+      "top_storey_height_mm": 12000,
+      "qualifying_storeys": 3,
+      "shared_evacuation_common_parts": true,
+      "excluded2022": false,
+      "excluded2025": false,
+      "evacuation_strategy": "UNKNOWN",
+      "fso_applicable": true
+    },
+    "expected": {
+      "FSA_SCOPE": "YES",
+      "BASE_INFO": "YES",
+      "DOOR_CHECKS": "YES",
+      "HIGH_RISE": "NO",
+      "SPECIFIED_REP": "UNKNOWN"
+    }
+  },
+  {
+    "id": "A14-no-residential-count",
+    "as_of": "2026-12-30",
+    "facts": {
+      "jurisdiction": "ENGLAND",
+      "domestic_premises_count": null,
+      "top_storey_height_mm": 19000,
+      "qualifying_storeys": 3,
+      "shared_evacuation_common_parts": true,
+      "excluded2022": false,
+      "excluded2025": false,
+      "evacuation_strategy": "STAY_PUT",
+      "fso_applicable": true
+    },
+    "expected": {
+      "FSA_SCOPE": "UNKNOWN",
+      "BASE_INFO": "UNKNOWN",
+      "DOOR_CHECKS": "UNKNOWN",
+      "HIGH_RISE": "UNKNOWN",
+      "SPECIFIED_REP": "UNKNOWN"
+    }
+  },
+  {
+    "id": "mid-rise-stay-put",
+    "as_of": "2026-12-30",
+    "facts": {
+      "jurisdiction": "ENGLAND",
+      "domestic_premises_count": 2,
+      "top_storey_height_mm": 15000,
+      "qualifying_storeys": 3,
+      "shared_evacuation_common_parts": true,
+      "excluded2022": false,
+      "excluded2025": false,
+      "evacuation_strategy": "STAY_PUT",
+      "fso_applicable": true
+    },
+    "expected": {
+      "FSA_SCOPE": "YES",
+      "BASE_INFO": "YES",
+      "DOOR_CHECKS": "YES",
+      "HIGH_RISE": "NO",
+      "SPECIFIED_REP": "NO"
+    }
+  },
+  {
+    "id": "high-rise-no-common",
+    "as_of": "2026-12-30",
+    "facts": {
+      "jurisdiction": "ENGLAND",
+      "domestic_premises_count": 2,
+      "top_storey_height_mm": 19000,
+      "qualifying_storeys": 3,
+      "shared_evacuation_common_parts": false,
+      "excluded2022": false,
+      "excluded2025": false,
+      "evacuation_strategy": "STAY_PUT",
+      "fso_applicable": true
+    },
+    "expected": {
+      "FSA_SCOPE": "YES",
+      "BASE_INFO": "NO",
+      "DOOR_CHECKS": "YES",
+      "HIGH_RISE": "YES",
+      "SPECIFIED_REP": "YES"
+    }
+  }
+]
