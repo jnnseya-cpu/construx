@@ -4,6 +4,7 @@ import { badge, date, html, humanise, metric, notice, raw, render, table } from 
 import { can, draw, state } from '../app.js';
 import { assetCommands, assetsCard, assetView, scheduleCard } from './fireassets.js';
 import { assetFaultsCard, faultCommands, faultsCard, faultView } from './firefaults.js';
+import { residentsCard, residentsCommands } from './fireresidents.js';
 
 /**
  * The company's fire safety register: its buildings, the verified facts the
@@ -223,7 +224,7 @@ function historyCard(detail) {
   </section>`;
 }
 
-function buildingView(detail, assets, schedule, faults) {
+function buildingView(detail, assets, schedule, faults, residents) {
   const b = detail.building;
   return html`
     <p><button class="btn ghost sm" data-fs-back>← All buildings</button></p>
@@ -250,6 +251,7 @@ function buildingView(detail, assets, schedule, faults) {
     ${faultsCard(faults)}
     ${scheduleCard(schedule)}
     ${assetsCard(assets)}
+    ${residentsCard(residents)}
     ${historyCard(detail)}`;
 }
 
@@ -436,7 +438,7 @@ function commands(detail) {
 
 export async function firesafety(root) {
   const head = html`<div class="view-head"><div><h1>Fire Safety</h1>
-    <p class="metric-sub">The company’s buildings against the statutory fire safety predicates — FSA21, FS22 and REP25 — on facts one person drafts and another verifies, who holds which duty, the assets and checks the regimes ask for, and faults with the reports they need.</p></div></div>
+    <p class="metric-sub">The company’s buildings against the statutory fire safety predicates — FSA21, FS22 and REP25 — on facts one person drafts and another verifies, who holds which duty, the assets and checks the regimes ask for, faults with the reports they need, and what residents are owed.</p></div></div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px" role="tablist" aria-label="Fire safety sections">
       ${[
         ['buildings', 'Buildings'],
@@ -449,6 +451,7 @@ export async function firesafety(root) {
   let assets = null;
   let asset = null;
   let fault = null;
+  let residents = null;
   try {
     if (tab === 'rules') {
       const view = await api.get('/v1/fire-safety/rules');
@@ -468,14 +471,15 @@ export async function firesafety(root) {
       const id = encodeURIComponent(selected);
       let schedule;
       let faults;
-      [detail, assets, schedule, faults] = await Promise.all([
+      [detail, assets, schedule, faults, residents] = await Promise.all([
         api.get(`/v1/fire-safety/buildings/${id}`),
         api.get(`/v1/fire-safety/buildings/${id}/assets`),
         api.get(`/v1/fire-safety/buildings/${id}/schedule`),
         api.get(`/v1/fire-safety/buildings/${id}/faults`),
+        api.get(`/v1/fire-safety/buildings/${id}/residents`),
       ]);
       labels = detail.labels;
-      body = html`${notice(detail.notice, 'warn')}${buildingView(detail, assets, schedule, faults)}`;
+      body = html`${notice(detail.notice, 'warn')}${buildingView(detail, assets, schedule, faults, residents)}`;
     } else {
       const view = await api.get('/v1/fire-safety/buildings');
       labels = view.labels;
@@ -490,7 +494,7 @@ export async function firesafety(root) {
   render(root, html`${head}${body}`);
 
   const building = detail?.building ?? asset?.building ?? fault?.building;
-  const COMMANDS = { ...commands(detail), ...assetCommands({ building, assets, asset: fault ? null : asset }), ...faultCommands({ building, fault, asset: fault ? null : asset }) };
+  const COMMANDS = { ...commands(detail), ...assetCommands({ building, assets, asset: fault ? null : asset }), ...faultCommands({ building, fault, asset: fault ? null : asset }), ...residentsCommands({ building: detail?.building, residents }) };
   root.addEventListener('click', async (event) => {
     const tabButton = event.target.closest('[data-fs-tab]');
     if (tabButton) {

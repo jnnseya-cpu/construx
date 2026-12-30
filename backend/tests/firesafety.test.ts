@@ -425,7 +425,7 @@ describe('the building register', () => {
   it('writes nothing an agent could have authored: every fire safety event is human-only', async () => {
     const { EVENT_TYPES } = await import('../src/goldenthread/eventTypes.ts');
     const own = EVENT_TYPES.filter((definition) => definition.code.startsWith('FIRE_'));
-    assert.equal(own.length, 26);
+    assert.equal(own.length, 36);
     assert.ok(own.every((definition) => definition.aiAllowed === false));
   });
 });
@@ -535,9 +535,10 @@ describe('the fire safety register watch', () => {
     fire.assignDutyholder(company('fm'), building.buildingId, { role: 'RESPONSIBLE_PERSON', organisation: 'Dock Lane RMC Ltd', scope: 'Common parts', basis: 'Freeholder; control of the common parts', effectiveFrom: today });
 
     const findings = fireSafetyFindings(company('owner'), today);
-    assert.deepEqual(findings.map((finding) => finding.key.split(':').slice(0, 2).join(':')), ['fire:unknown-predicates']);
-    assert.match(findings[0]!.summary, /fire door checks.*unknown.*top storey height/i, 'it names the predicate and the fact that would settle it, in words');
-    assert.equal(findings[0]!.evidence[0]!.refType, 'FireBuildingProfile');
+    assert.deepEqual(findings.map((finding) => finding.key.split(':').slice(0, 2).join(':')).sort(), ['fire:no-evacuation-plan', 'fire:no-resident-instructions', 'fire:unknown-predicates']);
+    const unknown = findings.find((finding) => finding.key.startsWith('fire:unknown-predicates'))!;
+    assert.match(unknown.summary, /fire door checks.*unknown.*top storey height/i, 'it names the predicate and the fact that would settle it, in words');
+    assert.equal(unknown.evidence[0]!.refType, 'FireBuildingProfile');
     for (const finding of findings) assert.doesNotMatch(`${finding.summary} ${finding.consequence}`, /\bcompliant\b|\bmust\b|\bbreach\b/i);
 
     assert.equal(fireSafetyWatchAgent.mandate.maxUnattended, 'OBSERVE');

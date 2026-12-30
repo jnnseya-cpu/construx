@@ -778,6 +778,13 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   FireInspection: { area: 'FIRE_SAFETY', sensitivity: 'INTERNAL' },
   FireAccessReview: { area: 'FIRE_SAFETY', sensitivity: 'INTERNAL' },
   FireFault: { area: 'FIRE_SAFETY', sensitivity: 'INTERNAL' },
+  // A flat and the dates it was occupied, and each provision of the
+  // instructions to it: nothing more about anybody living there, and read only
+  // through the fire safety routes, never a generic reader or the assistant.
+  FireHousehold: { area: 'FIRE_SAFETY', sensitivity: 'INTERNAL', ownRoutesOnly: true },
+  FireInformationDelivery: { area: 'FIRE_SAFETY', sensitivity: 'INTERNAL', ownRoutesOnly: true },
+  FireResidentInformation: { area: 'FIRE_SAFETY', sensitivity: 'INTERNAL' },
+  FireEvacuationPlan: { area: 'FIRE_SAFETY', sensitivity: 'INTERNAL' },
   Incident: { area: 'SAFETY_RAMS' },
 
   // Field and quality

@@ -117,3 +117,28 @@ They are listed so the review knows exactly what to check.
     by whatever route the fire and rescue authority accepts. An acknowledgement
     is recorded only when the authority sent one; sending is never taken as
     receipt.
+
+## Residents' instructions and the evacuation plan
+
+31. **A household is a flat and its dates.** The instructions are provided to
+    the occupants of each flat; recording that needs the flat, the day, the
+    channel and the outcome, and nothing about who lives there. No name or
+    contact detail is held, and the schema refuses one.
+32. **Moving in and the annual provision are separate occurrences.** A
+    household that moves in during a period is given the instructions on moving
+    in and again for that period. This is the conservative reading; a competent
+    reviewer may decide one provision can serve both.
+33. **Before the record.** A household recorded with no move-in date moved in
+    before the record began: no move-in provision is claimed as owed. Missed
+    annual periods are counted only from the period the household came onto the
+    record.
+34. **A portal is not provision.** The channels are hand delivery, post, email,
+    in person, an accessible format, or other (stated). Publishing on a portal
+    is not one of them.
+35. **A material change** goes to each household living there on the day the
+    new version was approved. Any provision of that version to them on or after
+    that day satisfies it. A later move-in is covered by the move-in provision.
+    The annual period is not reset.
+36. **The evacuation plan's review clock** runs twelve months from the later of
+    the version's approval and its last review. Approving an amended version
+    starts its own clock. The internal reminder is 30 days.

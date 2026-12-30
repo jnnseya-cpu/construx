@@ -245,6 +245,7 @@ import * as imsAudits from '../domain/ims/audits.ts';
 import * as imsActions from '../domain/ims/actions.ts';
 import * as fireAssets from '../domain/firesafety/assets.ts';
 import * as fireFaults from '../domain/firesafety/faults.ts';
+import * as fireInformation from '../domain/firesafety/information.ts';
 import * as fireBuildings from '../domain/firesafety/buildings.ts';
 import * as fireInventory from '../domain/firesafety/inventory.ts';
 import * as imsRegisters from '../domain/ims/registers.ts';
@@ -1073,8 +1074,10 @@ function fireContext(platform: Platform, ctx: RequestContext) {
 function fireAsOf(ctx: RequestContext): string | undefined {
   const asOf = ctx.query.get('asOf');
   if (asOf === null || asOf === '') return undefined;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(asOf) || Number.isNaN(Date.parse(`${asOf}T00:00:00Z`))) {
-    throw new DomainError('FIELD_INVALID', 'asOf: a date, YYYY-MM-DD', 422, [{ field: 'asOf', message: 'A date, YYYY-MM-DD' }]);
+  // `Date.parse` rolls 30 February over into March, so the date has to come back as itself.
+  const parsed = /^\d{4}-\d{2}-\d{2}$/.test(asOf) ? Date.parse(`${asOf}T00:00:00Z`) : Number.NaN;
+  if (Number.isNaN(parsed) || new Date(parsed).toISOString().slice(0, 10) !== asOf) {
+    throw new DomainError('FIELD_INVALID', 'asOf: a real date, YYYY-MM-DD', 422, [{ field: 'asOf', message: 'A date, YYYY-MM-DD' }]);
   }
   return asOf;
 }
@@ -38676,6 +38679,154 @@ export const ROUTES: Route[] = [
     description: 'Close a fault once its restoration is verified and every report the record requires is recorded as sent. It stays on the record',
     schema: { type: 'object', required: ['note'], properties: { note: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
     handler: (platform, ctx) => fireFaults.closeFault(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.faultId as string, body<{ note: string }>(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/fire-safety/buildings/:buildingId/residents',
+    readOnly: true,
+    description: 'What a building’s residents are owed, on any day asked (`?asOf=`): the approved fire safety instructions and where they are displayed, each household (a flat and the dates it was occupied, nothing more) with its move-in, annual and material-change provision, missed periods, and the building’s emergency evacuation plan with its supply and review',
+    handler: (platform, ctx) => fireInformation.buildingResidents(fireContext(platform, ctx), ctx.params.buildingId as string, fireAsOf(ctx), contractNames(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/households',
+    description: 'Record a household: the flat, its floor and the day they moved in, or no date where they moved in before the record began. No name or contact detail is held',
+    schema: {
+      type: 'object',
+      required: ['flatReference'],
+      properties: { flatReference: { type: 'string', minLength: 1, maxLength: 40 }, floor: { type: 'string', maxLength: 20 }, movedInOn: { type: 'string', minLength: 10, maxLength: 10 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fireInformation.registerHousehold(fireContext(platform, ctx), ctx.params.buildingId as string, body<Record<string, string>>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/households/:householdId/move-out',
+    description: 'Record the day a household moved out. Their record and every provision made to them is kept',
+    schema: { type: 'object', required: ['movedOutOn'], properties: { movedOutOn: { type: 'string', minLength: 10, maxLength: 10 } }, additionalProperties: false },
+    handler: (platform, ctx) => fireInformation.recordMoveOut(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.householdId as string, body<{ movedOutOn: string }>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/information',
+    description: 'Draft a version of the fire safety instructions for residents: the evacuation strategy, how to report a fire, what to do in one, and the fire door message. A later version says whether the change is material',
+    schema: {
+      type: 'object',
+      required: ['evacuationStrategy', 'reportingFire', 'actionInFire', 'fireDoors'],
+      properties: {
+        evacuationStrategy: { type: 'string', minLength: 20, maxLength: 3000 },
+        reportingFire: { type: 'string', minLength: 20, maxLength: 3000 },
+        actionInFire: { type: 'string', minLength: 20, maxLength: 3000 },
+        fireDoors: { type: 'string', minLength: 20, maxLength: 3000 },
+        accessibleFormats: { type: 'string', maxLength: 1000 },
+        materialChange: { type: 'boolean' },
+        changeSummary: { type: 'string', maxLength: 1000 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fireInformation.draftInformation(fireContext(platform, ctx), ctx.params.buildingId as string, body<fireInformation.InformationInput>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/information/:infoId/approval',
+    description: 'Approve a drafted version of the instructions, stating your capacity. Never the person who drafted it',
+    schema: {
+      type: 'object',
+      required: ['capacity', 'attestation'],
+      properties: { capacity: { type: 'string', minLength: 10, maxLength: 500 }, attestation: { type: 'boolean' } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fireInformation.approveInformation(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.infoId as string, body<{ capacity: string; attestation: boolean }>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/information/:infoId/display',
+    description: 'Record where and from when the approved instructions in force are displayed in the building',
+    schema: {
+      type: 'object',
+      required: ['displayedOn', 'location'],
+      properties: { displayedOn: { type: 'string', minLength: 10, maxLength: 10 }, location: { type: 'string', minLength: 5, maxLength: 300 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fireInformation.recordDisplay(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.infoId as string, body<{ displayedOn: string; location: string }>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/information/deliveries',
+    description: 'Record that approved instructions were provided to a household — on moving in, for the year, or after a material change — on the day, by the channel, and whether they were reached. A portal is not a channel',
+    schema: {
+      type: 'object',
+      required: ['householdId', 'infoId', 'kind', 'deliveredOn', 'channel', 'result'],
+      properties: {
+        householdId: { type: 'string', minLength: 1, maxLength: 40 },
+        infoId: { type: 'string', minLength: 1, maxLength: 40 },
+        kind: { type: 'string', enum: ['MOVE_IN', 'ANNUAL', 'CHANGE'] },
+        deliveredOn: { type: 'string', minLength: 10, maxLength: 10 },
+        channel: { type: 'string', enum: [...fireInformation.INFORMATION_VOCABULARY.channels] },
+        result: { type: 'string', enum: ['DELIVERED', 'NOT_REACHED'] },
+        note: { type: 'string', maxLength: 1000 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fireInformation.recordDelivery(fireContext(platform, ctx), ctx.params.buildingId as string, body<fireInformation.DeliveryInput>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/evacuation-plans',
+    description: 'Draft a version of the building’s emergency evacuation plan: the strategy, whether there are residents whose evacuation is compromised, and the other arrangements. No personal detail',
+    schema: {
+      type: 'object',
+      required: ['strategy', 'relevantResidents', 'arrangements'],
+      properties: {
+        strategy: { type: 'string', minLength: 20, maxLength: 3000 },
+        relevantResidents: { type: 'string', enum: ['YES', 'NO', 'UNKNOWN'] },
+        arrangements: { type: 'string', minLength: 20, maxLength: 4000 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fireInformation.draftPlan(fireContext(platform, ctx), ctx.params.buildingId as string, body<Record<string, string>>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/evacuation-plans/:planId/approval',
+    description: 'Approve a drafted evacuation plan, stating your capacity. Never the person who drafted it',
+    schema: {
+      type: 'object',
+      required: ['capacity', 'attestation'],
+      properties: { capacity: { type: 'string', minLength: 10, maxLength: 500 }, attestation: { type: 'boolean' } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fireInformation.approvePlan(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.planId as string, body<{ capacity: string; attestation: boolean }>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/evacuation-plans/:planId/supply',
+    description: 'Record that a person supplied the plan in force to the fire and rescue authority — when, how, to whom — and when a hard copy went in the secure information box. CONSTRUX does not send it',
+    schema: {
+      type: 'object',
+      required: ['suppliedOn', 'channel', 'recipient'],
+      properties: {
+        suppliedOn: { type: 'string', minLength: 10, maxLength: 10 },
+        channel: { type: 'string', enum: [...fireInformation.INFORMATION_VOCABULARY.planChannels] },
+        recipient: { type: 'string', minLength: 3, maxLength: 300 },
+        reference: { type: 'string', maxLength: 200 },
+        boxCopyPlacedOn: { type: 'string', minLength: 10, maxLength: 10 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fireInformation.recordPlanSupplied(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.planId as string, body<Record<string, string>>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/evacuation-plans/:planId/review',
+    description: 'Record a review of the plan in force and its outcome. The next review is due twelve months after it',
+    schema: {
+      type: 'object',
+      required: ['reviewedOn', 'outcome', 'note'],
+      properties: { reviewedOn: { type: 'string', minLength: 10, maxLength: 10 }, outcome: { type: 'string', enum: ['NO_CHANGE', 'AMENDMENT_NEEDED'] }, note: { type: 'string', minLength: 10, maxLength: 2000 } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fireInformation.reviewPlan(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.planId as string, body<Record<string, string>>(ctx)),
   },
   {
     method: 'GET',

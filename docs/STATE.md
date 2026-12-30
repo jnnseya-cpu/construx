@@ -12853,14 +12853,15 @@ parsing work, not wiring.
   to point it at, which is infrastructure rather than code
 
 - **Fire safety beyond the register, the classifier, the assets, the
-  inspection schedule and faults** (FS-RIEE v1.0 epics E6–E7). Residents and
-  REP25 plans, guard enforcement, AI assistance, the floor plans and
+  inspection schedule, faults and residents' instructions** (FS-RIEE v1.0
+  epics E6–E7). REP25 person-centred assessments, evacuation statements,
+  consent and disclosure (regulations 5 to 12), guard enforcement, AI assistance, the floor plans and
   single-page building plan of §6.2, and evidence files on a check or a fault
   are not built. No rule can be published: the review workflow that
   needs a named legal reviewer and a named technical reviewer does not exist,
   so every guard is in shadow mode. Nothing is ever sent to an authority. See
   `docs/fire-safety/adr/0006-what-is-deferred.md` and
-  *Fire safety — the register, the predicates, the draft rules, the assets, the schedule and faults* below
+  *Fire safety — the register, the predicates, the draft rules, the assets, the schedule, faults and residents* below
 
 ### What ETABLIX does not do
 
@@ -45371,7 +45372,7 @@ later. On 28 December the seeded record's low point was week 3, so the test
 failed while the product was right. The payment is now in week 1, which lowers
 every close, and the test asserts the lowest close falls by exactly £40,000.
 
-### Fire safety — the register, the predicates, the draft rules, the assets, the schedule and faults (FS-RIEE v1.0)
+### Fire safety — the register, the predicates, the draft rules, the assets, the schedule, faults and residents (FS-RIEE v1.0)
 
 Built from the CONSTRUX Fire Safety Implementation Specification and its
 developer pack. The pack's README says every rule needs qualified legal and
@@ -45422,14 +45423,14 @@ spec-to-code map in `docs/fire-safety/traceability.csv`.
     and labelled advisory.
   - There is no overall score, and the platform never calls a building
     compliant.
-- **The action registry** (`actions.ts`). Every one of the 1,611 event types is
+- **The action registry** (`actions.ts`). Every one of the 1,621 event types is
   classified (the register's own record types are every entity the access
   table puts in `FIRE_SAFETY`):
 
   | Gate | Event types |
   |---|---:|
   | Allow | 1,374 |
-  | Allow with action | 135 |
+  | Allow with action | 145 |
   | Hold candidate | 51 |
   | Never blocked | 51 |
 
@@ -45512,7 +45513,32 @@ spec-to-code map in `docs/fire-safety/traceability.csv`.
     reports a required report not sent (urgent), a fault twelve hours from the
     condition, a decision owed, a restoration report owed, unsettled scope, and
     a failed or partial check with no fault recorded.
-- **The API** (`/v1/fire-safety/*`, thirty-one routes) and the **Fire Safety screen**
+- **Residents' instructions and the evacuation plan** (`information.ts`, ADR
+  0009).
+  - The **instructions** (evacuation strategy, reporting a fire, action in a
+    fire, the fire door message, accessible formats) are versioned; one person
+    drafts, another approves stating their capacity. A later version says
+    whether its change is material. Where the version in force is displayed is
+    recorded.
+  - A **household** is a flat, its floor and the days it was moved into and
+    out of — no name or contact detail, and the API refuses one. One household
+    to a flat at a time.
+  - **Provision** to a household is recorded with the version, the day, the
+    channel (no portal) and whether it reached them. Owed on moving in (moves
+    on or after 23 January 2023), in each commencement-anchored annual period
+    and after a material change, each tracked apart. Not reached stays owed; a
+    period that ended without provision stays missed, counted from when the
+    household came onto the record.
+  - The **building emergency evacuation plan** (REP25 reg 13) is versioned,
+    drafted and approved by two people, holds no personal detail, is supplied
+    by a person to the fire and rescue authority with the box copy recorded
+    where a box exists, and is reviewed every twelve months, each review
+    resetting the clock.
+  - Whether each applies is the draft rule's state on the verified profile.
+    Households and provision are `ownRoutesOnly`: no generic reader, history
+    feed or the assistant serves them. Ten events, all `aiAllowed: false`. The
+    watch reports counts only, never a flat.
+- **The API** (`/v1/fire-safety/*`, forty-two routes) and the **Fire Safety screen**
   (*Assure* → *Fire Safety*, `frontend/pages/firesafety.js`).
   - Buildings with their verified position.
   - One building: drafts with their classification for the verifier, the
@@ -45521,6 +45547,8 @@ spec-to-code map in `docs/fire-safety/traceability.csv`.
   - The building's faults, inspection schedule and assets; one asset with its
     checks, best-endeavours reviews and faults; one fault with both tracks, its
     times in London time and each report's text, approval and sending.
+  - What residents are owed: the instructions, each household's provision and
+    the evacuation plan.
   - Rules and the action registry.
   - Every write is a form panel.
   - The predicate and fact names come from the API (`LABELS` in
@@ -45549,6 +45577,22 @@ spec-to-code map in `docs/fire-safety/traceability.csv`.
   verified by a second person, closing refused until both reports are sent, an
   acknowledgement after closing, a fault linked to the check that found it);
   the watch; cross-company isolation (C01); and the routes over HTTP.
+- `tests/firesafetyinformation.test.ts` (15): one household's position (move
+  in owed only from the anchor and never before the record, annual per period
+  apart from move-in, missed periods kept and counted from the record, a
+  material change owed only to those living there); drafting and approval by
+  two people, display, provision and its refusals (no portal, not reached
+  needs a note, duplicates, a change that was not material), a material change
+  without resetting the year, moving out; the evacuation plan's approval,
+  supply and twelve-month review; the watch's counts naming no flat;
+  cross-company isolation; the route over HTTP, a name refused, and no generic
+  reader serving a household.
+- **Recorded, not fixed.** The shared `isoDate` in
+  `domain/commercialrisk/common.ts` accepts 30 February, because `Date.parse`
+  rolls it into March, and it is used by about 190 call sites outside fire
+  safety. Fire safety now uses its own `calendarDate` (`record.ts`), which
+  requires the date to come back as itself, and its `?asOf=` check does the
+  same; the shared helper is left for its owners.
 - `tests/firesafetyinventory.test.ts` (5): every event classified, no
   fire-named entity left unreviewed, every touchpoint's rules exist, money
   never held, and the document equals the code.
@@ -45563,8 +45607,10 @@ spec-to-code map in `docs/fire-safety/traceability.csv`.
   restoration's recorder not offered its verification, the report drafted from
   the record, refused approval without the attestation, approved and recorded as
   sent with no receipt invented, the restoration verified by a second person
-  and the restoration report owed; and the rules tab. Nine views are audited,
-  with 0 findings.
+  and the restoration report owed; a household recorded, the instructions
+  drafted and not offered to their drafter for approval, approved by a second
+  person, "not reached" refused without what was tried, the move-in provision
+  recorded; and the rules tab. Ten views are audited, with 0 findings.
 - `tools/a11y.mjs` and `tools/screenreader.mjs` were run for the facilities
   manager across 20 screens: nothing found, and nothing a listener would hear
   wrong.

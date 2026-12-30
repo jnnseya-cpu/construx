@@ -1,11 +1,11 @@
 import { ConflictError, DomainError, ForbiddenError, NotFoundError } from '../../core/errors.ts';
 import { ulid } from '../../core/ids.ts';
 import type { EngineContext } from '../../engines/context.ts';
-import { invalid, isoDate, oneOf, optionalText, personOnly, text } from '../commercialrisk/common.ts';
-import { buildingOf, currentPosition } from './buildings.ts';
+import { invalid, oneOf, optionalText, personOnly, text } from '../commercialrisk/common.ts';
+import { buildingOf, currentPosition, type ProfilePosition } from './buildings.ts';
 import { ADVISORY_NOTICE } from './inventory.ts';
 import { londonDate } from './predicates.ts';
-import { commit, companyRecords, guard, now } from './record.ts';
+import { calendarDate, commit, companyRecords, guard, now } from './record.ts';
 import { CHECK_UNDERTAKEN, INSPECTION_RESULTS, itemSchedule, LOCAL_TIMEZONE, REGIME_KEYS, REGIMES, type InspectionResult, type ItemSchedule, type ItemState, type RegimeKey } from './schedule.ts';
 
 /**
@@ -353,6 +353,23 @@ export type ScheduleView = {
   counts: Record<ItemState, number>;
 };
 
+/**
+ * Whether a duty applies to a building, from the draft rule's state on its
+ * verified current profile: ACTIVE where the duties are live, FORECAST where
+ * they are in the future, NOT_APPLICABLE, and REVIEW_REQUIRED where it is
+ * unknown or there is no verified profile. `meanwhile` says what is shown
+ * while there is no profile.
+ */
+export function ruleApplicability(position: ProfilePosition | null, ruleKey: string, meanwhile: string): { applicability: RegimeApplicability; reason: string } {
+  if (!position) return { applicability: 'REVIEW_REQUIRED', reason: `There is no verified current profile, so whether this applies is not known. ${meanwhile}` };
+  const rule = position.rules.rules.find((row) => row.key === ruleKey);
+  if (!rule) return { applicability: 'REVIEW_REQUIRED', reason: `Rule ${ruleKey} is not in the rule set this build was given.` };
+  if (rule.state === 'ACTIVE_PENDING') return { applicability: 'ACTIVE', reason: rule.reason };
+  if (rule.state === 'FORECAST') return { applicability: 'FORECAST', reason: rule.reason };
+  if (rule.state === 'NOT_APPLICABLE') return { applicability: 'NOT_APPLICABLE', reason: rule.reason };
+  return { applicability: 'REVIEW_REQUIRED', reason: rule.reason };
+}
+
 function scheduleItem(asset: FireAsset, regime: RegimeKey, inspections: FireInspection[], reviews: FireAccessReview[], asOf: string): ScheduleRow {
   const base = { assetId: asset.assetId, reference: asset.reference, floor: asset.floor, location: asset.location, kind: asset.kind };
   const computed = itemSchedule(regime, inspections, reviews, asOf);
@@ -372,7 +389,7 @@ function scheduleItem(asset: FireAsset, regime: RegimeKey, inspections: FireInsp
  */
 export function buildingSchedule(ctx: EngineContext, buildingId: string, asOf = londonDate()): ScheduleView {
   guard(ctx, 'R');
-  return scheduleOf(ctx, buildingId, isoDate(asOf, 'asOf'));
+  return scheduleOf(ctx, buildingId, calendarDate(asOf, 'asOf'));
 }
 
 /** The schedule without the caller's permission check: for the register watch, which reads the company record directly. */
@@ -387,28 +404,7 @@ export function scheduleOf(ctx: EngineContext, buildingId: string, asOf: string)
 
   const regimes = REGIME_KEYS.map((key) => {
     const regime = REGIMES[key];
-    const rule = position?.rules.rules.find((row) => row.key === regime.ruleKey);
-    let applicability: RegimeApplicability;
-    let reason: string;
-    if (!position) {
-      applicability = 'REVIEW_REQUIRED';
-      reason = 'There is no verified current profile, so whether this regime applies is not known. Checks are listed so nobody waits on the paperwork.';
-    } else if (!rule) {
-      applicability = 'REVIEW_REQUIRED';
-      reason = `Rule ${regime.ruleKey} is not in the rule set this build was given.`;
-    } else if (rule.state === 'ACTIVE_PENDING') {
-      applicability = 'ACTIVE';
-      reason = rule.reason;
-    } else if (rule.state === 'FORECAST') {
-      applicability = 'FORECAST';
-      reason = rule.reason;
-    } else if (rule.state === 'NOT_APPLICABLE') {
-      applicability = 'NOT_APPLICABLE';
-      reason = rule.reason;
-    } else {
-      applicability = 'REVIEW_REQUIRED';
-      reason = rule.reason;
-    }
+    const { applicability, reason } = ruleApplicability(position, regime.ruleKey, 'Checks are listed so nobody waits on the paperwork.');
     const items =
       applicability === 'ACTIVE' || applicability === 'REVIEW_REQUIRED'
         ? assets
@@ -572,7 +568,7 @@ export function removeAsset(ctx: EngineContext, buildingId: string, assetId: str
   personOnly(ctx, 'Removing a fire safety asset');
   const { version: _version, ...asset } = assetOf(ctx, buildingId, assetId);
   if (asset.status !== 'IN_SERVICE') throw new ConflictError('This asset is already removed from service', 'FIRE_ASSET_REMOVED');
-  const removedOn = isoDate(input.removedOn, 'removedOn');
+  const removedOn = calendarDate(input.removedOn, 'removedOn');
   if (removedOn > londonDate()) invalid('removedOn', 'An asset is removed on a day that has happened');
   const removed: FireAsset = { ...asset, status: 'REMOVED', removedOn, removedReason: text(input.reason, 'reason', 5, 1000), amendedBy: ctx.auth.actorId, amendedAt: now() };
   const { version } = commit(ctx, { eventType: 'FIRE_ASSET_REMOVED', refType: 'FireAsset', refId: assetId, state: removed });
@@ -619,7 +615,7 @@ export function recordInspection(ctx: EngineContext, buildingId: string, assetId
   personOnly(ctx, 'A fire safety check');
   const asset = assetOf(ctx, buildingId, assetId);
   if (asset.status !== 'IN_SERVICE') throw new ConflictError('This asset has been removed from service', 'FIRE_ASSET_REMOVED');
-  const performedOn = isoDate(input.performedOn, 'performedOn');
+  const performedOn = calendarDate(input.performedOn, 'performedOn');
   if (performedOn > londonDate()) invalid('performedOn', 'A check is recorded on the day it was actually made, which cannot be in the future');
   const result = oneOf(input.result, 'result', INSPECTION_RESULTS);
   const door = asset.kind === 'FIRE_DOOR';
@@ -678,7 +674,7 @@ export function reviewBestEndeavours(ctx: EngineContext, buildingId: string, ass
   if (regimeOf(asset) !== 'ANNUAL_FLAT_DOOR') {
     throw new DomainError('FIRE_BEST_ENDEAVOURS_FLAT_ONLY', 'Best endeavours answers only for a flat entrance door. Every other check is owed whether or not access is easy.', 422);
   }
-  const reviewedOn = isoDate(input.reviewedOn, 'reviewedOn');
+  const reviewedOn = calendarDate(input.reviewedOn, 'reviewedOn');
   if (reviewedOn > londonDate()) invalid('reviewedOn', 'A review is recorded on the day it was made');
   const inspections = inspectionsOf(ctx, buildingId).filter((inspection) => inspection.assetId === assetId);
   const lastCheck = inspections.filter((inspection) => CHECK_UNDERTAKEN.has(inspection.result)).sort(byNewest)[0];

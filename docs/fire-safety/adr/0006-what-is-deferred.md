@@ -10,8 +10,10 @@ Deferred, in the order they depend on each other:
 
 1. **Assets, inspections and the schedule** (E3/E4) — **built**, see ADR 0007.
 2. **Regulation 7 faults and reports** (E5) — **built**, see ADR 0008.
-3. **Residents and REP25** (E6) — information to residents, PEEPs and
-   evacuation plans hold personal data and need their own privacy assessment.
+3. **Residents and REP25** (E6) — the instructions to residents, households
+   and the building evacuation plan are **built**, see ADR 0009. Person-centred
+   assessments and evacuation statements hold personal data and are decided
+   separately.
 4. **Guard enforcement** (E7) — holding an action needs a published rule, which
    needs the review workflow in ADR 0004. Until then, shadow mode only.
 5. **AI assistance** — extraction and drafting for a person to confirm; never a

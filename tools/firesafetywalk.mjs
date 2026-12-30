@@ -20,7 +20,10 @@
  * record, is refused approval without the attestation, approves, and records
  * that a person sent it — no acknowledgement invented. The facilities manager
  * verifies the restoration; the restoration report is owed and the fault
- * cannot close. The rules tab shows the
+ * cannot close. A household is recorded by its flat and move-in day; the
+ * safety lead drafts the residents' instructions and is not offered their
+ * approval; the facilities manager approves them, is refused "not reached"
+ * without what was tried, and records the move-in provision. The rules tab shows the
  * rule set and the action registry in shadow mode. Each view is audited with
  * the same checks `tools/a11y.mjs` runs.
  *
@@ -295,6 +298,50 @@ try {
   await second.page.waitForSelector('#fs-asset-faults-h', { timeout: 10_000 });
   await second.page.click('[data-fs-asset-back]');
   await second.page.waitForSelector('#fs-schedule-h', { timeout: 10_000 });
+
+  // --- What residents are owed ---------------------------------------------------------
+  const londonToday = londonAgo(0).slice(0, 10);
+  await second.page.waitForSelector('#fs-residents-h', { timeout: 10_000 });
+  if (/No version of the instructions is approved/i.test(await text(second.page))) ok('a building with no approved instructions says so');
+  else fail('the residents card says no instructions are approved');
+  await second.page.click('[data-command="fs-household-add"]');
+  await submitForm(second.page, { flatReference: 'Flat 12', floor: '3', movedInOn: londonToday });
+  await second.page.waitForSelector('[data-command="fs-info-deliver"], [aria-label="Record that Flat 12 moved out"]', { timeout: 10_000 });
+  ok('a household is recorded by its flat and the day they moved in, nothing more');
+  await second.page.click('[data-command="fs-info-draft"]');
+  await submitForm(second.page, {
+    evacuationStrategy: 'Stay put: the building is designed to hold a fire in the flat where it starts.',
+    reportingFire: 'Dial 999 and give the address, 1 Harbour Road, BS1 1AA.',
+    actionInFire: 'If the fire is in your flat, leave, shut the door and use the stairs.',
+    fireDoors: 'Keep fire doors shut, do not wedge them or interfere with the closer, and report damage to the building manager.',
+  });
+  await second.page.waitForFunction(() => /awaiting approval/i.test(document.body.innerText), null, { timeout: 10_000 });
+  if (/You drafted this; somebody else approves it/i.test(await text(second.page)) && (await second.page.locator('[data-command="fs-info-approve"]').count()) === 0) ok('whoever drafted the instructions is not offered their approval');
+  else fail('the drafter is not offered the approval of the instructions');
+  if (second.errors.length) fail('no script errors on the residents card', second.errors.join('; '));
+
+  const approver = await as(fm, '[data-fs-open]');
+  await approver.page.click('[data-fs-open]');
+  await approver.page.waitForSelector('[data-command="fs-info-approve"]', { timeout: 10_000 });
+  await approver.page.click('[data-command="fs-info-approve"]');
+  await submitForm(approver.page, { capacity: 'Building manager, delegate of the Responsible Person', attestation: true });
+  await approver.page.waitForSelector('[aria-label="Record provision to Flat 12"]', { timeout: 10_000 });
+  ok('a second person approves the instructions, stating their capacity');
+  await approver.page.click('[aria-label="Record provision to Flat 12"]');
+  await fillForm(approver.page, { kind: 'MOVE_IN', channel: 'HAND_DELIVERED', result: 'NOT_REACHED' });
+  const unexplained = await approver.page
+    .waitForFunction(() => /what was tried/i.test(document.querySelector('form.modal')?.innerText ?? ''), null, { timeout: 10_000 })
+    .then(() => true, () => false);
+  if (unexplained) ok('a household not reached needs what was tried, and the form stays open');
+  else fail('not reached without a note is refused');
+  await approver.page.locator('form.modal [name="result"]').selectOption('DELIVERED');
+  await approver.page.locator('form.modal button[type="submit"]').last().click();
+  await approver.page.waitForFunction(() => !document.querySelector('form.modal'), null, { timeout: 15_000 });
+  await approver.page.waitForFunction(() => /0 owed on moving in/i.test(document.body.innerText), null, { timeout: 10_000 });
+  ok('the move-in provision is recorded; the annual one is still owed, separately');
+  await audit(approver.page, 'fire safety: residents and their instructions', true);
+  if (approver.errors.length) fail('no script errors for the approver', approver.errors.join('; '));
+  await approver.close();
 
   await second.page.click('[data-fs-tab="rules"]');
   await second.page.waitForFunction(() => /Action registry/i.test(document.body.innerText), null, { timeout: 10_000 });

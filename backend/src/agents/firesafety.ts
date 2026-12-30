@@ -2,7 +2,9 @@ import type { EngineContext } from '../engines/context.ts';
 import { scheduleOf, type FireAsset, type FireInspection } from '../domain/firesafety/assets.ts';
 import type { FireBuilding, FireBuildingProfile, FireDutyholder } from '../domain/firesafety/buildings.ts';
 import { londonWallClock, positionOf, type FireFault } from '../domain/firesafety/faults.ts';
+import { MOVE_IN_REMINDER_DAYS, residentsOf } from '../domain/firesafety/information.ts';
 import { classify, FACT_LABELS, PREDICATE_SHORT_LABELS } from '../domain/firesafety/predicates.ts';
+import { daysBetween } from '../domain/firesafety/schedule.ts';
 import type { AgentDefinition, AgentOutput, Finding } from './types.ts';
 
 /**
@@ -166,6 +168,84 @@ export function fireSafetyFindings(ctx: EngineContext, on: string): Finding[] {
       });
     }
 
+    // What residents are owed: counts only. No flat is named in a finding, so the
+    // watch says nothing about any household to whoever can read the register.
+    const residents = residentsOf(ctx, building.buildingId, on);
+    const info = residents.information;
+    if (info.applicability === 'ACTIVE') {
+      const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+      if (!info.current) {
+        findings.push({
+          key: `fire:no-resident-instructions:${building.buildingId}`,
+          severity: 'ATTENTION',
+          summary: `${building.name}: residents are owed fire safety instructions and no version is approved.`,
+          consequence: 'One person drafts the instructions and another approves them; until then there is nothing to display or provide.',
+          evidence: [{ refType: 'FireBuilding', refId: building.buildingId, note: info.reason }],
+        });
+      } else if (!info.current.display) {
+        findings.push({
+          key: `fire:instructions-not-displayed:${info.current.infoId}`,
+          severity: 'ATTENTION',
+          summary: `${building.name}: version ${info.current.version} of the residents’ instructions is approved and not recorded as displayed.`,
+          consequence: 'The instructions are displayed conspicuously in the building as well as given to each household.',
+          evidence: [{ refType: 'FireResidentInformation', refId: info.current.infoId, note: `Version ${info.current.version}` }],
+        });
+      }
+      const moveInLate = info.households.filter((h) => h.moveIn !== 'DELIVERED' && h.moveIn !== 'NOT_OWED' && (h.moveInDays ?? 0) >= MOVE_IN_REMINDER_DAYS).length;
+      if (moveInLate) {
+        findings.push({
+          key: `fire:move-in-instructions-owed:${building.buildingId}`,
+          severity: 'ATTENTION',
+          summary: `${building.name}: ${plural(moveInLate, 'household has', 'households have')} not had the instructions ${MOVE_IN_REMINDER_DAYS} days or more after moving in.`,
+          consequence: 'New residents are given them as soon as reasonably practicable. The fourteen days is an internal reminder, not a legal date.',
+          evidence: [{ refType: 'FireBuilding', refId: building.buildingId, note: `As of ${on}` }],
+        });
+      }
+      if (info.counts.changeOwed) {
+        findings.push({
+          key: `fire:changed-instructions-owed:${building.buildingId}`,
+          severity: 'ATTENTION',
+          summary: `${building.name}: ${plural(info.counts.changeOwed, 'household has', 'households have')} not had version ${info.current?.version}, a material change.`,
+          consequence: 'A material change goes to every household living there when it was approved. It does not reset the annual provision.',
+          evidence: [{ refType: 'FireBuilding', refId: building.buildingId, note: `As of ${on}` }],
+        });
+      }
+      if (info.counts.missed) {
+        findings.push({
+          key: `fire:annual-instructions-missed:${building.buildingId}`,
+          severity: 'ATTENTION',
+          summary: `${building.name}: ${plural(info.counts.missed, 'annual provision', 'annual provisions')} ended with a household not provided for.`,
+          consequence: 'A missed period stays missed; the next provision does not erase it.',
+          evidence: [{ refType: 'FireBuilding', refId: building.buildingId, note: `As of ${on}` }],
+        });
+      }
+      if (info.period && info.counts.annualOwed && daysBetween(on, info.period.end) <= 60) {
+        findings.push({
+          key: `fire:annual-instructions-owed:${building.buildingId}:${info.period.key}`,
+          severity: 'INFO',
+          summary: `${building.name}: ${plural(info.counts.annualOwed, 'household has', 'households have')} not had the ${info.period.key} instructions, and the period ends on ${info.period.end}.`,
+          consequence: 'Each household is provided for in each annual period, as well as on moving in.',
+          evidence: [{ refType: 'FireBuilding', refId: building.buildingId, note: `Period ${info.period.start} to ${info.period.end}` }],
+        });
+      }
+    }
+    const plan = residents.plan;
+    if (plan.applicability === 'ACTIVE') {
+      const evidence = plan.current ? [{ refType: 'FireEvacuationPlan', refId: plan.current.planId, note: `Version ${plan.current.version}` }] : [{ refType: 'FireBuilding', refId: building.buildingId, note: plan.reason }];
+      if (!plan.current) {
+        findings.push({ key: `fire:no-evacuation-plan:${building.buildingId}`, severity: 'ATTENTION', summary: `${building.name}: an emergency evacuation plan is owed and none is approved.`, consequence: 'One person drafts the plan and another approves it; then it is supplied to the fire and rescue authority.', evidence });
+      } else {
+        if (!plan.current.supplied) {
+          findings.push({ key: `fire:evacuation-plan-not-supplied:${plan.current.planId}`, severity: 'ATTENTION', summary: `${building.name}: version ${plan.current.version} of the evacuation plan is not recorded as supplied to the fire and rescue authority.`, consequence: 'CONSTRUX sends nothing. A person supplies it and records when, how and to whom.', evidence });
+        } else if (plan.boxExists && !plan.current.boxCopyPlacedOn) {
+          findings.push({ key: `fire:evacuation-plan-box-copy:${plan.current.planId}`, severity: 'INFO', summary: `${building.name}: no hard copy of version ${plan.current.version} of the evacuation plan is recorded in the secure information box.`, consequence: 'Where the building has a secure information box, a hard copy of the plan goes in it.', evidence });
+        }
+        if (plan.reviewState === 'OVERDUE' || plan.reviewState === 'DUE_SOON') {
+          findings.push({ key: `fire:evacuation-plan-review:${plan.current.planId}`, severity: plan.reviewState === 'OVERDUE' ? 'ATTENTION' : 'INFO', summary: `${building.name}: the evacuation plan’s review ${plan.reviewState === 'OVERDUE' ? 'was due' : 'is due'} on ${plan.reviewDueOn}.`, consequence: 'It is reviewed within twelve months and every twelve months after; a review resets the clock.', evidence });
+        }
+      }
+    }
+
     if (current) {
       const unknown = Object.values(classify(current.profile.facts, on).predicates).filter((predicate) => predicate.value === 'UNKNOWN');
       if (unknown.length > 0) {
@@ -190,7 +270,8 @@ export const fireSafetyWatchAgent: AgentDefinition = {
   purpose:
     'Watches the company’s fire safety register and says where it is not being kept: buildings people live in with no ' +
     'verified profile, drafts waiting for a second person, no Responsible Person in force, positions resting on unverified facts, ' +
-    'checks overdue or never made, and faults whose report to the fire and rescue authority is required and not recorded as sent.',
+    'checks overdue or never made, faults whose report to the fire and rescue authority is required and not recorded as sent, ' +
+    'what residents are owed of the fire safety instructions, and the evacuation plan.',
   activeIn: 'ANY',
   triggers: [
     { kind: 'SCHEDULE', at: '06:40' },
@@ -201,8 +282,10 @@ export const fireSafetyWatchAgent: AgentDefinition = {
     { kind: 'EVENT', eventType: 'FIRE_FAULT_IDENTIFIED' },
     { kind: 'EVENT', eventType: 'FIRE_FAULT_INABILITY_DETERMINED' },
     { kind: 'EVENT', eventType: 'FIRE_FAULT_RESTORATION_VERIFIED' },
+    { kind: 'EVENT', eventType: 'FIRE_INFORMATION_APPROVED' },
+    { kind: 'EVENT', eventType: 'FIRE_EVACUATION_PLAN_APPROVED' },
   ],
-  inputs: ['Buildings in the fire safety register', 'Profile revisions and their verification', 'Dutyholder assignments', 'Fire safety assets and their checks', 'Faults and their reports'],
+  inputs: ['Buildings in the fire safety register', 'Profile revisions and their verification', 'Dutyholder assignments', 'Fire safety assets and their checks', 'Faults and their reports', 'Resident instructions and their provision, counted by household', 'The building evacuation plan'],
   outputs: [
     'Buildings people live in with no verified current profile',
     'Profile drafts waiting more than two weeks for verification',
@@ -212,6 +295,8 @@ export const fireSafetyWatchAgent: AgentDefinition = {
     'Lifts with no recorded designation in a building where monthly checks apply',
     'Faults whose report is required and not recorded as sent, faults twelve hours from the condition, decisions owed, restoration reports owed',
     'Failed or partial checks with no fault recorded',
+    'Resident instructions not approved or not displayed; households owed them on moving in, after a material change or for the year; missed periods — counts only, no flat named',
+    'An evacuation plan not approved, not supplied, without its box copy, or due for review',
   ],
   emits: [],
   hitl: 'REVIEW',
