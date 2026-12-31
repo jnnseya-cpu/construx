@@ -1,6 +1,8 @@
 import { ConflictError, ForbiddenError, NotFoundError } from '../../core/errors.ts';
 import { ulid } from '../../core/ids.ts';
 import type { EngineContext } from '../../engines/context.ts';
+import type { GoldenThreadLedger } from '../../goldenthread/ledger.ts';
+import { createKey, destroyKey, hasKey, openSealed, seal, type SealedBody } from '../../identity/keyvault.ts';
 import { invalid, isoDate, oneOf, optionalText, personOnly, text } from '../commercialrisk/common.ts';
 import { buildingOf } from './buildings.ts';
 import type { FireHousehold } from './information.ts';
@@ -78,6 +80,7 @@ const DISCLOSABLE = ['FLAT', 'FLOOR', 'ASSISTANCE', 'STATEMENT_EXISTS'] as const
 type Disclosable = (typeof DISCLOSABLE)[number];
 const DISCLOSURE_CHANNELS = ['ELECTRONIC', 'SECURE_INFORMATION_BOX'] as const;
 const CLOSE_REASONS = ['MOVED_OUT', 'NO_LONGER_RELEVANT', 'RESIDENT_WITHDREW', 'OTHER'] as const;
+const ERASURE_BASES = ['RESIDENT_REQUEST', 'RETENTION_ENDED', 'RECORDED_IN_ERROR', 'OTHER'] as const;
 
 export const EVACUATION_VOCABULARY = {
   identifiedHow: IDENTIFIED_HOW,
@@ -90,6 +93,7 @@ export const EVACUATION_VOCABULARY = {
   disclosable: DISCLOSABLE,
   disclosureChannels: DISCLOSURE_CHANNELS,
   closeReasons: CLOSE_REASONS,
+  erasureBases: ERASURE_BASES,
 } as const;
 
 /** Internal reminder, not a legal date. */
@@ -210,13 +214,50 @@ function pastDate(value: unknown, field: string, today = londonDate()): string {
   return date;
 }
 
-const casesOf = (ctx: EngineContext, buildingId: string) => companyRecords<EvacuationCase>(ctx, 'FireEvacuationCase').filter((c) => c.buildingId === buildingId);
+// --- Sealed on the record, erasable by destroying the key ------------------------------
+//
+// A case is written to the chain only as ciphertext under a key of its own
+// (`identity/keyvault.ts`). What stays readable without the key is what the
+// record needs to know a case existed: its id, its building, the day it was
+// closed, and, once erased, when, by whom and on what basis. Erasing destroys
+// the key, so every earlier event of the case is unreadable from then on, and
+// the chain still verifies.
+
+export type CaseErasure = {
+  erasedAt: string;
+  erasedBy: string;
+  basis: (typeof ERASURE_BASES)[number];
+  /** The company's own reference for the request. Never a name. */
+  reference: string;
+  /** Events written before cases were sealed still hold this case in the clear. */
+  plaintextHistory: boolean;
+};
+
+type StoredCase = { caseId: string; buildingId: string; closedOn: string | null; sealed?: SealedBody; erasure?: CaseErasure };
+
+const keyOfCase = (tenantId: string, caseId: string) => `FireEvacuationCase/${tenantId}/${caseId}`;
+const bindOf = (tenantId: string, caseId: string) => `${tenantId}/${caseId}`;
+
+const storedOf = (ctx: EngineContext, buildingId: string) =>
+  companyRecords<StoredCase & Partial<EvacuationCase>>(ctx, 'FireEvacuationCase').filter((c) => c.buildingId === buildingId);
+
+function unseal(ctx: EngineContext, stored: StoredCase & Partial<EvacuationCase> & { version?: number }): EvacuationCase {
+  if (stored.sealed) return openSealed<EvacuationCase>(keyOfCase(ctx.tenantId, stored.caseId), bindOf(ctx.tenantId, stored.caseId), stored.sealed);
+  // Written before cases were sealed: the next write seals it.
+  const { version: _version, ...legacy } = stored;
+  return legacy as EvacuationCase;
+}
+
+const casesOf = (ctx: EngineContext, buildingId: string): EvacuationCase[] =>
+  storedOf(ctx, buildingId)
+    .filter((c) => !c.erasure)
+    .map((c) => unseal(ctx, c));
 
 function caseOf(ctx: EngineContext, buildingId: string, caseId: string): EvacuationCase {
-  const found = casesOf(ctx, buildingId).find((c) => c.caseId === caseId);
-  if (!found) throw new NotFoundError('No such case in this building');
-  const { version: _version, ...record } = found as EvacuationCase & { version: number };
-  return record;
+  const stored = storedOf(ctx, buildingId).find((c) => c.caseId === caseId);
+  if (!stored) throw new NotFoundError('No such case in this building');
+  if (stored.erasure) throw new ConflictError(`This case was erased on ${stored.erasure.erasedAt.slice(0, 10)}`, 'FIRE_CASE_ERASED');
+  return unseal(ctx, stored);
 }
 
 function open(c: EvacuationCase): void {
@@ -224,7 +265,17 @@ function open(c: EvacuationCase): void {
 }
 
 function save(ctx: EngineContext, { eventType }: { eventType: string }, c: EvacuationCase): EvacuationCase {
-  commit(ctx, { eventType, refType: 'FireEvacuationCase', refId: c.caseId, state: c });
+  const key = keyOfCase(ctx.tenantId, c.caseId);
+  const created = !hasKey(key);
+  if (created) createKey(key);
+  const stored: StoredCase = { caseId: c.caseId, buildingId: c.buildingId, closedOn: c.closedOn, sealed: seal(key, bindOf(ctx.tenantId, c.caseId), c) };
+  try {
+    commit(ctx, { eventType, refType: 'FireEvacuationCase', refId: c.caseId, state: stored });
+  } catch (error) {
+    // A key made for a write that did not happen seals nothing.
+    if (created) destroyKey(key);
+    throw error;
+  }
   return c;
 }
 
@@ -237,15 +288,19 @@ function byRepresentative(c: EvacuationCase, party: string, field: string): void
 export function listCases(ctx: EngineContext, buildingId: string, asOf = londonDate()) {
   guard(ctx, 'R', 'Reading residents’ evacuation cases');
   const building = buildingOf(ctx, buildingId);
+  const erased = storedOf(ctx, buildingId)
+    .filter((c) => c.erasure)
+    .map((c) => ({ caseId: c.caseId, closedOn: c.closedOn, erasedAt: c.erasure!.erasedAt, basis: c.erasure!.basis, plaintextHistory: c.erasure!.plaintextHistory }))
+    .sort((a, b) => b.erasedAt.localeCompare(a.erasedAt));
   const cases = casesOf(ctx, buildingId)
-    .map(({ version: _v, ...c }) => ({
+    .map((c) => ({
       caseId: c.caseId,
       flatReference: c.flatReference,
       floor: c.floor,
       residentReference: c.residentReference,
       identifiedOn: c.identifiedOn,
       closedOn: c.closedOn,
-      position: casePosition(c as EvacuationCase, asOf),
+      position: casePosition(c, asOf),
     }))
     .sort((a, b) => Number(a.closedOn !== null) - Number(b.closedOn !== null) || a.flatReference.localeCompare(b.flatReference, 'en-GB', { numeric: true }));
   return {
@@ -255,6 +310,7 @@ export function listCases(ctx: EngineContext, buildingId: string, asOf = londonD
       'Restricted. That a resident is listed here says something about their health. Hold no diagnosis or condition here: the assessment stays where it was written, and this record holds its reference.',
     building: { buildingId, name: building.name },
     cases,
+    erased,
     open: cases.filter((c) => c.closedOn === null).length,
     vocabulary: EVACUATION_VOCABULARY,
   };
@@ -539,4 +595,46 @@ export function closeCase(ctx: EngineContext, buildingId: string, caseId: string
     // Nothing prepared goes out once a case is closed.
     disclosures: c.disclosures.map((d) => (d.state === 'PREPARED' ? { ...d, state: 'CANCELLED' as const, cancelledReason: 'Case closed before it was sent' } : d)),
   });
+}
+
+/**
+ * Erase a resident's case. The key is destroyed, so every event of the case
+ * is unreadable from then on, by anybody, and the chain still verifies. Only a
+ * closed case: an open one is a resident's live evacuation arrangements. What
+ * stays is that a case existed in this building, when it closed, and who
+ * erased it, when and on what basis.
+ */
+export function eraseCase(ctx: EngineContext, buildingId: string, caseId: string, input: { basis?: unknown; reference?: unknown; attestation?: unknown }): CaseErasure {
+  guard(ctx, 'A', 'Erasing a resident’s evacuation case');
+  buildingOf(ctx, buildingId);
+  const stored = storedOf(ctx, buildingId).find((c) => c.caseId === caseId);
+  if (!stored) throw new NotFoundError('No such case in this building');
+  if (stored.erasure) throw new ConflictError(`This case was erased on ${stored.erasure.erasedAt.slice(0, 10)}`, 'FIRE_CASE_ERASED');
+  const c = unseal(ctx, stored);
+  if (!c.closedOn) throw new ConflictError('Close the case first. An open case is the resident’s live evacuation arrangements, and erasing it would leave them without one.', 'FIRE_CASE_OPEN');
+  const basis = oneOf(input.basis, 'basis', ERASURE_BASES);
+  const reference = text(input.reference, 'reference', 2, 60);
+  if (input.attestation !== true) invalid('attestation', 'Confirm that the case may be erased and that this cannot be undone');
+  // A sealed case's patches name only caseId, buildingId, closedOn and sealed;
+  // a case written in the clear names its fields (or removes them, when it was sealed).
+  const plaintextHistory = ctx.ledger.eventsForEntity({ refType: 'FireEvacuationCase', refId: caseId }).some((event) => JSON.stringify(event.diff).includes('residentReference'));
+  const erasure: CaseErasure = { erasedAt: now(), erasedBy: ctx.auth.actorId, basis, reference, plaintextHistory };
+  const next: StoredCase = { caseId, buildingId, closedOn: c.closedOn, erasure };
+  commit(ctx, { eventType: 'FIRE_EVACUATION_CASE_ERASED', refType: 'FireEvacuationCase', refId: caseId, state: next });
+  destroyKey(keyOfCase(ctx.tenantId, caseId));
+  return erasure;
+}
+
+/**
+ * At boot, destroy any key whose case the record says is erased. The erasure
+ * is committed before its key is destroyed, so a process that stopped between
+ * the two leaves a key behind; this finishes the job.
+ */
+export function finishErasures(ledger: GoldenThreadLedger): number {
+  let finished = 0;
+  for (const record of ledger.entitiesOfType('FireEvacuationCase')) {
+    const state = record.state as StoredCase;
+    if (state.erasure && destroyKey(keyOfCase(record.tenantId, state.caseId))) finished += 1;
+  }
+  return finished;
 }

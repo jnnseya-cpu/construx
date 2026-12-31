@@ -192,3 +192,15 @@ They are listed so the review knows exactly what to check.
 48. **Safety material.** A pasted building document is treated as `SAFETY_L2`:
     sent only to a provider the company's owner has cleared for it. The screen
     asks for no resident information, and none is sent from the record.
+
+## Erasing a resident's case
+
+49. **Erasure is destroying the key.** A case on the chain is ciphertext. Once
+    its key is destroyed, nobody can read it, and no event is changed or
+    removed, so the chain still verifies. This treats encrypted data whose key
+    no longer exists as erased. The company's data protection adviser should
+    confirm that this is acceptable for its Article 17 duties.
+50. **Closed first, and a person decides.** Only a closed case can be erased.
+    The platform does not decide whether Article 17(3) requires a case to be
+    kept, and it erases nothing on a schedule. A person with approve rights
+    erases, giving the basis and the company's reference.

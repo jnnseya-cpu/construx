@@ -395,8 +395,18 @@ try {
   if (/Flat: Flat 12; Floor: 3/.test(prepared) && !/Assistance:/.test(prepared)) ok('a disclosure holds only the fields consented to, and nothing is sent');
   else fail('a disclosure holds only the consented fields', prepared.slice(0, 600));
   await audit(second.page, 'fire safety: a resident’s evacuation case', true);
-  await second.page.click('[data-fs-case-back]');
-  await second.page.waitForSelector('#fs-cases-h', { timeout: 10_000 });
+  // Closed, then erased: the key is destroyed and the building counts the case without showing it.
+  await second.page.click('[data-command="fs-case-close"]');
+  await submitForm(second.page, { reason: 'MOVED_OUT', note: 'Moved to a ground floor flat' });
+  await second.page.waitForSelector('[data-command="fs-case-erase"]', { timeout: 10_000 });
+  await second.page.click('[data-command="fs-case-erase"]');
+  await submitForm(second.page, { basis: 'RESIDENT_REQUEST', reference: 'DSAR-2026-14', attestation: true });
+  await second.page.waitForSelector('#fs-cases-h', { timeout: 15_000 });
+  await second.page.waitForFunction(() => /One case was erased/.test(document.body.innerText), null, { timeout: 10_000 });
+  const afterErasure = await text(second.page);
+  if (!/HR-4471/.test(afterErasure) && /Nothing they recorded can be read\./.test(afterErasure)) ok('a closed case is erased: the building counts it, and nothing it recorded is shown or readable');
+  else fail('erasing a case', afterErasure.slice(0, 600));
+  await audit(second.page, 'fire safety: a building after a case is erased');
 
   await second.page.click('[data-fs-tab="rules"]');
   await second.page.waitForFunction(() => /Action registry/i.test(document.body.innerText), null, { timeout: 10_000 });

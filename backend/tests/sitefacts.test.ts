@@ -450,4 +450,11 @@ describe('fire safety, as the site describes it', () => {
     assert.ok(policy.includes('the platform sends nothing itself'));
     assert.ok(policy.includes('a flat and the dates they moved in and out — no name'));
   });
+
+  it('says in the Privacy Policy what erasing a case does, and what it does not reach', () => {
+    const policy = flat(privacy());
+    assert.ok(policy.includes('the key is destroyed'));
+    assert.ok(policy.includes('Backups taken before the erasure still hold the key until they expire'));
+    assert.ok(policy.includes('those first entries stay readable on the record after an erasure'));
+  });
 });

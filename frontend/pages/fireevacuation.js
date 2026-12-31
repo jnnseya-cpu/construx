@@ -63,6 +63,7 @@ export function casesCard(view) {
         html`<button class="btn quiet sm" data-fs-case="${c.caseId}" aria-label="Open the case for ${c.residentReference}">Open</button>`,
       ]),
     })}
+    ${view.erased?.length ? html`<p class="metric-sub">${view.erased.length === 1 ? 'One case was erased' : `${view.erased.length} cases were erased`}: ${view.erased.map((e) => `on ${date(e.erasedAt)} (${humanise(e.basis).toLowerCase()})`).join('; ')}. Nothing they recorded can be read${view.erased.some((e) => e.plaintextHistory) ? ', except the first entries of a case opened before cases were encrypted, which were written in the clear' : ''}.</p>` : ''}
   </section>`;
 }
 
@@ -159,7 +160,8 @@ export function caseView(view) {
         may('U') && p.consent === 'IN_FORCE' ? html`<button class="btn quiet sm" data-command="fs-case-withdraw">Record a withdrawal</button>` : ''
       } ${!c.closedOn && may('C') && p.consent === 'IN_FORCE' && !c.disclosures.some((d) => d.state === 'PREPARED') ? html`<button class="btn quiet sm" data-command="fs-case-prepare">Prepare a disclosure</button>` : ''} ${
         !c.closedOn && may('A') ? html`<button class="btn quiet sm" data-command="fs-case-close">Close the case</button>` : ''
-      }</p>
+      } ${c.closedOn && may('A') ? html`<button class="btn quiet sm" data-command="fs-case-erase">Erase this case</button>` : ''}</p>
+      ${c.closedOn ? html`<p class="metric-sub">A closed case can be erased: its key is destroyed and nothing it recorded can be read again, by anybody. What stays is that a case existed here, when it closed, and who erased it and why.</p>` : ''}
     </section>`;
 }
 
@@ -321,6 +323,17 @@ export function caseCommands({ building, cases, households, detail }) {
       fields: [
         { name: 'sentOn', label: 'Sent on', type: 'date', value: today, max: today },
         { name: 'channel', label: 'How', type: 'select', options: [{ value: 'ELECTRONIC', label: 'Electronically' }, { value: 'SECURE_INFORMATION_BOX', label: 'Hard copy in the secure information box' }] },
+      ],
+    }),
+    'fs-case-erase': () => ({
+      title: 'Erase this case',
+      intent: 'Its key is destroyed: the flat, the reference, the measures, the statement and the consents cannot be read again, by anybody, and this cannot be undone. Backups taken before today still hold its key until they expire.',
+      path: `/v1/fire-safety/buildings/${building.buildingId}/evacuation-cases/${c.caseId}/erase`,
+      submitLabel: 'Erase',
+      fields: [
+        { name: 'basis', label: 'Why', type: 'select', options: [{ value: 'RESIDENT_REQUEST', label: 'The resident asked' }, { value: 'RETENTION_ENDED', label: 'Our retention period ended' }, { value: 'RECORDED_IN_ERROR', label: 'Recorded in error' }, { value: 'OTHER', label: 'Other' }] },
+        { name: 'reference', label: 'Your reference for the request (not a name)', type: 'text' },
+        { name: 'attestation', label: 'I confirm this case may be erased, and that it cannot be undone', type: 'checkbox' },
       ],
     }),
     'fs-case-close': () => ({

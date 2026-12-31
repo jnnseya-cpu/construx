@@ -26,6 +26,7 @@ C14,No authority channel: manual route; no invented API or receipt,BUILT,backend
 FS22-09/10,"Resident instructions: display, move-in, annual, material change; fire door message",BUILT,backend/src/domain/firesafety/information.ts,tests/firesafetyinformation.test.ts; tools/firesafetywalk.mjs
 REP25-13,Building emergency evacuation plan: versions; supply; box copy; twelve-month review,BUILT,backend/src/domain/firesafety/information.ts draftPlan reviewPlan,tests/firesafetyinformation.test.ts
 REP25-05/12,"Residents whose evacuation is compromised: offer, assessment reference, measures, statement, review, representative, consent and disclosure",BUILT,backend/src/domain/firesafety/evacuation.ts; FIRE_RESIDENTS in identity/roles.ts,tests/firesafetyevacuation.test.ts; tools/firesafetywalk.mjs
+UK GDPR Art 17,"Erasing a resident's evacuation case: each case is sealed under its own key, and erasure destroys the key (ADR 0013)",BUILT,backend/src/identity/keyvault.ts; backend/src/domain/firesafety/evacuation.ts eraseCase,tests/firesafetyerasure.test.ts; tools/firesafetywalk.mjs
 §8,API,"BUILT (register, profiles, dutyholders, assets, checks, schedule, faults and reports, resident instructions, evacuation plan, rules)",backend/src/api/routes.ts /v1/fire-safety/*,tests/firesafety.test.ts — the fire safety routes
 §8,Rule publish workflow,NOT BUILT (deliberately),—,—
 §9,Screen,"BUILT (buildings, assets, checks, schedule, faults and reports, residents and the evacuation plan, rules and action registry)",frontend/pages/firesafety.js,tools/firesafetywalk.mjs

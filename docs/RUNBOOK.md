@@ -251,7 +251,7 @@ and equally correct.
 
 ### Backup
 
-The record is four append-only files and two directories, all under `/data`:
+The record is four append-only files, a key file and two directories, all under `/data`:
 
 | Path | What it is | Without it |
 |---|---|---|
@@ -259,6 +259,7 @@ The record is four append-only files and two directories, all under `/data`:
 | `ledger.jsonl.acu` | The ACU wallets: every grant, hold and charge | Wallets forget their debits and customers get AI the platform already paid for |
 | `ledger.jsonl.views` | Blog page views | Counters restart at zero |
 | `ledger.jsonl.revoked` | Sessions revoked before they expired | Every revoked refresh token works again for the rest of its seven days |
+| `ledger.jsonl.keys` | The keys that seal records which can be erased (residents' evacuation cases), each sealed under the platform secret. Rewritten whole on each change, so an erased record's key is gone from it | Every sealed record is unreadable for good: there is no other copy of a key |
 | `ledger.jsonl.snapshot` | The ledger's state as at an event count, so boot replays only the tail | Boot replays every event; slower, equally correct |
 | `evidence/` | The files the chain's hashes point at | A record that proves documents nobody holds any more |
 | `site-media/` | The landing page's own pictures | The public site loses its images |
@@ -286,7 +287,7 @@ backup is handled on load exactly as a torn line from a crash.
 nothing else. The platform ships the record off the box itself where an
 object store is configured (`OBJECT_STORE_*`): every `BACKUP_INTERVAL_MINUTES`
 (default six hours) it writes one set under `BACKUP_PREFIX/<stamp>/` —
-`ledger.jsonl`, `.acu`, `.views`, `.revoked`, `.snapshot` where one exists,
+`ledger.jsonl`, `.acu`, `.views`, `.revoked`, `.snapshot` and `.keys` where they exist,
 and `site-media/*` — each file in parts of `BACKUP_PART_MB` named
 `<file>.part-0000`, `part-0001`, …, then `manifest.json` last, naming every
 file, its size, its part count and its SHA-256. A set with a manifest is a
@@ -393,10 +394,17 @@ restored is a backup nobody knows they have.
 ### Restore
 
 1. Stop the service.
-2. Put the four files on the volume at `LEDGER_JOURNAL_PATH`,
-   `LEDGER_JOURNAL_PATH.acu`, `.views` and `.revoked`, and unpack the tar into
+2. Put the files on the volume at `LEDGER_JOURNAL_PATH`,
+   `LEDGER_JOURNAL_PATH.acu`, `.views`, `.revoked` and `.keys`, and unpack the tar into
    `EVIDENCE_STORE_PATH` and `SITE_MEDIA_PATH`.
 3. Start it.
+
+Restoring a set brings the record back to the moment it was taken, **erasures
+included**. A resident's evacuation case erased after that moment is readable
+again, and the record no longer says it was erased. Tell the companies
+concerned the time of the set restored so they can erase those cases again.
+At boot the platform destroys the key of every case the restored record says
+is erased (`[keys] … erasure(s) finished`).
 
 **From the object store.** Fetch the set and reassemble each file from its
 parts in order; the manifest's hash says whether the reassembly is right

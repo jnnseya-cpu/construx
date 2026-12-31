@@ -1356,7 +1356,12 @@ export function privacy(): string {
       information about their health, which is special category data. The company is the controller of it and
       decides what is entered; we hold it on its behalf under a permission of its own, never on a device, never read by
       an agent and never sent to an AI provider, and it is shared with a fire and rescue service only where the
-      company records that it did so, under the resident's consent — the platform sends nothing itself.
+      company records that it did so, under the resident's consent — the platform sends nothing itself. A case is
+      kept encrypted under a key of its own. Once the case is closed, the company can erase it: the key is destroyed
+      and nothing the case recorded can be read again, by anybody, us included. What remains is that a case existed
+      in the building, and who erased it, when and why. Backups taken before the erasure still hold the key until
+      they expire. A case opened before this encryption began on 31 December 2026 was written in the clear until its
+      next change, and those first entries stay readable on the record after an erasure; the erasure says so.
     </p>
     <p>
       Security records accumulate against an identity because they are what protects it: the devices a sign-in has

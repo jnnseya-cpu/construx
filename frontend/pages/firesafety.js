@@ -505,6 +505,11 @@ export async function firesafety(root) {
       body = html`${notice(view.notice, 'warn')}${buildingsCard(view)}`;
     }
   } catch (error) {
+    // An erased case has nothing left to show: back to the building, where it is counted.
+    if (selectedCase && error.code === 'FIRE_CASE_ERASED') {
+      selectedCase = null;
+      return firesafety(root);
+    }
     if (selectedCase && error.status === 404) selectedCase = null;
     else if (selectedFault && error.status === 404) selectedFault = null;
     else if (selectedAsset && error.status === 404) selectedAsset = null;

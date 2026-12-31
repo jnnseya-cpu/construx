@@ -2246,6 +2246,8 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('FIRE_EVACUATION_DISCLOSURE_PREPARED', 'FireEvacuationCase', 'UPDATE', 'RISK_SAFETY'),
   def('FIRE_EVACUATION_DISCLOSURE_SENT', 'FireEvacuationCase', 'UPDATE', 'RISK_SAFETY'),
   def('FIRE_EVACUATION_CASE_CLOSED', 'FireEvacuationCase', 'UPDATE', 'RISK_SAFETY'),
+  // The case's key destroyed: every earlier event of it is unreadable, and the chain still verifies.
+  def('FIRE_EVACUATION_CASE_ERASED', 'FireEvacuationCase', 'DELETE', 'RISK_SAFETY'),
   // A rule the company publishes through a named legal and a named technical
   // reviewer, and a step it holds released by a person (`publication.ts`).
   def('FIRE_RULE_PROPOSED', 'FireRulePublication', 'CREATE', 'RISK_SAFETY'),

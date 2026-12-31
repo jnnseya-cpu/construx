@@ -130,7 +130,7 @@ export function backupSources(): Array<{ name: string; path: string }> {
   const journal = config.ledger.journalPath;
   const sources: Array<{ name: string; path: string }> = [];
   if (journal !== '') {
-    for (const suffix of ['', '.acu', '.views', '.revoked', '.snapshot']) {
+    for (const suffix of ['', '.acu', '.views', '.revoked', '.snapshot', '.keys']) {
       const path = `${journal}${suffix}`;
       if (existsSync(path) && statSync(path).isFile()) sources.push({ name: `${basename(journal)}${suffix}`, path });
     }

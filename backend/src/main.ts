@@ -23,6 +23,8 @@ import { startErasureSchedule } from './identity/erasure.ts';
 import { drain, outboxPosition, startOutboxDrain } from './notifications/outbox.ts';
 import { drainWebhooks, startWebhookDrain, webhookOutboxPosition } from './developer/delivery.ts';
 import { rehydrateKeys } from './developer/keys.ts';
+import { attachKeyFile } from './identity/keyvault.ts';
+import { finishErasures } from './domain/firesafety/evacuation.ts';
 import { attachViewJournal, viewJournalPath } from './site/views.ts';
 import { startMarketingSchedule } from './site/visibility.ts';
 import { startAssurance } from './ops/assurance.ts';
@@ -463,6 +465,14 @@ if (follower && ledgerStore) {
   // restart silently invalidates every integration.
   rehydrateKeys(platform.ledger);
 
+  // Erasable keys: the keys that seal records which may have to be erased
+  // (`identity/keyvault.ts`). A file of its own, rewritten whole on each
+  // change, so a destroyed key is gone from it. An erasure the record holds
+  // whose key survived a stop between the two writes is finished here.
+  const keyFile = attachKeyFile(`${config.ledger.journalPath}.keys`, { fsync: config.ledger.fsync });
+  const erasuresFinished = finishErasures(platform.ledger);
+  if (erasuresFinished > 0) process.stdout.write(`[keys] ${erasuresFinished} erasure(s) finished: their keys destroyed\n`);
+
   journal.open();
   wallets.open();
   platform.ledger.attachJournal(journal);
@@ -470,7 +480,7 @@ if (follower && ledgerStore) {
 
   durability =
     `${stats.path} — ${restored} event${restored === 1 ? '' : 's'} restored${snapshotNote} into ${entities} entities, ` +
-    `${identity.users} users across ${identity.tenants} tenancies, ${records.length} ACU entries, ` +
+    `${identity.users} users across ${identity.tenants} tenancies, ${records.length} ACU entries, ${keyFile.keys} erasable key${keyFile.keys === 1 ? '' : 's'}, ` +
     `${brandings} branding${brandings === 1 ? '' : 's'}`;
   if (discrepancies.length > 0) durability += ` — ${discrepancies.length} STATE-HASH DISCREPANC${discrepancies.length === 1 ? 'Y' : 'IES'} (see stderr)`;
   if (!config.ledger.fsync) durability += ' (fsync OFF)';

@@ -45462,7 +45462,7 @@ spec-to-code map in `docs/fire-safety/traceability.csv`.
     and labelled advisory.
   - There is no overall score, and the platform never calls a building
     compliant.
-- **The action registry** (`actions.ts`). Every one of the 1,644 event types is
+- **The action registry** (`actions.ts`). Every one of the 1,645 event types is
   classified (the register's own record types are every entity the access
   table puts in `FIRE_SAFETY` or `FIRE_RESIDENTS`):
 
@@ -45471,7 +45471,7 @@ spec-to-code map in `docs/fire-safety/traceability.csv`.
   | Allow | 1,374 |
   | Allow with action | 153 |
   | Hold candidate | 51 |
-  | Never blocked | 66 |
+  | Never blocked | 67 |
 
   - Reports, incidents, defects, RFIs and remedial records are never blocked,
     and nor is any fault in fire safety equipment or its report, or anything
@@ -45639,7 +45639,7 @@ spec-to-code map in `docs/fire-safety/traceability.csv`.
     hard copy in the box. Withdrawal cancels anything prepared and not sent;
     one already sent stays on the record and the screen says to tell the
     authority. Closing a case cancels anything prepared.
-  - Fifteen events, all `aiAllowed: false`, never blocked. `ownRoutesOnly`:
+  - Sixteen events, all `aiAllowed: false`, never blocked. `ownRoutesOnly`:
     no generic reader, history feed, device cache or the assistant serves a
     case, and the watch says nothing about one. The area is the one no agent
     watches, by decision: findings are read on the shared queue, history feed
@@ -45652,13 +45652,40 @@ spec-to-code map in `docs/fire-safety/traceability.csv`.
     platform. The lawful basis, the Article 9 condition, retention and the
     residual risk are left blank for the company that holds the data, which
     signs it. Nobody qualified in data protection law has reviewed it.
-  - **Not built: erasing a resident's case.** Platform erasure replaces a
-    user's identity, and residents are not users. The content of a case stays
-    on the append-only record and its backups. The assessment names this as
-    the first decision for the company.
+  - **Erasing a resident's case** (ADR 0013, `identity/keyvault.ts`,
+    `tests/firesafetyerasure.test.ts`, 7 tests).
+    - **Encryption.** A case is written to the chain only as AES-256-GCM
+      ciphertext, under a random key of its own. The tenant and case id are
+      authenticated data.
+    - **The key file.** Keys live in `<journal>.keys`, each sealed under the
+      platform secret. The whole file is rewritten on each change (temp file,
+      fsync, rename), so a destroyed key is gone from it. The file is in the
+      backup set.
+    - **Erasure.** `POST …/evacuation-cases/:caseId/erase` works only on a
+      closed case, for a holder of `FIRE_RESIDENTS` approve rights acting as a
+      person, with a basis, the company's reference and an attestation. It
+      commits `FIRE_EVACUATION_CASE_ERASED` and destroys the key. The chain
+      still replays and verifies, and no earlier event of the case opens.
+    - **What is kept.** That a case existed in the building, when it closed,
+      and who erased it, when, why and under which reference. The building's
+      case list counts erased cases.
+    - **Boot.** A key left by a stop between the erasure and the key's
+      destruction is destroyed at boot (`finishErasures`).
+    - **Cases written in the clear before this.** They are still read, and
+      their next write seals them. An erasure says when earlier entries hold
+      the case in the clear (`plaintextHistory`), and so do the screen and the
+      Privacy Policy.
+    - **What it does not reach:**
+      - backups taken before the erasure, until they expire;
+      - the household record (flat, floor and move dates, no name).
+    - **On a follower.** A follower has no key file and answers a case read
+      with `503 ERASABLE_KEY_MISSING`. A promoted follower needs the key file
+      copied from the primary's volume or the latest backup.
+    - **Not built: re-sealing keys under a new platform secret.** Retiring a
+      previous secret that sealed keys makes those cases unreadable.
   - The measure form says to describe what is done, not the resident's
     condition, and to give no name.
-- **The API** (`/v1/fire-safety/*`, sixty-seven routes) and the **Fire Safety screen**
+- **The API** (`/v1/fire-safety/*`, sixty-eight routes) and the **Fire Safety screen**
   (*Assure* → *Fire Safety*, `frontend/pages/firesafety.js`).
   - Buildings with their verified position.
   - One building: drafts with their classification for the verifier, the

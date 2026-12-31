@@ -38947,6 +38947,18 @@ export const ROUTES: Route[] = [
     handler: (platform, ctx) => fireEvacuation.closeCase(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.caseId as string, body<Record<string, unknown>>(ctx)),
   },
   {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/evacuation-cases/:caseId/erase',
+    description: 'Erase a closed case: its key is destroyed, so nothing it recorded can be read again and the chain still verifies. Kept: that a case existed in this building, when it closed, and who erased it, when and on what basis',
+    schema: {
+      type: 'object',
+      required: ['basis', 'reference', 'attestation'],
+      properties: { basis: { type: 'string', enum: [...fireEvacuation.EVACUATION_VOCABULARY.erasureBases] }, reference: { type: 'string', minLength: 2, maxLength: 60 }, attestation: { type: 'boolean' } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fireEvacuation.eraseCase(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.caseId as string, body<Record<string, unknown>>(ctx)),
+  },
+  {
     method: 'GET',
     pattern: '/v1/fire-safety/buildings/:buildingId/assist',
     readOnly: true,

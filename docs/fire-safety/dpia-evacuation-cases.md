@@ -60,6 +60,19 @@ Every entry names the member of staff who made it.
 host's volume. A snapshot sits beside it, and a scheduled copy goes to the
 object store when one is configured (`docs/STATE.md`, "Database safety").
 
+**Encryption and erasure** (ADR 0013, `identity/keyvault.ts`):
+
+- **Encryption.** Each case is written to the ledger only as ciphertext under
+  a random key of its own. The keys are kept in a separate file beside the
+  journal, each sealed under the platform secret.
+- **Erasure.** Once a case is closed, a holder of the area's approve rights can
+  erase it, giving a basis, the company's reference for the request and an
+  attestation. Erasing destroys the key, so nothing the case recorded can be
+  read again. The chain still verifies.
+- **What is kept.** That a case existed in the building, the day it closed,
+  and who erased it, when, on what basis and under which reference.
+- **Tests.** `tests/firesafetyerasure.test.ts`.
+
 ## 3. Necessity and proportionality
 
 | Question | What the code does | For the controller |
@@ -69,7 +82,7 @@ object store when one is configured (`docs/STATE.md`, "Database safety").
 | Lawful basis (Article 6) | Not decided by the platform | Decide. Legal obligation under REP25 is a candidate your adviser should confirm |
 | Article 9 condition | Not decided by the platform | Decide and record, with an appropriate policy document where Schedule 1 of the DPA 2018 requires one |
 | Consent for disclosure | Recorded field by field, withdrawable, and enforced | Confirm consent is the right basis for sharing, and that it is freely given |
-| Retention | **None set.** A closed case stays on the record | Decide a period |
+| Retention | **None set.** A closed case stays on the record until a person erases it. Nothing erases on a schedule | Decide a period, and erase closed cases when it ends |
 | Transparency | The Privacy Policy states the processing (31 December 2026) | Give residents your own privacy notice |
 
 ## 4. Risks
@@ -78,7 +91,7 @@ object store when one is configured (`docs/STATE.md`, "Database safety").
 |---|---|---|---|
 | A member of staff without need reads health information | Possible / significant | The separate permission and its own routes, not served to project roles | The safety and FM roles see every case in the company. There is no per-building restriction |
 | Free text names the resident or over-describes a condition | Probable / significant | The reference field is labelled “not a name”; the measure form says to describe what is done, not the condition, and to give no name | The platform cannot check what is typed. This needs training and review |
-| **A resident asks for erasure** | Possible / significant | Platform erasure replaces a *user's* identity. Residents are not users | **No mechanism erases or redacts a case's content.** The ledger is append-only, and backups copy it. Decide before use whether this is acceptable under Article 17(3), or have a redaction built first |
+| A resident asks for erasure | Possible / significant | A closed case can be erased: its key is destroyed, and its content cannot be read on the record, the snapshot or the database mirror | Backups taken before the erasure still hold the key until they expire (`BACKUP_KEEP`, default 30 sets, plus the bucket's noncurrent-version expiry). An open case must be closed first. A case opened before encryption began (31 December 2026) keeps its first entries in the clear, and the erasure records that. Whether Article 17(3) requires a case to be kept is the controller's judgement |
 | Disclosure goes beyond consent | Unlikely / significant | Field-level consent; withdrawal cancels an unsent disclosure | A person sends it outside the platform. Check what was actually sent |
 | An AI provider receives case data | Unlikely / significant | Cases are never sent. The assistant sends only pasted text | A person could paste resident information against the form's instruction |
 | A device is lost | Unlikely / significant | Cases are never kept for offline use | — |
@@ -88,8 +101,10 @@ object store when one is configured (`docs/STATE.md`, "Database safety").
 
 - The controller's judgements in sections 3 and 4.
 - Consultation with residents or their representatives where appropriate.
-- Retention, and a decision on erasure. A redaction of case content does not
-  exist; building one is a code change, not a configuration change.
+- A retention period, and the practice of erasing closed cases when it ends.
+  Erasure exists (section 2). Nothing erases on a schedule.
+- The household record (flat, floor and move dates, no name) is not erased
+  with a case.
 - Review by a person qualified in data protection law. Nobody has reviewed this
   draft.
 

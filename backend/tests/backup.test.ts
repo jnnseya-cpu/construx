@@ -106,6 +106,7 @@ before(async () => {
   writeFileSync(journal, line.repeat(Math.ceil((2.5 * 1_048_576) / line.length)));
   writeFileSync(`${journal}.acu`, '{"tenantId":"t","kind":"GRANT"}\n');
   writeFileSync(`${journal}.revoked`, '');
+  writeFileSync(`${journal}.keys`, '{"version":1,"keys":{}}');
   mkdirSync(join(scratch, 'media'));
   writeFileSync(join(scratch, 'media', 'hero.jpg'), Buffer.alloc(1_000, 0xff));
   writeFileSync(join(scratch, 'media', 'plate.webp'), Buffer.alloc(500, 0x01));
@@ -134,7 +135,7 @@ beforeEach(() => {
 describe('what a set is made of', () => {
   it('names every journal file that exists and every picture, and nothing that does not', () => {
     const names = backupSources().map((source) => source.name).sort();
-    assert.deepEqual(names, ['ledger.jsonl', 'ledger.jsonl.acu', 'ledger.jsonl.revoked', 'site-media/hero.jpg', 'site-media/plate.webp']);
+    assert.deepEqual(names, ['ledger.jsonl', 'ledger.jsonl.acu', 'ledger.jsonl.keys', 'ledger.jsonl.revoked', 'site-media/hero.jpg', 'site-media/plate.webp']);
   });
 });
 
@@ -143,7 +144,7 @@ describe('a run', () => {
     const run = await runBackup(platform, new Date('2026-09-06T06:00:00Z'));
     assert.equal(run.ok, true, run.error ?? '');
     assert.equal(run.stamp, '20260906T060000Z');
-    assert.equal(run.files.length, 5);
+    assert.equal(run.files.length, 6);
 
     const chain = run.files.find((file) => file.name === 'ledger.jsonl')!;
     assert.equal(chain.parts, 3, 'two and a half megabytes in one-megabyte parts');
