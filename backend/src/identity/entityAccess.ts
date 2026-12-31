@@ -785,6 +785,12 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   FireInformationDelivery: { area: 'FIRE_SAFETY', sensitivity: 'INTERNAL', ownRoutesOnly: true },
   FireResidentInformation: { area: 'FIRE_SAFETY', sensitivity: 'INTERNAL' },
   FireEvacuationPlan: { area: 'FIRE_SAFETY', sensitivity: 'INTERNAL' },
+  // A resident whose evacuation is compromised (REP25 regs 5–12). The protection
+  // is its own area, held by the safety and facilities functions alone, and that
+  // nothing but its own routes serves it. The sensitivity tiers are commercial
+  // and contractual clearances (`LEGAL_L4` clears the QS and PM, not the people
+  // who carry this duty), so none of them is the right lock here.
+  FireEvacuationCase: { area: 'FIRE_RESIDENTS', sensitivity: 'INTERNAL', ownRoutesOnly: true },
   Incident: { area: 'SAFETY_RAMS' },
 
   // Field and quality

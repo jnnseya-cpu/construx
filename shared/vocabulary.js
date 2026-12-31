@@ -671,6 +671,7 @@ export const AREA_CONSOLE_PAGE = {
   FINANCE: 'finance',
   FINANCE_EXPENSES: 'expenses',
   FIRE_SAFETY: 'firesafety',
+  FIRE_RESIDENTS: 'firesafety',
   PROCUREMENT_AWARD: 'procurement',
   PROGRAMME_BASELINES: 'programme',
   PROJECT_SETUP: 'concept',

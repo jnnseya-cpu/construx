@@ -4,6 +4,7 @@ import { badge, date, html, humanise, metric, notice, raw, render, table } from 
 import { can, draw, state } from '../app.js';
 import { assetCommands, assetsCard, assetView, scheduleCard } from './fireassets.js';
 import { assetFaultsCard, faultCommands, faultsCard, faultView } from './firefaults.js';
+import { caseCommands, casesCard, caseView, mayReadCases } from './fireevacuation.js';
 import { residentsCard, residentsCommands } from './fireresidents.js';
 
 /**
@@ -23,6 +24,7 @@ let tab = 'buildings';
 let selected = null;
 let selectedAsset = null;
 let selectedFault = null;
+let selectedCase = null;
 
 const TRI_TONE = { YES: 'warn', NO: 'neutral', UNKNOWN: 'info' };
 const STATE_TONE = { ACTIVE_PENDING: 'warn', FORECAST: 'info', APPLICABILITY_UNKNOWN: 'info', NOT_APPLICABLE: 'neutral' };
@@ -224,7 +226,7 @@ function historyCard(detail) {
   </section>`;
 }
 
-function buildingView(detail, assets, schedule, faults, residents) {
+function buildingView(detail, assets, schedule, faults, residents, cases) {
   const b = detail.building;
   return html`
     <p><button class="btn ghost sm" data-fs-back>← All buildings</button></p>
@@ -252,6 +254,7 @@ function buildingView(detail, assets, schedule, faults, residents) {
     ${scheduleCard(schedule)}
     ${assetsCard(assets)}
     ${residentsCard(residents)}
+    ${cases ? casesCard(cases) : ''}
     ${historyCard(detail)}`;
 }
 
@@ -452,11 +455,16 @@ export async function firesafety(root) {
   let asset = null;
   let fault = null;
   let residents = null;
+  let cases = null;
+  let evacuationCase = null;
   try {
     if (tab === 'rules') {
       const view = await api.get('/v1/fire-safety/rules');
       labels = view.labels;
       body = rulesCard(view);
+    } else if (selected && selectedCase) {
+      evacuationCase = await api.get(`/v1/fire-safety/buildings/${encodeURIComponent(selected)}/evacuation-cases/${encodeURIComponent(selectedCase)}`);
+      body = html`${notice(evacuationCase.notice, 'warn')}${caseView(evacuationCase)}`;
     } else if (selected && selectedFault) {
       const id = encodeURIComponent(selected);
       [fault, asset] = await Promise.all([
@@ -471,30 +479,33 @@ export async function firesafety(root) {
       const id = encodeURIComponent(selected);
       let schedule;
       let faults;
-      [detail, assets, schedule, faults, residents] = await Promise.all([
+      [detail, assets, schedule, faults, residents, cases] = await Promise.all([
         api.get(`/v1/fire-safety/buildings/${id}`),
         api.get(`/v1/fire-safety/buildings/${id}/assets`),
         api.get(`/v1/fire-safety/buildings/${id}/schedule`),
         api.get(`/v1/fire-safety/buildings/${id}/faults`),
         api.get(`/v1/fire-safety/buildings/${id}/residents`),
+        // Restricted: asked for only by those who hold the residents area.
+        mayReadCases() ? api.get(`/v1/fire-safety/buildings/${id}/evacuation-cases`) : null,
       ]);
       labels = detail.labels;
-      body = html`${notice(detail.notice, 'warn')}${buildingView(detail, assets, schedule, faults, residents)}`;
+      body = html`${notice(detail.notice, 'warn')}${buildingView(detail, assets, schedule, faults, residents, cases)}`;
     } else {
       const view = await api.get('/v1/fire-safety/buildings');
       labels = view.labels;
       body = html`${notice(view.notice, 'warn')}${buildingsCard(view)}`;
     }
   } catch (error) {
-    if (selectedFault && error.status === 404) selectedFault = null;
+    if (selectedCase && error.status === 404) selectedCase = null;
+    else if (selectedFault && error.status === 404) selectedFault = null;
     else if (selectedAsset && error.status === 404) selectedAsset = null;
     else if (selected && error.status === 404) selected = null;
     body = notice(`The fire safety register could not be read: ${error.message ?? String(error)}`, 'err');
   }
   render(root, html`${head}${body}`);
 
-  const building = detail?.building ?? asset?.building ?? fault?.building;
-  const COMMANDS = { ...commands(detail), ...assetCommands({ building, assets, asset: fault ? null : asset }), ...faultCommands({ building, fault, asset: fault ? null : asset }), ...residentsCommands({ building: detail?.building, residents }) };
+  const building = detail?.building ?? asset?.building ?? fault?.building ?? evacuationCase?.building;
+  const COMMANDS = { ...commands(detail), ...assetCommands({ building, assets, asset: fault ? null : asset }), ...faultCommands({ building, fault, asset: fault ? null : asset }), ...residentsCommands({ building: detail?.building, residents }), ...caseCommands({ building, cases, households: residents?.information.households, detail: evacuationCase }) };
   root.addEventListener('click', async (event) => {
     const tabButton = event.target.closest('[data-fs-tab]');
     if (tabButton) {
@@ -507,6 +518,7 @@ export async function firesafety(root) {
       selected = open.dataset.fsOpen;
       selectedAsset = null;
       selectedFault = null;
+      selectedCase = null;
       await draw();
       return;
     }
@@ -514,12 +526,24 @@ export async function firesafety(root) {
       selected = null;
       selectedAsset = null;
       selectedFault = null;
+      selectedCase = null;
       await draw();
       return;
     }
     const openAsset = event.target.closest('[data-fs-asset]');
     if (openAsset) {
       selectedAsset = openAsset.dataset.fsAsset;
+      await draw();
+      return;
+    }
+    const openCase = event.target.closest('[data-fs-case]');
+    if (openCase) {
+      selectedCase = openCase.dataset.fsCase;
+      await draw();
+      return;
+    }
+    if (event.target.closest('[data-fs-case-back]')) {
+      selectedCase = null;
       await draw();
       return;
     }

@@ -546,7 +546,15 @@ describe('every capability area now has an agent watching it', () => {
     for (const matrix of Object.values(PERMISSION_MATRIX)) for (const area of Object.keys(matrix)) areas.add(area);
 
     const watched = new Set(AGENTS.flatMap((definition) => definition.mandate.reads as string[]));
-    const uncovered = [...areas].filter((area) => !watched.has(area)).sort();
+    // Unwatched by decision, not oversight. An agent's findings are read on the
+    // shared queue, the history feed and the briefing by everybody on the
+    // record; a finding about a resident whose evacuation is compromised —
+    // even a count — would say something about their health to people the
+    // area keeps out. The restricted case screen carries each case's review
+    // state to the people who hold the area instead (ADR 0010).
+    const UNWATCHED_BY_DESIGN = new Set(['FIRE_RESIDENTS']);
+    const uncovered = [...areas].filter((area) => !watched.has(area) && !UNWATCHED_BY_DESIGN.has(area)).sort();
+    for (const area of UNWATCHED_BY_DESIGN) assert.ok(!watched.has(area), `${area} is meant to be unwatched, and an agent now reads it`);
 
     assert.deepEqual(uncovered, [], `capability areas with nobody watching them:\n  ${uncovered.join('\n  ')}`);
   });

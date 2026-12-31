@@ -142,3 +142,25 @@ They are listed so the review knows exactly what to check.
 36. **The evacuation plan's review clock** runs twelve months from the later of
     the version's approval and its last review. Approving an amended version
     starts its own clock. The internal reminder is 30 days.
+
+## Residents whose ability to evacuate is compromised
+
+37. **A reference, not a name.** A case is known by the Responsible Person's
+    own housing reference for the resident. Matching it to a person happens in
+    their housing system, not here.
+38. **No health information.** What is recorded is what was done and when.
+    The assessment report stays where it was written; the degree of assistance
+    is recorded only when the resident consented to disclose it, in plain
+    words.
+39. **Representatives.** Parental responsibility, a registered lasting or
+    enduring power of attorney, and a Court of Protection deputy are the
+    recognised bases. Whether a particular attorney's scope covers this
+    decision is the verifier's judgement, recorded as the scope.
+40. **Review clock.** Twelve months from the first statement agreed (or the
+    assessment, where none was agreed) and twelve months from each review
+    after. A resident who declined and has no statement has no clock; the
+    reasonable-steps offer is not yet scheduled.
+41. **Who may see a case.** The safety and facilities functions and the owner.
+    A company that wants a narrower circle uses custom roles.
+42. **No data protection impact assessment has been done** for this
+    processing. It is for the company that holds the data.

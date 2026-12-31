@@ -245,6 +245,7 @@ import * as imsAudits from '../domain/ims/audits.ts';
 import * as imsActions from '../domain/ims/actions.ts';
 import * as fireAssets from '../domain/firesafety/assets.ts';
 import * as fireFaults from '../domain/firesafety/faults.ts';
+import * as fireEvacuation from '../domain/firesafety/evacuation.ts';
 import * as fireInformation from '../domain/firesafety/information.ts';
 import * as fireBuildings from '../domain/firesafety/buildings.ts';
 import * as fireInventory from '../domain/firesafety/inventory.ts';
@@ -38827,6 +38828,125 @@ export const ROUTES: Route[] = [
       additionalProperties: false,
     },
     handler: (platform, ctx) => fireInformation.reviewPlan(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.planId as string, body<Record<string, string>>(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/fire-safety/buildings/:buildingId/evacuation-cases',
+    readOnly: true,
+    description: 'Restricted: the residents in a building whose ability to evacuate is compromised, by flat and the Responsible Person’s own reference, with where each case stands, its review date and its consent. Never a diagnosis',
+    handler: (platform, ctx) => fireEvacuation.listCases(fireContext(platform, ctx), ctx.params.buildingId as string, fireAsOf(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/fire-safety/buildings/:buildingId/evacuation-cases/:caseId',
+    readOnly: true,
+    description: 'Restricted: one resident’s evacuation case — identification, representative, offer and answer, assessment reference, measures and decisions, statements, reviews, consents and disclosures',
+    handler: (platform, ctx) => fireEvacuation.caseDetail(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.caseId as string, fireAsOf(ctx), contractNames(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/evacuation-cases',
+    description: 'Open a case for a resident of a household whose ability to evacuate may be compromised, known by your own reference — never a name',
+    schema: { type: 'object', required: ['householdId', 'residentReference', 'identifiedOn', 'identifiedHow'], properties: { householdId: { type: 'string', minLength: 1, maxLength: 40 }, residentReference: { type: 'string', minLength: 2, maxLength: 40 }, identifiedOn: { type: 'string', minLength: 10, maxLength: 10 }, identifiedHow: { type: 'string', enum: [...fireEvacuation.EVACUATION_VOCABULARY.identifiedHow] } }, additionalProperties: false },
+    handler: (platform, ctx) => fireEvacuation.openCase(fireContext(platform, ctx), ctx.params.buildingId as string, body<Record<string, unknown>>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/evacuation-cases/:caseId/representative',
+    description: 'Verify a representative on a recognised basis — parental responsibility, a registered power of attorney or a Court of Protection deputy — against the evidence named',
+    schema: { type: 'object', required: ['basis', 'scope', 'evidenceReference'], properties: { basis: { type: 'string', enum: [...fireEvacuation.EVACUATION_VOCABULARY.representativeBases] }, scope: { type: 'string', minLength: 10, maxLength: 500 }, evidenceReference: { type: 'string', minLength: 3, maxLength: 200 } }, additionalProperties: false },
+    handler: (platform, ctx) => fireEvacuation.verifyRepresentative(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.caseId as string, body<Record<string, unknown>>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/evacuation-cases/:caseId/offer',
+    description: 'Record the offer of a person-centred fire risk assessment: when and how',
+    schema: { type: 'object', required: ['offeredOn', 'channel'], properties: { offeredOn: { type: 'string', minLength: 10, maxLength: 10 }, channel: { type: 'string', enum: [...fireEvacuation.EVACUATION_VOCABULARY.offerChannels] } }, additionalProperties: false },
+    handler: (platform, ctx) => fireEvacuation.recordOffer(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.caseId as string, body<Record<string, unknown>>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/evacuation-cases/:caseId/response',
+    description: 'Record the answer to the offer, when, and whether the resident or their verified representative gave it',
+    schema: { type: 'object', required: ['response', 'respondedOn', 'respondedBy'], properties: { response: { type: 'string', enum: ['ACCEPTED', 'DECLINED'] }, respondedOn: { type: 'string', minLength: 10, maxLength: 10 }, respondedBy: { type: 'string', enum: ['RESIDENT', 'REPRESENTATIVE'] } }, additionalProperties: false },
+    handler: (platform, ctx) => fireEvacuation.recordResponse(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.caseId as string, body<Record<string, unknown>>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/evacuation-cases/:caseId/assessment',
+    description: 'Record that the assessment was made: when, by whom, their competence, and where the report is kept. The report itself is not held here',
+    schema: { type: 'object', required: ['assessedOn', 'assessorName', 'assessorCompetence', 'reportReference'], properties: { assessedOn: { type: 'string', minLength: 10, maxLength: 10 }, assessorName: { type: 'string', minLength: 2, maxLength: 200 }, assessorCompetence: { type: 'string', minLength: 10, maxLength: 500 }, reportReference: { type: 'string', minLength: 3, maxLength: 200 } }, additionalProperties: false },
+    handler: (platform, ctx) => fireEvacuation.recordAssessment(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.caseId as string, body<Record<string, unknown>>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/evacuation-cases/:caseId/measures',
+    description: 'Add a measure considered after the assessment and the discussion of it',
+    schema: { type: 'object', required: ['description'], properties: { description: { type: 'string', minLength: 10, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => fireEvacuation.addMeasure(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.caseId as string, body<Record<string, unknown>>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/evacuation-cases/:caseId/measures/:measureId/decision',
+    description: 'Decide a measure — implement, or not reasonable — with the reasons. A person decides; nothing refuses a measure for its cost',
+    schema: { type: 'object', required: ['decision', 'reason'], properties: { decision: { type: 'string', enum: ['IMPLEMENT', 'NOT_REASONABLE'] }, reason: { type: 'string', minLength: 10, maxLength: 2000 } }, additionalProperties: false },
+    handler: (platform, ctx) => fireEvacuation.decideMeasure(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.caseId as string, ctx.params.measureId as string, body<Record<string, unknown>>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/evacuation-cases/:caseId/measures/:measureId/implemented',
+    description: 'Record the day a decided measure was put in place',
+    schema: { type: 'object', required: ['implementedOn'], properties: { implementedOn: { type: 'string', minLength: 10, maxLength: 10 } }, additionalProperties: false },
+    handler: (platform, ctx) => fireEvacuation.implementMeasure(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.caseId as string, ctx.params.measureId as string, body<Record<string, unknown>>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/evacuation-cases/:caseId/statement',
+    description: 'Record the emergency evacuation statement agreed, with the day a copy was given to the resident, or that none was agreed and why',
+    schema: { type: 'object', required: ['outcome', 'on'], properties: { outcome: { type: 'string', enum: ['AGREED', 'NOT_AGREED'] }, on: { type: 'string', minLength: 10, maxLength: 10 }, copyGivenOn: { type: 'string', minLength: 10, maxLength: 10 }, documentReference: { type: 'string', maxLength: 200 }, note: { type: 'string', maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => fireEvacuation.recordStatement(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.caseId as string, body<Record<string, unknown>>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/evacuation-cases/:caseId/reviews',
+    description: 'Record a review of the assessment, measures and statement. The next is due twelve months after it',
+    schema: { type: 'object', required: ['reviewedOn', 'trigger', 'outcome'], properties: { reviewedOn: { type: 'string', minLength: 10, maxLength: 10 }, trigger: { type: 'string', enum: [...fireEvacuation.EVACUATION_VOCABULARY.reviewTriggers] }, outcome: { type: 'string', minLength: 10, maxLength: 2000 } }, additionalProperties: false },
+    handler: (platform, ctx) => fireEvacuation.recordReview(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.caseId as string, body<Record<string, unknown>>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/evacuation-cases/:caseId/consent',
+    description: 'Record the resident’s explicit consent to tell the fire and rescue authority, field by field: flat, floor, the degree of assistance in plain words, whether a statement exists',
+    schema: { type: 'object', required: ['givenOn', 'givenBy', 'fields', 'recipient'], properties: { givenOn: { type: 'string', minLength: 10, maxLength: 10 }, givenBy: { type: 'string', enum: ['RESIDENT', 'REPRESENTATIVE'] }, fields: { type: 'array', minItems: 1, maxItems: 4, items: { type: 'string', enum: [...fireEvacuation.EVACUATION_VOCABULARY.disclosable] } }, assistance: { type: 'string', maxLength: 200 }, recipient: { type: 'string', minLength: 3, maxLength: 300 } }, additionalProperties: false },
+    handler: (platform, ctx) => fireEvacuation.recordConsent(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.caseId as string, body<Record<string, unknown>>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/evacuation-cases/:caseId/consent/withdrawal',
+    description: 'Record that consent was withdrawn. Any disclosure not yet sent is cancelled',
+    schema: { type: 'object', required: ['withdrawnOn', 'note'], properties: { withdrawnOn: { type: 'string', minLength: 10, maxLength: 10 }, note: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => fireEvacuation.withdrawConsent(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.caseId as string, body<Record<string, unknown>>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/evacuation-cases/:caseId/disclosures',
+    description: 'Prepare a disclosure to the fire and rescue authority from the consent in force: only the fields consented to. Nothing is sent',
+    schema: { type: 'object', properties: {  }, additionalProperties: false },
+    handler: (platform, ctx) => fireEvacuation.prepareDisclosure(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.caseId as string),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/evacuation-cases/:caseId/disclosures/:disclosureId/sent',
+    description: 'Record that a person sent a prepared disclosure, when, and by which route the authority chose',
+    schema: { type: 'object', required: ['sentOn', 'channel'], properties: { sentOn: { type: 'string', minLength: 10, maxLength: 10 }, channel: { type: 'string', enum: ['ELECTRONIC', 'SECURE_INFORMATION_BOX'] } }, additionalProperties: false },
+    handler: (platform, ctx) => fireEvacuation.recordDisclosureSent(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.caseId as string, ctx.params.disclosureId as string, body<Record<string, unknown>>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/evacuation-cases/:caseId/close',
+    description: 'Close a case — moved out, no longer relevant, the resident withdrew, or other — with a note. Its record is kept',
+    schema: { type: 'object', required: ['closedOn', 'reason', 'note'], properties: { closedOn: { type: 'string', minLength: 10, maxLength: 10 }, reason: { type: 'string', enum: [...fireEvacuation.EVACUATION_VOCABULARY.closeReasons] }, note: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => fireEvacuation.closeCase(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.caseId as string, body<Record<string, unknown>>(ctx)),
   },
   {
     method: 'GET',

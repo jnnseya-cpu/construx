@@ -227,7 +227,16 @@ export type CapabilityArea =
   // buildings and their Responsible Persons, which outlive any project and are
   // not construction safety (SAFETY_RAMS). Approve is verifying a profile, and
   // the engine refuses it to the person who drafted it.
-  | 'FIRE_SAFETY';
+  | 'FIRE_SAFETY'
+  // Residents whose ability to evacuate is compromised (REP25 regulations 5 to
+  // 12): the offer of a person-centred assessment, its outcome, the measures,
+  // the evacuation statement, the reviews, and consent to tell the fire and
+  // rescue authority. That a resident is in this record at all says something
+  // about their health, so it is its own area, held by the safety and facilities
+  // functions that carry the duty and nobody else (the owner carries every area
+  // by construction). Read only through its own routes, never a generic reader,
+  // the history feed, a device or the assistant.
+  | 'FIRE_RESIDENTS';
 
 export const ROLE_ACCOUNT_LAYER: Record<Role, AccountLayer> = {
   PLATFORM_ADMIN: 'PLATFORM_ADMIN',
@@ -686,6 +695,7 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
   // Safety approves RAMS but has no line of sight into Legal-L4 contract content.
   SAFETY: {
     FIRE_SAFETY: ['R', 'C', 'U', 'A'],
+    FIRE_RESIDENTS: ['R', 'C', 'U', 'A'],
     PROJECT_SETUP: ['R'],
     DESIGN_INFORMATION: ['R'],
     WORKPACKAGES_TASKS: ['R'],
@@ -825,6 +835,7 @@ export const PERMISSION_MATRIX: Record<Role, Matrix> = {
   // FM owns the asset after handover, and cannot reach back into tender baselines.
   FM: {
     FIRE_SAFETY: ['R', 'C', 'U', 'A'],
+    FIRE_RESIDENTS: ['R', 'C', 'U', 'A'],
     PROJECT_SETUP: ['R'],
     HANDOVER_OM: ['R', 'C', 'U', 'A', 'I', 'X'],
     BIM_TWIN: ['R'],

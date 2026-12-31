@@ -51,6 +51,7 @@ const user = (key) => platform.users(seed.tenantId).find((candidate) => candidat
 const fm = user('fm');
 const safety = user('safety');
 const regulator = user('regulator');
+const pm = user('pm');
 
 const server = createGateway(platform);
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -343,6 +344,37 @@ try {
   if (approver.errors.length) fail('no script errors for the approver', approver.errors.join('; '));
   await approver.close();
 
+  // --- Residents whose evacuation is compromised (restricted) ---------------------------
+  await second.page.click('[data-fs-back]');
+  await second.page.click('[data-fs-open]');
+  await second.page.waitForSelector('#fs-cases-h', { timeout: 10_000 });
+  ok('the safety lead, who holds the residents area, sees the restricted case card');
+  await second.page.click('[data-command="fs-case-open"]');
+  await submitForm(second.page, { residentReference: 'HR-4471', identifiedHow: 'SELF_IDENTIFIED' });
+  await second.page.waitForSelector('[aria-label="Open the case for HR-4471"]', { timeout: 10_000 });
+  ok('a case is opened by household and the company’s own reference, with no name and no condition');
+  await second.page.click('[aria-label="Open the case for HR-4471"]');
+  await second.page.waitForSelector('#fs-case-h', { timeout: 10_000 });
+  await second.page.click('[data-command="fs-case-offer"]');
+  await submitForm(second.page, {});
+  await second.page.waitForSelector('[data-command="fs-case-response"]', { timeout: 10_000 });
+  await second.page.click('[data-command="fs-case-consent"]');
+  await second.page.waitForSelector('form.modal', { timeout: 10_000 });
+  for (const value of ['FLAT', 'FLOOR']) await second.page.locator(`form.modal input[name="fields"][value="${value}"]`).check();
+  await second.page.locator('form.modal [name="recipient"]').fill('Avon Fire and Rescue Service');
+  await second.page.locator('form.modal button[type="submit"]').last().click();
+  await second.page.waitForFunction(() => !document.querySelector('form.modal'), null, { timeout: 15_000 });
+  await second.page.waitForSelector('[data-command="fs-case-prepare"]', { timeout: 10_000 });
+  await second.page.click('[data-command="fs-case-prepare"]');
+  await submitForm(second.page, {});
+  await second.page.waitForFunction(() => /Prepared, not sent/.test(document.body.innerText), null, { timeout: 10_000 });
+  const prepared = await second.page.evaluate(() => document.body.innerText);
+  if (/Flat: Flat 12; Floor: 3/.test(prepared) && !/Assistance:/.test(prepared)) ok('a disclosure holds only the fields consented to, and nothing is sent');
+  else fail('a disclosure holds only the consented fields', prepared.slice(0, 600));
+  await audit(second.page, 'fire safety: a resident’s evacuation case', true);
+  await second.page.click('[data-fs-case-back]');
+  await second.page.waitForSelector('#fs-cases-h', { timeout: 10_000 });
+
   await second.page.click('[data-fs-tab="rules"]');
   await second.page.waitForFunction(() => /Action registry/i.test(document.body.innerText), null, { timeout: 10_000 });
   const rules = await text(second.page);
@@ -351,6 +383,17 @@ try {
   await audit(second.page, 'fire safety: rules and action registry');
   if (second.errors.length) fail('no script errors for the safety lead', second.errors.join('; '));
   await second.close();
+
+  // --- A role with fire safety but not the residents area --------------------------------
+  const manager = await as(pm, '[data-fs-open]');
+  const asked = [];
+  manager.page.on('request', (request) => request.url().includes('/evacuation-cases') && asked.push(request.url()));
+  await manager.page.click('[data-fs-open]');
+  await manager.page.waitForSelector('#fs-residents-h', { timeout: 10_000 });
+  if ((await manager.page.locator('#fs-cases-h').count()) === 0 && asked.length === 0 && !/HR-4471/.test(await text(manager.page))) ok('a project manager sees the building but not the restricted cases, and the screen never asks for them');
+  else fail('the cases are hidden from a role without the residents area', asked.join(', '));
+  if (manager.errors.length) fail('no script errors for the project manager', manager.errors.join('; '));
+  await manager.close();
 
   // --- A role without the area -------------------------------------------------------
   const third = await as(regulator, null);

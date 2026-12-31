@@ -56,6 +56,8 @@ export type Scope =
   | 'finance:write'
   | 'firesafety:read'
   | 'firesafety:write'
+  | 'fireresidents:read'
+  | 'fireresidents:write'
   | 'expenses:read'
   | 'expenses:write'
   | 'media:upload'
@@ -99,6 +101,7 @@ const AREA_SCOPES: Record<CapabilityArea, { read: Scope; write: Scope }> = {
   FINANCE: { read: 'finance:read', write: 'finance:write' },
   FINANCE_EXPENSES: { read: 'expenses:read', write: 'expenses:write' },
   FIRE_SAFETY: { read: 'firesafety:read', write: 'firesafety:write' },
+  FIRE_RESIDENTS: { read: 'fireresidents:read', write: 'fireresidents:write' },
 };
 
 const WRITE_CODES = new Set<PermissionCode>(['C', 'U', 'A', 'I', 'G']);

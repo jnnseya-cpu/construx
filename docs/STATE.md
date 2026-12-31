@@ -12853,9 +12853,8 @@ parsing work, not wiring.
   to point it at, which is infrastructure rather than code
 
 - **Fire safety beyond the register, the classifier, the assets, the
-  inspection schedule, faults and residents' instructions** (FS-RIEE v1.0
-  epics E6–E7). REP25 person-centred assessments, evacuation statements,
-  consent and disclosure (regulations 5 to 12), guard enforcement, AI assistance, the floor plans and
+  inspection schedule, faults and residents** (FS-RIEE v1.0 epic E7). Guard
+  enforcement, AI assistance, the floor plans and
   single-page building plan of §6.2, and evidence files on a check or a fault
   are not built. No rule can be published: the review workflow that
   needs a named legal reviewer and a named technical reviewer does not exist,
@@ -45393,6 +45392,12 @@ spec-to-code map in `docs/fire-safety/traceability.csv`.
     PM, QA/QC, BIM and construction manager.
   - All four: project director, safety and FM.
   - None: supplier, regulator and platform operator.
+- **A second capability area, `FIRE_RESIDENTS`** (scopes
+  `fireresidents:read|write`), for residents whose ability to evacuate is
+  compromised. All four codes for the safety and facilities functions; the
+  owner by construction; nobody else — not the project director, executive,
+  enterprise admin, PM, QS or regulator. Every read and write refuses an API
+  key.
 - **The building register, on the company's record** (`domain/firesafety/buildings.ts`).
   A building is registered with its UPRN (unique per company), jurisdiction,
   status and the projects that work on it.
@@ -45423,19 +45428,20 @@ spec-to-code map in `docs/fire-safety/traceability.csv`.
     and labelled advisory.
   - There is no overall score, and the platform never calls a building
     compliant.
-- **The action registry** (`actions.ts`). Every one of the 1,621 event types is
+- **The action registry** (`actions.ts`). Every one of the 1,636 event types is
   classified (the register's own record types are every entity the access
-  table puts in `FIRE_SAFETY`):
+  table puts in `FIRE_SAFETY` or `FIRE_RESIDENTS`):
 
   | Gate | Event types |
   |---|---:|
   | Allow | 1,374 |
   | Allow with action | 145 |
   | Hold candidate | 51 |
-  | Never blocked | 51 |
+  | Never blocked | 66 |
 
   - Reports, incidents, defects, RFIs and remedial records are never blocked,
-    and nor is any fault in fire safety equipment or its report.
+    and nor is any fault in fire safety equipment or its report, or anything
+    done for a resident's evacuation.
   - NCRs, snags and faults may always be raised; closing one is a hold
     candidate.
   - Money is never held.
@@ -45538,7 +45544,38 @@ spec-to-code map in `docs/fire-safety/traceability.csv`.
     Households and provision are `ownRoutesOnly`: no generic reader, history
     feed or the assistant serves them. Ten events, all `aiAllowed: false`. The
     watch reports counts only, never a flat.
-- **The API** (`/v1/fire-safety/*`, forty-two routes) and the **Fire Safety screen**
+- **Residents whose ability to evacuate is compromised** (`evacuation.ts`,
+  REP25 regulations 5 to 12, ADR 0010). Restricted to `FIRE_RESIDENTS`.
+  - A **case** is one resident of a household, known by the company's own
+    reference, never a name. It holds what was done and when: how they were
+    identified; a representative, only on a recognised basis (parental
+    responsibility, a registered lasting or enduring power of attorney, a
+    Court of Protection deputy) a person verified against named evidence; the
+    offer of a person-centred fire risk assessment and the answer; that the
+    assessment was made, by whom, their competence and where the report is
+    kept (not the report); each measure, decided by a person — not reasonable
+    needs the full reasoning, and nothing refuses one for its cost; the
+    evacuation statement, agreed only with the day a copy was given, or not
+    agreed and why; reviews, due twelve months from the first agreed
+    statement (or the assessment) and from each review after.
+  - No diagnosis or condition is held, and the API refuses a field for one.
+  - **Consent and disclosure**: explicit consent field by field (flat, floor,
+    the degree of assistance in plain words, whether a statement exists) and
+    to whom. A disclosure is prepared from the consent in force with only
+    those fields, and recorded as sent by a person, electronically or as a
+    hard copy in the box. Withdrawal cancels anything prepared and not sent;
+    one already sent stays on the record and the screen says to tell the
+    authority. Closing a case cancels anything prepared.
+  - Fifteen events, all `aiAllowed: false`, never blocked. `ownRoutesOnly`:
+    no generic reader, history feed, device cache or the assistant serves a
+    case, and the watch says nothing about one. The area is the one no agent
+    watches, by decision: findings are read on the shared queue, history feed
+    and briefing, and even a count would disclose. The case card carries each
+    case's review state to those who hold the area.
+  - The copilot maps the area to the Fire Safety screen.
+  - **Not done:** a data protection impact assessment of this processing. It
+    is for the company that holds the data, and none has been recorded here.
+- **The API** (`/v1/fire-safety/*`, fifty-eight routes) and the **Fire Safety screen**
   (*Assure* → *Fire Safety*, `frontend/pages/firesafety.js`).
   - Buildings with their verified position.
   - One building: drafts with their classification for the verifier, the
@@ -45549,6 +45586,8 @@ spec-to-code map in `docs/fire-safety/traceability.csv`.
     times in London time and each report's text, approval and sending.
   - What residents are owed: the instructions, each household's provision and
     the evacuation plan.
+  - For those who hold the residents area only: the restricted case card and
+    each case. Others' screens never ask for them.
   - Rules and the action registry.
   - Every write is a form panel.
   - The predicate and fact names come from the API (`LABELS` in
@@ -45593,6 +45632,16 @@ spec-to-code map in `docs/fire-safety/traceability.csv`.
   safety. Fire safety now uses its own `calendarDate` (`record.ts`), which
   requires the date to come back as itself, and its `?asOf=` check does the
   same; the shared helper is left for its owners.
+- `tests/firesafetyevacuation.test.ts` (13): where a case stands, its review
+  clock reset by an early review, a disclosure sent under a consent since
+  withdrawn; the area held by safety, FM and the owner and refused to the PM,
+  QS, project director, executive, enterprise admin and regulator; a
+  representative only on a recognised basis a person verified; measures
+  decided with reasons, not reasonable needing the reasoning; a statement
+  agreed only with the copy given; disclosure of only the consented fields,
+  cancelled on withdrawal, kept once sent; nothing in the history feed or the
+  watch; closing; cross-company isolation; the routes over HTTP, a condition
+  field refused, and no generic reader.
 - `tests/firesafetyinventory.test.ts` (5): every event classified, no
   fire-named entity left unreviewed, every touchpoint's rules exist, money
   never held, and the document equals the code.
@@ -45610,7 +45659,11 @@ spec-to-code map in `docs/fire-safety/traceability.csv`.
   and the restoration report owed; a household recorded, the instructions
   drafted and not offered to their drafter for approval, approved by a second
   person, "not reached" refused without what was tried, the move-in provision
-  recorded; and the rules tab. Ten views are audited, with 0 findings.
+  recorded; the safety lead opening a resident's case by reference, recording
+  the offer and consent to the flat and floor, and preparing a disclosure that
+  holds only those; a project manager seeing the building but not the cases,
+  the screen never asking for them; and the rules tab. Eleven views are
+  audited, with 0 findings.
 - `tools/a11y.mjs` and `tools/screenreader.mjs` were run for the facilities
   manager across 20 screens: nothing found, and nothing a listener would hear
   wrong.

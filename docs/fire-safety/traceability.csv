@@ -25,12 +25,13 @@ R15,Restored after a reported outage: restoration report linked and tracked,BUIL
 C14,No authority channel: manual route; no invented API or receipt,BUILT,backend/src/domain/firesafety/faults.ts,tests/firesafetyfaults.test.ts — C14
 FS22-09/10,"Resident instructions: display, move-in, annual, material change; fire door message",BUILT,backend/src/domain/firesafety/information.ts,tests/firesafetyinformation.test.ts; tools/firesafetywalk.mjs
 REP25-13,Building emergency evacuation plan: versions; supply; box copy; twelve-month review,BUILT,backend/src/domain/firesafety/information.ts draftPlan reviewPlan,tests/firesafetyinformation.test.ts
+REP25-05/12,"Residents whose evacuation is compromised: offer, assessment reference, measures, statement, review, representative, consent and disclosure",BUILT,backend/src/domain/firesafety/evacuation.ts; FIRE_RESIDENTS in identity/roles.ts,tests/firesafetyevacuation.test.ts; tools/firesafetywalk.mjs
 §8,API,"BUILT (register, profiles, dutyholders, assets, checks, schedule, faults and reports, resident instructions, evacuation plan, rules)",backend/src/api/routes.ts /v1/fire-safety/*,tests/firesafety.test.ts — the fire safety routes
 §8,Rule publish workflow,NOT BUILT (deliberately),—,—
 §9,Screen,"BUILT (buildings, assets, checks, schedule, faults and reports, residents and the evacuation plan, rules and action registry)",frontend/pages/firesafety.js,tools/firesafetywalk.mjs
 §10,AI assistance,NOT BUILT,—,—
 §12,RBAC,BUILT,backend/src/identity/roles.ts FIRE_SAFETY,tests/firesafety.test.ts — refusals
-§13 E6–E7,"REP25 person-centred assessments and statements, guard enforcement",NOT BUILT,docs/fire-safety/adr/0006-what-is-deferred.md,—
+§13 E7,"Guard enforcement",NOT BUILT,docs/fire-safety/adr/0006-what-is-deferred.md,—
 C02,New command without registry fails CI,BUILT,tests/firesafetyinventory.test.ts,tests/firesafetyinventory.test.ts
 C12,Payments never held,BUILT,backend/src/domain/firesafety/actions.ts GROUP_DEFAULTS,tests/firesafetyinventory.test.ts
 —,Transmission to any authority,NEVER AUTOMATIC,docs/fire-safety/adr/0004-rules-as-validated-data-all-draft.md,—
