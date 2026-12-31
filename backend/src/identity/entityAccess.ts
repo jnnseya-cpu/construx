@@ -791,6 +791,8 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   // and contractual clearances (`LEGAL_L4` clears the QS and PM, not the people
   // who carry this duty), so none of them is the right lock here.
   FireEvacuationCase: { area: 'FIRE_RESIDENTS', sensitivity: 'INTERNAL', ownRoutesOnly: true },
+  FireRulePublication: { area: 'FIRE_SAFETY', sensitivity: 'INTERNAL' },
+  FireHoldRelease: { area: 'FIRE_SAFETY', sensitivity: 'INTERNAL' },
   Incident: { area: 'SAFETY_RAMS' },
 
   // Field and quality

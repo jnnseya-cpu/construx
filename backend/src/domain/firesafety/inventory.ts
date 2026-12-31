@@ -1,6 +1,7 @@
 import { authorise, type EngineContext } from '../../engines/context.ts';
 import { GATES, GROUP_DEFAULTS, REVIEWED_NO_IMPACT, actionRegistry, registrySummary, type RegistrySummary } from './actions.ts';
 import { LABELS } from './predicates.ts';
+import { publicationView } from './publication.ts';
 import { draftRegistry, type FireRule, type RuleProblem } from './registry.ts';
 
 /**
@@ -19,12 +20,13 @@ export type RulesView = {
   rules: FireRule[];
   problems: RuleProblem[];
   actions: RegistrySummary;
+  publication: ReturnType<typeof publicationView>;
 };
 
 export const ADVISORY_NOTICE =
-  'Every rule here is a draft that no qualified lawyer or fire engineer has reviewed. Nothing on this page is a legal position, holds any action, or sends anything to any authority. Publishing a rule needs a named legal reviewer and a named technical reviewer, and that workflow is not yet built.';
+  'Every rule this build carries is a draft that no qualified lawyer or fire engineer has reviewed for CONSTRUX. A rule holds an action only once your company’s own named legal reviewer and named technical reviewer have signed it and a person has published it. Nothing here is a legal position, and nothing is sent to any authority.';
 
-export function rulesView(ctx: EngineContext): RulesView {
+export function rulesView(ctx: EngineContext, nameOf: (id: string) => string = (id) => id): RulesView {
   authorise(ctx, 'FIRE_SAFETY', 'R');
   const registry = draftRegistry();
   return {
@@ -34,6 +36,7 @@ export function rulesView(ctx: EngineContext): RulesView {
     rules: registry.rules,
     problems: registry.problems,
     actions: registrySummary(),
+    publication: publicationView(ctx, nameOf),
   };
 }
 
@@ -55,7 +58,7 @@ export function renderInventory(): string {
   lines.push('');
   lines.push('**Why the event catalogue is the inventory.** Every mutation in CONSTRUX is a ledger commit, and the ledger accepts only event types from the closed catalogue in `backend/src/goldenthread/eventTypes.ts`. A route, a scheduled job, an import, a mobile sync and an AI tool call all end in the same commit, so classifying the catalogue classifies every mutation path, and a new event type nobody classified fails CI (C02). State held outside the ledger — sessions, rate limits, stored file bytes, the wallet’s in-memory holds — carries no building fact; see ADR 0002.');
   lines.push('');
-  lines.push(`**Guard mode: ${summary.mode}.** No rule is published, so no action is held. The gate column says what a published rule *could* do to the action; until then it is a classification only.`);
+  lines.push(`**Guard mode: ${summary.mode} as delivered.** This build publishes no rule, so out of the box no action is held. A company publishes a rule for itself only through its own named legal reviewer and named technical reviewer and a person who publishes it (ADR 0011); then the rule holds the \`HOLD_CANDIDATE\` steps it is mapped to, on projects linked to the buildings it covers, until a person releases each. The gate column says what a published rule *could* do to the action.`);
   lines.push('');
   lines.push('## Totals');
   lines.push('');

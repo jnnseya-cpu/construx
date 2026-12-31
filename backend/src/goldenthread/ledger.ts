@@ -3,7 +3,7 @@ import { applyPatch, diffState, orderPatch, validatePatch, type PatchOp } from '
 import { ConflictError, DomainError } from '../core/errors.ts';
 import { ulid } from '../core/ids.ts';
 import { assertValid, type Schema } from '../core/validate.ts';
-import { lookupEventType } from './eventTypes.ts';
+import { lookupEventType, type EventTypeDefinition } from './eventTypes.ts';
 import type { ActorRef, EntityRef, EventSource, GoldenThreadEvent, AIEventBlock, PolicyBlock } from './types.ts';
 import type { Journal } from './journal.ts';
 
@@ -24,6 +24,9 @@ export type EntityRecord = {
   lastEventId: string;
   version: number;
 };
+
+/** See `addCommitGuard`. */
+export type CommitGuard = (input: CommitInput, definition: EventTypeDefinition, existing: EntityRecord | undefined) => void;
 
 export type CommitInput = {
   tenantId: string;
@@ -214,6 +217,7 @@ export class GoldenThreadLedger {
    */
   readonly #streamVersions = new Map<string, number>();
   readonly #subscribers: LedgerSubscriber[] = [];
+  readonly #guards: CommitGuard[] = [];
   /** eventId de-duplication — replayed sync batches must be idempotent. */
   readonly #seenEventIds = new Set<string>();
   /**
@@ -259,6 +263,15 @@ export class GoldenThreadLedger {
 
   subscribe(subscriber: LedgerSubscriber): void {
     this.#subscribers.push(subscriber);
+  }
+
+  /**
+   * A check every new commit passes before anything is stored, after the
+   * ledger's own validation. A guard refuses by throwing. It never sees a
+   * replayed event: `restore` re-applies the record as it was written.
+   */
+  addCommitGuard(guard: CommitGuard): void {
+    this.#guards.push(guard);
   }
 
   /**
@@ -316,6 +329,8 @@ export class GoldenThreadLedger {
     if (existing && (definition.action === 'CREATE')) {
       throw new ConflictError(`${input.entity.refType} ${input.entity.refId} already exists`, 'ENTITY_EXISTS');
     }
+
+    for (const guard of this.#guards) guard(input, definition, existing);
 
     const beforeState = existing ? existing.state : undefined;
     const beforeHash = existing ? existing.stateHash : EMPTY_STATE_HASH;

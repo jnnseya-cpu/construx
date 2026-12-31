@@ -247,6 +247,7 @@ import * as fireAssets from '../domain/firesafety/assets.ts';
 import * as fireFaults from '../domain/firesafety/faults.ts';
 import * as fireEvacuation from '../domain/firesafety/evacuation.ts';
 import * as fireInformation from '../domain/firesafety/information.ts';
+import * as firePublication from '../domain/firesafety/publication.ts';
 import * as fireBuildings from '../domain/firesafety/buildings.ts';
 import * as fireInventory from '../domain/firesafety/inventory.ts';
 import * as imsRegisters from '../domain/ims/registers.ts';
@@ -38952,8 +38953,83 @@ export const ROUTES: Route[] = [
     method: 'GET',
     pattern: '/v1/fire-safety/rules',
     readOnly: true,
-    description: 'The fire safety rule set this build carries — every rule a draft that no qualified person has reviewed, with its provision and source — and the action registry that classifies every way the platform changes a record for fire impact',
-    handler: (platform, ctx) => fireInventory.rulesView(fireContext(platform, ctx)),
+    description: 'The fire safety rule set this build carries — every rule a draft that no qualified person has reviewed, with its provision and source — the action registry that classifies every way the platform changes a record for fire impact, and the rules this company has proposed, signed, published or withdrawn, with the steps released',
+    handler: (platform, ctx) => fireInventory.rulesView(fireContext(platform, ctx), contractNames(platform, ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/rules/publications',
+    description: 'Propose a draft rule for publication by this company — at the version and rule set this build carries, for all its buildings or named ones, with the reason. Two named reviewers sign before a person publishes it',
+    schema: {
+      type: 'object',
+      required: ['ruleKey', 'scope', 'rationale'],
+      properties: {
+        ruleKey: { type: 'string', minLength: 3, maxLength: 40 },
+        scope: { type: 'string', enum: ['ALL', 'NAMED'] },
+        buildingIds: { type: 'array', maxItems: 200, items: { type: 'string', minLength: 1, maxLength: 40 } },
+        rationale: { type: 'string', minLength: 20, maxLength: 2000 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => firePublication.proposeRule(fireContext(platform, ctx), body<Record<string, unknown>>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/rules/publications/:publicationId/legal-review',
+    description: 'Sign the legal review of a proposed rule, stating your qualification: approve, or refuse with reasons. Not the proposer, not the technical reviewer',
+    schema: {
+      type: 'object',
+      required: ['qualification', 'decision', 'note', 'attestation'],
+      properties: { qualification: { type: 'string', minLength: 10, maxLength: 300 }, decision: { type: 'string', enum: ['APPROVE', 'REFUSE'] }, note: { type: 'string', minLength: 5, maxLength: 2000 }, attestation: { type: 'boolean' } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => firePublication.signRule(fireContext(platform, ctx), ctx.params.publicationId as string, 'LEGAL', body<Record<string, unknown>>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/rules/publications/:publicationId/technical-review',
+    description: 'Sign the technical review of a proposed rule, stating your qualification: approve, or refuse with reasons. Not the proposer, not the legal reviewer',
+    schema: {
+      type: 'object',
+      required: ['qualification', 'decision', 'note', 'attestation'],
+      properties: { qualification: { type: 'string', minLength: 10, maxLength: 300 }, decision: { type: 'string', enum: ['APPROVE', 'REFUSE'] }, note: { type: 'string', minLength: 5, maxLength: 2000 }, attestation: { type: 'boolean' } },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => firePublication.signRule(fireContext(platform, ctx), ctx.params.publicationId as string, 'TECHNICAL', body<Record<string, unknown>>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/rules/publications/:publicationId/publish',
+    description: 'Publish a rule both reviewers signed. From then it holds the steps it is mapped to on projects linked to the buildings it covers, until a person releases each',
+    schema: { type: 'object', required: ['attestation'], properties: { attestation: { type: 'boolean' } }, additionalProperties: false },
+    handler: (platform, ctx) => firePublication.publishRule(fireContext(platform, ctx), ctx.params.publicationId as string, body<Record<string, unknown>>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/rules/publications/:publicationId/withdraw',
+    description: 'Withdraw a proposed or published rule, with the reason. Anything it held is released at once',
+    schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 10, maxLength: 2000 } }, additionalProperties: false },
+    handler: (platform, ctx) => firePublication.withdrawRule(fireContext(platform, ctx), ctx.params.publicationId as string, body<Record<string, unknown>>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/holds/releases',
+    description: 'Release one step a published rule holds, on one project, for one rule — and one record where it exists — naming the evidence checked. Used once',
+    schema: {
+      type: 'object',
+      required: ['projectId', 'eventType', 'ruleKey', 'evidence', 'statement', 'attestation'],
+      properties: {
+        projectId: { type: 'string', minLength: 1, maxLength: 80 },
+        eventType: { type: 'string', minLength: 3, maxLength: 80 },
+        ruleKey: { type: 'string', minLength: 3, maxLength: 40 },
+        refId: { type: 'string', maxLength: 80 },
+        evidence: { type: 'string', minLength: 5, maxLength: 500 },
+        statement: { type: 'string', minLength: 20, maxLength: 2000 },
+        attestation: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => firePublication.releaseHold(fireContext(platform, ctx), body<Record<string, unknown>>(ctx)),
   },
   // ------------------------------------------------------------------ integrated management system
   {

@@ -55,6 +55,7 @@ import type { AcuContext, EngineContext } from './engines/context.ts';
 import { activePasses, membershipInForce, membershipsOfUser, type ProjectMembership } from './domain/membership.ts';
 import { scopedLedger } from './identity/packagescope.ts';
 import { resolveAcu, type AcuResolution } from './billing/sponsorship.ts';
+import { fireSafetyHoldGuard } from './domain/firesafety/hold.ts';
 import { GoldenThreadLedger } from './goldenthread/ledger.ts';
 import type { PostgresLedgerStore } from './goldenthread/pgstore.ts';
 import type { EventSource } from './goldenthread/types.ts';
@@ -415,6 +416,9 @@ export class Platform {
     qualifiedTrust = new QualifiedTrust(),
   ) {
     this.orchestrator = orchestrator;
+    // A step a company's published fire safety rule holds is refused here,
+    // whichever path commits it. Inert until a company publishes a rule.
+    this.ledger.addCommitGuard(fireSafetyHoldGuard(this.ledger));
     // A company owner's own clearance grants, read from this platform's ledger
     // on every routed AI call. They only ever raise what the server allows.
     this.orchestrator.useClearanceGrants((tenantId, provider) => grantedClearance(this.ledger, tenantId, provider));

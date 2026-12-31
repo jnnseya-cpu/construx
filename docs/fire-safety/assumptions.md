@@ -164,3 +164,21 @@ They are listed so the review knows exactly what to check.
     A company that wants a narrower circle uses custom roles.
 42. **No data protection impact assessment has been done** for this
     processing. It is for the company that holds the data.
+
+## Publishing a rule and the hold
+
+43. **The company's reviewers, not the platform's.** CONSTRUX publishes no
+    rule. A company that publishes one does so through people it names as its
+    legal and technical reviewers; the platform records their stated
+    qualification and does not verify it.
+44. **What a published rule holds.** Only an approval the action registry
+    classes as a hold candidate and maps to that rule, on a project linked to
+    a building the publication covers. The rule's workflow and evidence text
+    is a requirement for the person releasing, not a predicate the machine
+    evaluates.
+45. **Release.** Used once. A release for a step that creates its record (so
+    has no reference yet) lapses at the end of the London day it was given.
+46. **A changed rule set.** Signatures attach to the content hash of the rule
+    set as read. A build that ships a changed rule file leaves a proposal
+    unsignable; a rule already published stays published until withdrawn,
+    and the screen shows the hash each was signed against.

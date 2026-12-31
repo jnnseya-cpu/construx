@@ -5,6 +5,7 @@ import { can, draw, state } from '../app.js';
 import { assetCommands, assetsCard, assetView, scheduleCard } from './fireassets.js';
 import { assetFaultsCard, faultCommands, faultsCard, faultView } from './firefaults.js';
 import { caseCommands, casesCard, caseView, mayReadCases } from './fireevacuation.js';
+import { publicationCard, publicationCommands, publishedKeys } from './firepublication.js';
 import { residentsCard, residentsCommands } from './fireresidents.js';
 
 /**
@@ -263,6 +264,7 @@ function buildingView(detail, assets, schedule, faults, residents, cases) {
 function rulesCard(view) {
   const byCategory = {};
   for (const rule of view.rules) (byCategory[rule.category] ??= []).push(rule);
+  const published = publishedKeys(view);
   return html`<section class="card" style="margin-bottom:14px" aria-labelledby="fs-rules-h">
       <h2 id="fs-rules-h">Rule set</h2>
       ${notice(view.notice, 'warn')}
@@ -273,7 +275,7 @@ function rulesCard(view) {
           ${table({
             headers: ['Rule', 'Provision', 'Decided by', 'Timing', 'Triggers'],
             rows: rules.map((rule) => [
-              html`<b>${rule.key}</b> ${badge('draft', 'info')}`,
+              html`<b>${rule.key}</b> ${published.has(rule.key) ? badge('published by your company', 'warn') : badge('draft', 'info')}`,
               rule.sourceUrl ? html`<a href="${rule.sourceUrl}" target="_blank" rel="noopener noreferrer">${rule.provision}</a>` : rule.provision,
               decidedBy(rule.applies),
               rule.deadline ? humanise(rule.deadline.type).toLowerCase() + (rule.deadline.period ? ` (${rule.deadline.period})` : '') : '—',
@@ -284,7 +286,9 @@ function rulesCard(view) {
     </section>
     <section class="card" style="margin-bottom:14px" aria-labelledby="fs-actions-h">
       <h2 id="fs-actions-h">Action registry</h2>
-      <p class="metric-sub">Every way the platform changes a record — ${view.actions.total} event types — classified for fire impact. Guard mode: <b>${humanise(view.actions.mode).toLowerCase()}</b>. No rule is published, so nothing is held; the gate says what a published rule could do to the action.</p>
+      <p class="metric-sub">Every way the platform changes a record — ${view.actions.total} event types — classified for fire impact. Guard mode for your company: <b>${view.publication.mode === 'ENFORCING' ? 'enforcing' : 'shadow'}</b>. ${
+        view.publication.mode === 'ENFORCING' ? 'A rule your company published holds the approvals it is mapped to, on linked projects, until a person releases each.' : 'No rule is published, so nothing is held.'
+      } The gate says what a published rule could do to the action.</p>
       <div class="metrics" style="display:flex;gap:12px;flex-wrap:wrap;margin:10px 0">
         ${Object.entries(view.actions.byGate).map(([gate, count]) => metric({ label: humanise(gate), value: String(count) }))}
       </div>
@@ -456,12 +460,13 @@ export async function firesafety(root) {
   let fault = null;
   let residents = null;
   let cases = null;
+  let rules = null;
   let evacuationCase = null;
   try {
     if (tab === 'rules') {
-      const view = await api.get('/v1/fire-safety/rules');
-      labels = view.labels;
-      body = rulesCard(view);
+      rules = await api.get('/v1/fire-safety/rules');
+      labels = rules.labels;
+      body = html`${publicationCard(rules)}${rulesCard(rules)}`;
     } else if (selected && selectedCase) {
       evacuationCase = await api.get(`/v1/fire-safety/buildings/${encodeURIComponent(selected)}/evacuation-cases/${encodeURIComponent(selectedCase)}`);
       body = html`${notice(evacuationCase.notice, 'warn')}${caseView(evacuationCase)}`;
@@ -505,7 +510,7 @@ export async function firesafety(root) {
   render(root, html`${head}${body}`);
 
   const building = detail?.building ?? asset?.building ?? fault?.building ?? evacuationCase?.building;
-  const COMMANDS = { ...commands(detail), ...assetCommands({ building, assets, asset: fault ? null : asset }), ...faultCommands({ building, fault, asset: fault ? null : asset }), ...residentsCommands({ building: detail?.building, residents }), ...caseCommands({ building, cases, households: residents?.information.households, detail: evacuationCase }) };
+  const COMMANDS = { ...commands(detail), ...assetCommands({ building, assets, asset: fault ? null : asset }), ...faultCommands({ building, fault, asset: fault ? null : asset }), ...residentsCommands({ building: detail?.building, residents }), ...caseCommands({ building, cases, households: residents?.information.households, detail: evacuationCase }), ...publicationCommands(rules) };
   root.addEventListener('click', async (event) => {
     const tabButton = event.target.closest('[data-fs-tab]');
     if (tabButton) {

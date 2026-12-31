@@ -6,22 +6,22 @@ This is FS-RIEE §0’s integration inventory: every way CONSTRUX can change a r
 
 **Why the event catalogue is the inventory.** Every mutation in CONSTRUX is a ledger commit, and the ledger accepts only event types from the closed catalogue in `backend/src/goldenthread/eventTypes.ts`. A route, a scheduled job, an import, a mobile sync and an AI tool call all end in the same commit, so classifying the catalogue classifies every mutation path, and a new event type nobody classified fails CI (C02). State held outside the ledger — sessions, rate limits, stored file bytes, the wallet’s in-memory holds — carries no building fact; see ADR 0002.
 
-**Guard mode: SHADOW.** No rule is published, so no action is held. The gate column says what a published rule *could* do to the action; until then it is a classification only.
+**Guard mode: SHADOW as delivered.** This build publishes no rule, so out of the box no action is held. A company publishes a rule for itself only through its own named legal reviewer and named technical reviewer and a person who publishes it (ADR 0011); then the rule holds the `HOLD_CANDIDATE` steps it is mapped to, on projects linked to the buildings it covers, until a person releases each. The gate column says what a published rule *could* do to the action.
 
 ## Totals
 
-1636 event types.
+1642 event types.
 
 | Gate | Event types | Meaning |
 |---|---:|---|
 | ALLOW | 1374 | Routine work with no bearing on a building’s fire safety |
-| ALLOW_WITH_ACTION | 145 | Always recorded; may start fire safety follow-up |
+| ALLOW_WITH_ACTION | 151 | Always recorded; may start fire safety follow-up |
 | HOLD_CANDIDATE | 51 | Approval of a fire-critical step; the only kind of transition a published rule may hold |
 | NEVER_BLOCKED | 66 | Reports, incidents, defects, emergency and remedial work: never held by any fire safety rule |
 
 | How the gate was decided | Event types |
 |---|---:|
-| The fire safety register’s own records | 51 |
+| The fire safety register’s own records | 57 |
 | Touchpoint (FS-RIEE §5), by entity | 211 |
 | Reviewed one by one: no fire impact, with the reason | 98 |
 | Group default: no fire impact, with the group’s reason | 1276 |

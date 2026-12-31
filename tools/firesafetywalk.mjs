@@ -52,6 +52,7 @@ const fm = user('fm');
 const safety = user('safety');
 const regulator = user('regulator');
 const pm = user('pm');
+const owner = user('owner');
 
 const server = createGateway(platform);
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -383,6 +384,53 @@ try {
   await audit(second.page, 'fire safety: rules and action registry');
   if (second.errors.length) fail('no script errors for the safety lead', second.errors.join('; '));
   await second.close();
+
+  // --- Publishing a rule: proposer, two reviewers, a person who publishes --------------
+  const proposer = await as(fm, '[data-fs-tab="rules"]');
+  await proposer.page.click('[data-fs-tab="rules"]');
+  await proposer.page.waitForSelector('[data-command="fs-rule-propose"]', { timeout: 10_000 });
+  await proposer.page.click('[data-command="fs-rule-propose"]');
+  await submitForm(proposer.page, { ruleKey: 'CT-FIRE-03', scope: 'ALL', rationale: 'Our procurement checks fire-rated products before an order is approved' });
+  await proposer.page.waitForSelector('[aria-label="Withdraw CT-FIRE-03"]', { timeout: 10_000 });
+  if ((await proposer.page.locator('[aria-label="Sign the legal review of CT-FIRE-03"], [aria-label="Sign the technical review of CT-FIRE-03"]').count()) === 0) ok('a rule is proposed, and its proposer is not offered either review');
+  else fail('the proposer is not offered a review');
+  await proposer.close();
+
+  const legal = await as(safety, '[data-fs-tab="rules"]');
+  await legal.page.click('[data-fs-tab="rules"]');
+  await legal.page.waitForSelector('[aria-label="Sign the legal review of CT-FIRE-03"]', { timeout: 10_000 });
+  await legal.page.click('[aria-label="Sign the legal review of CT-FIRE-03"]');
+  await fillForm(legal.page, { qualification: 'Solicitor, regulatory practice', decision: 'APPROVE', note: 'Read against the provision' });
+  const reviewUnattested = await legal.page
+    .waitForFunction(() => /Confirm the statement/i.test(document.querySelector('form.modal')?.innerText ?? ''), null, { timeout: 10_000 })
+    .then(() => true, () => false);
+  if (reviewUnattested) ok('a review is refused without the attestation, and the form stays open');
+  else fail('a review without the attestation is refused');
+  await legal.page.locator('form.modal [name="attestation"]').check();
+  await legal.page.locator('form.modal button[type="submit"]').last().click();
+  await legal.page.waitForFunction(() => !document.querySelector('form.modal'), null, { timeout: 15_000 });
+  await legal.page.waitForFunction(() => !document.querySelector('[aria-label="Sign the technical review of CT-FIRE-03"]') && /approved/.test(document.body.innerText), null, { timeout: 10_000 });
+  ok('the legal reviewer signs, and is then not offered the technical review');
+  if (legal.errors.length) fail('no script errors for the legal reviewer', legal.errors.join('; '));
+  await legal.close();
+
+  const engineer = await as(owner, '[data-fs-tab="rules"]');
+  await engineer.page.click('[data-fs-tab="rules"]');
+  await engineer.page.waitForSelector('[aria-label="Sign the technical review of CT-FIRE-03"]', { timeout: 10_000 });
+  await engineer.page.click('[aria-label="Sign the technical review of CT-FIRE-03"]');
+  await submitForm(engineer.page, { qualification: 'Chartered fire engineer', decision: 'APPROVE', note: 'Workflow and evidence are proportionate', attestation: true });
+  await engineer.page.waitForSelector('[aria-label="Publish CT-FIRE-03"]', { timeout: 10_000 });
+  if (/shadow/i.test(await engineer.page.locator('#fs-publication-h').innerText())) ok('both signatures do not publish it: the company is still in shadow');
+  else fail('the second signature does not publish the rule');
+  await engineer.page.click('[aria-label="Publish CT-FIRE-03"]');
+  await submitForm(engineer.page, { attestation: true });
+  await engineer.page.waitForFunction(() => /enforcing/i.test(document.querySelector('#fs-publication-h')?.innerText ?? '') && /published by your company/i.test(document.body.innerText), null, { timeout: 10_000 });
+  ok('a person publishes it; the company is enforcing and the rule reads as published');
+  if ((await engineer.page.locator('[data-command="fs-hold-release"]').count()) === 0 && /No project is linked to a building/.test(await engineer.page.evaluate(() => document.body.innerText))) ok('with no project linked to a building, the screen says a published rule holds nothing yet');
+  else fail('the empty release state says why nothing is held');
+  await audit(engineer.page, 'fire safety: a published rule');
+  if (engineer.errors.length) fail('no script errors for the technical reviewer', engineer.errors.join('; '));
+  await engineer.close();
 
   // --- A role with fire safety but not the residents area --------------------------------
   const manager = await as(pm, '[data-fs-open]');

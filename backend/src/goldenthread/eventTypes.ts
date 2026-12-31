@@ -2246,6 +2246,14 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('FIRE_EVACUATION_DISCLOSURE_PREPARED', 'FireEvacuationCase', 'UPDATE', 'RISK_SAFETY'),
   def('FIRE_EVACUATION_DISCLOSURE_SENT', 'FireEvacuationCase', 'UPDATE', 'RISK_SAFETY'),
   def('FIRE_EVACUATION_CASE_CLOSED', 'FireEvacuationCase', 'UPDATE', 'RISK_SAFETY'),
+  // A rule the company publishes through a named legal and a named technical
+  // reviewer, and a step it holds released by a person (`publication.ts`).
+  def('FIRE_RULE_PROPOSED', 'FireRulePublication', 'CREATE', 'RISK_SAFETY'),
+  def('FIRE_RULE_LEGAL_REVIEWED', 'FireRulePublication', 'APPROVE', 'RISK_SAFETY'),
+  def('FIRE_RULE_TECHNICAL_REVIEWED', 'FireRulePublication', 'APPROVE', 'RISK_SAFETY'),
+  def('FIRE_RULE_PUBLISHED', 'FireRulePublication', 'APPROVE', 'RISK_SAFETY'),
+  def('FIRE_RULE_WITHDRAWN', 'FireRulePublication', 'UPDATE', 'RISK_SAFETY'),
+  def('FIRE_HOLD_RELEASED', 'FireHoldRelease', 'CREATE', 'RISK_SAFETY'),
   def('INCIDENT_RECORDED', 'Incident', 'CREATE', 'RISK_SAFETY', { requiresEvidence: true }),
   def('SAFETY_FORECAST_PRODUCED', 'SafetyForecast', 'AI_EXECUTE', 'RISK_SAFETY', { aiAllowed: true }),
   def('COMPETENCY_RECORDED', 'Competency', 'CREATE', 'RISK_SAFETY', { requiresEvidence: true }),

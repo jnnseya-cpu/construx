@@ -31,7 +31,7 @@ REP25-05/12,"Residents whose evacuation is compromised: offer, assessment refere
 §9,Screen,"BUILT (buildings, assets, checks, schedule, faults and reports, residents and the evacuation plan, rules and action registry)",frontend/pages/firesafety.js,tools/firesafetywalk.mjs
 §10,AI assistance,NOT BUILT,—,—
 §12,RBAC,BUILT,backend/src/identity/roles.ts FIRE_SAFETY,tests/firesafety.test.ts — refusals
-§13 E7,"Guard enforcement",NOT BUILT,docs/fire-safety/adr/0006-what-is-deferred.md,—
+§12.4 / §13 E7,"Rule publication through named legal and technical reviewers; the hold on HOLD_CANDIDATE steps; scoped release",BUILT,backend/src/domain/firesafety/publication.ts; backend/src/domain/firesafety/hold.ts; GoldenThreadLedger.addCommitGuard,tests/firesafetypublication.test.ts; tools/firesafetywalk.mjs
 C02,New command without registry fails CI,BUILT,tests/firesafetyinventory.test.ts,tests/firesafetyinventory.test.ts
 C12,Payments never held,BUILT,backend/src/domain/firesafety/actions.ts GROUP_DEFAULTS,tests/firesafetyinventory.test.ts
 —,Transmission to any authority,NEVER AUTOMATIC,docs/fire-safety/adr/0004-rules-as-validated-data-all-draft.md,—
