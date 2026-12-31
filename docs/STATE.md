@@ -45646,8 +45646,18 @@ spec-to-code map in `docs/fire-safety/traceability.csv`.
     and briefing, and even a count would disclose. The case card carries each
     case's review state to those who hold the area.
   - The copilot maps the area to the Fire Safety screen.
-  - **Not done:** a data protection impact assessment of this processing. It
-    is for the company that holds the data, and none has been recorded here.
+  - **A data protection impact assessment, drafted, not approved**
+    (`docs/fire-safety/dpia-evacuation-cases.md`). The facts are taken from the
+    code: what a case holds, who can reach it, and that nothing is sent by the
+    platform. The lawful basis, the Article 9 condition, retention and the
+    residual risk are left blank for the company that holds the data, which
+    signs it. Nobody qualified in data protection law has reviewed it.
+  - **Not built: erasing a resident's case.** Platform erasure replaces a
+    user's identity, and residents are not users. The content of a case stays
+    on the append-only record and its backups. The assessment names this as
+    the first decision for the company.
+  - The measure form says to describe what is done, not the resident's
+    condition, and to give no name.
 - **The API** (`/v1/fire-safety/*`, sixty-seven routes) and the **Fire Safety screen**
   (*Assure* → *Fire Safety*, `frontend/pages/firesafety.js`).
   - Buildings with their verified position.
@@ -45699,12 +45709,13 @@ spec-to-code map in `docs/fire-safety/traceability.csv`.
   supply and twelve-month review; the watch's counts naming no flat;
   cross-company isolation; the route over HTTP, a name refused, and no generic
   reader serving a household.
-- **Recorded, not fixed.** The shared `isoDate` in
-  `domain/commercialrisk/common.ts` accepts 30 February, because `Date.parse`
-  rolls it into March, and it is used by about 190 call sites outside fire
-  safety. Fire safety now uses its own `calendarDate` (`record.ts`), which
-  requires the date to come back as itself, and its `?asOf=` check does the
-  same; the shared helper is left for its owners.
+- **Fixed: the shared `isoDate` accepted 30 February.** In
+  `domain/commercialrisk/common.ts`, `Date.parse` rolled it into March, and
+  the helper is used by about 190 call sites. It now requires the date to come
+  back as itself, with the message "A real date, YYYY-MM-DD". Fire safety's own
+  copy (`calendarDate`) and the `?asOf=` check now call it, so there is one
+  date check. `tests/isodate.test.ts` (3): real dates, 29 February in a leap
+  year, impossible dates and wrong formats.
 - `tests/firesafetyassist.test.ts` (7): written by hand with nothing sent or
   charged until a provider is cleared; facts kept only with a quote in the
   document and a value the quote gives, a paraphrase of an injected line not
@@ -45714,12 +45725,12 @@ spec-to-code map in `docs/fire-safety/traceability.csv`.
   quote from the document; an answer with nothing usable rejected; a decision
   once, a rejection with its reason; refused to a reader, an API key, a short
   document and an unknown task; and the routes over HTTP.
-- **Recorded, not fixed.** `tools/commercialriskwalk.mjs` (CI, `browser`)
-  works out "six months ago" with `setUTCMonth`, which on the 29th to 31st of a
-  month rolls into the next one (31 December gives 1 July), so its
-  termination-exposure step fails on those days: it failed on `c73d9655`,
-  run on 31 December, and passed on the commits before. The test's date, not
-  the engine; left for its owners.
+- **Fixed (test only): the commercial-risk walk failed on the 29th to 31st.**
+  `tools/commercialriskwalk.mjs` (CI, `browser`) worked out "six months ago"
+  with `setUTCMonth`, which turns 31 December into 1 July. Its
+  termination-exposure step failed on `c73d9655` and `e1a069c0`, both run on
+  31 December. It now takes the same day six months back, or the last day of
+  that month where it is shorter. The walk passes on 31 December.
 - `tests/firesafetyevacuation.test.ts` (13): where a case stands, its review
   clock reset by an early review, a disclosure sent under a consent since
   withdrawn; the area held by safety, FM and the owner and refused to the PM,

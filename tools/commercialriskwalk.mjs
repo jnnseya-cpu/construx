@@ -179,8 +179,12 @@ try {
   const hirer = await as(director, 'control', '[data-termination-panel]');
   await hirer.page.click('[data-closeout="obligation"]');
   const sixMonthsAgo = (() => {
-    const at = new Date();
-    at.setUTCMonth(at.getUTCMonth() - 6);
+    // The same day six months back, or the last day of that month where it is
+    // shorter: setUTCMonth alone turns 31 December into 1 July.
+    const now = new Date();
+    const at = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 6, 1));
+    const lastDay = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() + 1, 0)).getUTCDate();
+    at.setUTCDate(Math.min(now.getUTCDate(), lastDay));
     return at.toISOString().slice(0, 10);
   })();
   await submitForm(hirer.page, { supplier: 'Tower Crane Hire Ltd', description: 'Two tower cranes on a fixed 24-month hire', mode: 'PRINCIPAL', monthly: '25000', startsOn: sixMonthsAgo, termMonths: '24', coverage: '100000', coverageBasis: 'Clause 90.4: the client pays demobilisation only' });

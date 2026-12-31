@@ -46,16 +46,3 @@ export function companyRecords<T>(ctx: EngineContext, refType: string): Array<T 
     .filter((record) => record.tenantId === ctx.tenantId)
     .map((record) => ({ ...(record.state as unknown as T), version: record.version }));
 }
-
-/**
- * A real calendar date, YYYY-MM-DD. The shared `isoDate` lets `Date.parse` roll
- * 30 February into March; a date on the fire safety record has to come back as
- * itself.
- */
-export function calendarDate(value: unknown, field: string): string {
-  const parsed = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? Date.parse(`${value}T00:00:00Z`) : Number.NaN;
-  if (Number.isNaN(parsed) || new Date(parsed).toISOString().slice(0, 10) !== value) {
-    throw new DomainError('FIELD_INVALID', `${field}: a real date, YYYY-MM-DD`, 422, [{ field, message: 'A real date, YYYY-MM-DD' }]);
-  }
-  return value as string;
-}

@@ -1,12 +1,12 @@
 import { ConflictError, ForbiddenError, NotFoundError } from '../../core/errors.ts';
 import { ulid } from '../../core/ids.ts';
 import type { EngineContext } from '../../engines/context.ts';
-import { invalid, oneOf, optionalText, personOnly, text } from '../commercialrisk/common.ts';
+import { invalid, isoDate, oneOf, optionalText, personOnly, text } from '../commercialrisk/common.ts';
 import { buildingOf } from './buildings.ts';
 import type { FireHousehold } from './information.ts';
 import { ADVISORY_NOTICE } from './inventory.ts';
 import { londonDate } from './predicates.ts';
-import { calendarDate, commit, companyRecords, guard as areaGuard, now } from './record.ts';
+import { commit, companyRecords, guard as areaGuard, now } from './record.ts';
 import { addMonths, daysBetween } from './schedule.ts';
 
 /**
@@ -205,7 +205,7 @@ function guard(ctx: EngineContext, code: 'R' | 'C' | 'U' | 'A', what: string): v
 }
 
 function pastDate(value: unknown, field: string, today = londonDate()): string {
-  const date = calendarDate(value, field);
+  const date = isoDate(value, field);
   if (date > today) invalid(field, 'This has to have happened: it cannot be in the future');
   return date;
 }

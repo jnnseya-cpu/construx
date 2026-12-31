@@ -1,11 +1,11 @@
 import { ConflictError, DomainError, ForbiddenError, NotFoundError } from '../../core/errors.ts';
 import { ulid } from '../../core/ids.ts';
 import type { EngineContext } from '../../engines/context.ts';
-import { invalid, oneOf, optionalText, personOnly, text } from '../commercialrisk/common.ts';
+import { invalid, isoDate, oneOf, optionalText, personOnly, text } from '../commercialrisk/common.ts';
 import { buildingOf, currentPosition, type ProfilePosition } from './buildings.ts';
 import { ADVISORY_NOTICE } from './inventory.ts';
 import { londonDate } from './predicates.ts';
-import { calendarDate, commit, companyRecords, guard, now } from './record.ts';
+import { commit, companyRecords, guard, now } from './record.ts';
 import { CHECK_UNDERTAKEN, INSPECTION_RESULTS, itemSchedule, LOCAL_TIMEZONE, REGIME_KEYS, REGIMES, type InspectionResult, type ItemSchedule, type ItemState, type RegimeKey } from './schedule.ts';
 
 /**
@@ -389,7 +389,7 @@ function scheduleItem(asset: FireAsset, regime: RegimeKey, inspections: FireInsp
  */
 export function buildingSchedule(ctx: EngineContext, buildingId: string, asOf = londonDate()): ScheduleView {
   guard(ctx, 'R');
-  return scheduleOf(ctx, buildingId, calendarDate(asOf, 'asOf'));
+  return scheduleOf(ctx, buildingId, isoDate(asOf, 'asOf'));
 }
 
 /** The schedule without the caller's permission check: for the register watch, which reads the company record directly. */
@@ -568,7 +568,7 @@ export function removeAsset(ctx: EngineContext, buildingId: string, assetId: str
   personOnly(ctx, 'Removing a fire safety asset');
   const { version: _version, ...asset } = assetOf(ctx, buildingId, assetId);
   if (asset.status !== 'IN_SERVICE') throw new ConflictError('This asset is already removed from service', 'FIRE_ASSET_REMOVED');
-  const removedOn = calendarDate(input.removedOn, 'removedOn');
+  const removedOn = isoDate(input.removedOn, 'removedOn');
   if (removedOn > londonDate()) invalid('removedOn', 'An asset is removed on a day that has happened');
   const removed: FireAsset = { ...asset, status: 'REMOVED', removedOn, removedReason: text(input.reason, 'reason', 5, 1000), amendedBy: ctx.auth.actorId, amendedAt: now() };
   const { version } = commit(ctx, { eventType: 'FIRE_ASSET_REMOVED', refType: 'FireAsset', refId: assetId, state: removed });
@@ -615,7 +615,7 @@ export function recordInspection(ctx: EngineContext, buildingId: string, assetId
   personOnly(ctx, 'A fire safety check');
   const asset = assetOf(ctx, buildingId, assetId);
   if (asset.status !== 'IN_SERVICE') throw new ConflictError('This asset has been removed from service', 'FIRE_ASSET_REMOVED');
-  const performedOn = calendarDate(input.performedOn, 'performedOn');
+  const performedOn = isoDate(input.performedOn, 'performedOn');
   if (performedOn > londonDate()) invalid('performedOn', 'A check is recorded on the day it was actually made, which cannot be in the future');
   const result = oneOf(input.result, 'result', INSPECTION_RESULTS);
   const door = asset.kind === 'FIRE_DOOR';
@@ -674,7 +674,7 @@ export function reviewBestEndeavours(ctx: EngineContext, buildingId: string, ass
   if (regimeOf(asset) !== 'ANNUAL_FLAT_DOOR') {
     throw new DomainError('FIRE_BEST_ENDEAVOURS_FLAT_ONLY', 'Best endeavours answers only for a flat entrance door. Every other check is owed whether or not access is easy.', 422);
   }
-  const reviewedOn = calendarDate(input.reviewedOn, 'reviewedOn');
+  const reviewedOn = isoDate(input.reviewedOn, 'reviewedOn');
   if (reviewedOn > londonDate()) invalid('reviewedOn', 'A review is recorded on the day it was made');
   const inspections = inspectionsOf(ctx, buildingId).filter((inspection) => inspection.assetId === assetId);
   const lastCheck = inspections.filter((inspection) => CHECK_UNDERTAKEN.has(inspection.result)).sort(byNewest)[0];

@@ -58,11 +58,14 @@ export function percent(value: unknown, field: string, maximum = 1000): number {
   return value;
 }
 
+/**
+ * A calendar date, YYYY-MM-DD, that exists. `Date.parse` alone accepts 30
+ * February and rolls it into March, so the date must come back as itself.
+ */
 export function isoDate(value: unknown, field: string): string {
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(`${value}T00:00:00Z`))) {
-    invalid(field, 'A date, YYYY-MM-DD');
-  }
-  return value;
+  const parsed = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? Date.parse(`${value}T00:00:00Z`) : Number.NaN;
+  if (Number.isNaN(parsed) || new Date(parsed).toISOString().slice(0, 10) !== value) invalid(field, 'A real date, YYYY-MM-DD');
+  return value as string;
 }
 
 export function oneOf<T extends string>(value: unknown, field: string, allowed: readonly T[]): T {

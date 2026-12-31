@@ -1,12 +1,12 @@
 import { ConflictError, ForbiddenError, NotFoundError } from '../../core/errors.ts';
 import { ulid } from '../../core/ids.ts';
 import type { EngineContext } from '../../engines/context.ts';
-import { invalid, oneOf, optionalText, personOnly, text } from '../commercialrisk/common.ts';
+import { invalid, isoDate, oneOf, optionalText, personOnly, text } from '../commercialrisk/common.ts';
 import { ruleApplicability, type FireAsset, type RegimeApplicability } from './assets.ts';
 import { buildingOf, currentPosition } from './buildings.ts';
 import { ADVISORY_NOTICE } from './inventory.ts';
 import { londonDate } from './predicates.ts';
-import { calendarDate, commit, companyRecord, companyRecords, guard, now } from './record.ts';
+import { commit, companyRecord, companyRecords, guard, now } from './record.ts';
 import { addMonths, commencementPeriod, daysBetween, FS22_ANNUAL_ANCHOR, type AnnualPeriod } from './schedule.ts';
 
 /**
@@ -144,7 +144,7 @@ export type FireEvacuationPlan = {
 
 /** A real calendar date, not after today on the London calendar. */
 function pastDate(value: unknown, field: string, today = londonDate()): string {
-  const date = calendarDate(value, field);
+  const date = isoDate(value, field);
   if (date > today) invalid(field, 'This has to have happened: it cannot be in the future');
   return date;
 }

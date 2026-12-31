@@ -245,6 +245,7 @@ import * as imsAudits from '../domain/ims/audits.ts';
 import * as imsActions from '../domain/ims/actions.ts';
 import * as fireAssets from '../domain/firesafety/assets.ts';
 import * as fireFaults from '../domain/firesafety/faults.ts';
+import { isoDate } from '../domain/commercialrisk/common.ts';
 import * as fireAssist from '../domain/firesafety/assist.ts';
 import * as fireEvacuation from '../domain/firesafety/evacuation.ts';
 import * as fireInformation from '../domain/firesafety/information.ts';
@@ -1077,12 +1078,7 @@ function fireContext(platform: Platform, ctx: RequestContext) {
 function fireAsOf(ctx: RequestContext): string | undefined {
   const asOf = ctx.query.get('asOf');
   if (asOf === null || asOf === '') return undefined;
-  // `Date.parse` rolls 30 February over into March, so the date has to come back as itself.
-  const parsed = /^\d{4}-\d{2}-\d{2}$/.test(asOf) ? Date.parse(`${asOf}T00:00:00Z`) : Number.NaN;
-  if (Number.isNaN(parsed) || new Date(parsed).toISOString().slice(0, 10) !== asOf) {
-    throw new DomainError('FIELD_INVALID', 'asOf: a real date, YYYY-MM-DD', 422, [{ field: 'asOf', message: 'A date, YYYY-MM-DD' }]);
-  }
-  return asOf;
+  return isoDate(asOf, 'asOf');
 }
 
 function tenantContext(platform: Platform, ctx: RequestContext) {

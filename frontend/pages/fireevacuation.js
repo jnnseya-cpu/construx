@@ -237,7 +237,7 @@ export function caseCommands({ building, cases, households, detail }) {
     }),
     'fs-case-measure': () => ({
       title: 'Add a measure',
-      intent: 'A measure considered after the assessment and the discussion of it.',
+      intent: 'A measure considered after the assessment and the discussion of it. Describe what is done, not the resident’s condition, and give no name.',
       path: `/v1/fire-safety/buildings/${building.buildingId}/evacuation-cases/${c.caseId}/measures`,
       submitLabel: 'Add',
       fields: [{ name: 'description', label: 'The measure', type: 'textarea', rows: 2 }],

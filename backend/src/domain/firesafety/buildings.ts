@@ -1,10 +1,10 @@
 import { ConflictError, DomainError, ForbiddenError, NotFoundError } from '../../core/errors.ts';
 import { ulid } from '../../core/ids.ts';
 import type { EngineContext } from '../../engines/context.ts';
-import { invalid, oneOf, optionalText, personOnly, text } from '../commercialrisk/common.ts';
+import { invalid, isoDate, oneOf, optionalText, personOnly, text } from '../commercialrisk/common.ts';
 import { evaluateRules, type Applicability } from './applicability.ts';
 import { ADVISORY_NOTICE } from './inventory.ts';
-import { calendarDate, commit, companyRecord, guard, now } from './record.ts';
+import { commit, companyRecord, guard, now } from './record.ts';
 import { checkFacts, classify, DUTY_SCOPES, FactError, JURISDICTIONS, londonDate, type BuildingFacts, type Classification, type DutyScope, type Jurisdiction, LABELS } from './predicates.ts';
 
 /**
@@ -493,7 +493,7 @@ export function assignDutyholder(ctx: EngineContext, buildingId: string, input: 
     basis: text(input.basis, 'basis', 10, 2000),
     ukAddress: optionalText(input.ukAddress, 'ukAddress', 500) ?? null,
     contact: optionalText(input.contact, 'contact', 300) ?? null,
-    effectiveFrom: calendarDate(input.effectiveFrom, 'effectiveFrom'),
+    effectiveFrom: isoDate(input.effectiveFrom, 'effectiveFrom'),
     endedOn: null,
     endReason: null,
     recordedBy: ctx.auth.actorId,
@@ -512,7 +512,7 @@ export function endDutyholder(ctx: EngineContext, buildingId: string, assignment
   const current = record?.state as unknown as FireDutyholder | undefined;
   if (!record || record.tenantId !== ctx.tenantId || current?.buildingId !== buildingId) throw new NotFoundError('No such dutyholder assignment on this building');
   if (current.endedOn !== null) throw new ConflictError(`This assignment already ended on ${current.endedOn}`, 'FIRE_DUTYHOLDER_ENDED');
-  const endedOn = calendarDate(input.endedOn, 'endedOn');
+  const endedOn = isoDate(input.endedOn, 'endedOn');
   if (endedOn < current.effectiveFrom) invalid('endedOn', `Not before the assignment began, ${current.effectiveFrom}`);
   const ended: FireDutyholder = { ...current, endedOn, endReason: text(input.reason, 'reason', 5, 1000), endedBy: ctx.auth.actorId };
   const { version } = commit(ctx, { eventType: 'FIRE_DUTYHOLDER_ENDED', refType: 'FireDutyholder', refId: assignmentId, state: ended });
