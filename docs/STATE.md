@@ -12854,8 +12854,10 @@ parsing work, not wiring.
 
 - **Fire safety beyond the register, the classifier, the assets, the
   inspection schedule, faults, residents, rule publication and the hold**.
-  AI assistance, the floor plans and single-page building plan of §6.2, and
-  evidence files on a check or a fault are not built. No rule is published by
+  The floor plans and single-page building plan of §6.2, evidence files on a
+  check or a fault, and AI drafting of a report or a resident's text are not
+  built; the assistant proposes profile facts and assets from a pasted
+  document only. No rule is published by
   the platform; a company publishes one for itself only through its own named
   legal and technical reviewers, and the hold is inert until it does. A
   published rule's workflow and evidence text is shown to the person
@@ -45430,14 +45432,14 @@ spec-to-code map in `docs/fire-safety/traceability.csv`.
     and labelled advisory.
   - There is no overall score, and the platform never calls a building
     compliant.
-- **The action registry** (`actions.ts`). Every one of the 1,642 event types is
+- **The action registry** (`actions.ts`). Every one of the 1,644 event types is
   classified (the register's own record types are every entity the access
   table puts in `FIRE_SAFETY` or `FIRE_RESIDENTS`):
 
   | Gate | Event types |
   |---|---:|
   | Allow | 1,374 |
-  | Allow with action | 151 |
+  | Allow with action | 153 |
   | Hold candidate | 51 |
   | Never blocked | 66 |
 
@@ -45449,6 +45451,18 @@ spec-to-code map in `docs/fire-safety/traceability.csv`.
   - Money is never held.
   - Mode: shadow as delivered — the platform publishes no rule. A company
     that publishes one is enforcing for itself (below).
+- **The assistant** (`assist.ts`, ADR 0012). A person who may record on the
+  register pastes a building document and asks for the profile facts or the
+  assets it states. Every item comes back with the words it rests on and is
+  dropped unless those words are in the document as pasted; a height or a
+  count must be in its quote, an asset's reference must be in its quote, and
+  anything outside the vocabulary is dropped, with the reason kept. Nothing is
+  written to a profile or the register: the person types what they accept and
+  says what became of the proposal (used, or rejected with a reason). Runs
+  are `SAFETY_L2`, so the pasted text goes only to a provider the company has
+  cleared for safety material; with none, an empty wallet or a provider down,
+  the run is written by hand and nothing is charged. Only the pasted text and
+  the vocabulary are sent — no resident or case record. API keys are refused.
 - **Publishing a rule, and the hold** (`publication.ts`, `hold.ts`, ADR 0011).
   - A person with fire safety approval proposes a rule at the version and
     rule set (content hash) this build carries, for every building of the
@@ -45604,7 +45618,7 @@ spec-to-code map in `docs/fire-safety/traceability.csv`.
   - The copilot maps the area to the Fire Safety screen.
   - **Not done:** a data protection impact assessment of this processing. It
     is for the company that holds the data, and none has been recorded here.
-- **The API** (`/v1/fire-safety/*`, sixty-four routes) and the **Fire Safety screen**
+- **The API** (`/v1/fire-safety/*`, sixty-seven routes) and the **Fire Safety screen**
   (*Assure* → *Fire Safety*, `frontend/pages/firesafety.js`).
   - Buildings with their verified position.
   - One building: drafts with their classification for the verifier, the
@@ -45661,6 +45675,21 @@ spec-to-code map in `docs/fire-safety/traceability.csv`.
   safety. Fire safety now uses its own `calendarDate` (`record.ts`), which
   requires the date to come back as itself, and its `?asOf=` check does the
   same; the shared helper is left for its owners.
+- `tests/firesafetyassist.test.ts` (7): written by hand with nothing sent or
+  charged until a provider is cleared; facts kept only with a quote in the
+  document and a value the quote gives, a paraphrase of an injected line not
+  a quote, duplicates and unknown facts dropped, charged to the wallet, only
+  the document sent, nothing written to a profile; heights and counts the
+  quote does not give dropped; assets kept only with their reference in a
+  quote from the document; an answer with nothing usable rejected; a decision
+  once, a rejection with its reason; refused to a reader, an API key, a short
+  document and an unknown task; and the routes over HTTP.
+- **Recorded, not fixed.** `tools/commercialriskwalk.mjs` (CI, `browser`)
+  works out "six months ago" with `setUTCMonth`, which on the 29th to 31st of a
+  month rolls into the next one (31 December gives 1 July), so its
+  termination-exposure step fails on those days: it failed on `c73d9655`,
+  run on 31 December, and passed on the commits before. The test's date, not
+  the engine; left for its owners.
 - `tests/firesafetyevacuation.test.ts` (13): where a case stands, its review
   clock reset by an early review, a disclosure sent under a consent since
   withdrawn; the area held by safety, FM and the owner and refused to the PM,
@@ -45708,7 +45737,9 @@ spec-to-code map in `docs/fire-safety/traceability.csv`.
   attestation, the legal reviewer then not offered the technical review, the
   company still in shadow after both signatures, published by a person and
   enforcing, and the screen saying a published rule holds nothing while no
-  project is linked. Twelve views are audited, with 0 findings.
+  project is linked; and the assistant saying no provider is cleared, a
+  document too short refused in the form, and a request written by hand with
+  nothing to decide. Thirteen views are audited, with 0 findings.
 - `tools/a11y.mjs` and `tools/screenreader.mjs` were run for the facilities
   manager across 20 screens: nothing found, and nothing a listener would hear
   wrong.

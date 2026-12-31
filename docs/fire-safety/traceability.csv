@@ -29,7 +29,7 @@ REP25-05/12,"Residents whose evacuation is compromised: offer, assessment refere
 §8,API,"BUILT (register, profiles, dutyholders, assets, checks, schedule, faults and reports, resident instructions, evacuation plan, rules)",backend/src/api/routes.ts /v1/fire-safety/*,tests/firesafety.test.ts — the fire safety routes
 §8,Rule publish workflow,NOT BUILT (deliberately),—,—
 §9,Screen,"BUILT (buildings, assets, checks, schedule, faults and reports, residents and the evacuation plan, rules and action registry)",frontend/pages/firesafety.js,tools/firesafetywalk.mjs
-§10,AI assistance,NOT BUILT,—,—
+§10,"AI assistance: profile facts and assets proposed from a pasted document, each quoting it; nothing recorded by the assistant",BUILT (extraction only),backend/src/domain/firesafety/assist.ts; frontend/pages/fireassist.js,tests/firesafetyassist.test.ts; tools/firesafetywalk.mjs
 §12,RBAC,BUILT,backend/src/identity/roles.ts FIRE_SAFETY,tests/firesafety.test.ts — refusals
 §12.4 / §13 E7,"Rule publication through named legal and technical reviewers; the hold on HOLD_CANDIDATE steps; scoped release",BUILT,backend/src/domain/firesafety/publication.ts; backend/src/domain/firesafety/hold.ts; GoldenThreadLedger.addCommitGuard,tests/firesafetypublication.test.ts; tools/firesafetywalk.mjs
 C02,New command without registry fails CI,BUILT,tests/firesafetyinventory.test.ts,tests/firesafetyinventory.test.ts

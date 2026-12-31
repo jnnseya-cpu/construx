@@ -793,6 +793,10 @@ export const ENTITY_ACCESS: Record<string, EntityClassification> = {
   FireEvacuationCase: { area: 'FIRE_RESIDENTS', sensitivity: 'INTERNAL', ownRoutesOnly: true },
   FireRulePublication: { area: 'FIRE_SAFETY', sensitivity: 'INTERNAL' },
   FireHoldRelease: { area: 'FIRE_SAFETY', sensitivity: 'INTERNAL' },
+  // SAFETY_L2, not INTERNAL: the run carries a pasted building document, and an
+  // AI provider receives that only once the company has cleared it for safety
+  // material (sensitivity.ts). SAFETY_L2 narrows no reader.
+  FireAssistRun: { area: 'FIRE_SAFETY', sensitivity: 'SAFETY_L2' },
   Incident: { area: 'SAFETY_RAMS' },
 
   // Field and quality

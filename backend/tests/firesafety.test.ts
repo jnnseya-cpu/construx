@@ -425,7 +425,7 @@ describe('the building register', () => {
   it('writes nothing an agent could have authored: every fire safety event is human-only', async () => {
     const { EVENT_TYPES } = await import('../src/goldenthread/eventTypes.ts');
     const own = EVENT_TYPES.filter((definition) => definition.code.startsWith('FIRE_'));
-    assert.equal(own.length, 57);
+    assert.equal(own.length, 59);
     assert.ok(own.every((definition) => definition.aiAllowed === false));
   });
 });

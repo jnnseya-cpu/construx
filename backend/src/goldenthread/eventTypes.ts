@@ -2254,6 +2254,9 @@ export const EVENT_TYPES: EventTypeDefinition[] = [
   def('FIRE_RULE_PUBLISHED', 'FireRulePublication', 'APPROVE', 'RISK_SAFETY'),
   def('FIRE_RULE_WITHDRAWN', 'FireRulePublication', 'UPDATE', 'RISK_SAFETY'),
   def('FIRE_HOLD_RELEASED', 'FireHoldRelease', 'CREATE', 'RISK_SAFETY'),
+  // The assistant's proposals from a pasted document, and what a person made of them.
+  def('FIRE_ASSIST_RUN_RECORDED', 'FireAssistRun', 'CREATE', 'RISK_SAFETY'),
+  def('FIRE_ASSIST_PROPOSAL_DECIDED', 'FireAssistRun', 'UPDATE', 'RISK_SAFETY'),
   def('INCIDENT_RECORDED', 'Incident', 'CREATE', 'RISK_SAFETY', { requiresEvidence: true }),
   def('SAFETY_FORECAST_PRODUCED', 'SafetyForecast', 'AI_EXECUTE', 'RISK_SAFETY', { aiAllowed: true }),
   def('COMPETENCY_RECORDED', 'Competency', 'CREATE', 'RISK_SAFETY', { requiresEvidence: true }),

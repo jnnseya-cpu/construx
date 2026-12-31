@@ -2,6 +2,7 @@ import { api } from '../lib/api.js';
 import { command } from '../lib/command.js';
 import { badge, date, html, humanise, metric, notice, raw, render, table } from '../lib/ui.js';
 import { can, draw, state } from '../app.js';
+import { assistCard, assistCommands } from './fireassist.js';
 import { assetCommands, assetsCard, assetView, scheduleCard } from './fireassets.js';
 import { assetFaultsCard, faultCommands, faultsCard, faultView } from './firefaults.js';
 import { caseCommands, casesCard, caseView, mayReadCases } from './fireevacuation.js';
@@ -227,7 +228,7 @@ function historyCard(detail) {
   </section>`;
 }
 
-function buildingView(detail, assets, schedule, faults, residents, cases) {
+function buildingView(detail, assets, schedule, faults, residents, cases, assistant) {
   const b = detail.building;
   return html`
     <p><button class="btn ghost sm" data-fs-back>← All buildings</button></p>
@@ -256,6 +257,7 @@ function buildingView(detail, assets, schedule, faults, residents, cases) {
     ${assetsCard(assets)}
     ${residentsCard(residents)}
     ${cases ? casesCard(cases) : ''}
+    ${assistCard(assistant, labels)}
     ${historyCard(detail)}`;
 }
 
@@ -462,6 +464,7 @@ export async function firesafety(root) {
   let cases = null;
   let rules = null;
   let evacuationCase = null;
+  let assistant = null;
   try {
     if (tab === 'rules') {
       rules = await api.get('/v1/fire-safety/rules');
@@ -484,7 +487,7 @@ export async function firesafety(root) {
       const id = encodeURIComponent(selected);
       let schedule;
       let faults;
-      [detail, assets, schedule, faults, residents, cases] = await Promise.all([
+      [detail, assets, schedule, faults, residents, cases, assistant] = await Promise.all([
         api.get(`/v1/fire-safety/buildings/${id}`),
         api.get(`/v1/fire-safety/buildings/${id}/assets`),
         api.get(`/v1/fire-safety/buildings/${id}/schedule`),
@@ -492,9 +495,10 @@ export async function firesafety(root) {
         api.get(`/v1/fire-safety/buildings/${id}/residents`),
         // Restricted: asked for only by those who hold the residents area.
         mayReadCases() ? api.get(`/v1/fire-safety/buildings/${id}/evacuation-cases`) : null,
+        api.get(`/v1/fire-safety/buildings/${id}/assist`),
       ]);
       labels = detail.labels;
-      body = html`${notice(detail.notice, 'warn')}${buildingView(detail, assets, schedule, faults, residents, cases)}`;
+      body = html`${notice(detail.notice, 'warn')}${buildingView(detail, assets, schedule, faults, residents, cases, assistant)}`;
     } else {
       const view = await api.get('/v1/fire-safety/buildings');
       labels = view.labels;
@@ -510,7 +514,7 @@ export async function firesafety(root) {
   render(root, html`${head}${body}`);
 
   const building = detail?.building ?? asset?.building ?? fault?.building ?? evacuationCase?.building;
-  const COMMANDS = { ...commands(detail), ...assetCommands({ building, assets, asset: fault ? null : asset }), ...faultCommands({ building, fault, asset: fault ? null : asset }), ...residentsCommands({ building: detail?.building, residents }), ...caseCommands({ building, cases, households: residents?.information.households, detail: evacuationCase }), ...publicationCommands(rules) };
+  const COMMANDS = { ...commands(detail), ...assetCommands({ building, assets, asset: fault ? null : asset }), ...faultCommands({ building, fault, asset: fault ? null : asset }), ...residentsCommands({ building: detail?.building, residents }), ...caseCommands({ building, cases, households: residents?.information.households, detail: evacuationCase }), ...publicationCommands(rules), ...assistCommands({ building: detail?.building, view: assistant }) };
   root.addEventListener('click', async (event) => {
     const tabButton = event.target.closest('[data-fs-tab]');
     if (tabButton) {

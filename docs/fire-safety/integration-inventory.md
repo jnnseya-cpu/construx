@@ -10,18 +10,18 @@ This is FS-RIEE §0’s integration inventory: every way CONSTRUX can change a r
 
 ## Totals
 
-1642 event types.
+1644 event types.
 
 | Gate | Event types | Meaning |
 |---|---:|---|
 | ALLOW | 1374 | Routine work with no bearing on a building’s fire safety |
-| ALLOW_WITH_ACTION | 151 | Always recorded; may start fire safety follow-up |
+| ALLOW_WITH_ACTION | 153 | Always recorded; may start fire safety follow-up |
 | HOLD_CANDIDATE | 51 | Approval of a fire-critical step; the only kind of transition a published rule may hold |
 | NEVER_BLOCKED | 66 | Reports, incidents, defects, emergency and remedial work: never held by any fire safety rule |
 
 | How the gate was decided | Event types |
 |---|---:|
-| The fire safety register’s own records | 57 |
+| The fire safety register’s own records | 59 |
 | Touchpoint (FS-RIEE §5), by entity | 211 |
 | Reviewed one by one: no fire impact, with the reason | 98 |
 | Group default: no fire impact, with the group’s reason | 1276 |

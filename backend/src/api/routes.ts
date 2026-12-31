@@ -245,6 +245,7 @@ import * as imsAudits from '../domain/ims/audits.ts';
 import * as imsActions from '../domain/ims/actions.ts';
 import * as fireAssets from '../domain/firesafety/assets.ts';
 import * as fireFaults from '../domain/firesafety/faults.ts';
+import * as fireAssist from '../domain/firesafety/assist.ts';
 import * as fireEvacuation from '../domain/firesafety/evacuation.ts';
 import * as fireInformation from '../domain/firesafety/information.ts';
 import * as firePublication from '../domain/firesafety/publication.ts';
@@ -38948,6 +38949,40 @@ export const ROUTES: Route[] = [
     description: 'Close a case — moved out, no longer relevant, the resident withdrew, or other — with a note. Its record is kept',
     schema: { type: 'object', required: ['closedOn', 'reason', 'note'], properties: { closedOn: { type: 'string', minLength: 10, maxLength: 10 }, reason: { type: 'string', enum: [...fireEvacuation.EVACUATION_VOCABULARY.closeReasons] }, note: { type: 'string', minLength: 5, maxLength: 1000 } }, additionalProperties: false },
     handler: (platform, ctx) => fireEvacuation.closeCase(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.caseId as string, body<Record<string, unknown>>(ctx)),
+  },
+  {
+    method: 'GET',
+    pattern: '/v1/fire-safety/buildings/:buildingId/assist',
+    readOnly: true,
+    description: 'The fire safety assistant for a building: what it proposes from a document, what a run would cost against the provider the company has cleared, and every run with its proposals, the quote each rests on and what a person made of them',
+    handler: (platform, ctx) => {
+      const fire = fireContext(platform, ctx);
+      const buildingId = ctx.params.buildingId as string;
+      return { tasks: fireAssist.FIRE_ASSIST_TASKS, estimate: fireAssist.assistEstimate(fire), runs: fireAssist.assistRuns(fire, buildingId) };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/assist',
+    description: 'Ask the assistant to read a pasted building document and propose profile facts or assets, each quoting the document. Nothing is recorded on the profile or the register: a person types what they accept. Charged to the wallet; written by hand with no charge where no model is cleared',
+    schema: {
+      type: 'object',
+      required: ['task', 'sourceName', 'source'],
+      properties: {
+        task: { type: 'string', enum: Object.keys(fireAssist.FIRE_ASSIST_TASKS) },
+        sourceName: { type: 'string', minLength: 2, maxLength: 200 },
+        source: { type: 'string', minLength: 40, maxLength: 20000 },
+      },
+      additionalProperties: false,
+    },
+    handler: (platform, ctx) => fireAssist.requestProposal(fireContext(platform, ctx), ctx.params.buildingId as string, body<Record<string, unknown>>(ctx)),
+  },
+  {
+    method: 'POST',
+    pattern: '/v1/fire-safety/buildings/:buildingId/assist/:runId/decision',
+    description: 'Say what became of the assistant’s proposals: used, having typed them in yourself, or rejected with the reason',
+    schema: { type: 'object', required: ['decision', 'note'], properties: { decision: { type: 'string', enum: ['USED', 'REJECTED'] }, note: { type: 'string', minLength: 1, maxLength: 1000 } }, additionalProperties: false },
+    handler: (platform, ctx) => fireAssist.decideProposal(fireContext(platform, ctx), ctx.params.buildingId as string, ctx.params.runId as string, body<Record<string, unknown>>(ctx)),
   },
   {
     method: 'GET',

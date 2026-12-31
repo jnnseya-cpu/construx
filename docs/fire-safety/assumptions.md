@@ -182,3 +182,13 @@ They are listed so the review knows exactly what to check.
     set as read. A build that ships a changed rule file leaves a proposal
     unsignable; a rule already published stays published until withdrawn,
     and the screen shows the hash each was signed against.
+
+## The assistant
+
+47. **A quote is the test.** The assistant's proposal is kept only where the
+    words it cites are in the pasted document. That proves the words exist, not
+    that the document is current or right: the person who types the fact
+    answers for it, and a second person verifies the profile.
+48. **Safety material.** A pasted building document is treated as `SAFETY_L2`:
+    sent only to a provider the company's owner has cleared for it. The screen
+    asks for no resident information, and none is sent from the record.

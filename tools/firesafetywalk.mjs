@@ -343,6 +343,28 @@ try {
   ok('the move-in provision is recorded; the annual one is still owed, separately');
   await audit(approver.page, 'fire safety: residents and their instructions', true);
   if (approver.errors.length) fail('no script errors for the approver', approver.errors.join('; '));
+  // --- The assistant, with no provider cleared ----------------------------------------
+  await approver.page.waitForSelector('#fs-assist-h', { timeout: 10_000 });
+  if (/No AI provider is cleared for safety material/i.test(await approver.page.evaluate(() => document.body.innerText))) ok('the assistant says no provider is cleared before anybody asks');
+  else fail('the assistant says no provider is cleared');
+  await approver.page.click('[data-command="fs-assist-ask"]');
+  await fillForm(approver.page, { task: 'PROFILE_FACTS', sourceName: 'FRA', source: 'Too short' });
+  const tooShort = await approver.page
+    .waitForFunction(() => document.querySelector('form.modal') && /source|at least/i.test(document.querySelector('form.modal').innerText), null, { timeout: 10_000 })
+    .then(() => true, () => false);
+  if (tooShort) ok('a document too short to read is refused, and the form stays open');
+  else fail('a document too short is refused in the form');
+  await approver.page.locator('form.modal [name="sourceName"]').fill('Fire risk assessment, rev B, March 2026');
+  await approver.page.locator('form.modal [name="source"]').fill('The building contains 64 flats over 9 storeys. The top storey is at 26.4 m. The evacuation strategy is stay put.');
+  await approver.page.locator('form.modal button[type="submit"]').last().click();
+  await approver.page.waitForFunction(() => !document.querySelector('form.modal'), null, { timeout: 15_000 });
+  await approver.page.waitForFunction(() => /Written by hand/i.test(document.querySelector('[aria-labelledby="fs-assist-h"]')?.innerText ?? ''), null, { timeout: 10_000 }).then(
+    () => ok('with no provider cleared the request is written by hand, recorded, and nothing proposed'),
+    () => fail('the request is recorded as written by hand'),
+  );
+  if ((await approver.page.locator('[data-command="fs-assist-decide"]').count()) === 0) ok('nothing to decide when nothing was proposed');
+  else fail('no decision is offered on a run with nothing proposed');
+  await audit(approver.page, 'fire safety: the assistant', true);
   await approver.close();
 
   // --- Residents whose evacuation is compromised (restricted) ---------------------------

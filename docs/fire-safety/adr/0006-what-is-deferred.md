@@ -17,7 +17,9 @@ Deferred, in the order they depend on each other:
 4. **Guard enforcement** (E7) — **built**, see ADR 0011: a company publishes a
    rule through its own named legal and technical reviewers, and only then does
    it hold the steps it is mapped to.
-5. **AI assistance** — extraction and drafting for a person to confirm; never a
-   verification and never a determination.
+5. **AI assistance** — extraction is **built** (ADR 0012): profile facts and
+   assets proposed from a pasted document, each quoting it, for a person to
+   type. Drafting a report or a resident's text is not; never a verification
+   and never a determination.
 
 Never: automatic transmission to any authority.
