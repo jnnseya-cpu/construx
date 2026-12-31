@@ -398,7 +398,7 @@ export function industries(): string {
           title: 'Building',
           tag: 'Residential · commercial · industrial · public',
           body:
-            'Fit-out and superstructure packages, design responsibility matrices, and the Building Safety Regulator as a first-class read-only identity with a seat that costs nothing — a regulator holds an oversight relationship, not a customer one.',
+            'Fit-out and superstructure packages, design responsibility matrices, and the Building Safety Regulator as a first-class read-only identity with a seat that costs nothing — a regulator holds an oversight relationship, not a customer one. Once occupied, a residential building’s fire safety register: the statutory predicates on verified facts, fire doors, lifts and equipment on their schedules, faults on their 24-hour clock and what residents are owed.',
         },
         {
           title: 'Civil and infrastructure',
@@ -1206,7 +1206,7 @@ function legal(meta: { title: string; description: string; path: string; updated
  */
 const UPDATED = {
   terms: '28 December 2026',
-  privacy: '28 December 2026',
+  privacy: '31 December 2026',
   policies: '28 December 2026',
 } as const;
 
@@ -1347,6 +1347,16 @@ export function privacy(): string {
       reference and verification. The company decides what is entered and is the controller of it. We hold it on the
       company's behalf, behind the same permissions as everything else, and it is sent to HMRC only when a named person
       at the company files a return.
+    </p>
+    <p>
+      A company that keeps a building's fire safety register here holds, for its residents, a flat and the dates they
+      moved in and out — no name. Where a resident's ability to evacuate is compromised, the company may open a
+      personal evacuation case: a reference the company chooses, who represents the resident where somebody does, the
+      assessment and the measures, and what the resident consented to share. That can be
+      information about their health, which is special category data. The company is the controller of it and
+      decides what is entered; we hold it on its behalf under a permission of its own, never on a device, never read by
+      an agent and never sent to an AI provider, and it is shared with a fire and rescue service only where the
+      company records that it did so, under the resident's consent — the platform sends nothing itself.
     </p>
     <p>
       Security records accumulate against an identity because they are what protects it: the devices a sign-in has

@@ -45375,6 +45375,36 @@ later. On 28 December the seeded record's low point was week 3, so the test
 failed while the product was right. The payment is now in week 1, which lowers
 every close, and the test asserts the lowest close falls by exactly £40,000.
 
+**31 December: fire safety on the public site.** Fire safety was built and
+advertised nowhere. Now:
+- **Home page**, a section `#fire-safety` with six behaviours: the register
+  and schedules (the count of asset kinds read from `ASSET_KINDS`), a fault on
+  its 24-hour clock for the lifts and equipment the condition reaches,
+  residents' instructions, evacuation cases behind their own permission, rules
+  that hold nothing until the company's own reviewers sign them, and the
+  assistant that must quote the document. The predicate count is read from
+  `PREDICATES`. Its foot says what is not claimed — no rule reviewed for
+  CONSTRUX by a qualified lawyer or fire engineer, no legal position, no
+  building made compliant, nothing sent to any authority — and that it is part
+  of the platform, not an add-on.
+- **Industries**, the Building card names the register once a building is
+  occupied.
+- **Privacy Policy** (updated 31 December 2026): a household is a flat and its
+  dates, with no name; an evacuation case can hold information about health,
+  which is special category data, with the company as controller; held under
+  its own permission, never on a device, never read by an agent or sent to an
+  AI provider; shared with a fire and rescue service only where the company
+  records it did so under the resident's consent, the platform sending nothing.
+- **Newsletter** entry `firesafety` (`/app/firesafety`, for safety, FM and the
+  owner) and a marketing topic, "A fire safety register for occupied
+  residential buildings".
+- **Two notes** (31 December): *A fire safety rule that holds nothing until you
+  sign it* and *An assistant that has to quote the fire risk assessment*.
+- `tests/sitefacts.test.ts` (+4) holds the counts, the not-claimed foot, the
+  privacy disclosure, the entries, and forbids, across every fire safety text
+  on the site, a claim of compliance, of regulator approval or recognition, or
+  of submitting to an authority.
+
 ### Fire safety — the register, the predicates, the draft rules, the assets, the schedule, faults and residents (FS-RIEE v1.0)
 
 Built from the CONSTRUX Fire Safety Implementation Specification and its

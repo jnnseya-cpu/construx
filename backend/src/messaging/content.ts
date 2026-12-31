@@ -164,6 +164,15 @@ export const FEATURES: Feature[] = [
     roles: ['OWNER', 'QS'],
   },
   {
+    id: 'firesafety',
+    title: 'A building’s fire safety register, on facts two people checked',
+    blurb:
+      'Whether FSA 2021, FS22 and REP25 reach a building is worked out from facts one person drafts and another verifies, and an unverified fact gives “unknown”, never “no”. Fire doors, lifts and equipment on their inspection schedules, faults on their 24-hour clock, and what residents are owed. Every rule is a draft until your own reviewers sign it, and nothing is sent to any authority.',
+    path: '/app/firesafety',
+    cta: 'Open Fire Safety',
+    roles: ['SAFETY', 'FM', 'OWNER'],
+  },
+  {
     id: 'billing',
     title: 'AI spend you can see before it is spent',
     blurb:

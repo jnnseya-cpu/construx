@@ -507,6 +507,46 @@ export const POSTS: Post[] = [
       'Each reader was fixed, and each has a test that fails on the old arithmetic: a commitment still to pay is counted once, in the cash forecast, in the liabilities lens and in cost to complete. The budget position now says in its own type that its buckets are disjoint, so the next reader is told rather than left to guess.',
     ],
   },
+  {
+    slug: 'a-fire-safety-rule-that-holds-nothing-until-you-sign-it',
+    title: 'A fire safety rule that holds nothing until you sign it',
+    standfirst:
+      'Software that blocks a fire-critical approval is making a legal call. So every rule this platform carries is a draft, and holds nothing until the company’s own legal and technical reviewers have signed it.',
+    metaDescription:
+      'Every fire safety rule CONSTRUX carries is a draft. It holds an approval only once your own legal and technical reviewers sign it and a person publishes it.',
+    date: '2026-12-31',
+    tag: 'Fire safety',
+    body: [
+      'A building fire safety register is only useful if it can stop something. A fire door order approved without the evidence a duty asks for, or a fire strategy change signed off with nobody checking it against the regime, is the failure the register exists to catch. The obvious design is a rule engine that blocks the approval.',
+      'The obvious design has a problem nobody selling it mentions. Deciding that a statutory duty applies to this building, on these facts, and that this step needs this evidence, is a legal judgement. Software that blocks on its own reading of the Fire Safety (England) Regulations 2022 has made that judgement for the company, and a vendor is not the person who answers for it.',
+      '## Drafts, by construction',
+      'So every rule CONSTRUX carries says what it is: a draft that no qualified lawyer or fire engineer has reviewed for us. Out of the box, nothing is held. The screen calls this shadow mode and shows, for every fire-critical step, which draft rule would apply to it.',
+      'A company makes a rule its own. A person with fire safety approval proposes it, for all its buildings or named ones. A named legal reviewer and a named technical reviewer each sign it, stating their qualification — each a different person from the other and from the proposer, and either may refuse it. Their signatures do not publish it: a person does that, separately. A rule file changed since the proposal cannot be signed against the old one.',
+      '## What a published rule holds',
+      'Only the approvals the action registry marks as fire-critical and maps to that rule, on projects linked to a building the publication covers. A payment is never held. The hold sits in the ledger itself, so a route, a background job and a field sync all meet it in the same place.',
+      'A held step is released by a person with fire safety approval, for one step on one project and one rule, naming the evidence. A release is used once. Withdrawing the rule lifts every hold it placed at once. Nothing in any of this is sent to the Building Safety Regulator or any other authority.',
+    ],
+  },
+  {
+    slug: 'an-assistant-that-has-to-quote-the-fire-risk-assessment',
+    title: 'An assistant that has to quote the fire risk assessment',
+    standfirst:
+      'A height of 18 metres and one of 17.9 put a building in different regimes. A proposal the assistant cannot quote from the document is dropped, however plausible it is.',
+    metaDescription:
+      'The fire safety assistant proposes building facts and assets from a pasted document. Anything it cannot quote from it is dropped before a person sees it.',
+    date: '2026-12-31',
+    tag: 'Engineering',
+    body: [
+      'Typing a building into a fire safety register means reading a fire risk assessment or an O&M door schedule and copying what it says: the height of the top storey, the number of storeys and flats, the evacuation strategy, every fire door by its reference. It is slow, and it is exactly the work a language model is good at.',
+      'It is also work where a plausible answer is worse than none. 18 metres and 17.9 put a building in different regimes. A model that rounds, infers a storey count from a height, or quietly fills in a door number in a sequence produces a register that looks complete and is wrong in the one place that matters.',
+      '## The quote is the test',
+      'So every item the assistant proposes has to come back with the words in the document it rests on, and is dropped unless those words are in the document as pasted. A height must appear in its quote, as metres or millimetres. A count must appear in its quote. An asset’s reference must appear in its quote. A value outside the register’s vocabulary is dropped, and every drop is kept with its reason, so a person can see what was left out and why.',
+      'The checks cost a little recall. A storey count the document only implies is dropped rather than inferred. That is the trade the register should make.',
+      '## And it records nothing',
+      'Nothing the assistant proposes is written to the register. The person types what they accept through the same forms as ever, where a building profile still needs a second person to verify it. Then they say what became of the proposal, and a rejection keeps its reason.',
+      'The pasted text goes only to an AI provider the company has cleared for safety material. With none cleared, the request is recorded as written by hand, nothing is sent and nothing is charged. No resident or evacuation record is ever sent.',
+    ],
+  },
 ];
 
 /**

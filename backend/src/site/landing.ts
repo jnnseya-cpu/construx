@@ -16,6 +16,8 @@ import { LENS_DEFS, LENSES } from '../domain/fcc/catalogue.ts';
 import { HORIZON_WEEKS } from '../domain/fcc/forecast.ts';
 import { SHOCK_IDS, SHOCK_LABELS } from '../domain/fcc/scenarios.ts';
 import { starterGates } from '../domain/fcc/settings.ts';
+import { ASSET_KINDS } from '../domain/firesafety/assets.ts';
+import { PREDICATES } from '../domain/firesafety/predicates.ts';
 
 /** "a, b and c", lower-cased after the first word of each, for a list read in a sentence. */
 const listed = (labels: readonly string[]): string => {
@@ -829,6 +831,77 @@ ${figure('command-centre')}
         </p>
       </article>
     </div>
+  </div>
+</section>
+
+<!--
+  Fire safety in occupied residential buildings. Every sentence is a behaviour
+  with tests behind it (docs/STATE.md, "Fire safety"), and the counts are read
+  from the code. What it does not claim is said on the page, in the same size of
+  type: no rule here is a legal position, and nothing is sent to any authority.
+-->
+<section class="proof" id="fire-safety">
+  <div class="wrap">
+    <div class="statute-mark">Fire safety — FSA 2021 · FS22 · REP25</div>
+    <h2 class="section-h">Who owes residents what, on facts two people checked</h2>
+    <p class="section-lede">
+      Whether a building is in scope turns on its height, its storeys and its homes. The platform works the
+      ${PREDICATES.length} statutory predicates out from facts one person drafts and another verifies — and where a fact
+      is not verified, the answer is “unknown”, never “no”.
+    </p>
+    <div class="proof-grid">
+      <article>
+        <h3>The register the duties ask for</h3>
+        <p>
+          Fire doors, lifts and equipment — ${ASSET_KINDS.length} kinds of asset — each on its own inspection schedule
+          worked out from the building's verified facts, with a missed check overdue the day it is missed and a no-access
+          attempt recorded as an attempt, never as a pass.
+        </p>
+      </article>
+      <article>
+        <h3>A fault, on its 24-hour clock</h3>
+        <p>
+          A fault in a firefighting or evacuation lift, or in fire-fighting equipment on its monthly checks, is recorded
+          with when it was found. If it cannot be put right within 24 hours, the screen says a report is owed and keeps
+          saying it until a person records it as made. Any other fault is tracked to repair. The platform never sends a
+          report itself.
+        </p>
+      </article>
+      <article>
+        <h3>What residents are owed, flat by flat</h3>
+        <p>
+          The fire safety instructions are drafted by one person and approved by another, given on moving in and every
+          year, with a missed year kept and counted. A household is a flat and its dates; nothing more is asked for.
+        </p>
+      </article>
+      <article>
+        <h3>Evacuation plans behind their own door</h3>
+        <p>
+          A resident's personal evacuation case — the offer, the assessment, the measures and the statement — is held
+          under its own permission, never served to a project manager, never kept on a device, never read by an agent
+          and never sent to an AI provider.
+        </p>
+      </article>
+      <article>
+        <h3>A rule holds nothing until your reviewers sign it</h3>
+        <p>
+          Every rule the platform carries is a draft. It holds a fire-critical approval only once your own named legal
+          reviewer and named technical reviewer have signed it and a person has published it. Payments are never held.
+        </p>
+      </article>
+      <article>
+        <h3>An assistant that must quote the document</h3>
+        <p>
+          Paste a fire risk assessment or a door schedule and it proposes the facts and assets it states, each with the
+          words it rests on, or it is dropped. It records nothing; you type what you accept.
+        </p>
+      </article>
+    </div>
+    <p class="standards-foot">
+      Not claimed — no rule here has been reviewed by a qualified lawyer or fire engineer for CONSTRUX, nothing on this
+      screen is a legal position or makes a building compliant, and nothing is sent to the Building Safety Regulator,
+      a fire and rescue authority or any other authority. Part of the platform, not an add-on.
+    </p>
   </div>
 </section>
 

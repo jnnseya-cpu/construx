@@ -9,7 +9,9 @@ import { seedDemoProject } from '../src/seed.ts';
 import { AGENTS } from '../src/agents/registry.ts';
 import { DEMO_TENANCY } from '../src/seed.ts';
 import { abbreviateMoney } from '../src/domain/locale.ts';
-import { demo, developers, about, getStarted, howItWorks, policies, privacy, terms } from '../src/site/pages.ts';
+import { demo, developers, about, getStarted, howItWorks, industries, policies, privacy, terms } from '../src/site/pages.ts';
+import { ASSET_KINDS } from '../src/domain/firesafety/assets.ts';
+import { PREDICATES } from '../src/domain/firesafety/predicates.ts';
 import { demoInput, renderLanding } from '../src/site/index.ts';
 import { sitemap } from '../src/site/discovery.ts';
 import { config } from '../src/config.ts';
@@ -397,5 +399,55 @@ describe('the add-ons, as the site sells them', () => {
       const findings = seoReport({ title: post.title, metaDescription: post.metaDescription ?? post.standfirst, slug: post.slug, body: post.body, keyword: '', standfirst: post.standfirst });
       for (const finding of findings.filter((entry) => ['Title length', 'Meta description', 'Slug'].includes(entry.check))) assert.ok(finding.ok, `${post.slug}: ${finding.check} — ${finding.detail}`);
     }
+  });
+});
+
+describe('fire safety, as the site describes it', () => {
+  /*
+   * The register, the schedule, faults, residents, evacuation cases, published
+   * rules and the assistant are built and tested (docs/STATE.md, "Fire safety").
+   * The site may say what they do; it may never say that a building is made
+   * compliant, that a rule is a legal position, or that anything is sent to an
+   * authority, and it says each of those plainly where it describes them.
+   */
+  const flat = (text: string) => text.replace(/\s+/g, ' ');
+  const fireText = () => [
+    flat(landing.slice(landing.indexOf('id="fire-safety"'), landing.indexOf('id="add-ons"'))),
+    flat(industries()),
+    ...FEATURES.filter((feature) => feature.id === 'firesafety').map((feature) => flat(feature.blurb)),
+    ...POSTS.filter((post) => post.tag === 'Fire safety' || post.slug.includes('fire')).map((post) => flat([post.title, post.standfirst, post.metaDescription ?? '', ...post.body].join(' '))),
+  ];
+
+  it('describes the register on the home page with the counts the code holds, and what it does not claim', () => {
+    const section = fireText()[0]!;
+    assert.ok(landing.includes('id="fire-safety"'));
+    assert.ok(section.includes(`the ${PREDICATES.length} statutory predicates`));
+    assert.ok(section.includes(`${ASSET_KINDS.length} kinds of asset`));
+    assert.ok(section.includes('within 24 hours'));
+    assert.match(section, /Not claimed — no rule here has been reviewed by a qualified lawyer or fire engineer for CONSTRUX/);
+    assert.match(section, /nothing is sent to the Building Safety Regulator, a fire and rescue authority or any other authority/);
+  });
+
+  it('never claims compliance, a legal position, regulator recognition or a report sent for the company', () => {
+    for (const text of fireText()) {
+      assert.doesNotMatch(text.replace(/(?:not|never|nothing)[^.]*?(?:compliant|compliance)/gi, ''), /\bcomplian(?:t|ce)\b/i);
+      assert.doesNotMatch(text, /(?<!not |never |no )approved by the (?:Building Safety )?Regulator|recognised by the (?:Building Safety )?Regulator|regulator[- ]approved/i);
+      assert.doesNotMatch(text, /(?<!never |platform never |never sends? a report )(?:submits?|transmits?|notif(?:y|ies)) (?:the )?(?:regulator|fire and rescue|authorit)/i);
+    }
+  });
+
+  it('carries a catalogue entry, a topic and two notes that pass the search checks', () => {
+    assert.ok(FEATURES.some((feature) => feature.id === 'firesafety' && feature.path === '/app/firesafety'));
+    assert.ok(TOPICS.some((topic) => topic.id === 'firesafety' && topic.features.includes('firesafety')));
+    const notes = POSTS.filter((post) => post.date === '2026-12-31');
+    assert.equal(notes.length, 2);
+  });
+
+  it('discloses in the Privacy Policy that an evacuation case can hold health information, and that nothing is sent by the platform', () => {
+    const policy = flat(privacy());
+    assert.ok(policy.includes('special category data'));
+    assert.ok(policy.includes('never sent to an AI provider'));
+    assert.ok(policy.includes('the platform sends nothing itself'));
+    assert.ok(policy.includes('a flat and the dates they moved in and out — no name'));
   });
 });
